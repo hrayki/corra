@@ -99,7 +99,7 @@ impl Agent37 {
             .split_whitespace()
             .collect();
         self.http
-            .call(hub.http(), |c| {
+            .call(hub.provider_http(), |c| {
                 let mut rb = c.request(request.method.clone(), &url);
                 rb = if request.sandbox {
                     rb.header("X-Agent37-Key", &key)
@@ -173,6 +173,57 @@ impl Agent37 {
         .await
     }
 
+    async fn edit_env(&self, hub: &Hub, id: &str, env: &[(String, String)]) -> Result<()> {
+        if env.is_empty() {
+            return Ok(());
+        }
+        let env: serde_json::Map<String, Value> =
+            env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        self.api(
+            hub,
+            Method::PATCH,
+            &format!("/instances/{id}"),
+            Some(json!({ "env": env })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn resize_if_needed(
+        &self,
+        hub: &Hub,
+        id: &str,
+        current: &Value,
+        req: &CreateRequest,
+    ) -> Result<Option<Value>> {
+        let resources = &current["resources"];
+        let cpu = resources["cpu"].as_u64().map(|v| v as u32);
+        let memory = resources["memory"].as_u64().map(|v| v as u32);
+        let current_disk = resources["disk"].as_u64().map(|v| v as u32);
+        let want_memory = req.size.memory_gb;
+        let want_disk = instance_disk_gb(&req.kind, want_memory);
+        let disk = current_disk.map_or(want_disk, |d| d.max(want_disk));
+        let needs = cpu != Some(req.size.cpu)
+            || memory != Some(want_memory)
+            || current_disk.is_some_and(|d| d < want_disk);
+        if !needs {
+            return Ok(None);
+        }
+        let ack = self
+            .api(
+                hub,
+                Method::POST,
+                &format!("/instances/{id}/resize"),
+                Some(json!({
+                    "cpu": req.size.cpu,
+                    "memory": want_memory,
+                    "disk": disk
+                })),
+            )
+            .await?;
+        Ok(Some(ack))
+    }
+
     async fn wait_running(&self, hub: &Hub, id: &str, mut current: Value) -> Result<Value> {
         let deadline = tokio::time::Instant::now() + self.waits.build;
         loop {
@@ -226,6 +277,14 @@ pub fn disk_gb(kind: &str, memory_gb: u32) -> u32 {
     }
 }
 
+fn instance_disk_gb(kind: &str, memory_gb: u32) -> u32 {
+    if kind == "android" {
+        ANDROID_DISK_GB
+    } else {
+        disk_gb(kind, memory_gb)
+    }
+}
+
 pub fn android_size_ok(size: &str) -> bool {
     let Some((cpu, memory)) = size.split_once('x') else {
         return false;
@@ -259,12 +318,6 @@ fn build_failure(v: &Value) -> String {
         .or_else(|| v["error"].as_str())
         .unwrap_or("unknown")
         .to_string()
-}
-
-fn memory_not_restored(v: &Value) -> bool {
-    let reason = &v["status_reason"];
-    reason["code"].as_str() == Some("memory_not_restored")
-        || reason.as_str() == Some("memory_not_restored")
 }
 
 fn status_from(v: &Value) -> Result<ProviderStatus> {
@@ -364,7 +417,7 @@ impl Provider for Agent37 {
         let url = b["upload_url"]
             .as_str()
             .ok_or_else(|| anyhow!("no upload url"))?;
-        let r = hub.http().put(url).body(ctx).send().await?;
+        let r = hub.provider_http().put(url).body(ctx).send().await?;
         if !r.status().is_success() {
             bail!("uploading the build context failed: {}", r.status());
         }
@@ -413,11 +466,7 @@ impl Provider for Agent37 {
         } else {
             "vm"
         };
-        let disk = if android {
-            ANDROID_DISK_GB
-        } else {
-            disk_gb(&req.kind, req.size.memory_gb)
-        };
+        let disk = instance_disk_gb(&req.kind, req.size.memory_gb);
         let tag = hub_tag(hub).await;
         let suffix = format!("-{tag}");
         let name = format!(
@@ -491,38 +540,30 @@ impl Provider for Agent37 {
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
+        self.edit_env(hub, sleep_ref, &req.env).await?;
         let ack = self
             .api(
                 hub,
                 Method::POST,
-                &format!("/instances/{sleep_ref}/start"),
+                &format!("/instances/{sleep_ref}/restart"),
                 None,
             )
             .await?;
         let result: Result<()> = async {
-            let fresh = memory_not_restored(&ack);
-            let current = if ack["status"]
-                .as_str()
-                .is_some_and(|s| matches!(s, "" | "running"))
-            {
-                if fresh {
-                    ack
-                } else {
-                    self.api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
-                        .await?
-                }
-            } else {
-                self.wait_running(hub, sleep_ref, ack).await?
+            self.wait_running(hub, sleep_ref, ack).await?;
+            let full = self
+                .api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
+                .await?;
+            let current = match self.resize_if_needed(hub, sleep_ref, &full, &req).await? {
+                Some(ack) => self.wait_running(hub, sleep_ref, ack).await?,
+                None => full,
             };
-            let current = self.wait_running(hub, sleep_ref, current).await?;
-            let fresh = fresh || memory_not_restored(&current);
-            if req.kind == "android" {
-                self.start_runner(hub, sleep_ref, &current, ANDROID_RUNNER_ONCE_SCRIPT)
-                    .await?;
-            } else if fresh {
-                self.start_runner(hub, sleep_ref, &current, BASE_RUNNER_ONCE_SCRIPT)
-                    .await?;
-            }
+            let script = if req.kind == "android" {
+                ANDROID_RUNNER_ONCE_SCRIPT
+            } else {
+                BASE_RUNNER_ONCE_SCRIPT
+            };
+            self.start_runner(hub, sleep_ref, &current, script).await?;
             Ok(())
         }
         .await;

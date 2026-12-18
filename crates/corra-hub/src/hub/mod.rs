@@ -116,6 +116,7 @@ pub struct Hub {
     providers: Providers,
     secrets: crate::secrets::Secrets,
     http: reqwest::Client,
+    provider_http: reqwest::Client,
     live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     working: Mutex<HashMap<ThreadId, Background>>,
     requests: requests::Requests,
@@ -278,6 +279,26 @@ impl Hub {
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("http client"),
+            provider_http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(600))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 10 {
+                        return attempt.stop();
+                    }
+                    let Some(prev) = attempt.previous().last() else {
+                        return attempt.follow();
+                    };
+                    let same = prev.scheme() == attempt.url().scheme()
+                        && prev.host_str() == attempt.url().host_str()
+                        && prev.port_or_known_default() == attempt.url().port_or_known_default();
+                    if same {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .build()
+                .expect("provider http client"),
             live_status: Mutex::new(HashMap::new()),
             working: Mutex::new(HashMap::new()),
             requests: requests::Requests::default(),
@@ -532,6 +553,10 @@ impl Hub {
 
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    pub(crate) fn provider_http(&self) -> &reqwest::Client {
+        &self.provider_http
     }
 
     pub(crate) fn downloads(&self) -> &crate::downloads::Downloads {

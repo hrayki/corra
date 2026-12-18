@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use corra_hub::hub::HubRef;
 use corra_hub::providers::agent37::{Agent37, Waits};
@@ -19,12 +21,12 @@ struct Cloud {
     builds: HashMap<String, Value>,
     instances: HashMap<String, Value>,
     idempotency: HashMap<String, String>,
-    wake_reason: Value,
     create_initial: Option<String>,
     polls_until_running: u32,
     get_count: u32,
     poll_failure: bool,
     exec_response: Value,
+    leak: Option<String>,
     log: Vec<String>,
 }
 
@@ -222,11 +224,72 @@ async fn start_instance(
     assert!(body.is_empty(), "start must send no body");
     let mut c = c.lock().unwrap();
     c.log.push(format!("start {id}"));
-    let reason = c.wake_reason.clone();
     let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     inst["status"] = json!("running");
-    inst["status_reason"] = reason;
     Ok(axum::Json(json!({ "id": id, "status": "running" })))
+}
+
+async fn restart_instance(
+    State(c): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
+    assert!(body.is_empty(), "restart must send no body");
+    let mut c = c.lock().unwrap();
+    c.log.push(format!("restart {id}"));
+    let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
+    inst["status"] = json!("running");
+    inst["status_reason"] = Value::Null;
+    Ok(axum::Json(json!({ "id": id, "status": "running" })))
+}
+
+async fn edit_instance(
+    State(c): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(b): axum::Json<Value>,
+) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
+    let mut c = c.lock().unwrap();
+    c.log.push(format!(
+        "edit {id} {} {}",
+        b["env"]["CORRA_HUB"].as_str().unwrap_or(""),
+        b["env"]["CORRA_TOKEN"].as_str().unwrap_or("")
+    ));
+    let inst = c.instances.get(&id).cloned().ok_or(StatusCode::NOT_FOUND)?;
+    Ok(axum::Json(inst))
+}
+
+async fn resize_instance(
+    State(c): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(b): axum::Json<Value>,
+) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
+    let mut c = c.lock().unwrap();
+    if !c.instances.contains_key(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let disk = b["disk"].as_u64().unwrap_or(0);
+    c.log.push(format!(
+        "resize {id} {}x{} disk={disk}",
+        b["cpu"].as_u64().unwrap_or(0),
+        b["memory"].as_u64().unwrap_or(0)
+    ));
+    let resources = json!({
+        "cpu": b["cpu"],
+        "memory": b["memory"],
+        "disk": disk
+    });
+    let inst = c.instances.get_mut(&id).unwrap();
+    inst["resources"] = resources.clone();
+    inst["status"] = json!("running");
+    Ok(axum::Json(
+        json!({ "id": id, "status": "running", "resources": resources }),
+    ))
 }
 
 async fn delete_instance(
@@ -246,22 +309,28 @@ async fn exec_instance(
     headers: HeaderMap,
     Path(id): Path<String>,
     axum::Json(b): axum::Json<Value>,
-) -> Result<axum::Json<Value>, StatusCode> {
+) -> axum::response::Response {
     assert!(auth_sandbox(&headers));
     let mut c = c.lock().unwrap();
-    c.instances.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    if !c.instances.contains_key(&id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(url) = c.leak.clone() {
+        return (StatusCode::FOUND, [(header::LOCATION, url)]).into_response();
+    }
     let background = b["background"].as_bool().unwrap_or(false);
     c.log.push(format!(
         "exec {id} background={background} command={}",
         b["command"].as_str().unwrap_or("")
     ));
-    Ok(axum::Json(if background {
+    axum::Json(if background {
         json!({ "pid": 42 })
     } else if c.exec_response.is_null() {
         json!({ "exit_code": 0, "stdout": "", "stderr": "", "truncated": false })
     } else {
         c.exec_response.clone()
-    }))
+    })
+    .into_response()
 }
 
 async fn fake() -> (String, Arc<Mutex<Cloud>>) {
@@ -277,9 +346,16 @@ async fn fake() -> (String, Arc<Mutex<Cloud>>) {
         .route("/template-builds/{id}/start", post(start_build))
         .route("/upload/{id}", put(upload))
         .route("/instances", post(create_instance).get(list_instances))
-        .route("/instances/{id}", get(get_instance).delete(delete_instance))
+        .route(
+            "/instances/{id}",
+            get(get_instance)
+                .delete(delete_instance)
+                .patch(edit_instance),
+        )
         .route("/instances/{id}/sleep", post(sleep_instance))
         .route("/instances/{id}/start", post(start_instance))
+        .route("/instances/{id}/restart", post(restart_instance))
+        .route("/instances/{id}/resize", post(resize_instance))
         .route("/instances/{id}/exec", post(exec_instance))
         .with_state(cloud.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -380,7 +456,18 @@ async fn a_cloud_machine_is_made_from_the_base_slept_woken_and_deleted() {
         p.status(&hub, &woke).await.unwrap(),
         ProviderStatus::Running
     );
-    assert_eq!(take(&cloud), [format!("start {first}")]);
+    let woke_log = take(&cloud);
+    assert_eq!(
+        &woke_log[..2],
+        [
+            format!("edit {first} https://hub.example it's-secret"),
+            format!("restart {first}")
+        ]
+    );
+    assert!(
+        woke_log[2].starts_with(&format!("exec {first} background=false command=")),
+        "{woke_log:?}"
+    );
 
     p.destroy(&hub, &woke).await.unwrap();
     p.destroy(&hub, &woke).await.unwrap();
@@ -410,9 +497,10 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
     p.wake(&hub, &id, req("android", "4x8")).await.unwrap();
     let log = take(&cloud);
     assert_eq!(log[0], format!("sleep {id}"));
-    assert_eq!(log[1], format!("start {id}"));
+    assert_eq!(log[1], format!("edit {id} https://hub.example it's-secret"));
+    assert_eq!(log[2], format!("restart {id}"));
     assert!(
-        log[2].starts_with(&format!("exec {id} background=false")),
+        log[3].starts_with(&format!("exec {id} background=false")),
         "{log:?}"
     );
 
@@ -421,29 +509,57 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
 }
 
 #[tokio::test]
-async fn a_woken_machine_whose_memory_was_not_restored_gets_a_runner() {
+async fn waking_applies_the_new_size_and_environment_to_the_same_instance() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let (url, cloud) = fake().await;
     let p = Agent37::with_api(&url, Duration::from_millis(5));
     let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
-    let _ = take(&cloud);
     p.sleep(&hub, &id).await.unwrap();
     let _ = take(&cloud);
-    cloud.lock().unwrap().wake_reason = json!({
-        "code": "memory_not_restored",
-        "operation": "wake",
-        "message": "the wake booted fresh"
-    });
-    p.wake(&hub, &id, req("vm", "4x8")).await.unwrap();
+    let mut bigger = req("vm", "8x32");
+    bigger.env = vec![
+        ("CORRA_HUB".into(), "https://new.example".into()),
+        ("CORRA_TOKEN".into(), "new-token".into()),
+    ];
+    p.wake(&hub, &id, bigger).await.unwrap();
     let log = take(&cloud);
-    assert_eq!(log.len(), 2, "{log:?}");
-    assert_eq!(log[0], format!("start {id}"));
+    assert_eq!(
+        &log[..3],
+        [
+            format!("edit {id} https://new.example new-token"),
+            format!("restart {id}"),
+            format!("resize {id} 8x32 disk=40")
+        ]
+    );
     assert!(
-        log[1].starts_with(&format!("exec {id} background=false command=")),
+        log[3].starts_with(&format!("exec {id} background=false")),
         "{log:?}"
     );
-    assert!(log[1].contains("/dist/runner"), "{log:?}");
+    assert_eq!(cloud.lock().unwrap().instances[&id]["resources"]["cpu"], 8);
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["memory"],
+        32
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        40
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    p.wake(&hub, &id, req("vm", "2x4")).await.unwrap();
+    let log = take(&cloud);
+    assert_eq!(log[2], format!("resize {id} 2x4 disk=40"));
+    assert!(
+        log[3].starts_with(&format!("exec {id} background=false")),
+        "{log:?}"
+    );
+    assert_eq!(cloud.lock().unwrap().instances[&id]["resources"]["cpu"], 2);
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        40
+    );
 }
 
 #[tokio::test]
@@ -597,4 +713,36 @@ async fn long_machine_names_keep_the_hub_tag_and_are_listed_as_ours() {
     );
     assert!(name.len() <= 60, "{name}");
     assert!(p.running(&hub).await.unwrap().contains(&id));
+}
+
+async fn leak_target(
+    axum::extract::State(found): axum::extract::State<Arc<AtomicBool>>,
+    headers: HeaderMap,
+) -> &'static str {
+    if headers.contains_key("x-agent37-key") {
+        found.store(true, Ordering::SeqCst);
+    }
+    "ok"
+}
+
+#[tokio::test]
+async fn a_cross_host_redirect_does_not_receive_the_sandbox_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let found = Arc::new(AtomicBool::new(false));
+    let app = axum::Router::new()
+        .route("/leak", get(leak_target))
+        .with_state(found.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/leak", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    cloud.lock().unwrap().leak = Some(target);
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let err = p.create(&hub, req("android", "4x8")).await.unwrap_err();
+    assert!(err.to_string().contains("302"), "{err}");
+    assert!(
+        !found.load(Ordering::SeqCst),
+        "the sandbox key followed a cross-host redirect"
+    );
 }

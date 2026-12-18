@@ -50,7 +50,7 @@ impl Sprites {
         let token = secret(hub, "sprites.token").await?;
         let url = format!("{}{path}", self.api);
         self.http
-            .call(hub.http(), |c| {
+            .call(hub.provider_http(), |c| {
                 with_body(
                     c.request(method.clone(), &url)
                         .bearer_auth(&token)

@@ -84,7 +84,7 @@ impl E2b {
         let url = format!("{api}{path}");
         let key = secret(hub, "e2b.api_key").await?;
         self.http
-            .send(hub.http(), |c| {
+            .send(hub.provider_http(), |c| {
                 with_body(
                     c.request(method.clone(), &url)
                         .header("X-API-Key", &key)
@@ -143,7 +143,7 @@ impl E2b {
             .ok_or_else(|| anyhow!("E2B sent a sandbox with no id"))?;
         let mut rb = self
             .http
-            .client(hub.http())
+            .client(hub.provider_http())
             .post(format!(
                 "{}/process.Process/Start",
                 self.envd_url(hub, sandbox, id).await?
