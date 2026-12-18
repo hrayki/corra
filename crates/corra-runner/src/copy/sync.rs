@@ -150,6 +150,9 @@ impl Sync {
         for id in &applied.seeded {
             self.force_fetch.insert(*id);
         }
+        for id in &applied.rewound {
+            self.force_fetch.insert(*id);
+        }
         let mut msgs = vec![];
         if more {
             let cursor = self.copy.cursor()?;

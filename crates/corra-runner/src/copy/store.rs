@@ -38,6 +38,7 @@ pub struct Pulled {
     pub removed: Vec<ThreadId>,
     pub gone: Vec<ThreadId>,
     pub updated: Vec<ThreadId>,
+    pub rewound: Vec<ThreadId>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,18 +72,53 @@ fn insert_event(
     ts: i64,
     event: &Event,
     runner_seq: Option<i64>,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<()> {
+    let id = thread.to_string();
+    let kind = event_kind(event);
+    let data = corra_core::json(event);
+    let existing: Option<(String, Option<i64>)> = tx
+        .query_row(
+            "SELECT data, runner_seq FROM events WHERE thread = ?1 AND seq = ?2",
+            params![id, seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if existing.as_ref() == Some(&(data.clone(), runner_seq)) {
+        return Ok(());
+    }
+    if existing.is_some() {
+        tx.execute(
+            "DELETE FROM event_blobs WHERE thread = ?1 AND seq = ?2",
+            params![id, seq],
+        )?;
+    }
     tx.execute(
-        "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            thread.to_string(),
-            seq,
-            ts,
-            event_kind(event),
-            corra_core::json(event),
-            runner_seq
-        ],
-    )
+        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(thread, seq) DO UPDATE SET
+           ts = excluded.ts,
+           kind = excluded.kind,
+           data = excluded.data,
+           runner_seq = excluded.runner_seq",
+        params![id, seq, ts, kind, data, runner_seq],
+    )?;
+    Ok(())
+}
+
+fn delete_events_past(tx: &Transaction, thread: ThreadId, seq: i64) -> rusqlite::Result<()> {
+    let id = thread.to_string();
+    tx.execute(
+        "DELETE FROM event_blobs WHERE thread = ?1 AND seq > ?2",
+        params![id, seq],
+    )?;
+    tx.execute(
+        "DELETE FROM events WHERE thread = ?1 AND seq > ?2",
+        params![id, seq],
+    )?;
+    tx.execute(
+        "DELETE FROM copy_start WHERE thread = ?1 AND start > ?2",
+        params![id, seq],
+    )?;
+    Ok(())
 }
 
 fn write_thread(
@@ -996,6 +1032,12 @@ impl Copy {
                         )?;
                         out.seeded.push(thread.id);
                     }
+                    if let Some(existing) = corra_core::threads::thread(&tx, thread.id)?
+                        && thread.last_seq < existing.last_seq
+                    {
+                        out.rewound.push(thread.id);
+                    }
+                    delete_events_past(&tx, thread.id, thread.last_seq)?;
                     write_thread(&tx, thread, clocks)?;
                     out.updated.push(thread.id);
                     if let Some(max) = clocks.values().filter_map(|s| s.parse::<Hlc>().ok()).max() {
@@ -1086,6 +1128,11 @@ impl Copy {
                 "INSERT INTO copy_start(thread, start) VALUES (?1, ?2)
                  ON CONFLICT(thread) DO UPDATE SET start = excluded.start",
                 params![&id, start],
+            )?;
+        } else if start <= 1 {
+            tx.execute(
+                "DELETE FROM copy_start WHERE thread = ?1",
+                [thread.to_string()],
             )?;
         }
         for event in events {

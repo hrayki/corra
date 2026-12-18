@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::linked::{
-    insert_copy_event, own_state, queue_acked, queue_event, queue_events, set_own_state,
+    copy_conn, insert_copy_event, own_state, queue_acked, queue_event, queue_events, set_own_state,
 };
 
 type Ws =
@@ -891,6 +891,114 @@ async fn random_offline_rounds_converge_on_both_sides() {
         }
     }
     ws.close(None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_hub_rewind_drops_stale_copied_events_and_refetches_reused_seqs() {
+    let rig = rig().await;
+    let thread = add_thread(&rig, Some(rig.laptop), "rewound").await;
+    for text in ["one", "two", "three", "four"] {
+        append_notice(&rig.hub, thread.id, text).await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    let mut ws = connect_ws(&rig).await;
+    send_msgs(&mut ws, sync.welcome(rig.laptop).unwrap()).await;
+    round_ready(&rig, &mut ws, &mut sync).await;
+    assert_eq!(copy_seqs(sync.copy(), thread.id), [1, 2, 3, 4]);
+
+    ws.close(None).await.unwrap();
+    drop(ws);
+    wait_until("runner detached", || {
+        (!rig.hub.runner_attached(rig.laptop)).then_some(())
+    })
+    .await;
+    rig.hub
+        .db()
+        .delete_events_after(thread.id, 2)
+        .await
+        .unwrap();
+    append_notice(&rig.hub, thread.id, "new three").await;
+    let _ws = reconnect_round(&rig, &mut sync).await;
+    let events = sync.copy().events(thread.id).unwrap();
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(
+        events.iter().map(|e| e.event.clone()).collect::<Vec<_>>(),
+        [notice("one"), notice("two"), notice("new three")]
+    );
+}
+
+#[test]
+fn a_rewind_drops_copied_event_blobs_past_the_new_last_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread_id = new_id();
+    let mut thread = thread_row(new_id(), None, "rewound blobs");
+    thread.id = thread_id;
+    thread.last_seq = 3;
+    let copy = Copy::open(&copy_path(&data_dir)).unwrap();
+    copy.seed_thread(&thread).unwrap();
+    let conn = copy_conn(&data_dir);
+    conn.execute(
+        "DELETE FROM seeded WHERE thread = ?1",
+        [thread_id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    for seq in 1..=3 {
+        insert_copy_event(&data_dir, thread_id, seq, seq, &notice("old"), None);
+    }
+    let conn = copy_conn(&data_dir);
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at INTEGER NOT NULL);
+         INSERT INTO blobs(sha256, size, created_at) VALUES ('stale-blob', 1, 1);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO event_blobs(thread, seq, blob) VALUES (?1, 3, 'stale-blob')",
+        [thread_id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let mut sync = Sync::with_copy(copy);
+    let mut pulled = thread.clone();
+    pulled.last_seq = 2;
+    sync.on_pulled(
+        vec![CopyItem::Thread {
+            n: 1,
+            thread: pulled,
+            clocks: std::collections::BTreeMap::new(),
+        }],
+        1,
+        false,
+    )
+    .unwrap();
+    assert_eq!(copy_seqs(sync.copy(), thread_id), [1, 2]);
+    let blobs: i64 = copy_conn(&data_dir)
+        .query_row(
+            "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1",
+            [thread_id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(blobs, 0);
+}
+
+#[test]
+fn an_acked_event_replaces_a_stale_event_at_the_reused_hub_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread = thread_row(new_id(), None, "reused");
+    let sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    sync.copy().seed_thread(&thread).unwrap();
+    insert_copy_event(&data_dir, thread.id, 1, 1, &notice("stale hub one"), None);
+    queue_event(&data_dir, thread.id, 1, 2, &notice("new local one"));
+    sync.place_ack(thread.id, 1, Some(1)).unwrap();
+    let events = sync.copy().events(thread.id).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event, notice("new local one"));
+    assert!(queue_acked(&data_dir, thread.id).is_empty());
 }
 
 #[tokio::test]
