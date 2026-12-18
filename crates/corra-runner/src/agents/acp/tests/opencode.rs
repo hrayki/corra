@@ -400,6 +400,18 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
 }
 
 #[tokio::test]
+async fn a_turn_opencode_reports_as_free_is_left_for_the_hub_to_price() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let go = spend(&mut oc, &mut rx, 0.0).await;
+    assert_eq!(
+        turn_cost(&go),
+        (None, Some(12)),
+        "a plan that bills nothing per turn reports $0, which isn't the turn's cost"
+    );
+}
+
+#[tokio::test]
 async fn an_agent_offering_quota_reports_its_limits_and_a_quota_error_names_the_reset() {
     let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
     let init = oc.expect("initialize").await;

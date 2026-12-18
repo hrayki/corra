@@ -14,9 +14,11 @@ fn add_session_cost(st: &mut State, u: &Value) {
     else {
         return;
     };
-    if let Some(before) = st.session_cost.replace(spent) {
+    if let Some(before) = st.session_cost.replace(spent)
+        && spent > before
+    {
         let turn = st.turn_usage.get_or_insert_default();
-        turn.cost_usd = Some(turn.cost_usd.unwrap_or(0.0) + (spent - before).max(0.0));
+        turn.cost_usd = Some(turn.cost_usd.unwrap_or(0.0) + (spent - before));
     }
 }
 
