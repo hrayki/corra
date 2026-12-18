@@ -71,6 +71,7 @@ export function PhonePanel() {
   })
   const status = () => phone()?.status
   const holder = () => state.phone?.holder
+  const heldByThread = () => !!holder()
   const holderThread = () => {
     const id = holder()
     return id ? state.threads[id] : undefined
@@ -269,6 +270,7 @@ export function PhonePanel() {
   }
   let down: { x: number; y: number } | null = null
   const onDown = (e: PointerEvent) => {
+    if (heldByThread()) return
     const p = point(e)
     if (!p) return
     box.focus()
@@ -277,10 +279,12 @@ export function PhonePanel() {
     if (live()) send({ kind: 'touch', action: 'down', ...p })
   }
   const onMove = (e: PointerEvent) => {
+    if (heldByThread()) return
     const p = point(e)
     if (down && p && live()) send({ kind: 'touch', action: 'move', ...p })
   }
   const onUp = (e: PointerEvent) => {
+    if (heldByThread()) return
     const p = point(e)
     if (!down || !p) return
     const from = down
@@ -291,13 +295,14 @@ export function PhonePanel() {
     void call({ op: 'phone', action }).catch((e) => console.warn("couldn't tap the phone", e))
   }
   const onWheel = (e: WheelEvent) => {
+    if (heldByThread()) return
     const p = point(e)
     if (!p || !live()) return
     e.preventDefault()
     send({ kind: 'scroll', ...p, dx: -Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) })
   }
   const onKey = (e: KeyboardEvent) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return
+    if (heldByThread() || e.ctrlKey || e.metaKey || e.altKey) return
     const named = KEYS[e.key]
     if (!named && e.key.length !== 1) return
     e.preventDefault()
@@ -305,10 +310,11 @@ export function PhonePanel() {
     const action: PhoneOp = named ? { do: 'key', key: named } : { do: 'text', text: e.key }
     void call({ op: 'phone', action }).catch((e) => console.warn("couldn't type on the phone", e))
   }
-  const press = (key: string) =>
-    live()
-      ? send({ kind: 'key', key })
-      : void call({ op: 'phone', action: { do: 'key', key } }).catch((e) => console.warn("couldn't press a phone key", e))
+  const press = (key: string) => {
+    if (heldByThread()) return
+    if (live()) return send({ kind: 'key', key })
+    void call({ op: 'phone', action: { do: 'key', key } }).catch((e) => console.warn("couldn't press a phone key", e))
+  }
 
   const takeOver = () =>
     run(async () => {
@@ -447,13 +453,13 @@ export function PhonePanel() {
             </Show>
           </div>
           <div class="flex shrink-0 items-center justify-center gap-1 border-t border-line px-2 py-1.5">
-            <IconBtn label="Back" onClick={() => press('back')}>
+            <IconBtn label="Back" disabled={heldByThread()} onClick={() => press('back')}>
               <ChevronLeft size={17} />
             </IconBtn>
-            <IconBtn label="Home" onClick={() => press('home')}>
+            <IconBtn label="Home" disabled={heldByThread()} onClick={() => press('home')}>
               <Circle size={13} />
             </IconBtn>
-            <IconBtn label="Recent apps" onClick={() => press('recents')}>
+            <IconBtn label="Recent apps" disabled={heldByThread()} onClick={() => press('recents')}>
               <Square size={12} />
             </IconBtn>
           </div>

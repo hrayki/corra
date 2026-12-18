@@ -624,7 +624,7 @@ async fn the_phone_installs_an_apk_transferred_from_the_callers_machine() {
 }
 
 #[tokio::test]
-async fn turning_the_phone_off_while_a_start_waits_does_not_create_one() {
+async fn turning_the_phone_off_while_a_start_waits_cancels_that_start() {
     let _lock = TUNNELS.lock().await;
     let f = fixture().await;
     let started = Arc::new(Notify::new());
@@ -653,11 +653,20 @@ async fn turning_the_phone_off_while_a_start_waits_does_not_create_one() {
         async move { !watch.settings().phone }
     })
     .await;
-    release.notify_one();
-    first.await.unwrap().unwrap();
-    assert!(second.await.is_err());
     off.await.unwrap().unwrap();
+    release.notify_one();
+    assert!(first.await.unwrap().is_err());
+    assert!(second.await.is_err());
     assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
+    assert!(
+        !f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("phone Boot")),
+        "the cancelled start still booted the phone"
+    );
     assert!(
         !f.hub
             .db()
@@ -795,11 +804,55 @@ async fn panel_pictures_do_not_keep_the_phone_awake_or_wake_it() {
     let f = fixture().await;
     let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
     end_turn(&f.hub, f.thread_a).await;
+    let phone_tx = f
+        .fake
+        .senders
+        .lock()
+        .unwrap()
+        .get(&phone_id)
+        .cloned()
+        .unwrap();
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
         .await
         .unwrap();
+    f.hub
+        .from_runner(
+            phone_id,
+            &phone_tx,
+            RunnerMsg::PhoneVideo {
+                width: 100,
+                height: 200,
+            },
+        )
+        .await
+        .unwrap();
+    f.hub
+        .from_runner(
+            phone_id,
+            &phone_tx,
+            RunnerMsg::PhoneFrame {
+                data: "Z29vZA==".into(),
+                config: true,
+                key: true,
+            },
+        )
+        .await
+        .unwrap();
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
+    f.hub
+        .from_runner(
+            phone_id,
+            &phone_tx,
+            RunnerMsg::PhoneFrame {
+                data: "Z29vZA==".into(),
+                config: false,
+                key: false,
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
     let err = corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
         .await
@@ -1505,4 +1558,305 @@ async fn the_phone_is_priced_and_shown_under_its_own_name_in_usage_spend() {
         "{} vs {expected}",
         row.usd
     );
+}
+
+#[tokio::test]
+async fn stopping_the_phone_waits_for_an_in_progress_start_and_cancels_its_boot() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *f.fake.create_gate.lock().unwrap() = Some((started.clone(), release.clone()));
+    corra_hub::phone::panel_open(&f.hub).await;
+    started.notified().await;
+    let hub = f.hub.clone();
+    let stopping = tokio::spawn(async move { corra_hub::phone::down(&hub).await });
+    for _ in 0..1000 {
+        if stopping.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !stopping.is_finished(),
+        "the stop ran while the phone was still starting"
+    );
+    release.notify_one();
+    stopping.await.unwrap().unwrap();
+    assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
+    assert!(
+        !f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("phone Boot")),
+        "the stopped start still booted the phone"
+    );
+    assert!(
+        !f.hub
+            .db()
+            .machines()
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.kind.as_deref() == Some("android") && m.status != MachineStatus::Destroyed)
+    );
+}
+
+#[tokio::test]
+async fn panel_open_wake_does_not_outlive_a_stop() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *f.fake.create_gate.lock().unwrap() = Some((started.clone(), release.clone()));
+    corra_hub::phone::panel_open(&f.hub).await;
+    corra_hub::phone::down(&f.hub).await.unwrap();
+    for _ in 0..1000 {
+        if f.fake.create_gate.lock().unwrap().is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        f.fake.create_gate.lock().unwrap().is_some(),
+        "the panel's wake reached the provider after stop"
+    );
+    release.notify_one();
+    assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
+    assert!(
+        !f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("create "))
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_phone_left_behind_is_removed_by_the_sweep() {
+    let f = fixture().await;
+    let m = f
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "corra-phone-left".into(),
+            provider: "agent37".into(),
+            project: None,
+            size: "4x8".into(),
+            token_hash: "left".into(),
+            provider_ref: Some("agent37-left".into()),
+            status: MachineStatus::Asleep,
+            kind: Some("android".into()),
+        })
+        .await
+        .unwrap();
+    f.hub
+        .db()
+        .set_machine_sleep_ref(m.id, Some("agent37-left"))
+        .await
+        .unwrap();
+    f.hub
+        .db()
+        .change_setting(SettingChange::Phone(false))
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(machine_status(&f, m.id).await, MachineStatus::Destroyed);
+    assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
+}
+
+#[tokio::test]
+async fn frames_from_another_machine_are_ignored() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    let phone_tx = f
+        .fake
+        .senders
+        .lock()
+        .unwrap()
+        .get(&phone_id)
+        .cloned()
+        .unwrap();
+    let (bad_tx, _bad_rx) = mpsc::unbounded_channel();
+    f.hub
+        .attach_runner(f.machine_a, bad_tx.clone(), Default::default())
+        .await;
+    let mut app = f.hub.subscribe();
+    f.hub
+        .from_runner(
+            f.machine_a,
+            &bad_tx,
+            RunnerMsg::PhoneFrame {
+                data: "YmFk".into(),
+                config: false,
+                key: false,
+            },
+        )
+        .await
+        .unwrap();
+    f.hub
+        .from_runner(
+            f.machine_a,
+            &bad_tx,
+            RunnerMsg::PhoneVideo {
+                width: 1,
+                height: 1,
+            },
+        )
+        .await
+        .unwrap();
+    f.hub
+        .from_runner(
+            phone_id,
+            &phone_tx,
+            RunnerMsg::PhoneVideo {
+                width: 100,
+                height: 200,
+            },
+        )
+        .await
+        .unwrap();
+    f.hub
+        .from_runner(
+            phone_id,
+            &phone_tx,
+            RunnerMsg::PhoneFrame {
+                data: "Z29vZA==".into(),
+                config: true,
+                key: true,
+            },
+        )
+        .await
+        .unwrap();
+    let mut got = vec![];
+    while got.len() < 2 {
+        let msg = app.recv().await.unwrap();
+        if let corra_hub::hub::Outbound::All(
+            corra_proto::app::HubToApp::PhoneVideo { machine, .. }
+            | corra_proto::app::HubToApp::PhoneFrame { machine, .. },
+        ) = &*msg
+        {
+            got.push(*machine);
+        }
+    }
+    assert_eq!(got, vec![phone_id, phone_id]);
+}
+
+#[tokio::test]
+async fn the_panel_refuses_destructive_actions_and_input_while_a_thread_holds_the_phone() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    for action in [
+        PhoneOp::Shell {
+            command: "rm -rf /".into(),
+        },
+        PhoneOp::Install {
+            paths: vec!["/etc/passwd".into()],
+        },
+        PhoneOp::Forward { port: 5037 },
+    ] {
+        let err = corra_hub::phone::panel_action(&f.hub, action)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Phone panel"), "{err}");
+    }
+    let err = corra_hub::phone::panel_input(
+        &f.hub,
+        PhoneInput::Text {
+            text: "hello".into(),
+        },
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("held by thread") && err.contains(&f.thread_a.to_string()),
+        "{err}"
+    );
+    assert!(
+        !f.fake.calls.lock().unwrap().iter().any(|c| {
+            c.starts_with("phone Shell")
+                || c.starts_with("phone Install")
+                || c.starts_with("phone Forward")
+        }),
+        "{:?}",
+        f.fake.calls.lock().unwrap()
+    );
+    end_turn(&f.hub, f.thread_a).await;
+    corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
+        .await
+        .unwrap();
+    corra_hub::phone::panel_action(&f.hub, PhoneOp::Tap { x: 1, y: 2 })
+        .await
+        .unwrap();
+    corra_hub::phone::panel_input(&f.hub, PhoneInput::Text { text: "ok".into() })
+        .await
+        .unwrap();
+    f.hub
+        .change_setting(SettingChange::Phone(false))
+        .await
+        .unwrap();
+    let err = corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("phone is off"), "{err}");
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Destroyed);
+}
+
+#[tokio::test]
+async fn deleting_a_thread_or_project_closes_its_phone_forward() {
+    for as_project in [false, true] {
+        let _lock = TUNNELS.lock().await;
+        let f = fixture().await;
+        let mut tunnel = forwarded(&f, if as_project { 38481 } else { 38482 }).await;
+        let project = f
+            .hub
+            .db()
+            .thread(f.thread_a)
+            .await
+            .unwrap()
+            .unwrap()
+            .project;
+        if as_project {
+            f.hub.delete_project(project).await.unwrap();
+        } else {
+            f.hub
+                .change_thread(
+                    f.thread_a,
+                    corra_hub::hub::ThreadChange {
+                        hidden: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            f.hub.delete_thread(f.thread_a).await.unwrap();
+        }
+        let closed = loop {
+            let msg = caller_msg(
+                &mut tunnel.caller_rx,
+                "the deleted thread's tunnel didn't close",
+            )
+            .await;
+            if matches!(&msg, HubMsg::TunnelClose { .. }) {
+                break msg;
+            }
+        };
+        assert!(
+            matches!(&closed, HubMsg::TunnelClose { id } if id == &tunnel.id),
+            "{closed:?}"
+        );
+        flush_phone(&f, tunnel.phone_id).await;
+        let want = format!("tunnel close {}", tunnel.id);
+        assert!(
+            f.fake.calls.lock().unwrap().iter().any(|c| c == &want),
+            "the phone wasn't told the forward's thread was deleted"
+        );
+        assert_eq!(corra_hub::phone::status(&f.hub).await.holder, None);
+    }
 }

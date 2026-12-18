@@ -127,6 +127,7 @@ pub struct Hub {
     compact_woke: Mutex<HashSet<MachineId>>,
     sleeping: Mutex<HashSet<MachineId>>,
     slept: tokio::sync::Notify,
+    phone_generation: watch::Sender<u64>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -309,6 +310,7 @@ impl Hub {
             compact_woke: Mutex::new(HashSet::new()),
             sleeping: Mutex::new(HashSet::new()),
             slept: tokio::sync::Notify::new(),
+            phone_generation: watch::channel(0).0,
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -705,6 +707,18 @@ impl Hub {
 
     pub fn going_to_sleep(&self, machine: MachineId) -> bool {
         self.sleeping.lock().unwrap().contains(&machine)
+    }
+
+    pub(crate) fn phone_generation(&self) -> u64 {
+        *self.phone_generation.borrow()
+    }
+
+    pub(crate) fn bump_phone_generation(&self) {
+        self.phone_generation.send_modify(|n| *n += 1);
+    }
+
+    pub(crate) fn subscribe_phone_generation(&self) -> watch::Receiver<u64> {
+        self.phone_generation.subscribe()
     }
 
     pub async fn wait_for_sleep(&self, machine: MachineId) {

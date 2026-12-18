@@ -237,13 +237,16 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     let (bin, log) = fake_bin(dir.path());
     let mut env = Guard { saved: vec![] };
     env.set("PATH", path_with(&bin));
+    env.set("HOME", dir.path());
     let (phone, tunnels, mut out) = phone_for_test_parts();
     let shot = phone.handle(PhoneOp::Shot).await.unwrap();
     assert_eq!(shot["width"], 2);
     assert_eq!(shot["height"], 2);
     assert_eq!(shot["image"]["mime"], "image/jpeg");
     assert!(!shot["image"]["data"].as_str().unwrap().is_empty());
-    let apk = dir.path().join("app.apk");
+    let uploads = dir.path().join(".corra/uploads/thread");
+    std::fs::create_dir_all(&uploads).unwrap();
+    let apk = uploads.join("app.apk");
     std::fs::write(&apk, b"apk").unwrap();
     let installed = phone
         .handle(PhoneOp::Install {
@@ -253,6 +256,17 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
         .unwrap();
     assert_eq!(installed, serde_json::json!("Installed."));
     assert!(!apk.exists());
+    let outside = dir.path().join("outside.apk");
+    std::fs::write(&outside, b"apk").unwrap();
+    let refused = phone
+        .handle(PhoneOp::Install {
+            paths: vec![outside.to_string_lossy().into_owned()],
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("staged APK"), "{refused}");
+    assert!(outside.exists());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -287,10 +301,7 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     let lines = logs(&log);
     let has = |want: &str| lines.iter().any(|l| l == want);
     assert!(
-        has(&format!(
-            "-e install -r {}",
-            dir.path().join("app.apk").display()
-        )),
+        has(&format!("-e install -r {}", apk.display())),
         "{lines:?}"
     );
     assert!(

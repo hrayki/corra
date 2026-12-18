@@ -484,26 +484,35 @@ impl Phone {
         if paths.is_empty() {
             bail!("paths is required");
         }
-        let mut args = vec![
-            if paths.len() == 1 {
+        let root = tokio::fs::canonicalize(crate::paths::corra_dir().join("uploads"))
+            .await
+            .context("reading the uploads folder")?;
+        let mut files = vec![];
+        for path in paths {
+            let real = tokio::fs::canonicalize(crate::paths::expand(&path))
+                .await
+                .with_context(|| format!("{path} isn't a staged APK"))?;
+            if !real.starts_with(&root) || real.extension().and_then(|e| e.to_str()) != Some("apk")
+            {
+                bail!("{path} isn't a staged APK");
+            }
+            files.push(real);
+        }
+        let mut args: Vec<String> = vec![
+            if files.len() == 1 {
                 "install"
             } else {
                 "install-multiple"
-            },
-            "-r",
+            }
+            .into(),
+            "-r".into(),
         ];
-        args.extend(paths.iter().map(String::as_str));
-        let out = adb_cmd(&args)
+        args.extend(files.iter().map(|p| p.to_string_lossy().into_owned()));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = adb_cmd(&refs)
             .output()
             .await
             .context("installing the app")?;
-        for path in &paths {
-            if let Err(e) = tokio::fs::remove_file(path).await
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::debug!("couldn't remove {path}: {e}");
-            }
-        }
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -511,6 +520,13 @@ impl Phone {
         );
         if !text.contains("Success") {
             bail!("the phone refused the app: {}", text.trim());
+        }
+        for path in &files {
+            if let Err(e) = tokio::fs::remove_file(path).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::debug!("couldn't remove {}: {e}", path.display());
+            }
         }
         Ok(json!("Installed."))
     }

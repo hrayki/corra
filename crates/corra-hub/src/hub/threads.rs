@@ -1531,6 +1531,8 @@ impl Hub {
         if let Some((waiter, text)) = self.member_deleted(thread).await {
             self.say_to(thread, waiter, text).await;
         }
+        crate::phone::turn_ended(self, thread).await;
+        self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.db.delete_thread_at(thread, at).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);

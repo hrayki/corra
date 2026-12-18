@@ -1414,10 +1414,14 @@ impl Hub {
             RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, tx, id, data),
             RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
             RunnerMsg::PhoneVideo { width, height } => {
-                crate::phone::video(self, machine, width, height)
+                if self.phone_sender(machine).await {
+                    crate::phone::video(self, machine, width, height);
+                }
             }
             RunnerMsg::PhoneFrame { data, config, key } => {
-                crate::phone::frame(self, machine, data, config, key)
+                if self.phone_sender(machine).await {
+                    crate::phone::frame(self, machine, data, config, key);
+                }
             }
             sync @ RunnerMsg::SyncLocalThread { .. } => {
                 if let Some(sync) = LocalThreadSync::of(sync) {
@@ -1444,6 +1448,17 @@ impl Hub {
             | RunnerMsg::Titled { .. } => {}
         }
         Ok(())
+    }
+
+    async fn phone_sender(&self, machine: MachineId) -> bool {
+        self.settings().phone
+            && self
+                .db()
+                .phone_machine()
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.id == machine && m.status == MachineStatus::Connected)
     }
 
     async fn from_runner_events(

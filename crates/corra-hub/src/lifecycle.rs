@@ -217,6 +217,9 @@ async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
 }
 
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
+    if let Err(e) = crate::phone::reconcile(hub).await {
+        tracing::warn!("couldn't clean up a disabled phone: {e:#}");
+    }
     let now = now_ms();
     let threads = hub.db().threads().await?;
     let projects = hub.db().projects().await?;

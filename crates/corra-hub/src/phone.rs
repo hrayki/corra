@@ -27,6 +27,20 @@ fn enabled(hub: &Hub) -> Result<()> {
     Ok(())
 }
 
+fn still_starting(hub: &Hub, generation: u64) -> Result<()> {
+    if hub.phone_generation() != generation {
+        bail!("The phone changed while it was starting.");
+    }
+    enabled(hub)
+}
+
+async fn ensure_free(hub: &Hub) -> Result<()> {
+    if let (Some(thread), _) = holder_state(hub).await {
+        bail!("The phone is held by thread {thread}; take it over in the Phone panel.");
+    }
+    Ok(())
+}
+
 async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
     let (holder, user) = hub.db().phone_holder().await.unwrap_or_else(|e| {
         tracing::warn!("couldn't read who holds the phone: {e:#}");
@@ -144,8 +158,20 @@ async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
     }
 }
 
-async fn create_phone_machine(hub: &HubRef) -> Result<MachineId> {
-    enabled(hub)?;
+async fn cleanup_phone_machine(hub: &HubRef, id: MachineId) {
+    if let Ok(Some(m)) = hub.db().machine(id).await
+        && !matches!(
+            m.status,
+            MachineStatus::Destroyed | MachineStatus::Destroying
+        )
+        && let Err(e) = crate::lifecycle::delete_machine(hub, id).await
+    {
+        tracing::warn!(machine = %m.name, "couldn't delete a phone machine that was cancelled: {e:#}");
+    }
+}
+
+async fn create_phone_machine(hub: &HubRef, generation: u64) -> Result<MachineId> {
+    still_starting(hub, generation)?;
     let wanted = hub.settings().phone_size;
     let size = if corra_proto::app::phone_size_ok(&wanted) {
         wanted
@@ -165,8 +191,27 @@ async fn create_phone_machine(hub: &HubRef) -> Result<MachineId> {
             kind: Some(KIND.into()),
         })
         .await?;
+    if let Err(e) = still_starting(hub, generation) {
+        cleanup_phone_machine(hub, m.id).await;
+        publish_status(hub).await;
+        return Err(e);
+    }
     publish_status(hub).await;
-    let id = hub.providers().start_machine(hub, &m).await?;
+    let id = match hub.providers().start_machine(hub, &m).await {
+        Ok(id) => id,
+        Err(e) => {
+            if hub.phone_generation() != generation {
+                cleanup_phone_machine(hub, m.id).await;
+                publish_status(hub).await;
+            }
+            return Err(e);
+        }
+    };
+    if let Err(e) = still_starting(hub, generation) {
+        cleanup_phone_machine(hub, id).await;
+        publish_status(hub).await;
+        return Err(e);
+    }
     Ok(id)
 }
 
@@ -201,15 +246,18 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
     }
 }
 
-async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
-    if let Err(e) = boot(hub, id).await {
-        if hub.runner_behind(id) {
+async fn boot_phone(hub: &HubRef, id: MachineId, generation: u64) -> Result<MachineId> {
+    if let Err(e) = still_starting(hub, generation) {
+        cleanup_phone_machine(hub, id).await;
+        publish_status(hub).await;
+        return Err(e);
+    }
+    if let Err(e) = boot(hub, id, generation).await {
+        if still_starting(hub, generation).is_ok() && hub.runner_behind(id) {
             publish_status(hub).await;
             return Err(e);
         }
-        if let Err(cleanup) = crate::lifecycle::delete_machine(hub, id).await {
-            tracing::warn!("couldn't delete a phone machine that didn't boot: {cleanup:#}");
-        }
+        cleanup_phone_machine(hub, id).await;
         publish_status(hub).await;
         return Err(e);
     }
@@ -218,31 +266,52 @@ async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
 }
 
 pub async fn up(hub: &HubRef) -> Result<MachineId> {
-    enabled(hub)?;
+    let generation = hub.phone_generation();
+    up_at(hub, generation).await
+}
+
+pub(crate) async fn up_at(hub: &HubRef, generation: u64) -> Result<MachineId> {
+    still_starting(hub, generation)?;
     let _guard = STARTING.lock().await;
-    enabled(hub)?;
+    still_starting(hub, generation)?;
     if let Some(m) = hub.db().phone_machine().await?
         && let Some(id) = start_existing_phone(hub, &m).await?
     {
-        return boot_phone(hub, id).await;
+        return boot_phone(hub, id, generation).await;
     }
-    let id = create_phone_machine(hub).await?;
-    boot_phone(hub, id).await
+    still_starting(hub, generation)?;
+    let id = create_phone_machine(hub, generation).await?;
+    boot_phone(hub, id, generation).await
 }
 
-async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
+async fn boot(hub: &Hub, machine: MachineId, generation: u64) -> Result<()> {
     if hub.runner_behind(machine) {
         bail!("The phone's runner is updating; try again in a moment.");
     }
-    hub.runner_request_timeout(
+    let mut changed = hub.subscribe_phone_generation();
+    let request = hub.runner_request_timeout(
         machine,
         RunnerRequest::Phone {
             action: PhoneOp::Boot,
         },
         BOOT_WAIT,
-    )
-    .await?;
-    Ok(())
+    );
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            r = &mut request => {
+                r?;
+                return Ok(());
+            }
+            result = changed.changed() => {
+                if result.is_ok() && *changed.borrow() == generation {
+                    continue;
+                }
+                still_starting(hub, generation)?;
+                bail!("The phone changed while it was starting.");
+            }
+        }
+    }
 }
 
 async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
@@ -262,18 +331,20 @@ async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
 }
 
 pub async fn down(hub: &HubRef) -> Result<()> {
-    if let Some(m) = hub.db().phone_machine().await?
-        && !matches!(
+    hub.bump_phone_generation();
+    let _guard = STARTING.lock().await;
+    if let Some(m) = hub.db().phone_machine().await? {
+        if !matches!(
             m.status,
             MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
-        )
-    {
-        crate::lifecycle::sleep_machine(
-            hub,
-            m.id,
-            Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
-        )
-        .await?;
+        ) {
+            crate::lifecycle::sleep_machine(
+                hub,
+                m.id,
+                Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
+            )
+            .await?;
+        }
     }
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
@@ -296,7 +367,22 @@ pub async fn settings_changed(
         }
         return Ok(());
     }
-    let _guard = STARTING.lock().await;
+    hub.bump_phone_generation();
+    hub.close_tunnels(crate::tunnels::tunnels().reset());
+    if let Err(e) = hub.db().clear_phone_holder().await {
+        tracing::warn!("couldn't release the phone: {e:#}");
+    }
+    if let Some(m) = hub.db().phone_machine().await? {
+        crate::lifecycle::delete_machine(hub, m.id).await?;
+    }
+    publish_status(hub).await;
+    Ok(())
+}
+
+pub async fn reconcile(hub: &HubRef) -> Result<()> {
+    if hub.settings().phone {
+        return Ok(());
+    }
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
@@ -345,8 +431,9 @@ pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
             }
         });
     } else {
+        let generation = hub.phone_generation();
         tokio::spawn(async move {
-            if let Err(e) = up(&hub).await {
+            if let Err(e) = up_at(&hub, generation).await {
                 tracing::warn!("the phone didn't wake for its panel: {e:#}");
             }
         });
@@ -366,6 +453,8 @@ pub async fn panel_close(hub: &HubRef) -> PhoneStatus {
 }
 
 pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
+    enabled(hub)?;
+    ensure_free(hub).await?;
     let Some(m) = hub.db().phone_machine().await? else {
         return Ok(());
     };
@@ -378,20 +467,26 @@ pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
 }
 
 pub async fn panel_action(hub: &HubRef, action: PhoneOp) -> Result<Value> {
+    let interactive = match &action {
+        PhoneOp::Shot | PhoneOp::Ui => false,
+        PhoneOp::Tap { .. }
+        | PhoneOp::TapText { .. }
+        | PhoneOp::Swipe { .. }
+        | PhoneOp::Text { .. }
+        | PhoneOp::Key { .. } => true,
+        _ => bail!("that isn't a Phone panel action"),
+    };
+    enabled(hub)?;
+    if interactive {
+        ensure_free(hub).await?;
+    }
     let Some(m) = hub.db().phone_machine().await? else {
         bail!("The phone is asleep.");
     };
     if m.status != MachineStatus::Connected || !hub.runner_connected(m.id) {
         bail!("The phone is asleep.");
     }
-    if matches!(
-        &action,
-        PhoneOp::Tap { .. }
-            | PhoneOp::TapText { .. }
-            | PhoneOp::Swipe { .. }
-            | PhoneOp::Text { .. }
-            | PhoneOp::Key { .. }
-    ) {
+    if interactive {
         hub.touch_machine(m.id);
     }
     act(hub, m.id, action).await

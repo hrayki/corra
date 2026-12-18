@@ -61,13 +61,19 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
     const image = page.locator('img:not(.invisible)')
     await image.waitFor({ timeout: 3000 })
     await image.click()
-    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'tap'))
     await page.keyboard.type('a')
-    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'text'))
+    assert.equal(
+      await page.evaluate(() => window.phoneCalls.some((c) => c.op === 'phone' && (c.action?.do === 'tap' || c.action?.do === 'text'))),
+      false,
+    )
     await page.getByRole('button', { name: 'Take over', exact: true }).click()
     await page.getByText('You hold the phone', { exact: true }).waitFor({ timeout: 2000 })
     await page.getByRole('button', { name: 'Let go', exact: true }).waitFor({ timeout: 2000 })
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_take_over'))
+    await image.click()
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'tap'))
+    await page.keyboard.type('a')
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'text'))
     await page.getByRole('button', { name: 'Let go', exact: true }).click()
     await page.getByText('No thread is using the phone', { exact: true }).waitFor({ timeout: 2000 })
     assert.equal(await page.getByRole('button', { name: 'Take over', exact: true }).count(), 0)
