@@ -1,0 +1,40 @@
+name: Release published
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: launcher-image
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Move latest to the release when it is the newest final SemVer version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          if ! scripts/release-version is-newest "$TAG"; then
+            gh release edit "$TAG" --latest=false
+            exit 0
+          fi
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull "$image:$TAG"
+          docker tag "$image:$TAG" "$image:latest"
+          docker push "$image:latest"
+          gh release edit "$TAG" --latest
