@@ -1187,6 +1187,7 @@ function putCorraSpend(db, now) {
       sprites: ["sprite", "4x8", 4],
       daytona: ["sandbox", "4x8", 6],
       e2b: ["sandbox", "4x8", 3],
+      agent37: ["android", "4x8", 2],
     };
     const shape = shapes[m.provider];
     if (!shape) continue;
