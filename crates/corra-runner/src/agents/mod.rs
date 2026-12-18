@@ -233,10 +233,18 @@ pub fn session_vars(
 }
 
 pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+    session_env_with_thread(cmd, ctx, Some(ctx.spec.thread));
+}
+
+pub fn session_env_with_thread(
+    cmd: &mut tokio::process::Command,
+    ctx: &SessionCtx,
+    thread: Option<corra_proto::ThreadId>,
+) {
     for (k, v) in session_vars(
         &ctx.hub_url,
         ctx.git_proxy.as_deref(),
-        Some(ctx.spec.thread),
+        thread,
         ctx.spec.project,
         ctx.spec.github_sign_in,
     ) {

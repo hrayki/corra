@@ -150,7 +150,6 @@
     "rust field-leak corra_hub::hub::Hub::providers": 1,
     "rust field-leak corra_hub::hub::Hub::secrets": 1,
     "rust field-leak corra_runner::agents::acp::Acp::early": 1,
-    "rust field-leak corra_runner::agents::acp::Acp::io": 1,
     "rust field-leak corra_runner::agents::acp::Choices::collab": 1,
     "rust field-leak corra_runner::agents::acp::Choices::effort": 1,
     "rust field-leak corra_runner::agents::acp::Choices::model": 1,

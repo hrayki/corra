@@ -59,6 +59,7 @@ impl Harness for Opencode {
             else {
                 return Ok(vec![]);
             };
+            let _gate = super::acp::exclusive().await;
             saved::export(&bin, &cwd, &session, &dir, saved::WAIT).await
         })
     }
@@ -110,6 +111,14 @@ impl AcpAgent for Opencode {
         "opencode"
     }
 
+    fn shares_process(&self) -> bool {
+        true
+    }
+
+    fn session_ready(&self, ctx: &SessionCtx, session: &str) {
+        remember_session(ctx, session);
+    }
+
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
         Box::pin(install(ctx))
     }
@@ -120,6 +129,10 @@ impl AcpAgent for Opencode {
                 ctx.spec.resume_session.as_deref(),
                 ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
             ];
+            if sessions.into_iter().flatten().next().is_none() {
+                return;
+            }
+            let _gate = super::acp::exclusive().await;
             for session in sessions.into_iter().flatten() {
                 let Some(dir) = saved::export_dir(&store_dir(), session) else {
                     continue;
@@ -235,13 +248,44 @@ fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> O
     Some(config.to_string())
 }
 
+fn project_context(ctx: &SessionCtx) -> String {
+    let mut out = String::from("You are working in a Corra thread on this machine.");
+    if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
+        out.push_str("\n\n");
+        out.push_str(given.trim_end());
+    }
+    let shared = ctx.spec.shared.as_ref().map_or("", |s| s.rules.trim());
+    for rules in [shared, ctx.spec.rules.trim()] {
+        if !rules.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(rules);
+        }
+    }
+    out
+}
+
 fn context(cmd: &mut Command, ctx: &SessionCtx) {
-    let path = super::updates::Places::here(false).opencode_context(&ctx.spec.thread.to_string());
+    use sha2::{Digest, Sha256};
+    let content = project_context(ctx);
+    let scope = match ctx.spec.project {
+        Some(p) => p.to_string(),
+        None => ctx.cwd.to_string_lossy().into_owned(),
+    };
+    let mut h = Sha256::new();
+    h.update(scope.as_bytes());
+    h.update([0]);
+    h.update(content.as_bytes());
+    let sum = h.finalize();
+    let key: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    let path = super::updates::Places::here(false).opencode_context(&key);
     let written = path
         .parent()
         .map(std::fs::create_dir_all)
         .unwrap_or(Ok(()))
-        .and_then(|_| std::fs::write(&path, super::runtime_context(ctx)));
+        .and_then(|_| {
+            let part = path.with_extension(format!("{}.part", uuid::Uuid::now_v7()));
+            std::fs::write(&part, &content).and_then(|_| std::fs::rename(&part, &path))
+        });
     if let Err(e) = written {
         tracing::warn!("couldn't write OpenCode's Corra context: {e}");
         return;
@@ -267,6 +311,83 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
             tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without Corra's context")
         }
     }
+    git_wrapper(cmd, ctx);
+}
+
+fn session_file(session: &str) -> Option<PathBuf> {
+    let plain = !session.is_empty()
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    plain.then(|| {
+        super::updates::Places::here(false)
+            .opencode_sessions()
+            .join(session)
+    })
+}
+
+fn remember_session(ctx: &SessionCtx, session: &str) {
+    let Some(path) = session_file(session) else {
+        return;
+    };
+    let written = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| std::fs::write(&path, ctx.spec.thread.to_string()));
+    if let Err(e) = written {
+        tracing::warn!("couldn't remember OpenCode's session thread: {e}");
+    }
+}
+
+const GIT_WRAPPER: &str = "#!/bin/sh\nif [ -n \"$OPENCODE_SESSION_ID\" ] && [ -n \"$CORRA_OPENCODE_GIT_KEY\" ] && [ -d \"$CORRA_OPENCODE_THREADS\" ]; then\n  f=\"$CORRA_OPENCODE_THREADS/$OPENCODE_SESSION_ID\"\n  if [ -f \"$f\" ]; then\n    tid=$(cat \"$f\")\n    if [ -n \"$tid\" ]; then\n      n=\"${GIT_CONFIG_COUNT:-0}\"\n      export \"GIT_CONFIG_KEY_$n=$CORRA_OPENCODE_GIT_KEY\"\n      export \"GIT_CONFIG_VALUE_$n=X-Corra-Thread: $tid\"\n      export GIT_CONFIG_COUNT=$((n + 1))\n    fi\n  fi\nfi\nexec \"$CORRA_OPENCODE_GIT\" \"$@\"\n";
+
+fn git_wrapper(cmd: &mut Command, ctx: &SessionCtx) {
+    let Some(key) = crate::git::thread_header_key(&ctx.hub_url, ctx.git_proxy.as_deref()) else {
+        return;
+    };
+    let Some(real_git) = super::on_path("git") else {
+        return;
+    };
+    let places = super::updates::Places::here(false);
+    let script = places.opencode_git();
+    if script == real_git {
+        return;
+    }
+    if std::fs::read_to_string(&script).ok().as_deref() != Some(GIT_WRAPPER) {
+        let written = script
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| {
+                use std::os::unix::fs::PermissionsExt;
+                let temp = script.with_extension(format!("{}.part", uuid::Uuid::now_v7()));
+                std::fs::write(&temp, GIT_WRAPPER)?;
+                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
+                std::fs::rename(&temp, &script)
+            });
+        if let Err(e) = written {
+            tracing::warn!("couldn't install OpenCode's git helper: {e}");
+            return;
+        }
+    }
+    let Some(dir) = script.parent() else {
+        return;
+    };
+    let old = cmd
+        .as_std()
+        .get_envs()
+        .find_map(|(k, v)| (k == "PATH").then(|| v.map(std::ffi::OsString::from)))
+        .flatten()
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let paths = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old));
+    if let Ok(path) = std::env::join_paths(paths) {
+        cmd.env("PATH", path);
+    }
+    cmd.env("CORRA_OPENCODE_GIT", &real_git)
+        .env("CORRA_OPENCODE_GIT_KEY", key)
+        .env("CORRA_OPENCODE_THREADS", places.opencode_sessions());
 }
 
 fn store_dir() -> PathBuf {

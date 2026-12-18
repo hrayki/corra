@@ -14,6 +14,12 @@ use crate::agents::SessionCtx;
 pub trait AcpAgent: Harness {
     fn program(&self) -> &'static str;
 
+    fn shares_process(&self) -> bool {
+        false
+    }
+
+    fn session_ready(&self, _ctx: &SessionCtx, _session: &str) {}
+
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>>;
 
     fn reopen<'a>(&'a self, _ctx: &'a SessionCtx, _bin: &'a Path) -> BoxFuture<'a, ()> {
@@ -133,7 +139,8 @@ pub(super) fn command(agent: &dyn AcpAgent, bin: &Path, ctx: &SessionCtx, bypass
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);
     }
+    let thread = (!agent.shares_process()).then_some(ctx.spec.thread);
+    crate::agents::session_env_with_thread(&mut cmd, ctx, thread);
     agent.env(&mut cmd, ctx);
-    crate::agents::session_env(&mut cmd, ctx);
     cmd
 }

@@ -60,7 +60,7 @@ pub(super) fn detached(
 
 pub(super) async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Result<Acp> {
     let bin = agent.install(ctx).await?;
-    let mut acp = Acp::spawn(agent, &bin, ctx, false)?;
+    let mut acp = Acp::detached(agent, &bin, ctx).await?;
     let mut st = State::new(ctx, agent, &[]);
     initialize_acp(&mut acp, &mut st).await?;
     if let Some(method) = agent.auth_method(ctx)
