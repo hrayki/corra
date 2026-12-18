@@ -23,7 +23,6 @@
   --user-message-text: #eaf6ed;
   --code-bg: #f7faf7cc;
   --menu-bg: #ffffffcc;
-  --dialog-bg: #ffffffcc;
   --sidebar-wallpaper: url('./side-day.svg');
   --chat-wallpaper: url('./day.svg');
   --wallpaper-dim: 0.8;
@@ -56,7 +55,6 @@
   --user-message-text: #eaf6ed;
   --code-bg: #0c1814cc;
   --menu-bg: #13231ccc;
-  --dialog-bg: #13231ccc;
   --sidebar-wallpaper: url('./side-night.svg');
   --chat-wallpaper: url('./night.svg');
   color-scheme: dark;

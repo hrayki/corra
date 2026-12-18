@@ -285,7 +285,7 @@
   }
 }
 
-:root[data-theme-name='blueprint'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child {
+:root[data-theme-name='blueprint'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child:not([aria-label='Stop']) {
   background-color: var(--accent);
   border-color: transparent;
   color: var(--bg);

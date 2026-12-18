@@ -221,7 +221,11 @@
   filter: drop-shadow(0 -0.5px 0.5px rgb(40 80 110 / 0.5)) drop-shadow(0 1px 0.5px rgb(40 80 110 / 0.4));
 }
 
-:root[data-theme-name='christmas'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child {
+:root[data-theme-name='christmas'] section + div > [data-ui='composer']::before {
+  display: none;
+}
+
+:root[data-theme-name='christmas'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child:not([aria-label='Stop']) {
   background-color: var(--user-message-bg);
   border-color: transparent;
   color: var(--user-message-text);
