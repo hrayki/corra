@@ -11,7 +11,7 @@ export default {
       line: '#e7e5e0',
       ink: '#1c1b19',
       mute: '#6d6a64',
-      faint: '#a8a59e',
+      faint: '#8d8a84',
       accent: '#d9480f',
     },
     dark: {
@@ -21,7 +21,7 @@ export default {
       line: '#2a2927',
       ink: '#eceae5',
       mute: '#9b978f',
-      faint: '#66635d',
+      faint: '#6c6963',
       accent: '#ff8a4c',
     },
   },

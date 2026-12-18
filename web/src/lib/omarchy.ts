@@ -27,37 +27,49 @@ export const contrast = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05)
 }
 
-const toward = (ink: string, bg: string, most: number, least: number) => {
-  for (let t = most; t > 0; t -= 0.02) {
-    const c = mix(ink, bg, t)
-    if (contrast(c, bg) >= least) return c
-  }
-  return ink
-}
-
 const ANSI = ['', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan'] as const
 
 export function omarchyTokens(t: OmarchyTheme): Record<string, string> {
   const c = t.colors
   const dark = t.mode === 'dark'
   const bg = c.background ?? c.color0 ?? (dark ? '#121211' : '#fcfcfb')
-  const ink = c.foreground ?? c.color7 ?? (dark ? '#eceae5' : '#1c1b19')
-  const accent = c.accent ?? c.blue ?? c.color4 ?? ink
+  const rawInk = c.foreground ?? c.color7 ?? (dark ? '#eceae5' : '#1c1b19')
+  const panel = mix(bg, rawInk, 0.035)
+  const raised = dark ? mix(bg, rawInk, 0.05) : mix(bg, '#ffffff', 0.7)
+  const surfaces = [bg, panel, raised]
+  const readable = (color: string, target: string, least: number) => {
+    if (surfaces.every((s) => contrast(color, s) >= least)) return color
+    for (let t = 0.02; t <= 1; t += 0.02) {
+      const mixed = mix(color, target, t)
+      if (surfaces.every((s) => contrast(mixed, s) >= least)) return mixed
+    }
+    return target
+  }
+  const ink = readable(rawInk, dark ? '#ffffff' : '#000000', 7)
+  const toward = (most: number, least: number) => {
+    for (let t = most; t > 0; t -= 0.02) {
+      const mixed = mix(ink, bg, t)
+      if (surfaces.every((s) => contrast(mixed, s) >= least)) return mixed
+    }
+    return ink
+  }
   const named = (name: string, n: number) => c[name] ?? c[`color${n}`]
+  const accent = readable(c.accent ?? c.blue ?? c.color4 ?? ink, ink, 3)
+  const status = (color: string) => readable(color, ink, 3)
   const selection = c.selection ?? c.selection_background
   const tokens: Record<string, string> = {
     '--bg': bg,
     '--ink': ink,
-    '--panel': mix(bg, ink, 0.035),
-    '--raised': dark ? mix(bg, ink, 0.05) : mix(bg, '#ffffff', 0.7),
+    '--panel': panel,
+    '--raised': raised,
     '--line': mix(bg, ink, 0.12),
-    '--mute': toward(ink, bg, 0.4, 4.5),
-    '--faint': toward(ink, bg, 0.62, 2.4),
+    '--mute': toward(0.4, 4.5),
+    '--faint': toward(0.62, 3),
     '--accent': accent,
-    '--ok': named('green', 2) ?? accent,
-    '--warn': named('yellow', 3) ?? accent,
-    '--bad': named('red', 1) ?? accent,
-    '--done': named('blue', 4) ?? accent,
+    '--ok': status(named('green', 2) ?? accent),
+    '--warn': status(named('yellow', 3) ?? accent),
+    '--bad': status(named('red', 1) ?? accent),
+    '--done': status(named('blue', 4) ?? accent),
     '--series-1': c.orange ?? named('yellow', 3) ?? accent,
     '--series-2': named('cyan', 6) ?? named('green', 2) ?? accent,
     '--series-3': named('blue', 4) ?? accent,

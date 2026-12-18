@@ -11,7 +11,7 @@ export default {
       line: '#c6d4ca',
       ink: '#10231a',
       mute: '#3a4f44',
-      faint: '#7b9084',
+      faint: '#74887c',
       accent: '#a3246f',
     },
     dark: {

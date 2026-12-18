@@ -172,7 +172,7 @@ const colours = (page: Page) =>
       }
       return { name: document.documentElement.dataset.themeName, mode: document.documentElement.dataset.theme, read, wallpaper }
     },
-    [...SURFACES, ...STATUS, '--ink', '--mute', '--selection', ...REGION_COLOURS],
+    [...SURFACES, ...STATUS, '--ink', '--mute', '--faint', '--selection', ...REGION_COLOURS],
   )
 
 const swatchColours = (page: Page) =>
@@ -322,6 +322,7 @@ test('every theme keeps its text, status colours and selected text readable in e
           const under = hex(read[surface])
           assert.ok(contrast(hex(read['--ink']), under) >= 7, `${where}: text is hard to read on ${surface}`)
           assert.ok(contrast(hex(read['--mute']), under) >= 4.5, `${where}: secondary text is hard to read on ${surface}`)
+          assert.ok(contrast(hex(read['--faint']), under) >= 3, `${where}: faint text is hard to read on ${surface}`)
           for (const status of STATUS)
             assert.ok(contrast(hex(read[status]), under) >= 3, `${where}: ${status} is hard to see on ${surface}`)
         }
