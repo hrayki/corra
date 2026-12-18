@@ -117,7 +117,10 @@ impl Agy {
             .await;
     }
     async fn update(&mut self, u: Value) {
-        self.send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": u } })).await;
+        self.update_for("s1", u).await;
+    }
+    async fn update_for(&mut self, session: &str, u: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": u } })).await;
     }
 }
 
@@ -210,6 +213,8 @@ fn launch_out(
         }]),
     };
     edit(&mut ctx.spec);
+    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
+    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
     let exit = ctx.out.clone();
     let session_out = ctx.out.clone();
     tokio::spawn(async move {
@@ -234,6 +239,124 @@ fn launch_out(
         cmd_tx,
         session_out,
     )
+}
+
+#[derive(Clone)]
+struct SharedFakes {
+    servers: mpsc::UnboundedSender<Agy>,
+    spawned: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SharedFakes {
+    fn new() -> (SharedFakes, mpsc::UnboundedReceiver<Agy>) {
+        let (servers, rx) = mpsc::unbounded_channel();
+        (
+            SharedFakes {
+                servers,
+                spawned: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            },
+            rx,
+        )
+    }
+    fn spawned(&self) -> usize {
+        self.spawned.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn launch_shared(
+    agent: &'static dyn AcpAgent,
+    fakes: &SharedFakes,
+    servers: Vec<Value>,
+    input: &str,
+    edit: impl FnOnce(&mut StartSpec),
+) -> (
+    mpsc::UnboundedReceiver<AgentOut>,
+    mpsc::UnboundedSender<SessionCmd>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
+    let mut ctx = SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub: hub_tx,
+        sync: None,
+        spec: StartSpec {
+            thread: new_id(),
+            agent: agent.kind(),
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env: vec![],
+            resume_at: None,
+            fork_of: None,
+            context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+            project: None,
+        },
+        cwd: "/tmp".into(),
+        extra_dirs: vec![],
+        out: crate::agents::session::Out::new(out_tx),
+        cmds: cmd_rx,
+        initial: Some(vec![InputPart::Text {
+            text: input.to_string(),
+        }]),
+    };
+    edit(&mut ctx.spec);
+    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
+    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
+    let exit = ctx.out.clone();
+    let fake = fakes.clone();
+    let task = tokio::spawn(async move {
+        let spawned = fake.spawned.clone();
+        let sender = fake.servers.clone();
+        let mut acp = match Acp::open_with(agent, &ctx, false, move || {
+            spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (ours, theirs) = tokio::io::duplex(1 << 20);
+            let (our_r, our_w) = tokio::io::split(ours);
+            let (their_r, their_w) = tokio::io::split(theirs);
+            sender
+                .send(Agy {
+                    lines: BufReader::new(their_r).lines(),
+                    out: their_w,
+                })
+                .expect("no one is serving the fake OpenCode process");
+            Ok(crate::agents::child::JsonlChild::piped(
+                Box::new(our_r),
+                Box::new(our_w),
+            ))
+        })
+        .await
+        {
+            Ok(acp) => acp,
+            Err(e) => {
+                exit.exited(Some(format!("{e:#}")));
+                return;
+            }
+        };
+        let r = talk(
+            &mut ctx,
+            &mut acp,
+            agent,
+            &PathBuf::from(agent.program()),
+            servers,
+            Default::default(),
+        )
+        .await;
+        acp.kill().await;
+        exit.exited(r.err().map(|e| format!("{e:#}")));
+    });
+    (out_rx, cmd_tx, task)
 }
 
 async fn open(agy: &mut Agy) {

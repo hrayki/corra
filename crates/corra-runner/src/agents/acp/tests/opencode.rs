@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::codex::Codex;
 use crate::agents::opencode::Opencode;
 
 const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
@@ -460,4 +461,543 @@ async fn an_agent_offering_quota_reports_its_limits_and_a_quota_error_names_the_
         }
     });
     assert_eq!(failed, Some((TurnOutcome::Failed, Some(1_797_012_000_000))));
+}
+
+fn session_with(session: &str) -> Value {
+    let mut v = opencode_session();
+    v["sessionId"] = json!(session);
+    v
+}
+
+fn agent_texts(out: &[AgentOut]) -> Vec<String> {
+    events(out)
+        .iter()
+        .filter_map(|e| {
+            if let Event::ItemCompleted {
+                item:
+                    Item {
+                        body: ItemBody::AgentMessage { text },
+                        ..
+                    },
+                ..
+            } = e
+            {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn session_id_in(out: &[AgentOut]) -> String {
+    events(out)
+        .iter()
+        .find_map(|e| {
+            if let Event::Session { session_id, .. } = e {
+                Some(session_id.clone())
+            } else {
+                None
+            }
+        })
+        .expect("the session was never announced")
+}
+
+async fn init_shared(server: &mut Agy) {
+    let init = server.expect("initialize").await;
+    server
+        .answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
+        .await;
+}
+
+async fn two_sessions_ready(
+    server: &mut Agy,
+    rx1: &mut mpsc::UnboundedReceiver<AgentOut>,
+    rx2: &mut mpsc::UnboundedReceiver<AgentOut>,
+) -> (String, String, Vec<Value>) {
+    let mut early = vec![];
+    let mut count = 0;
+    while count < 2 {
+        let m = server.next().await;
+        match m["method"].as_str() {
+            Some("session/new") => {
+                count += 1;
+                server
+                    .answer(&m, session_with(&format!("ses_{count}")))
+                    .await;
+            }
+            Some("session/prompt") => early.push(m),
+            Some(other) => panic!("unexpected {other}: {m}"),
+            None => panic!("unexpected response {m}"),
+        }
+    }
+    let one = drain(rx1, |o| matches!(o, AgentOut::Event(Event::Session { .. }))).await;
+    let two = drain(rx2, |o| matches!(o, AgentOut::Event(Event::Session { .. }))).await;
+    let mut prompts = early;
+    while prompts.len() < 2 {
+        let m = server.next().await;
+        match m["method"].as_str() {
+            Some("session/prompt") => prompts.push(m),
+            Some(other) => panic!("unexpected {other}: {m}"),
+            None => panic!("unexpected response {m}"),
+        }
+    }
+    (session_id_in(&one), session_id_in(&two), prompts)
+}
+
+async fn serve_single(server: &mut Agy, session: &str, authenticate: bool) -> String {
+    let init = server.next().await;
+    assert_eq!(init["method"], "initialize");
+    let answer = if authenticate {
+        json!({ "protocolVersion": 1, "agentInfo": { "name": "Codex", "version": "1" } })
+    } else {
+        serde_json::from_str(OPENCODE_INIT).unwrap()
+    };
+    server.answer(&init, answer).await;
+    loop {
+        let m = server.next().await;
+        match m["method"].as_str() {
+            Some("authenticate") => server.answer(&m, json!({})).await,
+            Some("session/new") => {
+                server
+                    .answer(&m, json!({ "sessionId": session, "configOptions": [] }))
+                    .await;
+                break;
+            }
+            Some(other) => panic!("unexpected {other}: {m}"),
+            None => panic!("unexpected response {m}"),
+        }
+    }
+    let p = server.expect("session/prompt").await;
+    let text = p["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let said = format!("done {text}");
+    server
+        .update_for(
+            session,
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
+        )
+        .await;
+    server
+        .answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 1, "outputTokens": 1, "totalTokens": 2 } }))
+        .await;
+    text
+}
+
+#[tokio::test]
+async fn two_threads_of_one_project_share_one_process_and_each_turn_gets_its_own_output() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, cmd1, task1) =
+        launch_shared(&Opencode, &fakes, corra_server(), "first request", |spec| {
+            spec.project = Some(project)
+        });
+    let (mut rx2, cmd2, task2) = launch_shared(
+        &Opencode,
+        &fakes,
+        corra_server(),
+        "second request",
+        |spec| spec.project = Some(project),
+    );
+    let mut server = spawns.recv().await.unwrap();
+    assert_eq!(fakes.spawned(), 1);
+    init_shared(&mut server).await;
+    let (_, _, prompts) = two_sessions_ready(&mut server, &mut rx1, &mut rx2).await;
+    assert_eq!(fakes.spawned(), 1);
+    for p in &prompts {
+        let sid = p["params"]["sessionId"].as_str().unwrap();
+        let text = p["params"]["prompt"][0]["text"].as_str().unwrap();
+        let said = format!("answer to {text}");
+        server
+            .update_for(
+                sid,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
+            )
+            .await;
+        server.answer(p, json!({ "stopReason": "end_turn" })).await;
+    }
+    let out1 = drain(&mut rx1, ended).await;
+    let out2 = drain(&mut rx2, ended).await;
+    assert!(agent_texts(&out1).contains(&"answer to first request".to_string()));
+    assert!(agent_texts(&out2).contains(&"answer to second request".to_string()));
+    assert_eq!(fakes.spawned(), 1);
+    drop(cmd1);
+    drop(cmd2);
+    task1.await.unwrap();
+    task2.await.unwrap();
+}
+
+async fn serve_settings_sessions(
+    server: &mut Agy,
+) -> (
+    std::collections::HashMap<String, String>,
+    Vec<(String, String, String)>,
+    Vec<Value>,
+) {
+    let mut new_seen = std::collections::HashMap::new();
+    let mut configs = vec![];
+    let mut prompts = vec![];
+    while new_seen.len() < 2 || configs.len() < 2 || prompts.len() < 2 {
+        let m = server.next().await;
+        match m["method"].as_str() {
+            Some("session/new") => {
+                let cwd = m["params"]["cwd"].as_str().unwrap().to_string();
+                let dirs: Vec<String> = m["params"]["additionalDirectories"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect();
+                let servers: Vec<String> = m["params"]["mcpServers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v["name"].as_str().unwrap().to_string())
+                    .collect();
+                let expected = if cwd.ends_with('a') {
+                    (
+                        vec!["/tmp/corra-shared-up-a".to_string()],
+                        vec!["one".to_string()],
+                    )
+                } else {
+                    (
+                        vec!["/tmp/corra-shared-up-b".to_string()],
+                        vec!["two".to_string()],
+                    )
+                };
+                assert_eq!((dirs, servers), expected);
+                let sid = if cwd.ends_with('a') { "ses_a" } else { "ses_b" };
+                new_seen.insert(cwd, sid.to_string());
+                server.answer(&m, session_with(sid)).await;
+            }
+            Some("session/set_config_option") => {
+                let sid = m["params"]["sessionId"].as_str().unwrap().to_string();
+                let config = m["params"]["configId"].as_str().unwrap().to_string();
+                let value = m["params"]["value"].as_str().unwrap().to_string();
+                configs.push((sid, config, value));
+                server
+                    .answer(
+                        &m,
+                        json!({ "configOptions": [
+                            { "id": "model", "name": "Model", "category": "model", "currentValue": "opencode/deepseek-v4.1-flash-free", "options": [
+                                { "value": "opencode/big-pickle", "name": "Big Pickle" },
+                                { "value": "opencode/deepseek-v4.1-flash-free", "name": "DeepSeek" } ] },
+                            { "id": "mode", "name": "Mode", "category": "mode", "currentValue": "plan", "options": [
+                                { "value": "build", "name": "Build" }, { "value": "plan", "name": "Plan" } ] }
+                        ] }),
+                    )
+                    .await;
+            }
+            Some("session/prompt") => prompts.push(m),
+            Some(other) => panic!("unexpected {other}: {m}"),
+            None => panic!("unexpected response {m}"),
+        }
+    }
+    configs.sort();
+    (new_seen, configs, prompts)
+}
+
+#[tokio::test]
+async fn each_shared_thread_gets_its_own_cwd_mcp_servers_and_session_settings() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, cmd1, task1) = launch_shared(
+        &Opencode,
+        &fakes,
+        vec![json!({ "name": "one", "command": "corra-runner", "args": [], "env": [] })],
+        "first",
+        |spec| {
+            spec.project = Some(project);
+            spec.cwd = "/tmp/corra-shared-a".into();
+            spec.extra_dirs = vec!["/tmp/corra-shared-up-a".into()];
+            spec.settings.model = Some("opencode/deepseek-v4.1-flash-free".into());
+        },
+    );
+    let (mut rx2, cmd2, task2) = launch_shared(
+        &Opencode,
+        &fakes,
+        vec![json!({ "name": "two", "command": "corra-runner", "args": [], "env": [] })],
+        "second",
+        |spec| {
+            spec.project = Some(project);
+            spec.cwd = "/tmp/corra-shared-b".into();
+            spec.extra_dirs = vec!["/tmp/corra-shared-up-b".into()];
+            spec.settings.permission_mode = Some("plan".into());
+        },
+    );
+    let mut server = spawns.recv().await.unwrap();
+    init_shared(&mut server).await;
+    let (new_seen, configs, prompts) = serve_settings_sessions(&mut server).await;
+    assert_eq!(fakes.spawned(), 1);
+    assert_eq!(
+        new_seen.get("/tmp/corra-shared-a").map(String::as_str),
+        Some("ses_a")
+    );
+    assert_eq!(
+        new_seen.get("/tmp/corra-shared-b").map(String::as_str),
+        Some("ses_b")
+    );
+    assert_eq!(
+        configs,
+        [
+            (
+                "ses_a".to_string(),
+                "model".to_string(),
+                "opencode/deepseek-v4.1-flash-free".to_string()
+            ),
+            ("ses_b".to_string(), "mode".to_string(), "plan".to_string())
+        ]
+    );
+    for p in &prompts {
+        let sid = p["params"]["sessionId"].as_str().unwrap();
+        let text = p["params"]["prompt"][0]["text"].as_str().unwrap();
+        let said = format!("reply {text}");
+        server
+            .update_for(
+                sid,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
+            )
+            .await;
+        server.answer(p, json!({ "stopReason": "end_turn" })).await;
+    }
+    let out1 = drain(&mut rx1, ended).await;
+    let out2 = drain(&mut rx2, ended).await;
+    assert!(agent_texts(&out1).contains(&"reply first".to_string()));
+    assert!(agent_texts(&out2).contains(&"reply second".to_string()));
+    drop(cmd1);
+    drop(cmd2);
+    task1.await.unwrap();
+    task2.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_or_stopping_one_thread_leaves_another_threads_turn_running() {
+    for stop in [false, true] {
+        let project = new_id();
+        let (fakes, mut spawns) = SharedFakes::new();
+        let (mut rx1, cmd1, task1) =
+            launch_shared(&Opencode, &fakes, corra_server(), "one", |spec| {
+                spec.project = Some(project)
+            });
+        let (mut rx2, cmd2, task2) =
+            launch_shared(&Opencode, &fakes, corra_server(), "two", |spec| {
+                spec.project = Some(project)
+            });
+        let mut server = spawns.recv().await.unwrap();
+        init_shared(&mut server).await;
+        let (sid1, sid2, prompts) = two_sessions_ready(&mut server, &mut rx1, &mut rx2).await;
+        let p1 = prompts
+            .iter()
+            .find(|p| p["params"]["sessionId"] == sid1.as_str())
+            .unwrap()
+            .clone();
+        let p2 = prompts
+            .iter()
+            .find(|p| p["params"]["sessionId"] == sid2.as_str())
+            .unwrap()
+            .clone();
+        if stop {
+            cmd1.send(SessionCmd::Stop).unwrap();
+        } else {
+            cmd1.send(SessionCmd::Interrupt).unwrap();
+        }
+        let cancel = server.expect("session/cancel").await;
+        assert_eq!(cancel["params"]["sessionId"], sid1.as_str());
+        if !stop {
+            server
+                .answer(&p1, json!({ "stopReason": "cancelled" }))
+                .await;
+        }
+        server
+            .update_for(
+                &sid2,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "second still running" } }),
+            )
+            .await;
+        server
+            .answer(&p2, json!({ "stopReason": "end_turn" }))
+            .await;
+        let out1 = drain(&mut rx1, ended).await;
+        let out2 = drain(&mut rx2, ended).await;
+        assert_eq!(fakes.spawned(), 1);
+        assert!(events(&out1).iter().any(|e| matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            }
+        )));
+        assert!(events(&out2).iter().any(|e| matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        )));
+        assert_eq!(agent_texts(&out2), ["second still running"]);
+        drop(cmd1);
+        drop(cmd2);
+        if stop {
+            task1.await.unwrap();
+        }
+        task2.await.unwrap();
+        if stop {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_session_again() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, _cmd1, task1) =
+        launch_shared(&Opencode, &fakes, corra_server(), "first", |spec| {
+            spec.project = Some(project)
+        });
+    let (mut rx2, _cmd2, task2) =
+        launch_shared(&Opencode, &fakes, corra_server(), "second", |spec| {
+            spec.project = Some(project)
+        });
+    let mut server = spawns.recv().await.unwrap();
+    init_shared(&mut server).await;
+    let (_, _, _prompts) = two_sessions_ready(&mut server, &mut rx1, &mut rx2).await;
+    drop(server);
+    let out1 = drain(&mut rx1, |o| matches!(o, AgentOut::Exited { .. })).await;
+    let out2 = drain(&mut rx2, |o| matches!(o, AgentOut::Exited { .. })).await;
+    for out in [&out1, &out2] {
+        assert!(events(out).iter().any(|e| matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                error: Some(error),
+                ..
+            } if error.contains("opencode exited")
+        )));
+        let Some(AgentOut::Exited { error: Some(error) }) = out.last() else {
+            panic!("no exit error: {out:?}")
+        };
+        assert!(error.contains("opencode exited"), "{error}");
+    }
+    task1.await.unwrap();
+    task2.await.unwrap();
+    assert_eq!(fakes.spawned(), 1);
+
+    let (mut rx3, cmd3, task3) =
+        launch_shared(&Opencode, &fakes, corra_server(), "first again", |spec| {
+            spec.project = Some(project);
+            spec.resume_session = Some("ses_1".into());
+        });
+    let (mut rx4, cmd4, task4) =
+        launch_shared(&Opencode, &fakes, corra_server(), "second again", |spec| {
+            spec.project = Some(project);
+            spec.resume_session = Some("ses_2".into());
+        });
+    let mut fresh = spawns.recv().await.unwrap();
+    assert_eq!(fakes.spawned(), 2);
+    init_shared(&mut fresh).await;
+    let mut loaded = vec![];
+    let mut prompts = vec![];
+    while loaded.len() < 2 || prompts.len() < 2 {
+        let m = fresh.next().await;
+        match m["method"].as_str() {
+            Some("session/resume") => {
+                fresh
+                    .send(json!({ "jsonrpc": "2.0", "id": m["id"], "error": { "code": -32603, "message": "resume failed" } }))
+                    .await;
+            }
+            Some("session/load") => {
+                loaded.push(m["params"]["sessionId"].as_str().unwrap().to_string());
+                fresh.answer(&m, json!({ "configOptions": [] })).await;
+            }
+            Some("session/prompt") => prompts.push(m),
+            Some(other) => panic!("unexpected {other}: {m}"),
+            None => panic!("unexpected response {m}"),
+        }
+    }
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&"ses_1".to_string()));
+    assert!(loaded.contains(&"ses_2".to_string()));
+    assert_eq!(fakes.spawned(), 2);
+    for p in &prompts {
+        let sid = p["params"]["sessionId"].as_str().unwrap();
+        let text = p["params"]["prompt"][0]["text"].as_str().unwrap();
+        let said = format!("fresh {text}");
+        fresh
+            .update_for(
+                sid,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
+            )
+            .await;
+        fresh.answer(p, json!({ "stopReason": "end_turn" })).await;
+    }
+    let out3 = drain(&mut rx3, ended).await;
+    let out4 = drain(&mut rx4, ended).await;
+    assert!(agent_texts(&out3).contains(&"fresh first again".to_string()));
+    assert!(agent_texts(&out4).contains(&"fresh second again".to_string()));
+    drop(cmd3);
+    drop(cmd4);
+    task3.await.unwrap();
+    task4.await.unwrap();
+}
+
+#[tokio::test]
+async fn threads_of_two_projects_get_two_processes() {
+    let a = new_id();
+    let b = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, cmd1, task1) =
+        launch_shared(&Opencode, &fakes, corra_server(), "project a", |spec| {
+            spec.project = Some(a)
+        });
+    let (mut rx2, cmd2, task2) =
+        launch_shared(&Opencode, &fakes, corra_server(), "project b", |spec| {
+            spec.project = Some(b)
+        });
+    let mut one = spawns.recv().await.unwrap();
+    let mut two = spawns.recv().await.unwrap();
+    assert_eq!(fakes.spawned(), 2);
+    let said1 = serve_single(&mut one, "ses_a", false).await;
+    let said2 = serve_single(&mut two, "ses_b", false).await;
+    assert_ne!(said1, said2);
+    let out1 = drain(&mut rx1, ended).await;
+    let out2 = drain(&mut rx2, ended).await;
+    let mut got = agent_texts(&out1);
+    got.extend(agent_texts(&out2));
+    got.sort();
+    assert_eq!(got, ["done project a", "done project b"]);
+    assert_eq!(fakes.spawned(), 2);
+    drop(cmd1);
+    drop(cmd2);
+    task1.await.unwrap();
+    task2.await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_keeps_one_process_per_thread() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, cmd1, task1) = launch_shared(&Codex, &fakes, vec![], "codex one", |spec| {
+        spec.project = Some(project)
+    });
+    let (mut rx2, cmd2, task2) = launch_shared(&Codex, &fakes, vec![], "codex two", |spec| {
+        spec.project = Some(project)
+    });
+    let mut one = spawns.recv().await.unwrap();
+    let mut two = spawns.recv().await.unwrap();
+    assert_eq!(fakes.spawned(), 2);
+    serve_single(&mut one, "cx1", true).await;
+    serve_single(&mut two, "cx2", true).await;
+    let out1 = drain(&mut rx1, ended).await;
+    let out2 = drain(&mut rx2, ended).await;
+    let mut got = agent_texts(&out1);
+    got.extend(agent_texts(&out2));
+    got.sort();
+    assert_eq!(got, ["done codex one", "done codex two"]);
+    drop(cmd1);
+    drop(cmd2);
+    task1.await.unwrap();
+    task2.await.unwrap();
 }
