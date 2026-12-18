@@ -27,7 +27,77 @@ const MLDSA87_SPKI_PREFIX = Buffer.from(
 );
 
 export function validVersion(v: string): boolean {
-  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(v);
+  return /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/.test(v);
+}
+
+type Semver = { core: [string, string, string]; pre: string[] };
+
+function validIdentifiers(s: string): boolean {
+  return s.split(".").every((id) => /^[0-9A-Za-z-]+$/.test(id));
+}
+
+function numericId(s: string): boolean {
+  return /^(0|[1-9][0-9]*)$/.test(s);
+}
+
+function parseSemver(v: string): Semver | null {
+  if (!v.startsWith("v")) return null;
+  let rest = v.slice(1);
+  const plus = rest.indexOf("+");
+  if (plus !== -1) {
+    if (!validIdentifiers(rest.slice(plus + 1))) return null;
+    rest = rest.slice(0, plus);
+  }
+  let pre: string[] = [];
+  const dash = rest.indexOf("-");
+  if (dash !== -1) {
+    const raw = rest.slice(dash + 1);
+    if (!validIdentifiers(raw)) return null;
+    pre = raw.split(".");
+    if (pre.some((id) => /^[0-9]+$/.test(id) && !numericId(id))) return null;
+    rest = rest.slice(0, dash);
+  }
+  const parts = rest.split(".");
+  if (parts.length !== 3 || !parts.every(numericId)) return null;
+  const [major, minor, patch] = parts;
+  if (!major || !minor || !patch) return null;
+  return { core: [major, minor, patch], pre };
+}
+
+function numericCmp(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareSemver(a: Semver, b: Semver): number {
+  for (let i = 0; i < 3; i++) {
+    const order = numericCmp(a.core[i], b.core[i]);
+    if (order !== 0) return order;
+  }
+  if (a.pre.length === 0 || b.pre.length === 0) {
+    return a.pre.length === b.pre.length ? 0 : a.pre.length === 0 ? 1 : -1;
+  }
+  const shared = Math.min(a.pre.length, b.pre.length);
+  for (let i = 0; i < shared; i++) {
+    const x = a.pre[i];
+    const y = b.pre[i];
+    const xn = /^[0-9]+$/.test(x);
+    const yn = /^[0-9]+$/.test(y);
+    const order =
+      xn && yn
+        ? numericCmp(x, y)
+        : xn
+          ? -1
+          : yn
+            ? 1
+            : x < y
+              ? -1
+              : x > y
+                ? 1
+                : 0;
+    if (order !== 0) return order;
+  }
+  return a.pre.length - b.pre.length;
 }
 
 function builtAt(version: string): string | null {
@@ -36,6 +106,15 @@ function builtAt(version: string): string | null {
 }
 
 export function isNewer(latest: string, current: string): boolean {
+  const latestSemver = parseSemver(latest);
+  if (latestSemver !== null) {
+    if (current === "dev") return true;
+    if (builtAt(current) !== null) return true;
+    const currentSemver = parseSemver(current);
+    return (
+      currentSemver !== null && compareSemver(latestSemver, currentSemver) > 0
+    );
+  }
   const built = builtAt(latest);
   if (built === null) return false;
   if (current === "dev") return true;
@@ -48,14 +127,18 @@ function shaFromVersion(v: string): string | null {
   return m ? m[1] : null;
 }
 
+function refFromVersion(v: string): string | null {
+  return parseSemver(v) !== null ? v : shaFromVersion(v);
+}
+
 export function compareUrl(
   from: string,
   to: string,
   repoUrl: string = DEFAULT_REPO_URL,
 ): string {
   const base = repoUrl.replace(/\/+$/, "");
-  const a = shaFromVersion(from);
-  const b = shaFromVersion(to);
+  const a = refFromVersion(from);
+  const b = refFromVersion(to);
   if (a && b && a !== b) {
     return `${base}/compare/${a}...${b}`;
   }

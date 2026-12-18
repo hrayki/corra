@@ -820,6 +820,9 @@ test("release signature verification enforces hybrid P-384 and ML-DSA-87 signatu
 
 test("desktop updater checks, verifies signed tarball, swaps atomically, and rejects tampered downloads", async () => {
   assert.equal(validVersion("2026.12.06-120000-abcdef1"), true);
+  assert.equal(validVersion("v0.13.0"), true);
+  assert.equal(validVersion("v0.13.0-rc.1"), true);
+  assert.equal(validVersion("v0.13.0+build.5"), true);
   assert.equal(validVersion("../evil"), false);
   assert.equal(
     isNewer("2026.12.06-120000-abcdef1", "2026.12.05-120000-1234567"),
@@ -835,9 +838,26 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     false,
   );
   assert.equal(isNewer("2026.12.06-120000-abcdef1", "dev"), true);
+  assert.equal(isNewer("v0.13.0", "2026.12.06-120000-abcdef1"), true);
+  assert.equal(isNewer("2026.12.06-120000-abcdef1", "v0.13.0"), false);
+  assert.equal(isNewer("v0.10.0", "v0.9.0"), true);
+  assert.equal(isNewer("v0.9.0", "v0.10.0"), false);
+  assert.equal(isNewer("v0.13.0-rc.1", "v0.13.0"), false);
+  assert.equal(isNewer("v0.13.0", "v0.13.0-rc.1"), true);
+  assert.equal(isNewer("v0.13.0-rc.2", "v0.13.0-rc.1"), true);
+  assert.equal(isNewer("v0.13.0+build.2", "v0.13.0+build.1"), false);
+  assert.equal(isNewer("v0.13.0", "dev"), true);
   assert.equal(
     compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
     "https://github.com/hrayki/corra/compare/1234567...abcdef1",
+  );
+  assert.equal(
+    compareUrl("v0.12.0", "v0.13.0"),
+    "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
+  );
+  assert.equal(
+    compareUrl("2026.12.05-120000-1234567", "v0.13.0"),
+    "https://github.com/hrayki/corra/compare/1234567...v0.13.0",
   );
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
@@ -846,10 +866,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
   const tarPath = path.join(dir, "corra-desktop-linux-x64.tar.gz");
 
   fs.mkdirSync(installDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(installDir, "VERSION"),
-    "2026.12.05-100000-1111111\n",
-  );
+  fs.writeFileSync(path.join(installDir, "VERSION"), "v0.12.0\n");
   fs.writeFileSync(path.join(installDir, "marker.txt"), "old-build");
 
   fs.mkdirSync(payloadDir, { recursive: true });
@@ -858,7 +875,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
 
   const tarBytes = fs.readFileSync(tarPath);
   const tarSha = crypto.createHash("sha256").update(tarBytes).digest("hex");
-  const nextVersion = "2026.12.06-120000-2222222";
+  const nextVersion = "v0.13.0";
   const sumsBytes = Buffer.from(
     `${tarSha}  corra-desktop-linux-x64.tar.gz\n${sha256(`${nextVersion}\n`)}  VERSION\n`,
     "utf8",
@@ -922,7 +939,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     assert.equal(checked.availableVersion, nextVersion);
     assert.equal(
       checked.changesUrl,
-      "https://github.com/hrayki/corra/compare/1111111...2222222",
+      "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
     );
 
     tamperTar = true;
@@ -1150,7 +1167,7 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-"));
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
   const asset = ASSET;
-  const nextVersion = "2026.12.06-120000-2222222";
+  const nextVersion = "v0.13.0";
   const release: FakeRelease = {
     version: nextVersion,
     sums: sumsFor(asset, "2026.12.04-090000-0000000"),
