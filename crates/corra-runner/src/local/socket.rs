@@ -83,6 +83,8 @@ pub fn spawn(
     Ok(handle)
 }
 
+const STALLED_CLIENT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[cfg(unix)]
 fn spawn_writer(
     mut write_half: tokio::net::unix::OwnedWriteHalf,
@@ -91,8 +93,17 @@ fn spawn_writer(
     tokio::spawn(async move {
         while let Some(mut line) = out_rx.recv().await {
             line.push('\n');
-            if write_half.write_all(line.as_bytes()).await.is_err() {
-                break;
+            match tokio::time::timeout(STALLED_CLIENT, write_half.write_all(line.as_bytes())).await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    tracing::warn!(
+                        "a local app stopped reading for {}s, so it's let go to resync",
+                        STALLED_CLIENT.as_secs()
+                    );
+                    break;
+                }
             }
         }
     })
@@ -215,6 +226,23 @@ fn read_request(line: &str) -> serde_json::Result<AppRequest> {
 mod tests {
     use super::*;
     use tokio::net::UnixStream;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_reading_is_let_go_instead_of_queueing_forever() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (_read, write) = ours.into_split();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let writer = spawn_writer(write, rx);
+        let line = "x".repeat(64 * 1024);
+        for _ in 0..64 {
+            tx.send(line.clone()).unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(120), writer)
+            .await
+            .expect("the writer gave up on a client that doesn't read")
+            .unwrap();
+        assert!(tx.send("after".into()).is_err());
+    }
 
     async fn connect(
         dir: &std::path::Path,
