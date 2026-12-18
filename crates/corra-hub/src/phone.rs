@@ -1,0 +1,583 @@
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use corra_proto::app::{HubSettings, HubToApp};
+use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::*;
+use serde_json::{Value, json};
+
+use crate::db::{NewMachine, PhoneHolder};
+use crate::hub::{Hub, HubRef, Outbound, hash_token, new_token};
+use crate::providers::ProviderStatus;
+
+const PROVIDER: &str = "agent37";
+const KIND: &str = "android";
+const BOOT_WAIT: Duration = Duration::from_secs(630);
+
+static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+fn enabled(hub: &Hub) -> Result<()> {
+    if !hub.settings().phone {
+        bail!("The phone is off. Turn it on in Settings, under General.");
+    }
+    Ok(())
+}
+
+pub async fn status(hub: &Hub) -> PhoneStatus {
+    let settings = hub.settings();
+    let machine = hub.db().phone_machine().await.ok().flatten().map(|m| m.id);
+    let (holder, user) = if settings.phone {
+        hub.db().phone_holder().await.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read who holds the phone: {e:#}");
+            (None, false)
+        })
+    } else {
+        (None, false)
+    };
+    PhoneStatus {
+        enabled: settings.phone,
+        user,
+        machine,
+        holder,
+    }
+}
+
+async fn publish_status(hub: &Hub) {
+    let status = status(hub).await;
+    hub.publish(Outbound::All(HubToApp::PhoneStatus { status }));
+}
+
+async fn release_holder(hub: &Hub, thread: ThreadId) {
+    match hub.db().release_phone(thread).await {
+        Ok(true) => publish_status(hub).await,
+        Ok(false) => {}
+        Err(e) => tracing::warn!(%thread, "couldn't release the phone: {e:#}"),
+    }
+}
+
+pub async fn turn_ended(hub: &Hub, thread: ThreadId) {
+    release_holder(hub, thread).await;
+}
+
+fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
+    match holder {
+        PhoneHolder::Thread(other) => anyhow!(
+            "The phone is held by thread \"{title}\" ({other}). Wait for its turn to end, or take it over in the Phone panel."
+        ),
+        PhoneHolder::User => anyhow!(
+            "The phone is held by you in the Phone panel. Let it go there before a thread uses it."
+        ),
+    }
+}
+
+async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
+    enabled(hub)?;
+    match hub.db().claim_phone(thread).await? {
+        Ok(()) => {
+            publish_status(hub).await;
+            Ok(())
+        }
+        Err(holder) => {
+            let title = match &holder {
+                PhoneHolder::Thread(other) => hub
+                    .db()
+                    .thread(*other)
+                    .await?
+                    .map(|t| t.title)
+                    .unwrap_or_else(|| other.to_string()),
+                PhoneHolder::User => "you".into(),
+            };
+            Err(held_error(&title, holder))
+        }
+    }
+}
+
+async fn create_phone_machine(hub: &HubRef) -> Result<MachineId> {
+    let wanted = hub.settings().phone_size;
+    let size = if corra_proto::app::phone_size_ok(&wanted) {
+        wanted
+    } else {
+        "4x8".into()
+    };
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: format!("corra-phone-{}", &new_id().simple().to_string()[26..]),
+            provider: PROVIDER.into(),
+            project: None,
+            size,
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Creating,
+            kind: Some(KIND.into()),
+        })
+        .await?;
+    hub.db().set_machine_phone(m.id).await?;
+    publish_status(hub).await;
+    let id = hub.providers().start_machine(hub, &m).await?;
+    Ok(id)
+}
+
+async fn reconnect_or_start(hub: &HubRef, m: &Machine) -> Result<MachineId> {
+    if matches!(m.status, MachineStatus::Connected | MachineStatus::Offline)
+        && let Some(r) = hub.db().machine_provider_ref(m.id).await?
+        && let Some(provider) = hub.providers().get(&m.provider)
+        && matches!(provider.status(hub, &r).await, Ok(ProviderStatus::Running))
+        && crate::providers::await_runner(hub, provider.as_ref(), m.id, &r)
+            .await
+            .is_ok()
+    {
+        hub.touch_machine(m.id);
+        return Ok(m.id);
+    }
+    let id = hub.providers().start_machine(hub, m).await?;
+    boot(hub, id).await?;
+    Ok(id)
+}
+
+pub async fn up(hub: &HubRef) -> Result<MachineId> {
+    enabled(hub)?;
+    let _guard = STARTING.lock().await;
+    if let Some(m) = hub.db().phone_machine().await? {
+        if m.status == MachineStatus::Connected
+            && hub.runner_connected(m.id)
+            && !hub.providers().is_starting(m.id)
+        {
+            hub.touch_machine(m.id);
+            publish_status(hub).await;
+            return Ok(m.id);
+        }
+        let id = reconnect_or_start(hub, &m).await?;
+        publish_status(hub).await;
+        return Ok(id);
+    }
+    let id = create_phone_machine(hub).await?;
+    if let Err(e) = boot(hub, id).await {
+        publish_status(hub).await;
+        return Err(e);
+    }
+    publish_status(hub).await;
+    Ok(id)
+}
+
+async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
+    hub.touch_machine(machine);
+    hub.runner_request_timeout(
+        machine,
+        RunnerRequest::Phone {
+            action: PhoneOp::Boot,
+        },
+        BOOT_WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
+    hub.touch_machine(machine);
+    let secs = if matches!(
+        action,
+        PhoneOp::Boot | PhoneOp::Stream | PhoneOp::Install { .. }
+    ) {
+        630
+    } else {
+        90
+    };
+    hub.runner_request_timeout(
+        machine,
+        RunnerRequest::Phone { action },
+        Duration::from_secs(secs),
+    )
+    .await
+}
+
+pub async fn down(hub: &HubRef) -> Result<()> {
+    crate::tunnels::tunnels().reset();
+    if let Err(e) = hub.db().clear_phone_holder().await {
+        tracing::warn!("couldn't release the phone: {e:#}");
+    }
+    publish_status(hub).await;
+    let Some(m) = hub.db().phone_machine().await? else {
+        return Ok(());
+    };
+    if matches!(
+        m.status,
+        MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
+    ) {
+        return Ok(());
+    }
+    crate::lifecycle::sleep_machine(
+        hub,
+        m.id,
+        Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
+    )
+    .await?;
+    publish_status(hub).await;
+    Ok(())
+}
+
+pub async fn settings_changed(
+    hub: &HubRef,
+    before: &HubSettings,
+    after: &HubSettings,
+) -> Result<()> {
+    let turned_off = before.phone && !after.phone;
+    let resized = before.phone && after.phone && before.phone_size != after.phone_size;
+    if !turned_off && !resized {
+        if before.phone != after.phone {
+            publish_status(hub).await;
+        }
+        return Ok(());
+    }
+    crate::tunnels::tunnels().reset();
+    if let Err(e) = hub.db().clear_phone_holder().await {
+        tracing::warn!("couldn't release the phone: {e:#}");
+    }
+    if let Some(m) = hub.db().phone_machine().await? {
+        crate::lifecycle::delete_machine(hub, m.id).await?;
+    }
+    publish_status(hub).await;
+    Ok(())
+}
+
+pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
+    hub.touch_machine(machine);
+    hub.publish(Outbound::All(HubToApp::PhoneVideo {
+        machine,
+        width,
+        height,
+    }));
+}
+
+pub fn frame(hub: &Hub, machine: MachineId, data: String, config: bool, key: bool) {
+    hub.touch_machine(machine);
+    hub.publish(Outbound::All(HubToApp::PhoneFrame {
+        machine,
+        data,
+        config,
+        key,
+    }));
+}
+
+pub async fn panel_status(hub: &HubRef) -> PhoneStatus {
+    status(hub).await
+}
+
+pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
+    let current = status(hub).await;
+    if !current.enabled {
+        return current;
+    }
+    let hub = hub.clone();
+    if let Some(id) = current.machine
+        && hub.runner_connected(id)
+    {
+        hub.touch_machine(id);
+        let streaming = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = act(&streaming, id, PhoneOp::Stream).await {
+                tracing::warn!("couldn't start the phone's live screen: {e:#}");
+            }
+        });
+    } else {
+        tokio::spawn(async move {
+            if let Err(e) = up(&hub).await {
+                tracing::warn!("the phone didn't wake for its panel: {e:#}");
+            }
+        });
+    }
+    current
+}
+
+pub async fn panel_close(hub: &HubRef) -> PhoneStatus {
+    if let Ok(Some(m)) = hub.db().phone_machine().await
+        && hub.runner_connected(m.id)
+        && let Err(e) = hub.send_runner_pub(m.id, HubMsg::PhoneStop)
+    {
+        tracing::debug!("couldn't stop the phone's live screen: {e:#}");
+    }
+    status(hub).await
+}
+
+pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
+    let Some(m) = hub.db().phone_machine().await? else {
+        return Ok(());
+    };
+    if !hub.runner_connected(m.id) {
+        return Ok(());
+    }
+    hub.touch_machine(m.id);
+    hub.send_runner_pub(m.id, HubMsg::PhoneInput { input })?;
+    Ok(())
+}
+
+pub async fn panel_action(hub: &HubRef, action: PhoneOp) -> Result<Value> {
+    let machine = up(hub).await?;
+    act(hub, machine, action).await
+}
+
+pub async fn take_over(hub: &HubRef) -> PhoneStatus {
+    let (_, user) = hub.db().phone_holder().await.unwrap_or((None, false));
+    let result = if user {
+        hub.db().clear_phone_holder().await
+    } else {
+        hub.db().take_over_phone().await
+    };
+    if let Err(e) = result {
+        tracing::warn!("couldn't change who holds the phone: {e:#}");
+    }
+    let current = status(hub).await;
+    hub.publish(Outbound::All(HubToApp::PhoneStatus {
+        status: current.clone(),
+    }));
+    current
+}
+
+fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> ToolDef {
+    ToolDef {
+        action: action.into(),
+        description: description.into(),
+        input_schema: json!({ "type": "object", "properties": props, "required": required }),
+    }
+}
+
+const TOOLS: &[&str] = &[
+    "phone.start",
+    "phone.stop",
+    "phone.screenshot",
+    "phone.ui",
+    "phone.tap",
+    "phone.swipe",
+    "phone.type",
+    "phone.key",
+    "phone.install",
+    "phone.forward",
+];
+
+pub fn is_tool(action: &str) -> bool {
+    TOOLS.contains(&action)
+}
+
+pub fn defs(hub: &Hub) -> Vec<ToolDef> {
+    if !hub.settings().phone {
+        return vec![];
+    }
+    let x = json!({ "type": "integer", "description": "In screenshot pixels." });
+    let keys = json!({
+        "type": "string",
+        "enum": ["back", "home", "recents", "enter", "backspace", "tab", "escape", "up", "down", "left", "right", "menu", "power"]
+    });
+    vec![
+        tool(
+            "phone.start",
+            "Wake the Android phone, or make it on first use, and wait until it is ready. This thread holds the one hub-wide phone until its turn ends; another thread's phone call is refused while it does.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "phone.stop",
+            "Put the Android phone to sleep and let other threads use it. Its apps and data stay on its disk.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "phone.screenshot",
+            "Take a screenshot of the phone. Points in the other phone tools are in this image's pixels.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "phone.ui",
+            "List what is on the phone's screen: each element's centre, kind and text, with * for tappable ones.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "phone.tap",
+            "Tap the phone's screen: a point, or the element whose text is, or else contains, the text given.",
+            json!({
+                "x": x, "y": x,
+                "text": { "type": "string", "description": "Tap the element with this text instead of a point." },
+                "index": { "type": "integer", "description": "Which match to tap when several have the text, from 0." }
+            }),
+            &[],
+        ),
+        tool(
+            "phone.swipe",
+            "Swipe on the phone from one point to another. Swiping up scrolls down.",
+            json!({
+                "x1": x, "y1": x, "x2": x, "y2": x,
+                "ms": { "type": "integer", "description": "How long the swipe takes. Defaults to 300." }
+            }),
+            &["x1", "y1", "x2", "y2"],
+        ),
+        tool(
+            "phone.type",
+            "Type text into the field that has focus on the phone.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
+            "phone.key",
+            "Press a key on the phone, like back, home, enter or power.",
+            json!({ "key": keys }),
+            &["key"],
+        ),
+        tool(
+            "phone.install",
+            "Install an Android app on the phone from APK files on this thread's machine. Pass several paths for a split app.",
+            json!({ "paths": { "type": "array", "items": { "type": "string" }, "description": "The APK's path; several paths for a split app." } }),
+            &["paths"],
+        ),
+        tool(
+            "phone.forward",
+            "Make the phone's localhost:PORT reach this thread's machine's localhost:PORT, so an app on the phone can use a dev server running here. It lasts until the phone is stopped or put to sleep; forwarding the port again points it at the machine that asked last.",
+            json!({ "port": { "type": "integer", "description": "The port, same on both sides." } }),
+            &["port"],
+        ),
+    ]
+}
+
+fn int(input: &Value, key: &str) -> Result<u32> {
+    input[key]
+        .as_u64()
+        .map(|v| v as u32)
+        .ok_or_else(|| anyhow!("{key} is required"))
+}
+
+fn port(input: &Value) -> Result<u16> {
+    input["port"]
+        .as_u64()
+        .filter(|p| (1024..=65535).contains(p) && *p != 5037)
+        .map(|p| p as u16)
+        .ok_or_else(|| anyhow!("port must be a number from 1024 to 65535, other than 5037"))
+}
+
+async fn install(hub: &HubRef, phone: MachineId, thread: ThreadId, input: &Value) -> Result<Value> {
+    let paths: Vec<String> = input["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect();
+    if paths.is_empty() {
+        bail!("paths is required");
+    }
+    let mut staged = vec![];
+    for path in paths {
+        let (meta, body) = crate::downloads::fetch(hub, thread, &path).await?;
+        let landed = hub.pass_upload(phone, thread, meta.filename, body).await?;
+        staged.push(landed.path);
+    }
+    act(hub, phone, PhoneOp::Install { paths: staged }).await
+}
+
+async fn tap(hub: &Hub, machine: MachineId, input: &Value) -> Result<Value> {
+    let op = match input["text"].as_str() {
+        Some(text) => PhoneOp::TapText {
+            text: text.to_string(),
+            index: input["index"].as_u64().unwrap_or(0) as u32,
+        },
+        None => PhoneOp::Tap {
+            x: int(input, "x")?,
+            y: int(input, "y")?,
+        },
+    };
+    let v = act(hub, machine, op).await?;
+    Ok(if v.is_null() { json!("Tapped.") } else { v })
+}
+
+async fn act_tool(
+    hub: &HubRef,
+    machine: MachineId,
+    thread: ThreadId,
+    caller: MachineId,
+    action: &str,
+    input: Value,
+) -> Result<Value> {
+    match action {
+        "phone.screenshot" => act(hub, machine, PhoneOp::Shot).await,
+        "phone.ui" => act(hub, machine, PhoneOp::Ui).await,
+        "phone.tap" => tap(hub, machine, &input).await,
+        "phone.swipe" => {
+            act(
+                hub,
+                machine,
+                PhoneOp::Swipe {
+                    x1: int(&input, "x1")?,
+                    y1: int(&input, "y1")?,
+                    x2: int(&input, "x2")?,
+                    y2: int(&input, "y2")?,
+                    ms: input["ms"].as_u64().map(|v| v as u32),
+                },
+            )
+            .await?;
+            Ok(json!("Swiped."))
+        }
+        "phone.type" => {
+            let text = input["text"]
+                .as_str()
+                .ok_or_else(|| anyhow!("text is required"))?;
+            act(
+                hub,
+                machine,
+                PhoneOp::Text {
+                    text: text.to_string(),
+                },
+            )
+            .await?;
+            Ok(json!("Typed."))
+        }
+        "phone.key" => {
+            let key = input["key"]
+                .as_str()
+                .ok_or_else(|| anyhow!("key is required"))?;
+            act(
+                hub,
+                machine,
+                PhoneOp::Key {
+                    key: key.to_string(),
+                },
+            )
+            .await?;
+            Ok(json!("Pressed."))
+        }
+        "phone.install" => install(hub, machine, thread, &input).await,
+        "phone.forward" => {
+            let port = port(&input)?;
+            act(hub, machine, PhoneOp::Forward { port }).await?;
+            crate::tunnels::tunnels().forward(machine, port, caller);
+            Ok(json!(format!(
+                "The phone's localhost:{port} now reaches this machine's localhost:{port}."
+            )))
+        }
+        other => bail!("unknown tool {other}"),
+    }
+}
+
+pub async fn run(
+    hub: &HubRef,
+    caller: MachineId,
+    thread: ThreadId,
+    action: &str,
+    input: Value,
+) -> Result<Value> {
+    enabled(hub)?;
+    acquire(hub, thread).await?;
+    if action == "phone.stop" {
+        down(hub).await?;
+        return Ok(json!("The phone is asleep."));
+    }
+    let machine = match up(hub).await {
+        Ok(m) => m,
+        Err(e) => {
+            release_holder(hub, thread).await;
+            return Err(e);
+        }
+    };
+    if action == "phone.start" {
+        return Ok(json!("The phone is ready."));
+    }
+    act_tool(hub, machine, thread, caller, action, input).await
+}

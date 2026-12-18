@@ -329,18 +329,22 @@ impl Hub {
         Ok(())
     }
 
-    async fn after_turn(&self, thread: ThreadId, event: &Event) {
-        match event {
-            Event::TurnStarted { input, .. } => {
-                crate::schedule::cancel_continue(self, thread).await;
-                if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
-                {
-                    self.quiet_turns.lock().unwrap().remove(&thread);
-                    if let Some(m) = self.machine_of(thread).await {
-                        self.used_beyond_compacting(m);
-                    }
-                }
+    async fn after_turn_started(&self, thread: ThreadId, input: &[InputPart]) {
+        crate::schedule::cancel_continue(self, thread).await;
+        if !matches!(input, [InputPart::Text { text }] if text == crate::schedule::COMPACT) {
+            self.quiet_turns.lock().unwrap().remove(&thread);
+            if let Some(m) = self.machine_of(thread).await {
+                self.used_beyond_compacting(m);
             }
+        }
+    }
+
+    async fn after_turn(&self, thread: ThreadId, event: &Event) {
+        if matches!(event, Event::TurnCompleted { .. }) {
+            crate::phone::turn_ended(self, thread).await;
+        }
+        match event {
+            Event::TurnStarted { input, .. } => self.after_turn_started(thread, input).await,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
@@ -1390,6 +1394,50 @@ impl Hub {
         tx: &mpsc::UnboundedSender<HubMsg>,
         msg: RunnerMsg,
     ) -> Result<()> {
+        match msg {
+            RunnerMsg::Hello { .. } => {}
+            RunnerMsg::TunnelOpen { id, port } => crate::tunnels::open(self, machine, tx, id, port),
+            RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, id, data),
+            RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
+            RunnerMsg::PhoneVideo { width, height } => {
+                crate::phone::video(self, machine, width, height)
+            }
+            RunnerMsg::PhoneFrame { data, config, key } => {
+                crate::phone::frame(self, machine, data, config, key)
+            }
+            sync @ RunnerMsg::SyncLocalThread { .. } => {
+                if let Some(sync) = LocalThreadSync::of(sync) {
+                    self.answer_local_sync(machine, tx, sync).await;
+                }
+            }
+            msg @ (RunnerMsg::Event { .. }
+            | RunnerMsg::Delta { .. }
+            | RunnerMsg::ThreadStatus { .. }
+            | RunnerMsg::Status { .. }
+            | RunnerMsg::ThreadEnded { .. }
+            | RunnerMsg::Agents { .. }
+            | RunnerMsg::TermOutput { .. }
+            | RunnerMsg::TermExit { .. }
+            | RunnerMsg::Took { .. }
+            | RunnerMsg::Saved { .. }
+            | RunnerMsg::Reply { .. }
+            | RunnerMsg::Pull { .. }
+            | RunnerMsg::Fetch { .. }
+            | RunnerMsg::Change { .. }) => self.from_runner_events(machine, tx, msg).await?,
+            RunnerMsg::AgentUsage { .. }
+            | RunnerMsg::AgentToken { .. }
+            | RunnerMsg::Call { .. }
+            | RunnerMsg::Titled { .. } => {}
+        }
+        Ok(())
+    }
+
+    async fn from_runner_events(
+        self: &Arc<Self>,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        msg: RunnerMsg,
+    ) -> Result<()> {
         let owned = if let RunnerMsg::Event { thread, .. }
         | RunnerMsg::Delta { thread, .. }
         | RunnerMsg::ThreadStatus { thread, .. }
@@ -1401,12 +1449,6 @@ impl Hub {
             false
         };
         match msg {
-            RunnerMsg::Hello { .. } => {}
-            sync @ RunnerMsg::SyncLocalThread { .. } => {
-                if let Some(sync) = LocalThreadSync::of(sync) {
-                    self.answer_local_sync(machine, tx, sync).await;
-                }
-            }
             RunnerMsg::Event {
                 thread,
                 seq,
@@ -1479,7 +1521,14 @@ impl Hub {
             RunnerMsg::Change { id, at, change } => {
                 self.copy_change(machine, tx, id, at, change).await;
             }
-            RunnerMsg::AgentUsage { .. }
+            RunnerMsg::Hello { .. }
+            | RunnerMsg::TunnelOpen { .. }
+            | RunnerMsg::TunnelData { .. }
+            | RunnerMsg::TunnelClose { .. }
+            | RunnerMsg::PhoneVideo { .. }
+            | RunnerMsg::PhoneFrame { .. }
+            | RunnerMsg::SyncLocalThread { .. }
+            | RunnerMsg::AgentUsage { .. }
             | RunnerMsg::AgentToken { .. }
             | RunnerMsg::Call { .. }
             | RunnerMsg::Titled { .. } => {}

@@ -78,6 +78,11 @@ pub async fn from_runner(
             Ok(())
         }
         msg @ (RunnerMsg::Hello { .. }
+        | RunnerMsg::TunnelOpen { .. }
+        | RunnerMsg::TunnelData { .. }
+        | RunnerMsg::TunnelClose { .. }
+        | RunnerMsg::PhoneVideo { .. }
+        | RunnerMsg::PhoneFrame { .. }
         | RunnerMsg::SyncLocalThread { .. }
         | RunnerMsg::Event { .. }
         | RunnerMsg::Delta { .. }
@@ -176,6 +181,10 @@ fn refresh_usage_call<'a>(
     to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "splits the long app call dispatch into two functions"
+)]
 pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
@@ -224,6 +233,16 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
         call @ AppCall::RemoveMachine { .. } => to(remove_machine(hub, call), |r| r.remove_machine),
         c @ AppCall::DestroyMachine { .. } => to(destroy_machine(hub, c), |r| r.destroy_machine),
+        other => exec_call_more(hub, other),
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the other half of the app call dispatch"
+)]
+fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Value>> {
+    match call {
         c @ AppCall::TermOpen { .. } => to(term_open(hub, c), |r| r.term_open),
         c @ AppCall::TermAttach { .. } => to(term_attach(hub, c), |r| r.term_attach),
         c @ AppCall::TermInput { .. } => to(term_input(hub, c), |r| r.term_input),
@@ -251,6 +270,12 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::ChatgptCancelSignIn
         | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
+        AppCall::PhoneStatus => to(phone_status(hub), |r| r.phone_status),
+        AppCall::PhoneOpen => to(phone_open(hub), |r| r.phone_open),
+        AppCall::PhoneClose => to(phone_close(hub), |r| r.phone_close),
+        AppCall::PhoneInput { input } => to(phone_input(hub, input), |r| r.phone_input),
+        AppCall::Phone { action } => to(crate::phone::panel_action(hub, action), |r| r.phone),
+        AppCall::PhoneTakeOver => to(phone_take_over(hub), |r| r.phone_take_over),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
@@ -273,6 +298,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::PushUnsubscribe
         | AppCall::PushTest
         | AppCall::Ping => Box::pin(ready(Err(misrouted()))),
+        other => {
+            drop(other);
+            Box::pin(ready(Err(misrouted())))
+        }
     }
 }
 
@@ -306,6 +335,26 @@ async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {
 
 async fn list_providers(hub: &HubRef) -> Result<Vec<ProviderInfo>> {
     Ok(hub.providers().info(hub).await)
+}
+
+async fn phone_status(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_status(hub).await)
+}
+
+async fn phone_open(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_open(hub).await)
+}
+
+async fn phone_close(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_close(hub).await)
+}
+
+async fn phone_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
+    crate::phone::panel_input(hub, input).await
+}
+
+async fn phone_take_over(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::take_over(hub).await)
 }
 
 async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {

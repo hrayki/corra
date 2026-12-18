@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 
 use crate::db::Db;
@@ -492,7 +492,10 @@ async fn sleep_now(
 
 async fn now_asleep(db: &Db, m: &Machine) {
     let why = match db.move_machine(m.id, MachineStatus::Asleep).await {
-        Ok(true) => return,
+        Ok(true) => {
+            crate::tunnels::tunnels().forget_machine(m.id);
+            return;
+        }
         Ok(false) => "it was removed meanwhile".to_string(),
         Err(e) => format!("{e:#}"),
     };
@@ -571,6 +574,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     hub.db()
         .retire_machine(machine, &hash_token(&new_token("removed")))
         .await?;
+    crate::tunnels::tunnels().forget_machine(machine);
     if let Err(e) = hub
         .secrets()
         .delete(&crate::keys::machine_token(machine))
@@ -633,6 +637,35 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     )
     .await?;
     tracing::info!(machine = %m.name, "removed a paired machine");
+    Ok(())
+}
+
+pub async fn sleep_machine(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
+    let m = hub
+        .db()
+        .machine(machine)
+        .await?
+        .ok_or_else(|| anyhow!("no such machine"))?;
+    if matches!(
+        m.status,
+        MachineStatus::Destroyed | MachineStatus::Destroying
+    ) {
+        bail!("{} is already removed", m.name);
+    }
+    if m.status == MachineStatus::Asleep {
+        return Ok(());
+    }
+    let provider = hub
+        .providers()
+        .get(&m.provider)
+        .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
+    if !provider.creates_machines() || !provider.sleeps() {
+        bail!(
+            "{} machines can't be put to sleep",
+            provider.describe().label
+        );
+    }
+    rest(hub, &m, notice, true).await;
     Ok(())
 }
 

@@ -464,6 +464,9 @@ async fn read_sub_frames(
             | HubToApp::SignedOut
             | HubToApp::TermOutput { .. }
             | HubToApp::TermExit { .. }
+            | HubToApp::PhoneStatus { .. }
+            | HubToApp::PhoneVideo { .. }
+            | HubToApp::PhoneFrame { .. }
             | HubToApp::Reply { .. } => {}
         }
     }

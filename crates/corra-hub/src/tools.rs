@@ -321,6 +321,7 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
     }
+    defs.extend(crate::phone::defs(hub));
     defs
 }
 
@@ -385,6 +386,9 @@ pub async fn call_routed(
         .project(t.project)
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
+    if crate::phone::is_tool(action) {
+        return crate::phone::run(hub, machine, thread, action, input).await;
+    }
     if !(TOOL_ACTIONS.contains(&action)
         || action.starts_with("exa.")
         || p.trusted && crate::manage::is_manage(action))

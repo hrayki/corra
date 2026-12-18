@@ -796,11 +796,13 @@ impl Hub {
     }
 
     pub async fn change_setting(
-        &self,
+        self: &Arc<Self>,
         change: corra_proto::app::SettingChange,
     ) -> Result<corra_proto::app::HubSettings> {
+        let before = self.settings();
         let settings = self.db.change_setting(change).await?;
         self.publish_settings(&settings);
+        crate::phone::settings_changed(self, &before, &settings).await?;
         Ok(settings)
     }
 
@@ -878,6 +880,7 @@ impl Hub {
             providers,
             picks,
             harnesses: HarnessInfo::all(),
+            phone: Some(crate::phone::status(self).await),
         };
         Ok((snap, sent))
     }
