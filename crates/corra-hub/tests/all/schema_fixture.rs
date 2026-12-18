@@ -276,6 +276,10 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
         .set_machine_awake(temporary.id, Some(1_764_000_005_000))
         .await
         .unwrap();
+    hub.db()
+        .queue_sleep_cleanup("modal", "im-left-behind", 1_764_000_006_000)
+        .await
+        .unwrap();
 }
 
 async fn fixture_field_clocks_and_gone(

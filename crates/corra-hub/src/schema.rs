@@ -166,6 +166,7 @@ const MIGRATIONS: &[Migration] = &[
     fill_changes,
     machine_and_exa_usage,
     phone_machines,
+    sleep_cleanup,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1637,6 +1638,18 @@ fn machine_and_exa_usage(tx: &Transaction) -> Result<()> {
          CREATE INDEX exa_calls_by_ts ON exa_calls(ts);
          CREATE INDEX exa_calls_by_project ON exa_calls(project, ts);
          CREATE INDEX exa_calls_by_thread ON exa_calls(thread, ts);",
+    )?;
+    Ok(())
+}
+
+fn sleep_cleanup(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE sleep_cleanup (
+             provider TEXT NOT NULL,
+             sleep_ref TEXT NOT NULL,
+             since INTEGER NOT NULL,
+             PRIMARY KEY (provider, sleep_ref)
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

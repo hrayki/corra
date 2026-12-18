@@ -1181,6 +1181,44 @@ impl Db {
         }).await
     }
 
+    pub async fn queue_sleep_cleanup(
+        &self,
+        provider: &str,
+        sleep_ref: &str,
+        since: i64,
+    ) -> Result<()> {
+        let (provider, sleep_ref) = (provider.to_string(), sleep_ref.to_string());
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "INSERT INTO sleep_cleanup(provider, sleep_ref, since) VALUES (?1, ?2, ?3) ON CONFLICT(provider, sleep_ref) DO NOTHING",
+                params![provider, sleep_ref, since],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn sleep_cleanups(&self) -> Result<Vec<(String, String)>> {
+        self.read(|c| {
+            c.prepare("SELECT provider, sleep_ref FROM sleep_cleanup ORDER BY since, sleep_ref")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .await
+    }
+
+    pub async fn finish_sleep_cleanup(&self, provider: &str, sleep_ref: &str) -> Result<()> {
+        let (provider, sleep_ref) = (provider.to_string(), sleep_ref.to_string());
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "DELETE FROM sleep_cleanup WHERE provider = ?1 AND sleep_ref = ?2",
+                params![provider, sleep_ref],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn threads(&self) -> Result<Vec<Thread>> {
         self.read(corra_core::threads::select_threads).await
     }

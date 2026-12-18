@@ -220,6 +220,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     if let Err(e) = crate::phone::reconcile(hub).await {
         tracing::warn!("couldn't clean up a disabled phone: {e:#}");
     }
+    retry_sleep_cleanups(hub).await;
     let now = now_ms();
     let threads = hub.db().threads().await?;
     let projects = hub.db().projects().await?;
@@ -479,6 +480,14 @@ async fn sleep_now(
             machine = %m.name,
             "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
         );
+        if old.as_deref() != Some(new.as_str())
+            && let Err(q) = hub
+                .db()
+                .queue_sleep_cleanup(provider.name(), &new, now_ms())
+                .await
+        {
+            tracing::warn!(machine = %m.name, "couldn't queue the unrecorded sleep {new} for deletion: {q:#}");
+        }
     }
     hub.mark_asleep(m).await;
     if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
@@ -489,11 +498,46 @@ async fn sleep_now(
     hub.forget_activity(m.id);
     if recorded.is_ok()
         && let Some(old) = old.filter(|o| *o != new)
-        && let Err(e) = provider.forget(hub, &old).await
     {
-        tracing::warn!(machine = %m.name, "couldn't delete the previous sleep: {e:#}");
+        if let Err(e) = provider.forget(hub, &old).await {
+            tracing::warn!(machine = %m.name, "couldn't delete the previous sleep: {e:#}");
+            if let Err(q) = hub
+                .db()
+                .queue_sleep_cleanup(provider.name(), &old, now_ms())
+                .await
+            {
+                tracing::warn!(machine = %m.name, "couldn't queue the previous sleep {old} for deletion: {q:#}");
+            }
+        } else if let Err(e) = hub.db().finish_sleep_cleanup(provider.name(), &old).await {
+            tracing::warn!(machine = %m.name, "couldn't clear the deleted sleep {old}: {e:#}");
+        }
     }
     Ok(())
+}
+
+async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
+    let pending = match hub.db().sleep_cleanups().await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("couldn't read sleeps left to delete: {e:#}");
+            return;
+        }
+    };
+    for (name, sleep_ref) in pending {
+        let Some(provider) = hub.providers().get(&name) else {
+            continue;
+        };
+        match provider.forget(hub, &sleep_ref).await {
+            Ok(()) => {
+                if let Err(e) = hub.db().finish_sleep_cleanup(&name, &sleep_ref).await {
+                    tracing::warn!(provider = %name, sleep = %sleep_ref, "couldn't clear a deleted sleep: {e:#}");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(provider = %name, sleep = %sleep_ref, "couldn't delete a left-behind sleep, will try again: {e:#}");
+            }
+        }
+    }
 }
 
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
@@ -617,6 +661,9 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
         }
         if let Some(s) = hub.db().machine_sleep_ref(machine).await? {
             provider.forget(hub, &s).await?;
+            if let Err(e) = hub.db().finish_sleep_cleanup(provider.name(), &s).await {
+                tracing::warn!(machine = %m.name, "couldn't clear the deleted sleep {s}: {e:#}");
+            }
         }
     }
     hub.db()
