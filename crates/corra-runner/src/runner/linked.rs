@@ -211,6 +211,7 @@ impl Runner {
             providers: vec![ProviderInfo::existing()],
             picks: vec![],
             harnesses: HarnessInfo::all(),
+            phone: None,
         }
     }
 
@@ -955,7 +956,10 @@ impl Runner {
                 | HubToApp::Notify { .. }
                 | HubToApp::SignedOut
                 | HubToApp::ChatgptAuth { .. }
-                | HubToApp::GithubAuth { .. } => {}
+                | HubToApp::GithubAuth { .. }
+                | HubToApp::PhoneStatus { .. }
+                | HubToApp::PhoneVideo { .. }
+                | HubToApp::PhoneFrame { .. } => {}
             }
         }
     }

@@ -1,0 +1,205 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use corra_proto::PhoneOp;
+use corra_proto::runner::RunnerMsg;
+use corra_runner::phone::Phone;
+use corra_runner::tunnel::Tunnels;
+use tokio::sync::mpsc;
+
+async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+struct Guard {
+    saved: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl Guard {
+    fn set(&mut self, key: &str, value: impl AsRef<std::ffi::OsStr>) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+        unsafe { std::env::set_var(key, value) };
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.iter().rev() {
+            match value {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
+
+fn write_exec(path: &Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+fn make_png(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, 2, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[255; 12]).unwrap();
+}
+
+fn logs(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn fake_bin(dir: &Path) -> (PathBuf, PathBuf) {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("adb.log");
+    let png = dir.join("screen.png");
+    make_png(&png);
+    let xml = r#"<hierarchy><node text="OK" content-desc="" hint="" class="android.widget.Button" resource-id="com.app:id/ok" clickable="true" bounds="[10,20][30,40]" /></hierarchy>"#;
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+case "$*" in
+  "-e shell wm size"*) echo "Physical size: 100x200";;
+  "-e exec-out screencap -p") cat "{png}";;
+  "-e exec-out uiautomator"*) printf '%s' '{xml}';;
+  "-e install"*) echo "Success";;
+esac
+exit 0
+"#,
+        log = log.display(),
+        png = png.display(),
+        xml = xml,
+    );
+    write_exec(&bin.join("adb"), &script);
+    write_exec(
+        &bin.join("android-wait"),
+        &format!(
+            "#!/bin/sh\nprintf 'wait %s\\n' \"$*\" >> \"{}\"\n",
+            log.display()
+        ),
+    );
+    (bin, log)
+}
+
+fn path_with(bin: &Path) -> std::ffi::OsString {
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut new_path = bin.as_os_str().to_os_string();
+    new_path.push(":");
+    new_path.push(&old_path);
+    new_path
+}
+
+fn phone_for_test() -> Phone {
+    let (tx, _rx) = mpsc::unbounded_channel::<RunnerMsg>();
+    let tunnels = Tunnels::new(tx.clone());
+    Phone::new(tx, tunnels)
+}
+
+#[tokio::test]
+async fn a_fake_adb_drives_the_phone_controls() {
+    let _lock = env_lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_bin(dir.path());
+    let mut env = Guard { saved: vec![] };
+    env.set("PATH", path_with(&bin));
+    let phone = phone_for_test();
+    phone.handle(PhoneOp::Boot).await.unwrap();
+    assert!(logs(&log).contains(&"wait 600".to_string()));
+    let ui = phone.handle(PhoneOp::Ui).await.unwrap();
+    assert_eq!(ui, serde_json::json!("* 20,30 [Button#ok] OK"));
+    let tapped = phone
+        .handle(PhoneOp::TapText {
+            text: "OK".into(),
+            index: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(tapped, serde_json::json!("Tapped 'OK' at 20,30."));
+    phone.handle(PhoneOp::Tap { x: 5, y: 6 }).await.unwrap();
+    phone
+        .handle(PhoneOp::Swipe {
+            x1: 1,
+            y1: 2,
+            x2: 3,
+            y2: 4,
+            ms: Some(250),
+        })
+        .await
+        .unwrap();
+    phone
+        .handle(PhoneOp::Text {
+            text: "hello world".into(),
+        })
+        .await
+        .unwrap();
+    phone
+        .handle(PhoneOp::Key {
+            key: "enter".into(),
+        })
+        .await
+        .unwrap();
+    let lines = logs(&log);
+    let has = |want: &str| lines.iter().any(|l| l == want);
+    assert!(has("-e shell input tap 20 30"), "{lines:?}");
+    assert!(has("-e shell input tap 5 6"), "{lines:?}");
+    assert!(has("-e shell input swipe 1 2 3 4 250"), "{lines:?}");
+    assert!(has("-e shell input text 'hello%sworld'"), "{lines:?}");
+    assert!(has("-e shell input keyevent 66"), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_fake_adb_shoots_installs_and_forwards() {
+    let _lock = env_lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_bin(dir.path());
+    let mut env = Guard { saved: vec![] };
+    env.set("PATH", path_with(&bin));
+    let phone = phone_for_test();
+    let shot = phone.handle(PhoneOp::Shot).await.unwrap();
+    assert_eq!(shot["width"], 2);
+    assert_eq!(shot["height"], 2);
+    assert_eq!(shot["image"]["mime"], "image/jpeg");
+    assert!(!shot["image"]["data"].as_str().unwrap().is_empty());
+    let apk = dir.path().join("app.apk");
+    std::fs::write(&apk, b"apk").unwrap();
+    let installed = phone
+        .handle(PhoneOp::Install {
+            paths: vec![apk.to_string_lossy().into_owned()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(installed, serde_json::json!("Installed."));
+    assert!(!apk.exists());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    phone.handle(PhoneOp::Forward { port }).await.unwrap();
+    let lines = logs(&log);
+    let has = |want: &str| lines.iter().any(|l| l == want);
+    assert!(
+        has(&format!(
+            "-e install -r {}",
+            dir.path().join("app.apk").display()
+        )),
+        "{lines:?}"
+    );
+    assert!(
+        has(&format!("-e reverse tcp:{port} tcp:{port}")),
+        "{lines:?}"
+    );
+}

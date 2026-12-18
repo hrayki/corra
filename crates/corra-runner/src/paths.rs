@@ -96,3 +96,7 @@ pub fn shared_folder() -> PathBuf {
 pub fn shared_skills() -> PathBuf {
     shared_folder().join(".claude/skills")
 }
+
+pub fn scrcpy_server(version: &str) -> PathBuf {
+    corra_dir().join(format!("scrcpy-server-v{version}"))
+}

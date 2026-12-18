@@ -341,7 +341,12 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
         | HubMsg::CallResult { .. }
         | HubMsg::CallWaits { .. }
         | HubMsg::Github { .. }
-        | HubMsg::AgentToken { .. } => {}
+        | HubMsg::AgentToken { .. }
+        | HubMsg::TunnelOpen { .. }
+        | HubMsg::TunnelData { .. }
+        | HubMsg::TunnelClose { .. }
+        | HubMsg::PhoneInput { .. }
+        | HubMsg::PhoneStop => {}
     }
 }
 

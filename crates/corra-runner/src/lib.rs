@@ -11,6 +11,7 @@ pub mod images;
 pub mod local;
 pub mod mise;
 pub mod paths;
+pub mod phone;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;
@@ -23,6 +24,7 @@ pub mod sprite;
 pub mod sync;
 pub mod term;
 pub mod tls;
+pub mod tunnel;
 mod update;
 pub mod worktree;
 pub mod zipstream;

@@ -31,6 +31,9 @@ fn runner_with(log: EventLog) -> Runner {
     let (agent_tx, _) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
+    let (phone_tx, _) = mpsc::unbounded_channel();
+    let tunnels = crate::tunnel::Tunnels::new(phone_tx.clone());
+    let phone = crate::phone::Phone::new(phone_tx, tunnels.clone());
     let (link_tx, _) = mpsc::unbounded_channel();
     Runner {
         sessions: HashMap::new(),
@@ -48,6 +51,8 @@ fn runner_with(log: EventLog) -> Runner {
         git_cred: Default::default(),
         agents: AgentWatch::new(false),
         terms: term::Terms::default(),
+        phone,
+        tunnels,
         bg_tx,
         parked: HashMap::new(),
         upgrade: Upgrade::new(false),

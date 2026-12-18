@@ -431,6 +431,11 @@ impl Runner {
             HubMsg::TermInput { term, data } => self.terms.input(&term, &data),
             HubMsg::TermResize { term, cols, rows } => self.terms.resize(&term, cols, rows),
             HubMsg::TermClose { term } => self.terms.close(&term),
+            HubMsg::PhoneInput { input } => self.phone.send(input),
+            HubMsg::PhoneStop => self.phone.stop(),
+            HubMsg::TunnelOpen { id, port } => self.tunnels.open(id, port),
+            HubMsg::TunnelData { id, data } => self.tunnels.data(&id, &data),
+            HubMsg::TunnelClose { id } => self.tunnels.close(&id),
             HubMsg::Request { id, body } => self.on_request(id, body, out),
             HubMsg::CallResult { id, ok, err } => {
                 self.calls.finish(
@@ -571,6 +576,14 @@ impl Runner {
             }
             RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
             RunnerRequest::UpdateRunner => self.update_on_request(id, out),
+            RunnerRequest::Phone { action } => {
+                let phone = self.phone.clone();
+                let out = out.clone();
+                tokio::spawn(async move {
+                    let result = phone.handle(action).await.map_err(|e| format!("{e:#}"));
+                    reply(&out, id, result);
+                });
+            }
             other @ (RunnerRequest::ListDir { .. }
             | RunnerRequest::ReadFile { .. }
             | RunnerRequest::StatFile { .. }

@@ -109,7 +109,8 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }
-        | RunnerRequest::UpdateRunner => {
+        | RunnerRequest::UpdateRunner
+        | RunnerRequest::Phone { .. } => {
             bail!("handled elsewhere")
         }
     }

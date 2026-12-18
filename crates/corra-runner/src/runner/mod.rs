@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
-use crate::{agent_token, calls, git_proxy, local, sync, term};
+use crate::{agent_token, calls, git_proxy, local, phone, sync, term, tunnel};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
 
@@ -89,6 +89,7 @@ struct Channels {
     hub: mpsc::UnboundedReceiver<HubCall>,
     tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
     bg: mpsc::UnboundedReceiver<term::OutItem>,
+    phone: mpsc::UnboundedReceiver<RunnerMsg>,
     local: mpsc::UnboundedReceiver<LocalCommand>,
     sent: mpsc::UnboundedReceiver<outgoing::Done>,
     links: mpsc::UnboundedReceiver<link::LinkEvent>,
@@ -100,6 +101,7 @@ enum Input {
     Call(HubCall),
     Token(agent_token::Ask),
     Term(term::OutItem),
+    Phone(RunnerMsg),
     Sent(outgoing::Done),
     Link(link::LinkEvent),
 }
@@ -112,6 +114,7 @@ impl Channels {
             Some(call) = self.hub.recv() => Input::Call(call),
             Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
+            Some(msg) = self.phone.recv() => Input::Phone(msg),
             Some(done) = self.sent.recv() => Input::Sent(done),
             Some(event) = self.links.recv() => Input::Link(event),
             else => std::future::pending().await,
@@ -140,6 +143,8 @@ struct Runner {
     git_cred: git_proxy::Token,
     agents: AgentWatch,
     terms: term::Terms,
+    phone: phone::Phone,
+    tunnels: tunnel::Tunnels,
     bg_tx: mpsc::UnboundedSender<term::OutItem>,
     parked: HashMap<ThreadId, StartSpec>,
     upgrade: Upgrade,
@@ -154,6 +159,17 @@ struct Runner {
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
+}
+
+fn phone_parts() -> (
+    phone::Phone,
+    tunnel::Tunnels,
+    mpsc::UnboundedReceiver<RunnerMsg>,
+) {
+    let (phone_tx, phone_rx) = mpsc::unbounded_channel::<RunnerMsg>();
+    let tunnels = tunnel::Tunnels::new(phone_tx.clone());
+    let phone = phone::Phone::new(phone_tx, tunnels.clone());
+    (phone, tunnels, phone_rx)
 }
 
 fn install_tls_provider() {
@@ -182,6 +198,7 @@ pub async fn run(cli: Options) -> Result<()> {
         None
     };
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
+    let (phone, tunnels, phone_rx) = phone_parts();
     let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
     let blob_sender = has_hub.then(|| {
         crate::images::upload::Sender::new(
@@ -221,6 +238,9 @@ pub async fn run(cli: Options) -> Result<()> {
         git_cred,
         agents: AgentWatch::new(cli.update),
         terms: term::Terms::default(),
+        phone,
+        tunnels,
+        bg_tx,
         parked: HashMap::new(),
         upgrade: Upgrade::new(cli.update),
         took: Default::default(),
@@ -230,7 +250,6 @@ pub async fn run(cli: Options) -> Result<()> {
         local_terms: HashMap::new(),
         linked: HashMap::new(),
         link_tx,
-        bg_tx,
         unsaved: Arc::default(),
         hub_counts_saves: Arc::default(),
         fresh: true,
@@ -242,6 +261,7 @@ pub async fn run(cli: Options) -> Result<()> {
             hub: hub_rx,
             tokens: token_rx,
             bg: bg_rx,
+            phone: phone_rx,
             local: local_rx,
             sent: sent_rx,
             links: link_rx,
@@ -341,6 +361,11 @@ impl Runner {
                 self.forward_local_term(&item.0);
                 if let Some(out) = live {
                     out.send_item(item);
+                }
+            }
+            Input::Phone(msg) => {
+                if let Some(out) = live {
+                    out.send(msg);
                 }
             }
             Input::Call(call) => return Some(call),
