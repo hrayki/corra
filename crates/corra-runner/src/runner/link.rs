@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
-use corra_proto::runner::MAX_MESSAGE;
+use corra_proto::runner::{HUB_PING_INTERVAL, MAX_MESSAGE};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -15,6 +15,7 @@ const SIGNED_OUT: u16 = 4401;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_START: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(HUB_PING_INTERVAL.as_secs() * 2);
 
 pub(super) enum LinkCmd {
     Call { id: u64, body: Box<AppCall> },
@@ -254,9 +255,11 @@ async fn serve(
 ) -> ServeEnd {
     let (mut sink, mut stream) = ws.split();
     let mut opened = false;
+    let mut last_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
             frame = stream.next() => {
+                last_frame = tokio::time::Instant::now();
                 if let Some(end) = on_ws_frame(link, frame, &mut sink, events, &mut opened).await {
                     return end;
                 }
@@ -265,6 +268,10 @@ async fn serve(
                 if let Some(end) = on_ws_cmd(link, cmd, &mut sink, events, opened).await {
                     return end;
                 }
+            }
+            _ = tokio::time::sleep_until(last_frame + SILENCE_TIMEOUT) => {
+                tracing::debug!("the hub app connection sent nothing for too long");
+                return ServeEnd::Closed { had_message: opened };
             }
         }
     }

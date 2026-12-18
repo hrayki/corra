@@ -492,7 +492,7 @@ pub(super) async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<
     .unwrap_or_else(|_| panic!("{what} never happened"))
 }
 
-async fn wait_socket(path: &Path) {
+pub(super) async fn wait_socket(path: &Path) {
     let mut tick = tokio::time::interval(Duration::from_millis(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::time::timeout(Duration::from_secs(10), async {

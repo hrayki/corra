@@ -1,8 +1,13 @@
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use std::time::Duration;
+
+use corra_proto::app::{AppCall, HubToApp};
+use corra_proto::runner::{HUB_PING_INTERVAL, HubMsg, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
+
+use super::linked::{LocalApp, abort_runner, wait_socket};
 
 async fn next_text(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> String {
     loop {
@@ -85,6 +90,148 @@ async fn a_runner_sends_no_copy_messages_to_an_older_hub() {
     fake_hub.await.unwrap();
     runner.abort();
     assert!(runner.await.unwrap_err().is_cancelled());
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "the websocket handshake callback fixes its error response type"
+)]
+fn accept_app_protocol(
+    req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+    mut resp: tokio_tungstenite::tungstenite::handshake::server::Response,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::server::Response,
+    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+> {
+    if let Some(protocol) = req
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|v| v.to_str().ok())
+        && let Some(first) = protocol.split(',').next()
+        && let Ok(value) = first.trim().parse()
+    {
+        resp.headers_mut().insert("sec-websocket-protocol", value);
+    }
+    Ok(resp)
+}
+
+async fn silent_hub(
+    listener: tokio::net::TcpListener,
+    main_ready: oneshot::Sender<()>,
+    app_ready: oneshot::Sender<()>,
+) {
+    let (sock, _) = listener.accept().await.unwrap();
+    let mut main = tokio_tungstenite::accept_async(sock).await.unwrap();
+    let hello = next_text(&mut main).await;
+    assert!(matches!(
+        serde_json::from_str::<RunnerMsg>(&hello).unwrap(),
+        RunnerMsg::Hello { .. }
+    ));
+    main.send(Message::Text(welcome().into())).await.unwrap();
+    main_ready.send(()).unwrap();
+    let (mut main_sink, mut main_stream) = main.split();
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = ping.tick() => {
+                    if main_sink.send(Message::Ping(Default::default())).await.is_err() {
+                        break;
+                    }
+                }
+                frame = main_stream.next() => {
+                    if frame.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let (sock, _) = listener.accept().await.unwrap();
+    let mut app = tokio_tungstenite::accept_hdr_async(sock, accept_app_protocol)
+        .await
+        .unwrap();
+    let snapshot = HubToApp::Snapshot {
+        projects: vec![],
+        machines: vec![],
+        threads: vec![],
+        build: None,
+        settings: None,
+        local: None,
+        providers: vec![],
+        picks: vec![],
+        harnesses: vec![],
+        phone: None,
+    };
+    app.send(Message::Text(
+        serde_json::to_string(&snapshot).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    app_ready.send(()).unwrap();
+    while app.next().await.is_some() {}
+}
+
+#[tokio::test]
+async fn the_linked_app_connection_goes_offline_when_the_hub_stops_sending_frames() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (main_ready, main_ready_rx) = oneshot::channel();
+    let (app_ready, app_ready_rx) = oneshot::channel();
+    let fake_hub = tokio::spawn(silent_hub(listener, main_ready, app_ready));
+    let sock = home.path().join("local.sock");
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{addr}"),
+        token: "t".into(),
+        sync: false,
+        update: false,
+        local_socket: Some(sock.clone()),
+        data_dir: Some(home.path().join("data")),
+    }));
+    wait_socket(&sock).await;
+    main_ready_rx.await.unwrap();
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app.call(AppCall::UseHub { token: "t".into() }).await;
+    assert!(reply.is_ok(), "{reply:?}");
+    app_ready_rx.await.unwrap();
+    app.wait_for(|m| {
+        matches!(
+            m,
+            HubToApp::Snapshot {
+                local: Some(local),
+                ..
+            } if local.hub_connected
+        )
+    })
+    .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(41)).await;
+    tokio::time::resume();
+    let offline = tokio::time::timeout(
+        Duration::from_secs(1),
+        app.wait_for(|m| {
+            matches!(
+                m,
+                HubToApp::Snapshot {
+                    local: Some(local),
+                    ..
+                } if !local.hub_connected
+            )
+        }),
+    )
+    .await;
+    assert!(
+        offline.is_ok(),
+        "the linked app connection stayed online after the hub went silent"
+    );
+    abort_runner(runner).await;
+    fake_hub.abort();
+    fake_hub.await.ok();
 }
 
 #[tokio::test(start_paused = true)]
