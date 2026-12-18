@@ -18,7 +18,6 @@ import { Btn, IconBtn } from './controls'
 const KEYS: Record<string, string> = {
   Enter: 'enter',
   Backspace: 'backspace',
-  Tab: 'tab',
   Escape: 'back',
   Delete: 'delete',
   ArrowUp: 'up',
@@ -395,8 +394,10 @@ export function PhonePanel() {
           {holderBar()}
           <div
             ref={box}
+            role="application"
+            aria-label="Phone screen, typing goes to the phone"
             tabindex={0}
-            class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-panel p-4 outline-none"
+            class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-panel p-4 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             onKeyDown={onKey}
           >
             <Show

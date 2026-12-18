@@ -71,3 +71,38 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
     await context.close()
   }
 })
+
+test('the phone screen is named, shows a focus ring and lets Tab move focus out', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html`)
+    const screen = page.getByRole('application', { name: /typing goes to the phone/i })
+    await screen.waitFor()
+    await page.getByRole('button', { name: 'Take over', exact: true }).focus()
+    await page.keyboard.press('Tab')
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'application')
+    const ring = await screen.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { outline: style.outlineStyle, width: style.outlineWidth, shadow: style.boxShadow }
+    })
+    assert.ok(ring.outline !== 'none' || ring.shadow !== 'none', JSON.stringify(ring))
+    await page.keyboard.press('Tab')
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Back')
+    assert.equal(
+      await page.evaluate(() =>
+        window.phoneCalls.some(
+          (c) =>
+            (c.op === 'phone_input' && JSON.stringify(c.input) === '{"kind":"key","key":"tab"}') ||
+            (c.op === 'phone' && JSON.stringify(c.action) === '{"do":"key","key":"tab"}'),
+        ),
+      ),
+      false,
+    )
+  } finally {
+    await context.close()
+  }
+})
