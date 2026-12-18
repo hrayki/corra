@@ -1,0 +1,54 @@
+@import '@fontsource-variable/bricolage-grotesque';
+
+[data-theme-name='riso'] {
+  --round: 0;
+  --font-sans: 'Bricolage Grotesque Variable', ui-sans-serif, system-ui, sans-serif;
+  --bg: #f7f3eb;
+  --panel: #e1e8f6;
+  --raised: #fefbf6;
+  --line: #b2c4ec;
+  --ink: #1a2c94;
+  --mute: #425ead;
+  --faint: #8197ca;
+  --accent: #d1007b;
+  --ok: #007e46;
+  --warn: #a96000;
+  --bad: #d40c1a;
+  --done: #0078a8;
+  --series-1: #f9601f;
+  --series-2: #00a768;
+  --series-3: #0083c1;
+  --series-4: #f2c50e;
+  --selection: #ffe80099;
+  --shadow: 3px 3px 0 #ffe800;
+  --ansi-0: var(--ink);
+  --ansi-1: var(--bad);
+  --ansi-2: var(--ok);
+  --ansi-3: var(--warn);
+  --ansi-4: var(--done);
+  --ansi-5: var(--accent);
+  --ansi-6: #00838a;
+  --ansi-7: var(--mute);
+  --ansi-8: color-mix(in srgb, var(--mute), var(--faint));
+  --ansi-9: color-mix(in srgb, var(--ansi-1) 80%, var(--ink));
+  --ansi-10: color-mix(in srgb, var(--ansi-2) 80%, var(--ink));
+  --ansi-11: color-mix(in srgb, var(--ansi-3) 80%, var(--ink));
+  --ansi-12: color-mix(in srgb, var(--ansi-4) 80%, var(--ink));
+  --ansi-13: color-mix(in srgb, var(--ansi-5) 80%, var(--ink));
+  --ansi-14: color-mix(in srgb, var(--ansi-6) 80%, var(--ink));
+  --ansi-15: var(--faint);
+  color-scheme: light;
+}
+
+:root[data-theme-name='riso'] aside.bg-panel {
+  background-image: radial-gradient(#1a2c9440 0.6px, transparent 0.9px), radial-gradient(#1a2c9440 0.6px, transparent 0.9px);
+  background-size: 5px 5px;
+  background-position:
+    0 0,
+    2.5px 2.5px;
+}
+
+:root[data-theme-name='riso']
+  :is(.size-1\.5, .size-2).rounded-full:is(.bg-accent, .bg-ok, .bg-warn, .bg-bad, .bg-done):not([class*='ring-']) {
+  box-shadow: 1.5px 1.5px 0 #ffe800;
+}
