@@ -133,7 +133,10 @@ async fn mock_exa(
                             "content": [
                                 { "type": "text", "text": format!("agent report: {instr}") },
                                 { "type": "text", "text": "sources: https://example.com" }
-                            ]
+                            ],
+                            "structuredContent": {
+                                "costDollars": { "total": 0.42 }
+                            }
                         }
                     });
                     let sse = format!(
@@ -354,7 +357,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((calls, usd), (1, 0.10));
+        assert_eq!((calls, usd), (1, 0.42));
     }
 
     let tool_err = corra_hub::tools::call(

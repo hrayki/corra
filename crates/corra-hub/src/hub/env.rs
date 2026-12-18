@@ -103,9 +103,13 @@ impl Hub {
         }
     }
 
-    async fn exa_call(&self, tool: &str, input: serde_json::Value) -> Result<serde_json::Value> {
+    async fn exa_call(
+        &self,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> Result<(serde_json::Value, f64)> {
         let key = self.exa_key().await?;
-        self.exa.call(&self.http, key, tool, input).await
+        self.exa.call_priced(&self.http, key, tool, input).await
     }
 
     pub async fn exa_call_for(
@@ -115,8 +119,7 @@ impl Hub {
         tool: &str,
         input: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let usd = crate::exa::price_of(tool, &input);
-        let out = self.exa_call(tool, input).await?;
+        let (out, usd) = self.exa_call(tool, input).await?;
         if let Err(e) = self
             .db
             .record_exa_call(

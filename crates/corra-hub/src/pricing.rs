@@ -125,7 +125,7 @@ fn minutes(ms: i64) -> f64 {
     ms.max(0) as f64 / 60_000.0
 }
 
-fn parse_size(s: &str) -> (u32, u32) {
+fn parse_size(s: &str) -> (f64, f64) {
     s.split_once('x')
         .and_then(|(c, m)| {
             let cpu = c.trim().parse().ok()?;
@@ -135,10 +135,15 @@ fn parse_size(s: &str) -> (u32, u32) {
                 .trim_end_matches("GB")
                 .parse()
                 .ok()?;
-            (cpu > 0 && memory > 0).then_some((cpu, memory))
+            (cpu > 0.0 && memory > 0.0).then_some((cpu, memory))
         })
-        .unwrap_or((4, 8))
+        .unwrap_or((4.0, 8.0))
 }
+
+pub const SPRITES_CPUS: f64 = 8.0;
+pub const SPRITES_MEMORY_GB: f64 = 8.0;
+pub const E2B_CPUS: f64 = 2.0;
+pub const E2B_MEMORY_GB: f64 = 0.5;
 
 pub fn label(provider: &str) -> Option<&'static str> {
     match provider {
@@ -181,8 +186,7 @@ pub fn machine_cost(
     asleep: bool,
     duration_ms: i64,
 ) -> Option<f64> {
-    let (cpu_u32, memory_u32) = parse_size(size);
-    let (cpu, memory) = (f64::from(cpu_u32), f64::from(memory_u32));
+    let (cpu, memory) = parse_size(size);
     match provider {
         "modal" => Some(if asleep {
             0.0
@@ -193,8 +197,8 @@ pub fn machine_cost(
             hours(duration_ms) * SPRITES_DISK_GB * SPRITES_COLD_STORAGE.usd
         } else {
             hours(duration_ms)
-                * (cpu * SPRITES_CPU.usd
-                    + memory * SPRITES_MEMORY.usd
+                * (SPRITES_CPUS * SPRITES_CPU.usd
+                    + SPRITES_MEMORY_GB * SPRITES_MEMORY.usd
                     + SPRITES_DISK_GB * SPRITES_HOT_STORAGE.usd)
         }),
         "daytona" => Some(if asleep {
@@ -205,9 +209,10 @@ pub fn machine_cost(
         "e2b" => Some(if asleep {
             0.0
         } else {
-            seconds(duration_ms) * (cpu * E2B_CPU.usd + memory * E2B_MEMORY.usd)
+            seconds(duration_ms) * (E2B_CPUS * E2B_CPU.usd + E2B_MEMORY_GB * E2B_MEMORY.usd)
         }),
         "agent37" => {
+            let memory_u32 = memory as u32;
             let compute = cpu * AGENT37_CPU.usd + memory * AGENT37_MEMORY.usd;
             let compute = if matches!(kind, Some("vm" | "android")) {
                 compute * AGENT37_VM_COMPUTE.factor

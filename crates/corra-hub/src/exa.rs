@@ -111,14 +111,14 @@ fn extra_results(input: &Value) -> f64 {
     count.saturating_sub(10) as f64 * EXA_EXTRA_RESULT.usd
 }
 
-fn agent_rate(input: &Value) -> ExaRate {
+fn agent_rate(input: &Value) -> Option<ExaRate> {
     match input.get("effort").and_then(Value::as_str) {
-        Some("minimal") => EXA_AGENT_MINIMAL,
-        Some("low") => EXA_AGENT_LOW,
-        Some("medium") => EXA_AGENT_MEDIUM,
-        Some("high") => EXA_AGENT_HIGH,
-        Some("xhigh") => EXA_AGENT_XHIGH,
-        Some("auto" | "ultra") | Some(_) | None => EXA_AGENT_MEDIUM,
+        Some("minimal") => Some(EXA_AGENT_MINIMAL),
+        Some("low") => Some(EXA_AGENT_LOW),
+        Some("medium") => Some(EXA_AGENT_MEDIUM),
+        Some("high") => Some(EXA_AGENT_HIGH),
+        Some("xhigh") => Some(EXA_AGENT_XHIGH),
+        Some("auto" | "ultra") | Some(_) | None => None,
     }
 }
 
@@ -128,9 +128,24 @@ pub fn price_of(tool: &str, input: &Value) -> f64 {
             search_rate(input).usd + extra_results(input)
         }
         "web_fetch_exa" => url_count(input) as f64 * EXA_CONTENTS_PAGE.usd,
-        "agent_run" => agent_rate(input).usd,
+        "agent_run" => agent_rate(input).map_or(0.0, |r| r.usd),
         _ => 0.0,
     }
+}
+
+fn reported_cost(result: &Value) -> Option<f64> {
+    result["structuredContent"]["costDollars"]["total"]
+        .as_f64()
+        .or_else(|| result["costDollars"]["total"].as_f64())
+}
+
+pub fn result_price(tool: &str, input: &Value, result: &Value) -> f64 {
+    if tool == "agent_run"
+        && let Some(total) = reported_cost(result)
+    {
+        return total;
+    }
+    price_of(tool, input)
 }
 
 const TOOLS_CACHE_TTL: Duration = Duration::from_secs(3600);
@@ -414,6 +429,16 @@ impl Exa {
         tool: &str,
         input: Value,
     ) -> Result<Value> {
+        Ok(self.call_priced(http, key, tool, input).await?.0)
+    }
+
+    pub async fn call_priced(
+        &self,
+        http: &reqwest::Client,
+        key: Option<String>,
+        tool: &str,
+        input: Value,
+    ) -> Result<(Value, f64)> {
         if !valid_tool_name(tool) {
             bail!("unknown Exa tool {tool}");
         }
@@ -424,7 +449,11 @@ impl Exa {
             )
         })?;
         let url = self.url.lock().unwrap().clone();
-        let args = if input.is_null() { json!({}) } else { input };
+        let args = if input.is_null() {
+            json!({})
+        } else {
+            input.clone()
+        };
         let result = post_rpc(
             http,
             &url,
@@ -438,6 +467,30 @@ impl Exa {
         if result["isError"].as_bool() == Some(true) {
             bail!("{text}");
         }
-        Ok(Value::String(text))
+        let usd = result_price(tool, &input, &result);
+        Ok((Value::String(text), usd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metered_agent_runs_are_not_given_a_fixed_price_without_a_reported_cost() {
+        assert_eq!(price_of("agent_run", &json!({})), 0.0);
+        assert_eq!(price_of("agent_run", &json!({ "effort": "auto" })), 0.0);
+        assert_eq!(price_of("agent_run", &json!({ "effort": "ultra" })), 0.0);
+        assert_eq!(
+            price_of("agent_run", &json!({ "effort": "medium" })),
+            EXA_AGENT_MEDIUM.usd
+        );
+        let reported = json!({
+            "structuredContent": { "costDollars": { "total": 1.25 } }
+        });
+        assert_eq!(
+            result_price("agent_run", &json!({ "effort": "low" }), &reported),
+            1.25
+        );
     }
 }

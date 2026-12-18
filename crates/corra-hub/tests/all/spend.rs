@@ -110,17 +110,33 @@ async fn a_machine_asleep_pays_only_its_disk_where_the_provider_bills_it() {
 }
 
 #[tokio::test]
-async fn an_awake_machine_survives_a_restart_without_losing_or_doubling_its_time() {
+async fn an_awake_machine_survives_a_hub_restart_without_losing_or_doubling_its_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
     let id = {
-        let db = open(&path).await;
-        let id = machine(&db, "awake", "modal", "vm", "4x8", MachineStatus::Creating).await;
+        let built = corra_hub::build(corra_hub::Options {
+            data: dir.path().to_path_buf(),
+            public_url: "http://127.0.0.1:1".into(),
+            dev_no_auth: false,
+            storage: None,
+        })
+        .await
+        .unwrap();
+        let db = built.state.hub.db();
+        let id = machine(db, "awake", "modal", "vm", "4x8", MachineStatus::Creating).await;
         db.set_machine_awake(id, Some(T0)).await.unwrap();
+        built.state.hub.begin_shutdown();
         id
     };
-    let db = open(&path).await;
-    let got = report(&db, T0 + HOUR).await;
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let got = report(built.state.hub.db(), T0 + HOUR).await;
     assert_eq!(got.machines.len(), 1, "{:?}", got.machines);
     assert_eq!(
         (got.machines[0].awake_ms, got.machines[0].asleep_ms),
@@ -137,6 +153,7 @@ async fn an_awake_machine_survives_a_restart_without_losing_or_doubling_its_time
         )
         .unwrap();
     assert_eq!(rows, 1);
+    built.state.hub.begin_shutdown();
 }
 
 #[tokio::test]
@@ -185,4 +202,23 @@ async fn an_agent37_vm_with_no_project_is_priced_and_shown_under_its_own_name() 
         )
         .unwrap();
     assert_eq!(paired_rows, 0);
+}
+
+#[tokio::test]
+async fn sprites_and_e2b_are_priced_at_the_shapes_their_providers_make() {
+    let hour = HOUR;
+    let sprites = pricing::machine_cost("sprites", Some("sprite"), "4x8", false, hour).unwrap();
+    let expected = (pricing::SPRITES_CPUS * pricing::SPRITES_CPU.usd
+        + pricing::SPRITES_MEMORY_GB * pricing::SPRITES_MEMORY.usd
+        + pricing::SPRITES_DISK_GB * pricing::SPRITES_HOT_STORAGE.usd)
+        * (hour as f64 / 3_600_000.0);
+    assert!(
+        (sprites - expected).abs() < 1e-12,
+        "{sprites} vs {expected}"
+    );
+    let e2b = pricing::machine_cost("e2b", Some("sandbox"), "4x8", false, hour).unwrap();
+    let expected = (pricing::E2B_CPUS * pricing::E2B_CPU.usd
+        + pricing::E2B_MEMORY_GB * pricing::E2B_MEMORY.usd)
+        * (hour as f64 / 1000.0);
+    assert!((e2b - expected).abs() < 1e-12, "{e2b} vs {expected}");
 }
