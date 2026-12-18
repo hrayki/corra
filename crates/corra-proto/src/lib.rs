@@ -1020,6 +1020,9 @@ pub struct CredentialInfo {
 pub struct SizeLimits {
     pub cpus: Vec<u32>,
     pub memory_gb: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sizes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

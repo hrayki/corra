@@ -54,6 +54,7 @@ pub struct Description {
 pub struct Limits {
     pub cpus: &'static [u32],
     pub memory_gb: &'static [u32],
+    pub sizes: &'static [&'static str],
 }
 
 pub struct Kind {
@@ -74,6 +75,8 @@ impl From<Kind> for KindInfo {
             limits: k.limits.map(|l| SizeLimits {
                 cpus: l.cpus.to_vec(),
                 memory_gb: l.memory_gb.to_vec(),
+                sizes: (!l.sizes.is_empty())
+                    .then(|| l.sizes.iter().map(|s| (*s).to_string()).collect()),
             }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
@@ -83,6 +86,22 @@ impl From<Kind> for KindInfo {
 
 pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
     let w = Size::parse(want);
+    if let Some(sizes) = limits.sizes.as_deref().filter(|sizes| !sizes.is_empty()) {
+        let mut shapes: Vec<(Size, &str)> = sizes
+            .iter()
+            .filter_map(|s| Size::exact(s).map(|size| (size, s.as_str())))
+            .collect();
+        shapes.sort_by_key(|(size, _)| (size.cpu, size.memory_gb));
+        if let Some((_, shape)) = shapes
+            .iter()
+            .find(|(size, _)| size.cpu >= w.cpu && size.memory_gb >= w.memory_gb)
+        {
+            return (*shape).to_string();
+        }
+        if let Some((_, shape)) = shapes.last() {
+            return (*shape).to_string();
+        }
+    }
     let pick = |xs: &[u32], want: u32| {
         xs.iter()
             .copied()
@@ -98,6 +117,16 @@ pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
 }
 
 pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
+    if let Some(sizes) = limits.sizes.as_deref().filter(|sizes| !sizes.is_empty()) {
+        let parsed = Size::exact(size);
+        if parsed.is_some() && sizes.iter().any(|allowed| Size::exact(allowed) == parsed) {
+            return Ok(());
+        }
+        bail!(
+            "{size} isn't a size this kind offers: give one of {}",
+            sizes.join(", ")
+        );
+    }
     let list = |xs: &[u32]| {
         xs.iter()
             .map(|x| x.to_string())
@@ -743,8 +772,9 @@ impl Providers {
             size: Size::parse(&m.size),
             env: self.machine_env(hub, m.id).await?,
         };
-        let started = match (woke, hub.db().machine_sleep_ref(m.id).await?) {
-            (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
+        let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;
+        let started = match (woke, sleep_ref.as_deref()) {
+            (true, Some(sleep_ref)) => provider.wake(hub, sleep_ref, req).await,
             _ => provider.create(hub, req).await,
         };
         match started {
@@ -754,10 +784,18 @@ impl Providers {
                     m.id,
                     format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
                 );
+                let left_running = if woke && let Some(sleep_ref) = sleep_ref.as_deref() {
+                    matches!(
+                        provider.status(hub, sleep_ref).await,
+                        Ok(ProviderStatus::Running | ProviderStatus::Gone)
+                    )
+                } else {
+                    false
+                };
                 hub.db()
                     .move_machine(
                         m.id,
-                        if woke {
+                        if woke && !left_running {
                             MachineStatus::Asleep
                         } else {
                             MachineStatus::Failed
@@ -814,8 +852,13 @@ impl Providers {
             bail!("the machine was removed before it started");
         }
         hub.publish_machine(m.id).await;
-        let r = self.launch(hub, &provider, m, woke).await?;
-        hub.db().set_machine_provider_ref(m.id, &r).await?;
+        let r = if !woke && let Some(existing) = hub.db().machine_provider_ref(m.id).await? {
+            existing
+        } else {
+            let r = self.launch(hub, &provider, m, woke).await?;
+            hub.db().set_machine_provider_ref(m.id, &r).await?;
+            r
+        };
         hub.db().set_machine_awake(m.id, Some(now_ms())).await?;
         Self::wait_and_prepare(hub, &provider, p, m, &r).await?;
         Ok(m.id)

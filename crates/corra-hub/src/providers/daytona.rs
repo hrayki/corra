@@ -303,6 +303,7 @@ impl Provider for Daytona {
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
+                        sizes: &[],
                     }),
                     sleeps: "It's stopped, keeping its disk.",
                     max_hours: Some(24),

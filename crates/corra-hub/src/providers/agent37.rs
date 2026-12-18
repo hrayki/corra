@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::http::{Api, secret, unless_gone, with_body};
 use super::{
     BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, RUNNER_ONCE_SCRIPT, boot_command, dns_name, hub_tag,
+    ProviderStatus, boot_command, dns_name, hub_tag,
 };
 use crate::hub::Hub;
 
@@ -17,12 +17,15 @@ const SANDBOX: &str = "https://sandbox.agent37.app/v1";
 const NAME: &str = "Agent37";
 const CONTAINER_CPUS: &[u32] = &[2, 4];
 const CONTAINER_MEMORY_GB: &[u32] = &[4, 8, 16, 32];
+const CONTAINER_SHAPES: &[&str] = &["2x4", "4x8", "4x16", "4x32"];
 const VM_CPUS: &[u32] = &[2, 4, 8];
 const VM_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
+const VM_SHAPES: &[&str] = &["2x4", "2x8", "4x8", "4x16", "4x32", "8x32", "8x64"];
 const VM_DISK_GB: u32 = 40;
 const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
-const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; exec /usr/local/bin/corra-runner";
+const ANDROID_RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; mkdir -p \"$b\"; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null &";
+const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null &";
 pub const ANDROID_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
 #[derive(Debug, Clone, Copy)]
@@ -84,9 +87,11 @@ impl Agent37 {
         &self,
         hub: &Hub,
         base: &str,
+        sandbox: bool,
         method: Method,
         path: &str,
         body: Option<Value>,
+        headers: &[(&str, String)],
     ) -> Result<Value> {
         let url = format!("{base}{path}");
         let key: String = secret(hub, "agent37.key")
@@ -95,11 +100,17 @@ impl Agent37 {
             .collect();
         self.http
             .call(hub.http(), |c| {
-                let rb = c
-                    .request(method.clone(), &url)
-                    .bearer_auth(&key)
-                    .header("X-Agent37-Key", &key);
-                with_body(rb, body.as_ref())
+                let mut rb = c.request(method.clone(), &url);
+                rb = if sandbox {
+                    rb.header("X-Agent37-Key", &key)
+                } else {
+                    rb.bearer_auth(&key)
+                };
+                rb = with_body(rb, body.as_ref());
+                for (name, value) in headers {
+                    rb = rb.header(*name, value);
+                }
+                rb
             })
             .await
     }
@@ -111,16 +122,31 @@ impl Agent37 {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        self.call(hub, &self.api, method, path, body).await
+        self.call(hub, &self.api, false, method, path, body, &[])
+            .await
+    }
+
+    async fn api_with_headers(
+        &self,
+        hub: &Hub,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        headers: &[(&str, String)],
+    ) -> Result<Value> {
+        self.call(hub, &self.api, false, method, path, body, headers)
+            .await
     }
 
     async fn exec(&self, hub: &Hub, id: &str, body: Value) -> Result<Value> {
         self.call(
             hub,
             &self.sandbox,
+            true,
             Method::POST,
             &format!("/instances/{id}/exec"),
             Some(body),
+            &[],
         )
         .await
     }
@@ -149,15 +175,19 @@ impl Agent37 {
     async fn start_runner(&self, hub: &Hub, id: &str, current: &Value, script: &str) -> Result<()> {
         self.wait_running(hub, id, current.clone()).await?;
         let answer = self
-            .exec(hub, id, json!({ "command": script, "background": true }))
+            .exec(hub, id, json!({ "command": script, "background": false }))
             .await?;
-        if let Some(code) = answer["exit_code"].as_i64()
-            && code != 0
-        {
-            bail!(
-                "Agent37 couldn't start the runner: {}",
-                answer["stderr"].as_str().unwrap_or("unknown error").trim()
-            );
+        let code = answer["exit_code"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("Agent37 didn't report the runner's exit code"))?;
+        if code != 0 {
+            let why = answer["stderr"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| answer["stdout"].as_str().filter(|s| !s.trim().is_empty()))
+                .map(str::trim)
+                .unwrap_or("no error output");
+            bail!("Agent37 couldn't start the runner (exit code {code}): {why}");
         }
         Ok(())
     }
@@ -253,6 +283,7 @@ impl Provider for Agent37 {
                     limits: Some(Limits {
                         cpus: VM_CPUS,
                         memory_gb: VM_MEMORY_GB,
+                        sizes: VM_SHAPES,
                     }),
                     sleeps: "It's stopped, and only its disk is billed.",
                     max_hours: None,
@@ -265,6 +296,7 @@ impl Provider for Agent37 {
                     limits: Some(Limits {
                         cpus: CONTAINER_CPUS,
                         memory_gb: CONTAINER_MEMORY_GB,
+                        sizes: CONTAINER_SHAPES,
                     }),
                     sleeps: "It's stopped, and only its disk is billed.",
                     max_hours: None,
@@ -347,6 +379,7 @@ impl Provider for Agent37 {
     }
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
+        let machine = req.machine;
         let android = req.kind == "android";
         let template = if android {
             ANDROID_TEMPLATE.to_string()
@@ -383,7 +416,13 @@ impl Provider for Agent37 {
             "name": name
         });
         let v = self
-            .api(hub, Method::POST, "/instances", Some(body))
+            .api_with_headers(
+                hub,
+                Method::POST,
+                "/instances",
+                Some(body),
+                &[("Idempotency-Key", machine.to_string())],
+            )
             .await?;
         let id = v["id"]
             .as_str()
@@ -397,7 +436,11 @@ impl Provider for Agent37 {
             self.destroy_unstarted(hub, &id).await;
             return Err(e);
         }
-        if android && let Err(e) = self.start_runner(hub, &id, &v, RUNNER_ONCE_SCRIPT).await {
+        if android
+            && let Err(e) = self
+                .start_runner(hub, &id, &v, ANDROID_RUNNER_ONCE_SCRIPT)
+                .await
+        {
             if let Err(cleanup) = self.destroy(hub, &id).await {
                 tracing::warn!(instance = %id, "couldn't delete an Android machine that didn't start: {cleanup:#}");
             }
@@ -419,7 +462,7 @@ impl Provider for Agent37 {
             hub,
             Method::POST,
             &format!("/instances/{provider_ref}/sleep"),
-            Some(json!({})),
+            None,
         )
         .await?;
         Ok(provider_ref.to_string())
@@ -431,33 +474,48 @@ impl Provider for Agent37 {
                 hub,
                 Method::POST,
                 &format!("/instances/{sleep_ref}/start"),
-                Some(json!({})),
+                None,
             )
             .await?;
-        let fresh = memory_not_restored(&ack);
-        let current = if ack["status"]
-            .as_str()
-            .is_some_and(|s| matches!(s, "" | "running"))
-        {
-            if fresh {
-                ack
+        let result: Result<()> = async {
+            let fresh = memory_not_restored(&ack);
+            let current = if ack["status"]
+                .as_str()
+                .is_some_and(|s| matches!(s, "" | "running"))
+            {
+                if fresh {
+                    ack
+                } else {
+                    self.api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
+                        .await?
+                }
             } else {
-                self.api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
-                    .await?
+                self.wait_running(hub, sleep_ref, ack).await?
+            };
+            let current = self.wait_running(hub, sleep_ref, current).await?;
+            let fresh = fresh || memory_not_restored(&current);
+            if req.kind == "android" {
+                self.start_runner(hub, sleep_ref, &current, ANDROID_RUNNER_ONCE_SCRIPT)
+                    .await?;
+            } else if fresh {
+                self.start_runner(hub, sleep_ref, &current, BASE_RUNNER_ONCE_SCRIPT)
+                    .await?;
             }
-        } else {
-            self.wait_running(hub, sleep_ref, ack).await?
-        };
-        let current = self.wait_running(hub, sleep_ref, current).await?;
-        let fresh = fresh || memory_not_restored(&current);
-        if req.kind == "android" {
-            self.start_runner(hub, sleep_ref, &current, RUNNER_ONCE_SCRIPT)
-                .await?;
-        } else if fresh {
-            self.start_runner(hub, sleep_ref, &current, BASE_RUNNER_ONCE_SCRIPT)
-                .await?;
+            Ok(())
         }
-        Ok(sleep_ref.to_string())
+        .await;
+        match result {
+            Ok(()) => Ok(sleep_ref.to_string()),
+            Err(e) => {
+                if let Err(sleep_err) = self.sleep(hub, sleep_ref).await {
+                    tracing::warn!(
+                        instance = %sleep_ref,
+                        "couldn't put a woken Agent37 instance back to sleep: {sleep_err:#}"
+                    );
+                }
+                Err(e)
+            }
+        }
     }
 
     async fn forget(&self, hub: &Hub, sleep_ref: &str) -> Result<()> {
@@ -525,9 +583,18 @@ impl Provider for Agent37 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::Size;
+    use corra_proto::SizeLimits;
 
     #[test]
     fn every_size_asks_for_a_disk_agent37_allows() {
+        let limits = |cpus: &[u32], memory_gb: &[u32], sizes: &[&str]| SizeLimits {
+            cpus: cpus.to_vec(),
+            memory_gb: memory_gb.to_vec(),
+            sizes: Some(sizes.iter().map(|s| (*s).to_string()).collect()),
+        };
+        let container = limits(CONTAINER_CPUS, CONTAINER_MEMORY_GB, CONTAINER_SHAPES);
+        let vm = limits(VM_CPUS, VM_MEMORY_GB, VM_SHAPES);
         let container_max = |memory_gb: u32| match memory_gb {
             4 => 12,
             8 => 20,
@@ -535,16 +602,38 @@ mod tests {
             32 => 80,
             _ => 0,
         };
-        for &memory in CONTAINER_MEMORY_GB {
+        for &shape in CONTAINER_SHAPES {
+            assert!(crate::providers::check_limits(&container, shape).is_ok());
+            let memory = Size::exact(shape).unwrap().memory_gb;
             let d = disk_gb("container", memory);
             assert!(
                 (2..=container_max(memory)).contains(&d),
-                "{memory} GB container asks for {d} GB"
+                "{shape} asks for {d} GB"
             );
         }
-        for &memory in VM_MEMORY_GB {
-            assert_eq!(disk_gb("vm", memory), VM_DISK_GB);
+        for &shape in VM_SHAPES {
+            assert!(crate::providers::check_limits(&vm, shape).is_ok());
+            assert_eq!(
+                disk_gb("vm", Size::exact(shape).unwrap().memory_gb),
+                VM_DISK_GB
+            );
         }
+        for bad in ["2x8", "2x16", "4x4", "8x8", "8x16", "8x64", "lots"] {
+            assert!(
+                crate::providers::check_limits(&container, bad).is_err(),
+                "container accepted {bad}"
+            );
+        }
+        for bad in [
+            "2x16", "2x32", "2x64", "4x4", "4x64", "8x4", "8x8", "8x16", "lots",
+        ] {
+            assert!(
+                crate::providers::check_limits(&vm, bad).is_err(),
+                "vm accepted {bad}"
+            );
+        }
+        assert_eq!(crate::providers::fit_limits(&container, "2x6"), "4x8");
+        assert_eq!(crate::providers::fit_limits(&vm, "8x8"), "8x32");
         for &(cpu, memory) in ANDROID_SIZES {
             assert!(android_size_ok(&format!("{cpu}x{memory}")));
         }

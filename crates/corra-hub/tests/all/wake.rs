@@ -22,6 +22,7 @@ struct Fake {
     naps: Mutex<bool>,
     nap: tokio::sync::Notify,
     asked: std::sync::atomic::AtomicUsize,
+    fail_wake: Mutex<bool>,
 }
 
 fn machine_token(req: CreateRequest) -> Option<String> {
@@ -58,6 +59,9 @@ impl Provider for Fake {
     }
     async fn wake(&self, _hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
         self.calls.lock().unwrap().push(format!("wake {sleep_ref}"));
+        if *self.fail_wake.lock().unwrap() {
+            anyhow::bail!("wake refused");
+        }
         self.release.notified().await;
         *self.token.lock().unwrap() = machine_token(req);
         Ok("box-2".into())
@@ -116,6 +120,7 @@ async fn build(
         naps: Mutex::new(false),
         nap: tokio::sync::Notify::new(),
         asked: Default::default(),
+        fail_wake: Mutex::new(false),
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
@@ -1075,4 +1080,37 @@ async fn a_download_wakes_its_sleeping_machine_and_answers_once_the_file_starts(
     );
     assert_eq!(status(&hub, m).await, MachineStatus::Connected);
     assert_eq!(sent.await.unwrap(), 204);
+}
+
+#[tokio::test]
+async fn a_wake_that_fails_with_a_gone_instance_marks_the_machine_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Gone).await;
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Asleep,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("snap"))
+        .await
+        .unwrap();
+    *fake.fail_wake.lock().unwrap() = true;
+    let err = hub
+        .providers()
+        .start_for_project(&hub, &p)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("wake refused"), "{err}");
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Failed);
 }

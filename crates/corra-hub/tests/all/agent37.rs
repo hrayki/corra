@@ -18,23 +18,40 @@ struct Cloud {
     next: u64,
     builds: HashMap<String, Value>,
     instances: HashMap<String, Value>,
+    idempotency: HashMap<String, String>,
     wake_reason: Value,
+    create_initial: Option<String>,
+    polls_until_running: u32,
+    get_count: u32,
+    poll_failure: bool,
+    exec_response: Value,
     log: Vec<String>,
 }
 
 type S = State<Arc<Mutex<Cloud>>>;
 
-fn auth(headers: &HeaderMap) -> bool {
+fn auth_api(headers: &HeaderMap) -> bool {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "Bearer sk_live_test")
+        && headers.get("x-agent37-key").is_none()
+}
+
+fn auth_sandbox(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-agent37-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "sk_live_test")
+        && headers.get("authorization").is_none()
 }
 
 async fn real_build(
     State(c): S,
+    headers: HeaderMap,
     axum::Json(b): axum::Json<Value>,
 ) -> (StatusCode, axum::Json<Value>) {
+    assert!(auth_api(&headers));
     let mut c = c.lock().unwrap();
     let id = format!("tb_{}", c.next);
     c.next += 1;
@@ -72,7 +89,7 @@ async fn start_build(
     Path(id): Path<String>,
     axum::Json(_): axum::Json<Value>,
 ) -> StatusCode {
-    assert!(auth(&headers));
+    assert!(auth_api(&headers));
     let mut c = c.lock().unwrap();
     c.log.push(format!("start build {id}"));
     if let Some(b) = c.builds.get_mut(&id) {
@@ -84,8 +101,10 @@ async fn start_build(
 
 async fn build_status(
     State(c): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
     let c = c.lock().unwrap();
     c.builds
         .get(&id)
@@ -99,8 +118,21 @@ async fn create_instance(
     headers: HeaderMap,
     axum::Json(b): axum::Json<Value>,
 ) -> (StatusCode, axum::Json<Value>) {
-    assert!(auth(&headers));
+    assert!(auth_api(&headers));
     let mut c = c.lock().unwrap();
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .expect("create needs an Idempotency-Key")
+        .to_string();
+    if let Some(existing) = c.idempotency.get(&key).cloned() {
+        let inst = c
+            .instances
+            .get(&existing)
+            .cloned()
+            .expect("idempotent instance");
+        return (StatusCode::OK, axum::Json(inst));
+    }
     let id = format!("inst{}", c.next);
     c.next += 1;
     c.log.push(format!(
@@ -113,30 +145,48 @@ async fn create_instance(
         b["name"].as_str().unwrap(),
         b["env"]["CORRA_TOKEN"]
     ));
+    let status = c.create_initial.clone().unwrap_or_else(|| "running".into());
     let inst = json!({
         "id": id,
-        "status": "running",
+        "status": status,
         "template": b["template"],
         "resources": b["resources"],
         "name": b["name"]
     });
-    c.instances.insert(id, inst.clone());
+    c.instances.insert(id.clone(), inst.clone());
+    c.idempotency.insert(key, id);
     (StatusCode::CREATED, axum::Json(inst))
 }
 
 async fn get_instance(
     State(c): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<axum::Json<Value>, StatusCode> {
-    let c = c.lock().unwrap();
-    c.instances
-        .get(&id)
-        .cloned()
-        .map(axum::Json)
-        .ok_or(StatusCode::NOT_FOUND)
+    assert!(auth_api(&headers));
+    let mut c = c.lock().unwrap();
+    let status = c.instances.get(&id).ok_or(StatusCode::NOT_FOUND)?["status"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let mut next = None;
+    if status == "provisioning" {
+        c.get_count += 1;
+        if c.poll_failure {
+            next = Some("failed");
+        } else if c.get_count >= c.polls_until_running {
+            next = Some("running");
+        }
+    }
+    let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
+    if let Some(status) = next {
+        inst["status"] = json!(status);
+    }
+    Ok(axum::Json(inst.clone()))
 }
 
-async fn list_instances(State(c): S) -> axum::Json<Value> {
+async fn list_instances(State(c): S, headers: HeaderMap) -> axum::Json<Value> {
+    assert!(auth_api(&headers));
     let c = c.lock().unwrap();
     let list: Vec<Value> = c
         .instances
@@ -149,8 +199,12 @@ async fn list_instances(State(c): S) -> axum::Json<Value> {
 
 async fn sleep_instance(
     State(c): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
+    assert!(body.is_empty(), "sleep must send no body");
     let mut c = c.lock().unwrap();
     c.log.push(format!("sleep {id}"));
     let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
@@ -160,8 +214,12 @@ async fn sleep_instance(
 
 async fn start_instance(
     State(c): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
+    assert!(body.is_empty(), "start must send no body");
     let mut c = c.lock().unwrap();
     c.log.push(format!("start {id}"));
     let reason = c.wake_reason.clone();
@@ -173,8 +231,10 @@ async fn start_instance(
 
 async fn delete_instance(
     State(c): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<axum::Json<Value>, StatusCode> {
+    assert!(auth_api(&headers));
     let mut c = c.lock().unwrap();
     c.log.push(format!("delete {id}"));
     c.instances.remove(&id).ok_or(StatusCode::NOT_FOUND)?;
@@ -187,19 +247,21 @@ async fn exec_instance(
     Path(id): Path<String>,
     axum::Json(b): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, StatusCode> {
-    assert!(auth(&headers));
-    assert_eq!(
-        headers.get("x-agent37-key").and_then(|v| v.to_str().ok()),
-        Some("sk_live_test")
-    );
+    assert!(auth_sandbox(&headers));
     let mut c = c.lock().unwrap();
     c.instances.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let background = b["background"].as_bool().unwrap_or(false);
     c.log.push(format!(
-        "exec {id} background={} command={}",
-        b["background"],
+        "exec {id} background={background} command={}",
         b["command"].as_str().unwrap_or("")
     ));
-    Ok(axum::Json(json!({ "pid": 42 })))
+    Ok(axum::Json(if background {
+        json!({ "pid": 42 })
+    } else if c.exec_response.is_null() {
+        json!({ "exit_code": 0, "stdout": "", "stderr": "", "truncated": false })
+    } else {
+        c.exec_response.clone()
+    }))
 }
 
 async fn fake() -> (String, Arc<Mutex<Cloud>>) {
@@ -339,7 +401,7 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
         "{log:?}"
     );
     assert!(
-        log[1].starts_with(&format!("exec {id} background=true command=")),
+        log[1].starts_with(&format!("exec {id} background=false command=")),
         "{log:?}"
     );
     assert!(log[1].contains("/dist/runner"), "{log:?}");
@@ -350,7 +412,7 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
     assert_eq!(log[0], format!("sleep {id}"));
     assert_eq!(log[1], format!("start {id}"));
     assert!(
-        log[2].starts_with(&format!("exec {id} background=true")),
+        log[2].starts_with(&format!("exec {id} background=false")),
         "{log:?}"
     );
 
@@ -378,10 +440,136 @@ async fn a_woken_machine_whose_memory_was_not_restored_gets_a_runner() {
     assert_eq!(log.len(), 2, "{log:?}");
     assert_eq!(log[0], format!("start {id}"));
     assert!(
-        log[1].starts_with(&format!("exec {id} background=true command=")),
+        log[1].starts_with(&format!("exec {id} background=false command=")),
         "{log:?}"
     );
     assert!(log[1].contains("/dist/runner"), "{log:?}");
+}
+
+#[tokio::test]
+async fn creating_with_the_same_machine_twice_uses_one_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let first_req = req("vm", "4x8");
+    let machine = first_req.machine;
+    let first = p.create(&hub, first_req).await.unwrap();
+    let second_req = CreateRequest {
+        machine,
+        ..req("vm", "4x8")
+    };
+    let second = p.create(&hub, second_req).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(cloud.lock().unwrap().idempotency.len(), 1);
+    assert_eq!(
+        take(&cloud)
+            .iter()
+            .filter(|l| l.starts_with("create "))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_create_waits_for_provisioning_to_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    {
+        let mut c = cloud.lock().unwrap();
+        c.create_initial = Some("provisioning".into());
+        c.polls_until_running = 2;
+    }
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
+    let c = cloud.lock().unwrap();
+    assert_eq!(c.get_count, 2);
+    assert_eq!(c.instances[&id]["status"], "running");
+}
+
+#[tokio::test]
+async fn a_create_that_fails_while_waiting_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    {
+        let mut c = cloud.lock().unwrap();
+        c.create_initial = Some("provisioning".into());
+        c.poll_failure = true;
+    }
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let err = p
+        .create(&hub, req("vm", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("failed"), "{err}");
+    let c = cloud.lock().unwrap();
+    assert!(c.instances.is_empty());
+    assert!(
+        c.log.iter().any(|l| l.starts_with("delete ")),
+        "{:?}",
+        c.log
+    );
+}
+
+#[tokio::test]
+async fn an_android_runner_start_that_fails_is_refused_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    cloud.lock().unwrap().exec_response = json!({
+        "exit_code": 1,
+        "stderr": "couldn't fetch the runner",
+        "stdout": "",
+        "truncated": false
+    });
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let err = p
+        .create(&hub, req("android", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("couldn't fetch the runner"), "{err}");
+    let c = cloud.lock().unwrap();
+    assert!(c.instances.is_empty());
+    assert!(
+        c.log.iter().any(|l| l.starts_with("delete ")),
+        "{:?}",
+        c.log
+    );
+}
+
+#[tokio::test]
+async fn a_failed_wake_puts_the_android_instance_back_to_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let id = p.create(&hub, req("android", "4x8")).await.unwrap();
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    cloud.lock().unwrap().exec_response = json!({
+        "exit_code": 1,
+        "stderr": "couldn't fetch the runner",
+        "stdout": "",
+        "truncated": false
+    });
+    let err = p
+        .wake(&hub, &id, req("android", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("couldn't fetch the runner"), "{err}");
+    let log = take(&cloud);
+    let want = format!("sleep {id}");
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some(want.as_str()),
+        "{log:?}"
+    );
+    assert_eq!(cloud.lock().unwrap().instances[&id]["status"], "sleeping");
 }
 
 #[tokio::test]

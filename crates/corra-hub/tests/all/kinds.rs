@@ -34,6 +34,7 @@ impl Provider for Fake {
                     limits: Some(Limits {
                         cpus: &[2, 4, 8],
                         memory_gb: &[4, 8, 64],
+                        sizes: &[],
                     }),
                     sleeps: "",
                     max_hours: None,
@@ -46,6 +47,7 @@ impl Provider for Fake {
                     limits: Some(Limits {
                         cpus: &[2, 4],
                         memory_gb: &[4, 8],
+                        sizes: &[],
                     }),
                     sleeps: "",
                     max_hours: None,
@@ -225,6 +227,64 @@ async fn modal_refuses_a_size_it_does_not_offer() {
         })
         .await
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn agent37_refuses_shapes_it_does_not_accept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = setup(dir.path()).await;
+    let mut p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("agent37".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
+    for bad in ["4x4", "8x8", "2x64", "lots"] {
+        let err = hub
+            .place_project(&mut p, None, None, Some(bad.into()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("2x4, 2x8, 4x8, 4x16, 4x32, 8x32, 8x64"),
+            "{bad}: {err}"
+        );
+        assert_eq!(p.size, "4x8");
+    }
+    hub.place_project(&mut p, None, None, Some("8x32".into()))
+        .unwrap();
+    assert_eq!(p.size, "8x32");
+    hub.place_project(&mut p, None, Some("container".into()), Some("8x32".into()))
+        .unwrap_err();
+    hub.place_project(&mut p, None, Some("container".into()), Some("2x8".into()))
+        .unwrap_err();
+    for good in ["2x4", "4x8", "4x16", "4x32"] {
+        hub.place_project(&mut p, None, None, Some(good.into()))
+            .unwrap();
+        assert_eq!(p.size, good);
+    }
+    let mut old = hub
+        .create_project(NewProject {
+            name: "old".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    hub.place_project(&mut old, None, None, Some("8x8".into()))
+        .unwrap();
+    hub.place_project(&mut old, Some("agent37".into()), None, None)
+        .unwrap();
+    assert_eq!(
+        (
+            old.provider.as_str(),
+            old.kind.as_deref(),
+            old.size.as_str()
+        ),
+        ("agent37", Some("vm"), "8x32")
     );
 }
 
