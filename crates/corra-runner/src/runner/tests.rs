@@ -24,7 +24,7 @@ fn a_session_with_background_work_never_counts_as_settled() {
 }
 
 fn test_runner(dir: &std::path::Path) -> Runner {
-    runner_with(EventLog::at(&dir.join("local.db"), true).unwrap())
+    runner_with(EventLog::open(Some(dir), true).unwrap())
 }
 
 fn runner_with(log: EventLog) -> Runner {
@@ -117,10 +117,8 @@ async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
         id: 7,
         tx: client_tx,
     };
-    let store = r.log.store().clone();
     r.local_send(
         &client,
-        &store,
         thread,
         vec![InputPart::Text {
             text: "hello".into(),
@@ -155,10 +153,9 @@ async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
 #[tokio::test]
 async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_acked() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("events.db");
     let thread = new_id();
     {
-        let mut r = runner_with(EventLog::at(&path, false).unwrap());
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
         let (cmds, _sent) = mpsc::unbounded_channel();
         r.sessions.insert(thread, closing_session(thread, cmds));
         for text in ["first", "second"] {
@@ -170,7 +167,7 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
         }
         r.log.acked(thread, 1);
     }
-    let r = runner_with(EventLog::at(&path, false).unwrap());
+    let r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
     let unsent: Vec<(ThreadId, i64)> = r.log.unsent().iter().map(|(t, s, _, _)| (*t, *s)).collect();
     assert_eq!(unsent, [(thread, 2)]);
     assert!(
@@ -181,16 +178,19 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
     );
     r.log.acked(thread, 2);
     assert!(r.log.unsent().is_empty());
-    assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 0);
+    let c = rusqlite::Connection::open(dir.path().join("events.db")).unwrap();
+    let rows: i64 = c
+        .query_row("SELECT COUNT(*) FROM event_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[tokio::test]
 async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("events.db");
     let thread = new_id();
     {
-        let mut r = runner_with(EventLog::at(&path, false).unwrap());
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
         let (cmds, _sent) = mpsc::unbounded_channel();
         r.sessions.insert(thread, closing_session(thread, cmds));
         let event = Event::Notice {
@@ -199,7 +199,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
         };
         r.on_agent(thread, crate::agents::AgentOut::Event(event), None);
     }
-    let mut r = runner_with(EventLog::at(&path, false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
     let (tx, mut out) = mpsc::unbounded_channel();
     let welcome = corra_proto::runner::HubMsg::Welcome {
         machine: new_id(),
@@ -240,13 +240,23 @@ async fn the_desktop_keeps_events_the_hub_acked() {
     r.log.append(thread, 1, now_ms(), &event);
     r.log.acked(thread, 1);
     assert!(r.log.unsent().is_empty());
-    assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 1);
+    let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("copy.db")).unwrap();
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM event_queue WHERE thread = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 1);
+    assert!(copy.events_after(thread, 0).unwrap().is_empty());
 }
 
 #[test]
 fn a_session_started_while_the_hub_lacks_some_events_numbers_its_own_after_them() {
     let dir = tempfile::tempdir().unwrap();
-    let log = EventLog::at(&dir.path().join("events.db"), false).unwrap();
+    let log = EventLog::open(Some(dir.path()), false).unwrap();
     let thread = new_id();
     assert_eq!(log.next_seq(thread, 3), 3);
     let event = Event::Notice {
@@ -465,4 +475,179 @@ fn an_idle_thread_restarts_with_the_hubs_new_tools_and_a_running_turn_keeps_its_
         Some(tools_named(&["github.list"]))
     );
     assert_eq!(s.held.len(), 1);
+}
+
+fn local_thread(id: ThreadId) -> Thread {
+    Thread {
+        id,
+        project: new_id(),
+        title: "Local".into(),
+        agent: AgentKind::Claude,
+        machine: Some(new_id()),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 1,
+        updated_at: 1,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_local_thread_carries_its_own_state_session_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    {
+        let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
+        copy.seed_thread(&local_thread(thread)).unwrap();
+    }
+    let mut r = test_runner(dir.path());
+    r.log.session(thread, "own-session");
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let welcome = corra_proto::runner::HubMsg::Welcome {
+        machine: new_id(),
+        acks: vec![],
+        runner: None,
+        git_token: None,
+        managed: false,
+        api: None,
+        github: None,
+    };
+    r.on_welcome(welcome, &OutTx(tx));
+    let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();
+    let session = sent.iter().find_map(|m| {
+        if let RunnerMsg::SyncLocalThread {
+            thread: t,
+            session_id,
+            ..
+        } = m
+            && *t == thread
+        {
+            Some(session_id.clone())
+        } else {
+            None
+        }
+    });
+    assert_eq!(session, Some(Some("own-session".into())));
+}
+
+#[test]
+fn a_seeded_thread_without_events_is_still_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    {
+        let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
+        copy.seed_thread(&local_thread(thread)).unwrap();
+    }
+    let r = test_runner(dir.path());
+    assert!(
+        r.hello_threads().iter().any(|t| t.thread == thread),
+        "a seeded thread with no events must be listed in Hello"
+    );
+    assert!(
+        r.ended_while_offline.contains_key(&thread),
+        "a seeded thread with no events must be settled after reconnect"
+    );
+}
+
+#[test]
+fn newest_runner_seq_reads_the_whole_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    {
+        let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
+        copy.seed_thread(&local_thread(thread)).unwrap();
+    }
+    let conn = rusqlite::Connection::open(dir.path().join("copy.db")).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    for seq in 1..=201 {
+        let runner_seq = (seq == 1).then_some(50);
+        tx.execute(
+            "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, 'notice', ?4, ?5)",
+            rusqlite::params![
+                thread.to_string(),
+                seq,
+                seq,
+                serde_json::to_string(&Event::Notice {
+                    level: NoticeLevel::Info,
+                    text: format!("e{seq}"),
+                })
+                .unwrap(),
+                runner_seq
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let r = test_runner(dir.path());
+    assert_eq!(
+        r.log.copy().unwrap().newest_runner_seq(thread).unwrap(),
+        Some(50)
+    );
+    assert_eq!(r.log.next_seq(thread, 1), 51);
+}
+
+#[test]
+fn a_gapped_ack_stays_visible_to_the_client_until_the_copy_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    {
+        let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
+        copy.seed_thread(&local_thread(thread)).unwrap();
+    }
+    let conn = rusqlite::Connection::open(dir.path().join("copy.db")).unwrap();
+    conn.execute(
+        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, 1, 1, 'notice', ?2, 1)",
+        rusqlite::params![
+            thread.to_string(),
+            serde_json::to_string(&Event::Notice {
+                level: NoticeLevel::Info,
+                text: "already in copy".into(),
+            })
+            .unwrap()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO event_queue(thread, seq, ts, event, acked) VALUES (?1, 2, 2, ?2, 0)",
+        rusqlite::params![
+            thread.to_string(),
+            serde_json::to_string(&Event::Notice {
+                level: NoticeLevel::Info,
+                text: "gapped".into(),
+            })
+            .unwrap()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let mut r = test_runner(dir.path());
+    let copy = r.log.copy().unwrap().clone();
+    r.copy = Some(crate::copy::Sync::with_copy(copy));
+    r.copy
+        .as_ref()
+        .unwrap()
+        .place_ack(thread, 2, Some(3))
+        .unwrap();
+    assert_eq!(r.copy.as_ref().unwrap().events(thread).unwrap().len(), 1);
+    let unacked = r.unacked(thread).unwrap();
+    assert_eq!(unacked.local_seqs, vec![2]);
+    assert_eq!(unacked.events.len(), 1);
+    assert_eq!(unacked.events[0].seq, 2);
+    assert_eq!(
+        unacked.events[0].event,
+        Event::Notice {
+            level: NoticeLevel::Info,
+            text: "gapped".into(),
+        }
+    );
 }

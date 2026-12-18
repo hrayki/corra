@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use corra_proto::*;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -45,7 +46,207 @@ CREATE TABLE folders (
 type Migration = fn(&Transaction) -> Result<()>;
 const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, keep_inline_images];
 
-pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
+pub(crate) struct OldThread {
+    pub id: ThreadId,
+    pub title: String,
+    pub agent: AgentKind,
+    pub cwd: String,
+    pub settings: AgentSettings,
+    pub session_id: Option<String>,
+    pub status: ThreadStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub synced_thread: bool,
+    pub pinned_at: Option<i64>,
+    pub settled_at: Option<i64>,
+    pub hidden_at: Option<i64>,
+}
+
+impl OldThread {
+    pub fn to_thread(&self, project: ProjectId, machine: MachineId) -> Thread {
+        Thread {
+            id: self.id,
+            project,
+            title: if self.title.trim().is_empty() {
+                "Local thread".into()
+            } else {
+                self.title.clone()
+            },
+            agent: self.agent,
+            machine: Some(machine),
+            session_id: self.session_id.clone(),
+            cwd: self.cwd.clone(),
+            settings: self.settings.clone(),
+            status: self.status,
+            last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            pinned_at: self.pinned_at,
+            settled_at: self.settled_at,
+            hidden_at: self.hidden_at,
+            started_by: None,
+            nested: false,
+            worktree: None,
+        }
+    }
+}
+
+pub(crate) struct OldData {
+    pub threads: Vec<OldThread>,
+    pub events: Vec<(ThreadId, i64, i64, Event)>,
+    pub meta: Vec<(String, String)>,
+    pub folders: Vec<(String, i64)>,
+}
+
+pub(crate) fn read(path: &Path) -> Result<OldData> {
+    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    migrate(&mut conn)?;
+    let threads = read_threads(&conn)?;
+    let events = read_events(&conn)?;
+    let meta = conn
+        .prepare("SELECT key, value FROM meta")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let folders = conn
+        .prepare("SELECT path, last_used FROM folders")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(OldData {
+        threads,
+        events,
+        meta,
+        folders,
+    })
+}
+
+fn read_threads(conn: &Connection) -> Result<Vec<OldThread>> {
+    let rows = conn
+        .prepare(
+            "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, synced_thread, pinned_at, settled_at, hidden_at
+             FROM threads ORDER BY created_at ASC, id ASC",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+                r.get::<_, Option<i64>>(11)?,
+                r.get::<_, Option<i64>>(12)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = vec![];
+    for row in rows {
+        let (
+            id,
+            title,
+            agent,
+            cwd,
+            settings,
+            session_id,
+            status,
+            created_at,
+            updated_at,
+            synced_thread,
+            pinned_at,
+            settled_at,
+            hidden_at,
+        ) = row;
+        let Ok(id) = id.parse::<ThreadId>() else {
+            continue;
+        };
+        out.push(OldThread {
+            id,
+            title,
+            agent: AgentKind::parse(&agent).unwrap_or(AgentKind::Claude),
+            cwd,
+            settings: serde_json::from_str(&settings).unwrap_or_default(),
+            session_id,
+            status: ThreadStatus::parse(&status),
+            created_at,
+            updated_at,
+            synced_thread: synced_thread != 0,
+            pinned_at,
+            settled_at,
+            hidden_at,
+        });
+    }
+    Ok(out)
+}
+
+fn read_events(conn: &Connection) -> Result<Vec<(ThreadId, i64, i64, Event)>> {
+    let rows = conn
+        .prepare(
+            "SELECT thread_id, seq, ts, event FROM events WHERE synced = 0 ORDER BY thread_id ASC, seq ASC",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = vec![];
+    for (thread, seq, ts, raw) in rows {
+        let Ok(id) = thread.parse::<ThreadId>() else {
+            continue;
+        };
+        let Ok(event) = serde_json::from_str::<Event>(&raw) else {
+            continue;
+        };
+        out.push((id, seq, ts, event));
+    }
+    Ok(out)
+}
+
+pub(crate) fn finish_move(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    {
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("the old local store has no file name")?
+        .to_string();
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let old = parent.join(format!("{name}.old"));
+    for suffix in ["-wal", "-shm"] {
+        let from = parent.join(format!("{name}{suffix}"));
+        if from.exists() {
+            std::fs::rename(&from, parent.join(format!("{name}.old{suffix}")))
+                .with_context(|| format!("moving {}", from.display()))?;
+        }
+    }
+    std::fs::rename(path, &old)
+        .with_context(|| format!("moving {} to {}", path.display(), old.display()))?;
+    Ok(())
+}
+
+pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let newest = MIGRATIONS.len() as i64 + 1;
     if found > newest {
@@ -58,7 +259,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
     let mut at = found;
     if at == 0 {
         let empty: bool = tx.query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threads')",
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('threads', 'events'))",
             [],
             |r| r.get(0),
         )?;

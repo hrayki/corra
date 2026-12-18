@@ -12,7 +12,6 @@ use super::desktop::{Client, NewThread, Subs, needs_hub};
 use super::{OutTx, Runner};
 use crate::agents::SessionCmd;
 use crate::files;
-use crate::local::store::{LocalStore, LocalThread};
 
 pub(super) struct Unacked {
     pub(super) local_seqs: Vec<i64>,
@@ -26,17 +25,11 @@ impl Runner {
             .as_ref()
             .ok_or_else(|| anyhow!("no such thread"))?;
         let base = copy.newest_seq(thread)?;
-        let store = self.log.store();
-        let rows = match copy.newest_runner_seq(thread)? {
-            Some(placed) => store.events_after_in(thread, placed)?,
-            None => store.unsynced_events_in(thread)?,
-        };
+        let after = copy.newest_runner_seq(thread)?.unwrap_or(0);
+        let rows = self.log.queue_events_after(thread, after)?;
         let agent = match copy.thread(thread)? {
             Some(t) => t.agent,
-            None => match store.get_thread(thread)? {
-                Some(t) => t.agent,
-                None => bail!("no such thread"),
-            },
+            None => bail!("no such thread"),
         };
         let mut out = Unacked {
             local_seqs: vec![],
@@ -52,25 +45,6 @@ impl Runner {
             out.local_seqs.push(local_seq);
         }
         Ok(out)
-    }
-
-    pub(super) fn offline_thread(&self, mut t: Thread) -> Thread {
-        if let Ok(Some(lt)) = self.log.store().get_thread(t.id) {
-            t.status = lt.status;
-            if lt.session_id.is_some() {
-                t.session_id = lt.session_id;
-            }
-        }
-        if let Some(s) = self.sessions.get(&t.id) {
-            t.status = s.status;
-        }
-        if self.is_own_thread(t.id)
-            && let Ok(unacked) = self.unacked(t.id)
-            && let Some(last) = unacked.events.last()
-        {
-            t.last_seq = t.last_seq.max(last.seq);
-        }
-        t
     }
 
     pub(super) fn offline_push_thread(&self, pushed: &Thread) -> Thread {
@@ -299,10 +273,8 @@ impl Runner {
             settings,
             input,
             project: self.offline_thread_project(project),
-            seed: true,
         };
-        let store = self.log.store().clone();
-        self.create_thread(client, &store, subs, new, tx);
+        self.create_thread(client, subs, new, tx);
     }
 
     fn offline_send_call(&mut self, client: &Client, call: AppCall, tx: Option<&OutTx>) {
@@ -316,12 +288,8 @@ impl Runner {
         else {
             return;
         };
-        let store = self.log.store().clone();
         if self.is_own_thread(thread) {
-            if let Err(e) = self.ensure_local_thread(&store, thread) {
-                return client.err(format!("{e:#}"));
-            }
-            self.local_send(client, &store, thread, input, settings, tx);
+            self.local_send(client, thread, input, settings, tx);
         } else if self.copy_has_thread(thread) {
             let call = AppCall::Send {
                 thread,
@@ -343,8 +311,7 @@ impl Runner {
         if !self.is_own_thread(thread) {
             return needs_hub(client);
         }
-        let store = self.log.store().clone();
-        self.thread_call(client, &store, AppCall::Interrupt { thread });
+        self.thread_call(client, AppCall::Interrupt { thread });
     }
 
     fn offline_stop_agent(&mut self, client: &Client, call: AppCall) {
@@ -354,8 +321,7 @@ impl Runner {
         if !self.is_own_thread(thread) {
             return needs_hub(client);
         }
-        let store = self.log.store().clone();
-        self.thread_call(client, &store, AppCall::StopAgent { thread, tool });
+        self.thread_call(client, AppCall::StopAgent { thread, tool });
     }
 
     fn offline_respond(&mut self, client: &Client, call: AppCall) {
@@ -370,10 +336,8 @@ impl Runner {
         if !self.is_own_thread(thread) {
             return needs_hub(client);
         }
-        let store = self.log.store().clone();
         self.thread_call(
             client,
-            &store,
             AppCall::Respond {
                 thread,
                 request,
@@ -464,24 +428,10 @@ impl Runner {
         let Some(updated) = applied.into_thread() else {
             return client.err("no such thread");
         };
-        let store = self.log.store().clone();
-        if let Err(e) = store.update_thread_meta(
-            thread,
-            change.title,
-            change.pinned,
-            change.settled,
-            change.hidden,
-            change.settings.clone(),
-        ) {
-            return client.err(format!("{e:#}"));
-        }
         if let Some(s) = change.settings {
             self.cmd(thread, SessionCmd::Settings(s));
         }
-        let mut t = updated;
-        if let Some(s) = self.sessions.get(&thread) {
-            t.status = s.status;
-        }
+        let t = self.offline_thread(updated);
         self.push(HubToApp::Thread { thread: t });
         client.ok(Value::Null);
     }
@@ -494,10 +444,6 @@ impl Runner {
             return client.err(format!("{e:#}"));
         }
         self.cmd(thread, SessionCmd::Stop);
-        let store = self.log.store();
-        if let Err(e) = store.delete_thread(thread) {
-            tracing::warn!(%thread, "couldn't delete the local thread: {e:#}");
-        }
         tokio::spawn(files::cleanup_uploads(thread));
         self.push(HubToApp::ThreadRemoved { thread });
         client.ok(Value::Null);
@@ -510,42 +456,8 @@ impl Runner {
             .unwrap_or(false)
     }
 
-    fn ensure_local_thread(&self, store: &LocalStore, thread: ThreadId) -> Result<()> {
-        if store.get_thread(thread)?.is_some() {
-            return Ok(());
-        }
-        let copy = self
-            .copy
-            .as_ref()
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let t = copy
-            .thread(thread)?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        if t.machine != Some(store.machine_id()) {
-            bail!("that thread isn't on this machine");
-        }
-        let newest = copy.newest_seq(thread)?;
-        store.upsert_thread(&LocalThread {
-            id: t.id,
-            title: t.title,
-            agent: t.agent,
-            cwd: t.cwd,
-            settings: t.settings,
-            session_id: t.session_id,
-            status: t.status,
-            created_at: t.created_at,
-            updated_at: t.updated_at,
-            last_seq: t.last_seq.max(newest),
-            synced_thread: true,
-            pinned_at: t.pinned_at,
-            settled_at: t.settled_at,
-            hidden_at: t.hidden_at,
-        })?;
-        Ok(())
-    }
-
     fn create_is_local(&self, project: ProjectId, machine: Option<MachineId>) -> bool {
-        let me = self.log.store().machine_id();
+        let me = self.log.machine_id();
         if let Some(m) = machine {
             return m == me;
         }
@@ -568,7 +480,7 @@ impl Runner {
     }
 
     fn offline_thread_project(&self, requested: ProjectId) -> ProjectId {
-        let me = self.log.store().machine_id();
+        let me = self.log.machine_id();
         let Some(copy) = &self.copy else {
             return requested;
         };

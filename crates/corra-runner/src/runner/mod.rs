@@ -35,7 +35,7 @@ pub struct Options {
     pub sync: bool,
     pub update: bool,
     pub local_socket: Option<PathBuf>,
-    pub local_db: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -197,7 +197,7 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-    let log = EventLog::open(cli.local_db.as_deref(), cli.local_socket.is_some())?;
+    let log = EventLog::open(cli.data_dir.as_deref(), cli.local_socket.is_some())?;
     let copy = open_copy(&log)?;
     #[cfg(unix)]
     if has_hub {
@@ -263,11 +263,25 @@ pub async fn run(cli: Options) -> Result<()> {
 }
 
 fn open_copy(log: &EventLog) -> Result<Option<crate::copy::Sync>> {
-    if !log.serves_app() {
-        return Ok(None);
+    Ok(log
+        .copy()
+        .map(|copy| crate::copy::Sync::with_copy(copy.clone())))
+}
+
+pub(super) fn sync_local_thread_msg(thread: &Thread) -> RunnerMsg {
+    RunnerMsg::SyncLocalThread {
+        thread: thread.id,
+        title: thread.title.clone(),
+        agent: thread.agent,
+        cwd: thread.cwd.clone(),
+        settings: thread.settings.clone(),
+        session_id: thread.session_id.clone(),
+        created_at: thread.created_at,
+        updated_at: thread.updated_at,
+        pinned_at: thread.pinned_at,
+        settled_at: thread.settled_at,
+        hidden_at: thread.hidden_at,
     }
-    let path = crate::copy::db_path(log.path());
-    Ok(Some(crate::copy::Sync::open(&path, log.store())?))
 }
 
 fn ended_before_start(log: &EventLog) -> HashMap<ThreadId, Option<String>> {
@@ -357,9 +371,12 @@ impl Runner {
     }
 
     fn publish_local_thread(&self, thread: ThreadId) {
-        let store = self.log.store();
-        if let Ok(Some(lt)) = store.get_thread(thread) {
-            let t = lt.to_thread(store.project_id(), store.machine_id());
+        if let Some(t) = self
+            .log
+            .copy()
+            .and_then(|copy| copy.thread(thread).ok().flatten())
+        {
+            let t = self.offline_thread(t);
             self.push(HubToApp::Thread { thread: t });
         }
     }

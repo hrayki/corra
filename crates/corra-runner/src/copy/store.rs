@@ -1,5 +1,5 @@
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +11,8 @@ use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, RunnerMsg};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::local::store::LocalStore;
+use crate::local::state::{self, Local};
+use crate::local::{old, queue};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
@@ -149,13 +150,36 @@ fn delete_events(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn delete_thread_rows(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<()> {
+fn delete_copy_rows(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<()> {
     let id = thread.to_string();
     delete_events(tx, thread)?;
     tx.execute("DELETE FROM waits WHERE thread = ?1 OR waiter = ?1", [&id])?;
     tx.execute("DELETE FROM copy_start WHERE thread = ?1", [&id])?;
     tx.execute("DELETE FROM seeded WHERE thread = ?1", [&id])?;
     tx.execute("DELETE FROM threads WHERE id = ?1", [&id])?;
+    Ok(())
+}
+
+fn delete_thread_rows(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<()> {
+    delete_copy_rows(tx, thread)?;
+    queue::delete_thread(tx, thread)?;
+    tx.execute(
+        "DELETE FROM own_state WHERE thread = ?1",
+        [thread.to_string()],
+    )?;
+    Ok(())
+}
+
+fn prune_covered(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM event_queue
+         WHERE thread = ?1 AND acked = 1
+           AND EXISTS (
+               SELECT 1 FROM events e
+               WHERE e.thread = event_queue.thread AND e.runner_seq = event_queue.seq
+           )",
+        [thread.to_string()],
+    )?;
     Ok(())
 }
 
@@ -200,29 +224,10 @@ fn parse_pending(row: &rusqlite::Row) -> rusqlite::Result<Pending> {
 
 impl Copy {
     pub fn open(path: &Path) -> Result<Copy> {
-        let local_path = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .join("local.db");
-        if local_path.exists() {
-            let local = LocalStore::open(&local_path)?;
-            return Copy::open_with_local(path, &local);
-        }
-        Copy::open_inner(path, None)
+        Ok(Self::open_shared(path)?.0)
     }
 
-    pub fn open_with_local(path: &Path, local: &LocalStore) -> Result<Copy> {
-        Copy::open_inner(path, Some(local))
-    }
-
-    pub fn at_local(local_db: &Path) -> Result<Copy> {
-        let path = super::db_path(local_db);
-        let local = LocalStore::open(local_db)?;
-        Copy::open_with_local(&path, &local)
-    }
-
-    fn open_inner(path: &Path, local: Option<&LocalStore>) -> Result<Copy> {
+    pub(crate) fn open_shared(path: &Path) -> Result<(Copy, Local)> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -235,19 +240,32 @@ impl Copy {
              PRAGMA foreign_keys = OFF;",
         )?;
         super::schema::migrate(&mut conn)?;
-        let node = local
-            .map(|l| l.machine_id().to_string())
-            .unwrap_or_else(|| "local".into());
+        let conn = Arc::new(Mutex::new(conn));
+        let local = Local::new(Arc::clone(&conn));
         let copy = Copy {
-            conn: Arc::new(Mutex::new(conn)),
-            clock: Arc::new(Mutex::new(Clock::new(node))),
+            conn,
+            clock: Arc::new(Mutex::new(Clock::new("local"))),
             forwarder: Arc::new(Mutex::new(None)),
         };
-        if let Some(local) = local {
-            copy.seed_from(local)?;
+        let old_path = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("local.db");
+        if old_path.exists() {
+            copy.import_old_local(&old_path)?;
         }
-        copy.observe_saved_clock()?;
-        Ok(copy)
+        let machine = local.machine_id();
+        let saved = copy.saved_max_clock()?;
+        {
+            let mut clock = copy.clock.lock().unwrap_or_else(|e| e.into_inner());
+            let next = Clock::new(machine.to_string());
+            if let Some(max) = saved {
+                next.admit(&max, now_ms(), i64::MAX);
+            }
+            *clock = next;
+        }
+        Ok((copy, local))
     }
 
     pub fn in_memory() -> Result<Copy> {
@@ -264,51 +282,226 @@ impl Copy {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn seed_from(&self, local: &LocalStore) -> Result<()> {
-        let machine = local.machine_id();
-        let project = local.project_id();
-        let threads = local.list_threads()?;
-        let mut gone = Vec::new();
+    fn import_old_local(&self, old_path: &Path) -> Result<()> {
+        let data = old::read(old_path)?;
+        let meta: BTreeMap<String, String> = data.meta.iter().cloned().collect();
         {
             let mut conn = self.lock();
             let tx = conn.transaction()?;
-            for lt in threads {
-                let is_gone: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
-                    [lt.id.to_string()],
-                    |r| r.get(0),
-                )?;
-                if is_gone {
-                    delete_thread_rows(&tx, lt.id)?;
-                    gone.push(lt.id);
+            let existing = |key: &str| -> Result<Option<String>> {
+                Ok(tx
+                    .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                    .optional()?)
+            };
+            let machine = meta
+                .get("machine_id")
+                .and_then(|v| v.parse::<MachineId>().ok())
+                .or_else(|| {
+                    existing("machine_id")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or_else(new_id);
+            let project = meta
+                .get("project_id")
+                .and_then(|v| v.parse::<ProjectId>().ok())
+                .or_else(|| {
+                    existing("project_id")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or_else(new_id);
+            let gone: HashSet<ThreadId> = tx
+                .prepare("SELECT thread FROM thread_gone")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter_map(|raw| raw.parse().ok())
+                .collect();
+            for t in data.threads.iter().filter(|t| !t.synced_thread) {
+                if gone.contains(&t.id) || thread_in_copy(&tx, t.id)? {
                     continue;
                 }
-                if lt.synced_thread || thread_in_copy(&tx, lt.id)? {
-                    continue;
-                }
-                let t = lt.to_thread(project, machine);
-                write_thread(&tx, &t, &BTreeMap::new())?;
-                for event in local.events_after(lt.id, 0)? {
-                    insert_event(
-                        &tx,
-                        lt.id,
-                        event.seq,
-                        event.ts,
-                        &event.event,
-                        Some(event.seq),
-                    )?;
-                }
+                let thread = t.to_thread(project, machine);
+                write_thread(&tx, &thread, &BTreeMap::new())?;
                 tx.execute(
                     "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
-                    [lt.id.to_string()],
+                    [t.id.to_string()],
+                )?;
+            }
+            for (thread, seq, ts, event) in &data.events {
+                if gone.contains(thread) {
+                    continue;
+                }
+                queue::append_raw(&tx, *thread, *seq, *ts, &corra_core::json(event))?;
+            }
+            for t in data.threads.iter().filter(|t| !gone.contains(&t.id)) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO own_state(thread, status, session_id) VALUES (?1, ?2, ?3)",
+                    params![t.id.to_string(), t.status.as_str(), t.session_id],
+                )?;
+            }
+            for (key, value) in &data.meta {
+                tx.execute(
+                    "INSERT OR IGNORE INTO meta(key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES ('machine_id', ?1)",
+                [machine.to_string()],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES ('project_id', ?1)",
+                [project.to_string()],
+            )?;
+            for (path, last_used) in &data.folders {
+                tx.execute(
+                    "INSERT INTO folders(path, last_used) VALUES (?1, ?2)
+                     ON CONFLICT(path) DO UPDATE SET last_used = MAX(folders.last_used, excluded.last_used)",
+                    params![path, last_used],
                 )?;
             }
             tx.commit()?;
         }
-        for thread in gone {
-            local.delete_thread(thread)?;
-        }
+        old::finish_move(old_path)?;
         Ok(())
+    }
+
+    pub fn mark_acked(&self, thread: ThreadId, up_to: i64) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        queue::mark_acked(&tx, thread, up_to)?;
+        prune_covered(&tx, thread)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn place_acked(
+        &self,
+        thread: ThreadId,
+        runner_seq: i64,
+        hub_seq: i64,
+    ) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT ts, event FROM event_queue WHERE thread = ?1 AND seq = ?2",
+                params![thread.to_string(), runner_seq],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let in_copy = thread_in_copy(&tx, thread)?;
+        let newest: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )?;
+        if let Some((ts, raw)) = row
+            && in_copy
+            && hub_seq <= newest + 1
+            && let Ok(event) = serde_json::from_str::<Event>(&raw)
+        {
+            insert_event(&tx, thread, hub_seq, ts, &event, Some(runner_seq))?;
+            tx.execute(
+                "UPDATE threads SET last_seq = MAX(last_seq, ?2) WHERE id = ?1",
+                params![thread.to_string(), hub_seq],
+            )?;
+        }
+        queue::mark_acked(&tx, thread, runner_seq)?;
+        if in_copy {
+            prune_covered(&tx, thread)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn settle_interrupted(&self) -> Result<Vec<ThreadId>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let stuck: Vec<ThreadId> = tx
+            .prepare("SELECT thread FROM own_state WHERE status IN ('starting', 'running', 'waiting') ORDER BY thread ASC")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|raw| raw.parse().ok())
+            .collect();
+        for &thread in &stuck {
+            let mut events: Vec<Event> =
+                corra_core::events::events_after(&tx, thread, 0, i64::MAX)?
+                    .into_iter()
+                    .map(|e| e.event)
+                    .collect();
+            let placed = state::newest_runner_seq(&tx, thread)?;
+            let after = placed.unwrap_or(0);
+            events.extend(
+                queue::events_after(&tx, thread, after)?
+                    .into_iter()
+                    .map(|(_, _, e)| e),
+            );
+            let mut turn = None;
+            let mut requests: Vec<String> = vec![];
+            for e in events {
+                match e {
+                    Event::TurnStarted { turn: t, .. } => {
+                        turn = Some(t);
+                        requests.clear();
+                    }
+                    Event::TurnCompleted { .. } => {
+                        turn = None;
+                        requests.clear();
+                    }
+                    Event::Request { id, .. } => requests.push(id),
+                    Event::RequestResolved { id, .. } => requests.retain(|r| *r != id),
+                    Event::Session { .. }
+                    | Event::ItemStarted { .. }
+                    | Event::ItemCompleted { .. }
+                    | Event::SettingsChanged { .. }
+                    | Event::Checkpoint { .. }
+                    | Event::Status { .. }
+                    | Event::Compacted { .. }
+                    | Event::Notice { .. }
+                    | Event::Unread { .. } => {}
+                }
+            }
+            let mut seq = queue::max_seq(&tx, thread)?.max(placed.unwrap_or(0));
+            let now = now_ms();
+            let mut closing: Vec<Event> = requests
+                .into_iter()
+                .map(|id| Event::RequestResolved {
+                    id,
+                    response: RequestResponse::Cancelled,
+                })
+                .collect();
+            if let Some(turn) = turn {
+                closing.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    text: "The machine restarted; the agent stopped mid-turn.".into(),
+                });
+                closing.push(Event::TurnCompleted {
+                    turn,
+                    outcome: TurnOutcome::Interrupted,
+                    usage: None,
+                    error: None,
+                    resets_at: None,
+                    summary: None,
+                    anchor: None,
+                });
+            }
+            for event in closing {
+                seq += 1;
+                queue::append(&tx, thread, seq, now, &event)?;
+            }
+            tx.execute(
+                "UPDATE own_state SET status = 'idle' WHERE thread = ?1",
+                [thread.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(stuck)
     }
 
     fn saved_max_clock(&self) -> Result<Option<Hlc>> {
@@ -335,13 +528,6 @@ impl Copy {
         Ok(max)
     }
 
-    fn observe_saved_clock(&self) -> Result<()> {
-        if let Some(max) = self.saved_max_clock()? {
-            self.observe(&max);
-        }
-        Ok(())
-    }
-
     fn observe(&self, hlc: &Hlc) {
         let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         clock.admit(hlc, now_ms(), i64::MAX);
@@ -364,9 +550,16 @@ impl Copy {
     }
 
     pub fn set_machine(&self, machine: MachineId) {
+        if let Err(e) = {
+            let conn = self.lock();
+            state::set_meta(&conn, "machine_id", &machine.to_string())
+        } {
+            tracing::warn!("couldn't save this computer's id in the copy: {e:#}");
+        }
+        let saved = self.saved_max_clock().ok().flatten();
         let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         let next = Clock::new(machine.to_string());
-        if let Ok(Some(max)) = self.saved_max_clock() {
+        if let Some(max) = saved {
             next.admit(&max, now_ms(), i64::MAX);
         }
         *clock = next;
@@ -413,13 +606,7 @@ impl Copy {
 
     pub fn newest_runner_seq(&self, thread: ThreadId) -> Result<Option<i64>> {
         let conn = self.lock();
-        Ok(conn
-            .query_row(
-                "SELECT runner_seq FROM (SELECT runner_seq FROM events WHERE thread = ?1 ORDER BY seq DESC LIMIT 200) WHERE runner_seq IS NOT NULL LIMIT 1",
-                [thread.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?)
+        Ok(state::newest_runner_seq(&conn, thread)?)
     }
 
     pub fn seed_thread(&self, thread: &Thread) -> Result<()> {
@@ -545,6 +732,24 @@ impl Copy {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(corra_core::uuid).collect())
+    }
+
+    pub(crate) fn seeded_threads(&self) -> Result<Vec<Thread>> {
+        let conn = self.lock();
+        let ids: Vec<String> = conn
+            .prepare(
+                "SELECT t.id FROM seeded s JOIN threads t ON t.id = s.thread ORDER BY t.created_at ASC, t.id ASC",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = vec![];
+        for raw in ids {
+            let id = corra_core::uuid(raw);
+            if let Some(t) = corra_core::threads::thread(&conn, id)? {
+                out.push(t);
+            }
+        }
+        Ok(out)
     }
 
     pub fn is_seeded(&self, thread: ThreadId) -> Result<bool> {
@@ -718,7 +923,7 @@ impl Copy {
                     out.gone.push(*thread);
                 }
                 CopyItem::ThreadOut { n: _, thread } => {
-                    delete_thread_rows(&tx, *thread)?;
+                    delete_copy_rows(&tx, *thread)?;
                     out.removed.push(*thread);
                 }
                 CopyItem::Project { n: _, project } => {
@@ -804,38 +1009,7 @@ impl Copy {
             "UPDATE threads SET last_seq = MAX(last_seq, ?2) WHERE id = ?1",
             params![thread.to_string(), last_seq],
         )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
-    pub(crate) fn place_acked(
-        &self,
-        local: &LocalStore,
-        thread: ThreadId,
-        runner_seq: i64,
-        hub_seq: i64,
-    ) -> Result<bool> {
-        let Some(stored) = local.event_at(thread, runner_seq)? else {
-            return Ok(true);
-        };
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        if !thread_in_copy(&tx, thread)? {
-            tx.commit()?;
-            return Ok(true);
-        }
-        insert_event(
-            &tx,
-            thread,
-            hub_seq,
-            stored.ts,
-            &stored.event,
-            Some(runner_seq),
-        )?;
-        tx.execute(
-            "UPDATE threads SET last_seq = MAX(last_seq, ?2) WHERE id = ?1",
-            params![thread.to_string(), hub_seq],
-        )?;
+        prune_covered(&tx, thread)?;
         tx.commit()?;
         Ok(true)
     }

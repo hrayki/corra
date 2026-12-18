@@ -32,8 +32,8 @@ struct RunArgs {
     local: bool,
     #[arg(long, env = "CORRA_LOCAL_SOCKET")]
     local_socket: Option<PathBuf>,
-    #[arg(long, env = "CORRA_LOCAL_DB")]
-    local_db: Option<PathBuf>,
+    #[arg(long, env = "CORRA_DATA_DIR")]
+    data_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -272,7 +272,7 @@ async fn run(cli: RunArgs) -> Result<()> {
         sync: true,
         update: true,
         local_socket,
-        local_db: cli.local_db,
+        data_dir: cli.data_dir,
     })
     .await
 }

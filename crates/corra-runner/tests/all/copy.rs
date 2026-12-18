@@ -6,13 +6,16 @@ use corra_core::clock::Hlc;
 use corra_core::threads::ThreadChange;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Hub, HubRef, NewProject, hash_token, new_token};
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::runner::{CopiedEvent, CopyItem, HubMsg, RunnerMsg};
 use corra_proto::*;
 use corra_runner::copy::{Copy, Sync};
-use corra_runner::local::store::{LocalStore, LocalThread};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use super::linked::{
+    insert_copy_event, own_state, queue_acked, queue_event, queue_events, set_own_state,
+};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -177,8 +180,8 @@ async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
     .unwrap();
 }
 
-fn copy_path(local_db: &Path) -> PathBuf {
-    corra_runner::copy::db_path(local_db)
+fn copy_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("copy.db")
 }
 
 async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -196,14 +199,15 @@ async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     .unwrap_or_else(|_| panic!("{what} never happened"))
 }
 
-fn spawn_runner(rig: &Rig, local_db: PathBuf) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+fn spawn_runner(rig: &Rig, data_dir: PathBuf) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    let local_socket = data_dir.join("local.sock");
     tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{}", rig.addr),
         token: rig.token.clone(),
         sync: false,
         update: false,
-        local_socket: None,
-        local_db: Some(local_db),
+        local_socket: Some(local_socket),
+        data_dir: Some(data_dir),
     }))
 }
 
@@ -220,13 +224,13 @@ async fn stop_runner(rig: &Rig, handle: tokio::task::JoinHandle<anyhow::Result<(
     .await;
 }
 
-fn open_copy(local_db: &Path) -> Copy {
-    Copy::open(&copy_path(local_db)).unwrap()
+fn open_copy(data_dir: &Path) -> Copy {
+    Copy::open(&copy_path(data_dir)).unwrap()
 }
 
-async fn copy_open(local_db: &Path) -> Copy {
-    wait_until("copy.db", || copy_path(local_db).exists().then_some(())).await;
-    wait_until("copy open", || Copy::open(&copy_path(local_db)).ok()).await
+async fn copy_open(data_dir: &Path) -> Copy {
+    wait_until("copy.db", || copy_path(data_dir).exists().then_some(())).await;
+    wait_until("copy open", || Copy::open(&copy_path(data_dir)).ok()).await
 }
 
 async fn connect_ws(rig: &Rig) -> Ws {
@@ -287,7 +291,7 @@ async fn send_msgs(ws: &mut Ws, msgs: Vec<RunnerMsg>) {
     }
 }
 
-async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, local: &LocalStore, msg: HubMsg) {
+async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
     match msg {
         HubMsg::Pulled { items, last, more } => {
             send_msgs(ws, sync.on_pulled(items, last, more).unwrap().0).await;
@@ -318,7 +322,7 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, local: &LocalStore, msg: Hu
             seq,
             hub_seq,
         } => {
-            sync.place_ack(local, thread, seq, hub_seq).unwrap();
+            sync.place_ack(thread, seq, hub_seq).unwrap();
         }
         HubMsg::Welcome { .. }
         | HubMsg::SaveSessions { .. }
@@ -341,7 +345,7 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, local: &LocalStore, msg: Hu
     }
 }
 
-async fn round_ready(rig: &Rig, ws: &mut Ws, sync: &mut Sync, local: &LocalStore) {
+async fn round_ready(rig: &Rig, ws: &mut Ws, sync: &mut Sync) {
     loop {
         let latest = rig.hub.db().latest_change().await.unwrap();
         if !sync.busy()
@@ -351,18 +355,18 @@ async fn round_ready(rig: &Rig, ws: &mut Ws, sync: &mut Sync, local: &LocalStore
             return;
         }
         let msg = recv_ws(ws).await;
-        drive_hub_msg(ws, sync, local, msg).await;
+        drive_hub_msg(ws, sync, msg).await;
     }
 }
 
-async fn reconnect_round(rig: &Rig, sync: &mut Sync, local: &LocalStore) -> Ws {
+async fn reconnect_round(rig: &Rig, sync: &mut Sync) -> Ws {
     wait_until("runner detached", || {
         (!rig.hub.runner_attached(rig.laptop)).then_some(())
     })
     .await;
     let mut ws = connect_ws(rig).await;
     send_msgs(&mut ws, sync.welcome(rig.laptop).unwrap()).await;
-    round_ready(rig, &mut ws, sync, local).await;
+    round_ready(rig, &mut ws, sync).await;
     ws
 }
 
@@ -392,9 +396,9 @@ async fn a_fresh_copy_fills_from_the_hub_and_follows_a_rename() {
     for i in 1..=5 {
         append_turn(&rig.hub, cloud.id, &format!("t{i}"), i * 10).await;
     }
-    let local_db = home.path().join("local.db");
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("copy filled", || {
         let ids: Vec<ThreadId> = copy.threads().ok()?.into_iter().map(|t| t.id).collect();
         (ids.contains(&own.id)
@@ -477,15 +481,15 @@ async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
     env.set("HOME", home.path());
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "before").await;
-    let local_db = home.path().join("local.db");
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("thread in copy", || {
         copy.thread(thread.id).ok().flatten().map(|_| ())
     })
     .await;
     stop_runner(&rig, runner).await;
-    let copy = open_copy(&local_db);
+    let copy = open_copy(&data_dir);
     let change = ThreadChange {
         settled: Some(true),
         ..Default::default()
@@ -517,7 +521,7 @@ async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
             .settled_at
             .is_none()
     );
-    let runner = spawn_runner(&rig, local_db.clone());
+    let runner = spawn_runner(&rig, data_dir.clone());
     wait_until("settle synced", || {
         (copy.outbox().unwrap().is_empty()
             && copy.thread(thread.id).ok().flatten()?.settled_at.is_some())
@@ -544,9 +548,9 @@ async fn an_older_offline_change_loses_to_the_hubs_rename() {
     env.set("HOME", home.path());
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "start").await;
-    let local_db = home.path().join("local.db");
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("thread in copy", || {
         copy.thread(thread.id).ok().flatten().map(|_| ())
     })
@@ -577,7 +581,7 @@ async fn an_older_offline_change_loses_to_the_hubs_rename() {
         )
         .await
         .unwrap();
-    let runner = spawn_runner(&rig, local_db.clone());
+    let runner = spawn_runner(&rig, data_dir.clone());
     wait_until("older change synced", || {
         (copy.outbox().unwrap().is_empty()
             && copy.thread(thread.id).ok().flatten()?.title == "hub wins")
@@ -600,9 +604,9 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     let thread = add_thread(&rig, Some(rig.laptop), "doomed").await;
     let other = add_thread(&rig, Some(rig.laptop), "other").await;
     append_notice(&rig.hub, thread.id, "keep").await;
-    let local_db = home.path().join("local.db");
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("thread in copy", || {
         (copy.thread(thread.id).ok().flatten().is_some()
             && copy.events_after(thread.id, 0).ok()?.len() == 1)
@@ -610,6 +614,13 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     })
     .await;
     stop_runner(&rig, runner).await;
+    queue_event(
+        &data_dir,
+        thread.id,
+        2,
+        now_ms(),
+        &notice("queued then deleted"),
+    );
     rig.hub
         .change_thread(
             thread.id,
@@ -621,10 +632,11 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
         .await
         .unwrap();
     rig.hub.delete_thread(thread.id).await.unwrap();
-    let runner = spawn_runner(&rig, local_db.clone());
+    let runner = spawn_runner(&rig, data_dir.clone());
     wait_until("gone from copy", || {
         (copy.thread(thread.id).ok().flatten().is_none()
-            && copy.events_after(thread.id, 0).ok()?.is_empty())
+            && copy.events_after(thread.id, 0).ok()?.is_empty()
+            && queue_events(&data_dir, thread.id, 0).is_empty())
         .then_some(())
     })
     .await;
@@ -644,6 +656,7 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     .await;
     assert!(copy.thread(thread.id).unwrap().is_none());
     assert!(copy.events_after(thread.id, 0).unwrap().is_empty());
+    assert!(queue_events(&data_dir, thread.id, 0).is_empty());
     abort_runner(runner).await;
 }
 
@@ -655,35 +668,8 @@ async fn a_seeded_copy_shows_old_threads_before_the_hub_and_then_takes_its_seqs(
     let dir = tempfile::tempdir().unwrap();
     let (listener, addr) = bind_addr().await;
     let token = new_token("cm");
-    let local_db = dir.path().join("local.db");
+    let data_dir = dir.path().join("data");
     let thread_id = new_id();
-    {
-        let store = LocalStore::open(&local_db).unwrap();
-        store
-            .upsert_thread(&LocalThread {
-                id: thread_id,
-                title: "Old work".into(),
-                agent: AgentKind::Claude,
-                cwd: "~".into(),
-                settings: AgentSettings::default(),
-                session_id: None,
-                status: ThreadStatus::Idle,
-                created_at: 1,
-                updated_at: 2,
-                last_seq: 2,
-                synced_thread: false,
-                pinned_at: None,
-                settled_at: None,
-                hidden_at: None,
-            })
-            .unwrap();
-        store
-            .append_event(thread_id, 1, 1, &notice("old one"))
-            .unwrap();
-        store
-            .append_event(thread_id, 2, 2, &notice("old two"))
-            .unwrap();
-    }
     let (hub, router) = build_hub(dir.path(), addr).await;
     let laptop = hub
         .db()
@@ -709,10 +695,18 @@ async fn a_seeded_copy_shows_old_threads_before_the_hub_and_then_takes_its_seqs(
         .unwrap();
     let mut t = thread_row(project.id, Some(laptop.id), "Old work");
     t.id = thread_id;
+    t.created_at = 1;
+    t.updated_at = 2;
     hub.db().insert_thread(&t).await.unwrap();
     hub.append(thread_id, None, 1, notice("hub one"))
         .await
         .unwrap();
+    {
+        let copy = Copy::open(&copy_path(&data_dir)).unwrap();
+        copy.seed_thread(&t).unwrap();
+    }
+    queue_event(&data_dir, thread_id, 1, 1, &notice("old one"));
+    queue_event(&data_dir, thread_id, 2, 2, &notice("old two"));
     let rig = Rig {
         _dir: tempfile::tempdir().unwrap(),
         hub: hub.clone(),
@@ -722,13 +716,13 @@ async fn a_seeded_copy_shows_old_threads_before_the_hub_and_then_takes_its_seqs(
         token: token.clone(),
         project: project.id,
     };
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("seeded copy", || {
         let seeded = copy.seeded().ok()?;
         (seeded.contains(&thread_id)
             && copy.thread(thread_id).ok().flatten().is_some()
-            && copy.events_after(thread_id, 0).ok()?.len() == 2)
+            && queue_events(&data_dir, thread_id, 0).len() == 2)
             .then_some(())
     })
     .await;
@@ -758,9 +752,9 @@ async fn an_event_acked_with_a_hub_seq_is_placed_in_the_copy_at_that_seq() {
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "acked").await;
     append_notice(&rig.hub, thread.id, "hub first").await;
-    let local_db = home.path().join("local.db");
-    let runner = spawn_runner(&rig, local_db.clone());
-    let copy = copy_open(&local_db).await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
     wait_until("thread in copy", || {
         (copy.thread(thread.id).ok().flatten().is_some()
             && copy.events_after(thread.id, 0).ok()?.len() == 1)
@@ -768,31 +762,8 @@ async fn an_event_acked_with_a_hub_seq_is_placed_in_the_copy_at_that_seq() {
     })
     .await;
     stop_runner(&rig, runner).await;
-    {
-        let store = LocalStore::open(&local_db).unwrap();
-        store
-            .append_event(thread.id, 1, 3, &notice("agent event"))
-            .unwrap();
-        store
-            .upsert_thread(&LocalThread {
-                id: thread.id,
-                title: "acked".into(),
-                agent: AgentKind::Claude,
-                cwd: "~".into(),
-                settings: AgentSettings::default(),
-                session_id: None,
-                status: ThreadStatus::Idle,
-                created_at: 1,
-                updated_at: 2,
-                last_seq: 1,
-                synced_thread: true,
-                pinned_at: None,
-                settled_at: None,
-                hidden_at: None,
-            })
-            .unwrap();
-    }
-    let runner = spawn_runner(&rig, local_db.clone());
+    queue_event(&data_dir, thread.id, 1, 3, &notice("agent event"));
+    let runner = spawn_runner(&rig, data_dir.clone());
     wait_until("acked event placed", || {
         let events = copy.events_after(thread.id, 0).ok()?;
         let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();
@@ -802,13 +773,9 @@ async fn an_event_acked_with_a_hub_seq_is_placed_in_the_copy_at_that_seq() {
         .then_some(())
     })
     .await;
-    let local = LocalStore::open(&local_db).unwrap();
-    assert!(local.unsynced_events().unwrap().is_empty());
-    assert_eq!(
-        local.event_at(thread.id, 1).unwrap().unwrap().event,
-        notice("agent event")
-    );
     abort_runner(runner).await;
+    assert!(queue_events(&data_dir, thread.id, 0).is_empty());
+    assert!(queue_acked(&data_dir, thread.id).is_empty());
 }
 
 fn same_fields(hub: &Thread, copy: &Thread) -> bool {
@@ -869,12 +836,11 @@ async fn random_offline_rounds_converge_on_both_sides() {
         ids.push(t.id);
     }
     let dir = tempfile::tempdir().unwrap();
-    let local_db = dir.path().join("local.db");
-    let local = LocalStore::open(&local_db).unwrap();
-    let mut sync = Sync::open(&copy_path(&local_db), &local).unwrap();
+    let data_dir = dir.path().join("data");
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
     let mut ws = connect_ws(&rig).await;
     send_msgs(&mut ws, sync.welcome(rig.laptop).unwrap()).await;
-    round_ready(&rig, &mut ws, &mut sync, &local).await;
+    round_ready(&rig, &mut ws, &mut sync).await;
     for round in 0..50 {
         let msg = ws.close(None).await;
         if let Err(e) = msg {
@@ -909,7 +875,7 @@ async fn random_offline_rounds_converge_on_both_sides() {
                     .unwrap_or_else(|e| panic!("seed {seed} round {round}: copy change: {e:#}"));
             }
         }
-        ws = reconnect_round(&rig, &mut sync, &local).await;
+        ws = reconnect_round(&rig, &mut sync).await;
         for id in &ids {
             let hub_thread = rig.hub.db().thread(*id).await.unwrap().unwrap();
             let copy_thread = sync.copy().thread(*id).unwrap().unwrap();
@@ -920,4 +886,356 @@ async fn random_offline_rounds_converge_on_both_sides() {
         }
     }
     ws.close(None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub() {
+    let rig = rig().await;
+    let token = new_token("cm");
+    let cloud = rig
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old cloud".into(),
+            provider: "modal".into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let thread_id = uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + 0x301);
+    let mut t = thread_row(rig.project, Some(cloud.id), "cloud old");
+    t.id = thread_id;
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old/cloud_events.db");
+    std::fs::copy(source, data.path().join("events.db")).unwrap();
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{}", rig.addr),
+        token,
+        sync: false,
+        update: false,
+        local_socket: None,
+        data_dir: Some(data.path().to_path_buf()),
+    }));
+    wait_until("events queue drained", || {
+        let c = rusqlite::Connection::open(data.path().join("events.db")).ok()?;
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM event_queue", [], |r| r.get(0))
+            .ok()?;
+        (left == 0).then_some(())
+    })
+    .await;
+    let events = rig.hub.db().events_after(thread_id, 0, 10).await.unwrap();
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        events[0].event,
+        Event::Notice {
+            level: NoticeLevel::Info,
+            text: "old unacked one".into()
+        }
+    );
+    assert_eq!(
+        events[1].event,
+        Event::Notice {
+            level: NoticeLevel::Info,
+            text: "old unacked two".into()
+        }
+    );
+    let c = rusqlite::Connection::open(data.path().join("events.db")).unwrap();
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(tables, vec!["event_queue".to_string()]);
+    abort_runner(runner).await;
+}
+
+#[test]
+fn a_thread_leaving_the_copy_scope_keeps_its_queue_and_own_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread = thread_row(new_id(), None, "own");
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    sync.copy().seed_thread(&thread).unwrap();
+    set_own_state(&data_dir, thread.id, ThreadStatus::Running, Some("s1"));
+    queue_event(&data_dir, thread.id, 1, 1, &notice("unsent"));
+    let (_, pulled) = sync
+        .on_pulled(
+            vec![CopyItem::ThreadOut {
+                n: 1,
+                thread: thread.id,
+            }],
+            1,
+            false,
+        )
+        .unwrap();
+    assert!(pulled.removed.contains(&thread.id));
+    assert!(sync.copy().thread(thread.id).unwrap().is_none());
+    assert_eq!(queue_events(&data_dir, thread.id, 0).len(), 1);
+    assert_eq!(
+        own_state(&data_dir, thread.id).unwrap(),
+        (ThreadStatus::Running, Some("s1".into()))
+    );
+}
+
+#[test]
+fn a_gapped_ack_waits_in_the_queue_and_lands_after_a_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread = thread_row(new_id(), None, "gapped");
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    sync.copy().seed_thread(&thread).unwrap();
+    insert_copy_event(
+        &data_dir,
+        thread.id,
+        1,
+        1,
+        &notice("already in copy"),
+        Some(1),
+    );
+    queue_event(&data_dir, thread.id, 2, 2, &notice("gapped"));
+    sync.place_ack(thread.id, 2, Some(3)).unwrap();
+    assert_eq!(copy_seqs(sync.copy(), thread.id), [1]);
+    assert_eq!(queue_acked(&data_dir, thread.id), [(2, true)]);
+    assert_eq!(queue_events(&data_dir, thread.id, 0).len(), 1);
+    sync.on_fetched(
+        thread.id,
+        2,
+        vec![
+            CopiedEvent {
+                seq: 2,
+                ts: 3,
+                event: notice("hub hole"),
+                runner_seq: None,
+            },
+            CopiedEvent {
+                seq: 3,
+                ts: 2,
+                event: notice("gapped"),
+                runner_seq: Some(2),
+            },
+        ],
+        3,
+        false,
+    )
+    .unwrap();
+    let events = sync.copy().events(thread.id).unwrap();
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(events[2].event, notice("gapped"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.event == notice("gapped"))
+            .count(),
+        1
+    );
+    assert!(queue_acked(&data_dir, thread.id).is_empty());
+    assert!(queue_events(&data_dir, thread.id, 0).is_empty());
+}
+
+fn copy_seqs(copy: &Copy, thread: ThreadId) -> Vec<i64> {
+    copy.events(thread)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.seq)
+        .collect()
+}
+
+#[test]
+fn welcome_acked_events_stay_queued_when_a_later_event_is_placed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread = thread_row(new_id(), None, "welcome");
+    let sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    sync.copy().seed_thread(&thread).unwrap();
+    insert_copy_event(&data_dir, thread.id, 1, 1, &notice("hub earlier"), None);
+    queue_event(&data_dir, thread.id, 1, 1, &notice("welcome acked"));
+    queue_event(&data_dir, thread.id, 2, 2, &notice("later"));
+    sync.place_ack(thread.id, 1, None).unwrap();
+    assert_eq!(queue_acked(&data_dir, thread.id), [(1, true), (2, false)]);
+    sync.place_ack(thread.id, 2, Some(2)).unwrap();
+    assert_eq!(copy_seqs(sync.copy(), thread.id), [1, 2]);
+    assert_eq!(
+        sync.copy().events(thread.id).unwrap()[1].event,
+        notice("later")
+    );
+    assert_eq!(queue_acked(&data_dir, thread.id), [(1, true)]);
+    assert_eq!(
+        queue_events(&data_dir, thread.id, 0)
+            .into_iter()
+            .map(|(_, _, e)| e)
+            .collect::<Vec<_>>(),
+        [notice("welcome acked")]
+    );
+}
+
+#[test]
+fn an_ack_for_a_missing_thread_waits_until_the_copy_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let thread = thread_row(new_id(), None, "not yet copied");
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&data_dir)).unwrap());
+    queue_event(&data_dir, thread.id, 1, 1, &notice("own event"));
+    sync.place_ack(thread.id, 1, Some(1)).unwrap();
+    assert_eq!(queue_acked(&data_dir, thread.id), [(1, true)]);
+    assert!(sync.copy().thread(thread.id).unwrap().is_none());
+    let mut hub_thread = thread.clone();
+    hub_thread.last_seq = 1;
+    sync.on_pulled(
+        vec![CopyItem::Thread {
+            n: 1,
+            thread: hub_thread,
+            clocks: std::collections::BTreeMap::new(),
+        }],
+        1,
+        false,
+    )
+    .unwrap();
+    assert!(sync.copy().thread(thread.id).unwrap().is_some());
+    assert_eq!(queue_acked(&data_dir, thread.id), [(1, true)]);
+    sync.on_fetched(
+        thread.id,
+        1,
+        vec![CopiedEvent {
+            seq: 1,
+            ts: 1,
+            event: notice("own event"),
+            runner_seq: Some(1),
+        }],
+        1,
+        false,
+    )
+    .unwrap();
+    assert_eq!(copy_seqs(sync.copy(), thread.id), [1]);
+    assert_eq!(
+        sync.copy().events(thread.id).unwrap()[0].event,
+        notice("own event")
+    );
+    assert!(queue_acked(&data_dir, thread.id).is_empty());
+    assert!(queue_events(&data_dir, thread.id, 0).is_empty());
+}
+
+fn write_old_cloud_events_db(data_dir: &Path, thread_id: ThreadId) {
+    use base64::Engine;
+    let conn = rusqlite::Connection::open(data_dir.join("events.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE events (
+            thread_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            ts INTEGER NOT NULL,
+            event TEXT NOT NULL,
+            synced INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (thread_id, seq)
+        );
+        CREATE INDEX idx_events_unsynced ON events(synced, thread_id, seq);
+        PRAGMA user_version = 0;",
+    )
+    .unwrap();
+    let picture = b"an old picture".to_vec();
+    let old_image = serde_json::json!({
+        "kind": "turn_started",
+        "turn": "t1",
+        "input": [
+            { "type": "text", "text": "look" },
+            {
+                "type": "image",
+                "media_type": "image/png",
+                "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+            }
+        ],
+        "settings": {}
+    });
+    let old_tool = serde_json::json!({
+        "kind": "item_completed",
+        "turn": "t1",
+        "item": {
+            "id": "i1",
+            "type": "tool_call",
+            "name": "mcp__github__checks",
+            "input": {},
+            "status": "completed"
+        }
+    });
+    let sentinel = serde_json::to_string(&notice("sentinel")).unwrap();
+    for (seq, raw) in [
+        (1, old_image.to_string()),
+        (2, old_tool.to_string()),
+        (3, sentinel),
+    ] {
+        conn.execute(
+            "INSERT INTO events(thread_id, seq, ts, event, synced) VALUES (?1, ?2, ?3, ?4, 0)",
+            rusqlite::params![thread_id.to_string(), seq, seq, raw],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_old_cloud_events_db_upgrades_tool_names_and_inline_images() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    let rig = rig().await;
+    let token = new_token("cm");
+    let cloud = rig
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old cloud shapes".into(),
+            provider: "modal".into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let thread_id = uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + 0x302);
+    let mut t = thread_row(rig.project, Some(cloud.id), "cloud old shapes");
+    t.id = thread_id;
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    let data = tempfile::tempdir().unwrap();
+    write_old_cloud_events_db(data.path(), thread_id);
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{}", rig.addr),
+        token,
+        sync: false,
+        update: false,
+        local_socket: None,
+        data_dir: Some(data.path().to_path_buf()),
+    }));
+    let events = loop {
+        let events = rig.hub.db().events_after(thread_id, 0, 10).await.unwrap();
+        if events.iter().any(|e| e.event == notice("sentinel")) {
+            break events;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(matches!(
+        &events[0].event,
+        Event::TurnStarted { input, .. } if input[0] == InputPart::Text { text: "look".into() }
+    ));
+    assert!(matches!(
+        &events[1].event,
+        Event::ItemCompleted {
+            item: Item {
+                body: ItemBody::ToolCall { name, .. },
+                ..
+            },
+            ..
+        } if name == "github.checks"
+    ));
+    assert_eq!(events[2].event, notice("sentinel"));
+    abort_runner(runner).await;
 }

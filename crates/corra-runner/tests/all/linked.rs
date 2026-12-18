@@ -35,7 +35,7 @@ for line in sys.stdin:
     print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"done","session_id":sid,"user_message_uuids":[turn],"num_turns":1,"total_cost_usd":0}), flush=True)
 "#;
 
-struct Gate {
+pub(super) struct Gate {
     addr: SocketAddr,
     on: watch::Sender<bool>,
     hold: watch::Sender<bool>,
@@ -111,7 +111,7 @@ impl Gate {
         }
     }
 
-    fn set(&self, on: bool) {
+    pub(super) fn set(&self, on: bool) {
         self.on.send(on).unwrap();
     }
 
@@ -130,26 +130,26 @@ impl Drop for Gate {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     _data: tempfile::TempDir,
-    hub: HubRef,
-    addr: SocketAddr,
-    server: JoinHandle<()>,
-    gate: Gate,
-    laptop: MachineId,
-    cloud: MachineId,
-    runner_token: String,
-    app_token: String,
-    project: ProjectId,
+    pub(super) hub: HubRef,
+    pub(super) addr: SocketAddr,
+    _server: JoinHandle<()>,
+    pub(super) gate: Gate,
+    pub(super) laptop: MachineId,
+    pub(super) cloud: MachineId,
+    pub(super) runner_token: String,
+    pub(super) app_token: String,
+    pub(super) project: ProjectId,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        self.server.abort();
+        self._server.abort();
     }
 }
 
-async fn rig() -> Rig {
+pub(super) async fn rig() -> Rig {
     rig_with_cloud(EXISTING_PROVIDER).await
 }
 
@@ -217,7 +217,7 @@ async fn rig_with_cloud(cloud_provider: &str) -> Rig {
         _data: data,
         hub,
         addr,
-        server,
+        _server: server,
         gate,
         laptop: laptop.id,
         cloud: cloud.id,
@@ -227,7 +227,7 @@ async fn rig_with_cloud(cloud_provider: &str) -> Rig {
     }
 }
 
-fn thread_row(project: ProjectId, machine: Option<MachineId>, title: &str) -> Thread {
+pub(super) fn thread_row(project: ProjectId, machine: Option<MachineId>, title: &str) -> Thread {
     Thread {
         id: new_id(),
         project,
@@ -290,15 +290,194 @@ async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
     .unwrap();
 }
 
-fn copy_path(local_db: &Path) -> PathBuf {
-    corra_runner::copy::db_path(local_db)
+fn copy_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("copy.db")
 }
 
-fn open_copy(local_db: &Path) -> Copy {
-    Copy::open(&copy_path(local_db)).unwrap()
+pub(super) fn open_copy(data_dir: &Path) -> Copy {
+    Copy::open(&copy_path(data_dir)).unwrap()
 }
 
-async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+pub(super) fn copy_conn(data_dir: &Path) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(copy_path(data_dir)).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn
+}
+
+pub(super) fn queue_event(data_dir: &Path, thread: ThreadId, seq: i64, ts: i64, event: &Event) {
+    copy_conn(data_dir)
+        .execute(
+            "INSERT OR IGNORE INTO event_queue(thread, seq, ts, event, acked) VALUES (?1, ?2, ?3, ?4, 0)",
+            rusqlite::params![
+                thread.to_string(),
+                seq,
+                ts,
+                serde_json::to_string(event).unwrap()
+            ],
+        )
+        .unwrap();
+}
+
+pub(super) fn queue_events(
+    data_dir: &Path,
+    thread: ThreadId,
+    after: i64,
+) -> Vec<(i64, i64, Event)> {
+    let conn = copy_conn(data_dir);
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, ts, event FROM event_queue WHERE thread = ?1 AND seq > ?2 ORDER BY seq ASC",
+        )
+        .unwrap();
+    let rows: Vec<(i64, i64, String)> = stmt
+        .query_map(rusqlite::params![thread.to_string(), after], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    rows.into_iter()
+        .map(|(seq, ts, raw)| (seq, ts, serde_json::from_str(&raw).unwrap()))
+        .collect()
+}
+
+pub(super) fn queue_max_seq(data_dir: &Path, thread: ThreadId) -> i64 {
+    copy_conn(data_dir)
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM event_queue WHERE thread = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+pub(super) fn queue_acked(data_dir: &Path, thread: ThreadId) -> Vec<(i64, bool)> {
+    let conn = copy_conn(data_dir);
+    let mut stmt = conn
+        .prepare("SELECT seq, acked FROM event_queue WHERE thread = ?1 ORDER BY seq ASC")
+        .unwrap();
+    stmt.query_map([thread.to_string()], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+pub(super) fn queue_unacked_count(data_dir: &Path) -> i64 {
+    copy_conn(data_dir)
+        .query_row(
+            "SELECT COUNT(*) FROM event_queue WHERE acked = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+pub(super) fn unsynced_images(data_dir: &Path) -> std::collections::HashSet<String> {
+    let conn = copy_conn(data_dir);
+    let mut stmt = conn
+        .prepare("SELECT event FROM event_queue WHERE acked = 0")
+        .unwrap();
+    let mut named = std::collections::HashSet::new();
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for raw in rows {
+        let Ok(event) = serde_json::from_str::<Event>(&raw) else {
+            continue;
+        };
+        for image in event.images() {
+            named.extend(image.blobs().into_iter().map(|(sha, _)| sha));
+        }
+    }
+    named
+}
+
+pub(super) fn set_own_state(
+    data_dir: &Path,
+    thread: ThreadId,
+    status: ThreadStatus,
+    session: Option<&str>,
+) {
+    copy_conn(data_dir)
+        .execute(
+            "INSERT INTO own_state(thread, status, session_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT(thread) DO UPDATE SET
+                 status = excluded.status,
+                 session_id = COALESCE(excluded.session_id, own_state.session_id)",
+            rusqlite::params![thread.to_string(), status.as_str(), session],
+        )
+        .unwrap();
+}
+
+pub(super) fn own_state(
+    data_dir: &Path,
+    thread: ThreadId,
+) -> Option<(ThreadStatus, Option<String>)> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, Option<String>)> = copy_conn(data_dir)
+        .query_row(
+            "SELECT status, session_id FROM own_state WHERE thread = ?1",
+            [thread.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap();
+    row.map(|(status, session)| (ThreadStatus::parse(&status), session))
+}
+
+pub(super) fn meta_value(data_dir: &Path, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    copy_conn(data_dir)
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+        .unwrap()
+}
+
+pub(super) fn record_folder(data_dir: &Path, path: &str) {
+    copy_conn(data_dir)
+        .execute(
+            "INSERT INTO folders(path, last_used) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET last_used = MAX(folders.last_used, excluded.last_used)",
+            rusqlite::params![path, now_ms()],
+        )
+        .unwrap();
+}
+
+pub(super) fn insert_copy_event(
+    data_dir: &Path,
+    thread: ThreadId,
+    seq: i64,
+    ts: i64,
+    event: &Event,
+    runner_seq: Option<i64>,
+) {
+    copy_conn(data_dir)
+        .execute(
+            "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                thread.to_string(),
+                seq,
+                ts,
+                event_kind_for_test(event),
+                corra_core::json(event),
+                runner_seq
+            ],
+        )
+        .unwrap();
+}
+
+fn event_kind_for_test(event: &Event) -> String {
+    serde_json::to_value(event)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+pub(super) async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let mut tick = tokio::time::interval(Duration::from_millis(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::time::timeout(Duration::from_secs(10), async move {
@@ -328,9 +507,9 @@ async fn wait_socket(path: &Path) {
     .unwrap_or_else(|_| panic!("socket at {} never appeared", path.display()));
 }
 
-async fn spawn_runner(
+pub(super) async fn spawn_runner(
     rig: &Rig,
-    local_db: PathBuf,
+    data_dir: PathBuf,
     sock: PathBuf,
 ) -> JoinHandle<anyhow::Result<()>> {
     let handle = tokio::spawn(corra_runner::run(corra_runner::Options {
@@ -339,18 +518,18 @@ async fn spawn_runner(
         sync: false,
         update: false,
         local_socket: Some(sock.clone()),
-        local_db: Some(local_db),
+        data_dir: Some(data_dir),
     }));
     wait_socket(&sock).await;
     handle
 }
 
-async fn abort_runner(handle: JoinHandle<anyhow::Result<()>>) {
+pub(super) async fn abort_runner(handle: JoinHandle<anyhow::Result<()>>) {
     handle.abort();
     assert!(handle.await.unwrap_err().is_cancelled());
 }
 
-fn write_fake_claude(env: &mut crate::EnvGuard, home: &Path) -> PathBuf {
+pub(super) fn write_fake_claude(env: &mut crate::EnvGuard, home: &Path) -> PathBuf {
     let bin = home.join("fake-claude");
     std::fs::write(&bin, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -358,14 +537,14 @@ fn write_fake_claude(env: &mut crate::EnvGuard, home: &Path) -> PathBuf {
     bin
 }
 
-struct LocalApp {
+pub(super) struct LocalApp {
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: tokio::net::unix::OwnedWriteHalf,
     next_id: u64,
 }
 
 impl LocalApp {
-    async fn connect(sock: &Path) -> LocalApp {
+    pub(super) async fn connect(sock: &Path) -> LocalApp {
         let stream = UnixStream::connect(sock).await.unwrap();
         let (rh, wh) = stream.into_split();
         LocalApp {
@@ -375,7 +554,7 @@ impl LocalApp {
         }
     }
 
-    async fn next(&mut self) -> HubToApp {
+    pub(super) async fn next(&mut self) -> HubToApp {
         let mut line = String::new();
         let n = tokio::time::timeout(Duration::from_secs(10), self.reader.read_line(&mut line))
             .await
@@ -394,7 +573,7 @@ impl LocalApp {
         id
     }
 
-    async fn call(&mut self, body: AppCall) -> (Result<Value, String>, Vec<HubToApp>) {
+    pub(super) async fn call(&mut self, body: AppCall) -> (Result<Value, String>, Vec<HubToApp>) {
         let id = self.send_call(body).await;
         let mut pushed = vec![];
         loop {
@@ -414,7 +593,7 @@ impl LocalApp {
         }
     }
 
-    async fn until(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> Vec<HubToApp> {
+    pub(super) async fn until(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> Vec<HubToApp> {
         let mut seen = vec![];
         loop {
             let msg = self.next().await;
@@ -426,7 +605,7 @@ impl LocalApp {
         }
     }
 
-    async fn wait_for(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> HubToApp {
+    pub(super) async fn wait_for(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> HubToApp {
         loop {
             let msg = self.next().await;
             if pred(&msg) {
@@ -436,7 +615,7 @@ impl LocalApp {
     }
 }
 
-fn reaches_hub(msg: &HubToApp) -> Option<bool> {
+pub(super) fn reaches_hub(msg: &HubToApp) -> Option<bool> {
     if let HubToApp::Snapshot {
         local: Some(local), ..
     } = msg
@@ -541,10 +720,10 @@ async fn an_unlinked_client_gets_the_copy_snapshot_and_needs_the_hub() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
     wait_copy_cloud(&copy, cloud.id).await;
     wait_until("copy has the hub project", || {
@@ -622,9 +801,9 @@ async fn a_linked_client_gets_the_hubs_snapshot_and_passes_calls_through() {
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
 
@@ -690,9 +869,9 @@ async fn local_file_calls_stay_local_while_linked_online() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let first = app.next().await;
     let (_, _) = snapshot_parts(&first).unwrap();
@@ -744,10 +923,10 @@ async fn a_refused_token_answers_use_hub_with_an_error_and_signs_out() {
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_copy_cloud(&copy, cloud.id).await;
 
     let mut app = LocalApp::connect(&sock).await;
@@ -798,9 +977,9 @@ async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
@@ -858,9 +1037,9 @@ async fn a_session_signed_out_later_sends_signed_out() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
@@ -891,10 +1070,10 @@ async fn offline_reads_come_from_the_copys_last_three_turns() {
     for i in 1..=5 {
         append_turn(&rig.hub, cloud.id, &format!("t{i}"), i * 10).await;
     }
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the last three cloud turns", || {
         let events = copy.events(cloud.id).ok()?;
         (events.len() == 6 && events.first()?.seq == 5).then_some(())
@@ -951,10 +1130,10 @@ async fn offline_own_events_get_provisional_numbers_and_rejoin_the_hub() {
     write_fake_claude(&mut env, home.path());
     let rig = rig().await;
     let own = own_thread_with_notices(&rig).await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the own thread", || {
         let events = copy.events(own.id).ok()?;
         (events.len() == 2 && events.last()?.seq == 2).then_some(())
@@ -1012,7 +1191,7 @@ async fn own_thread_with_notices(rig: &Rig) -> Thread {
     own
 }
 
-async fn subscribe_copy(app: &mut LocalApp, thread: ThreadId) -> Vec<StoredEvent> {
+pub(super) async fn subscribe_copy(app: &mut LocalApp, thread: ThreadId) -> Vec<StoredEvent> {
     let (sub, pushed) = app
         .call(AppCall::Subscribe {
             thread,
@@ -1095,10 +1274,10 @@ async fn a_queued_cloud_send_survives_a_restart_and_reaches_the_hub() {
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig_with_cloud(EXISTING_PROVIDER).await;
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_copy_cloud(&copy, cloud.id).await;
     rig.gate.set(false);
     let mut app = LocalApp::connect(&sock).await;
@@ -1133,8 +1312,8 @@ async fn a_queued_cloud_send_survives_a_restart_and_reaches_the_hub() {
     );
     abort_runner(runner).await;
     std::fs::remove_file(&sock).ok();
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     assert_eq!(copy.queued_sends(None).unwrap().len(), 1);
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
@@ -1167,10 +1346,10 @@ async fn an_offline_thread_is_seeded_in_the_copy_and_reaches_the_hub() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the project", || {
         copy.projects()
             .ok()?
@@ -1224,10 +1403,10 @@ async fn offline_updates_and_deletes_of_own_threads_reach_the_hub() {
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
     let own = add_thread(&rig, Some(rig.laptop), "own to change").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the own thread", || {
         copy.thread(own.id).ok().flatten().map(|_| ())
     })
@@ -1288,9 +1467,9 @@ async fn the_hub_token_is_never_written_to_the_runners_files() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
@@ -1317,9 +1496,9 @@ async fn a_call_the_hub_never_answered_fails_when_the_connection_drops() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
@@ -1352,9 +1531,9 @@ async fn a_hub_that_never_answers_still_lets_the_app_in_offline_then_online() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
 
@@ -1397,10 +1576,10 @@ async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig_with_cloud(EXISTING_PROVIDER).await;
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_copy_cloud(&copy, cloud.id).await;
     let mut apps = vec![];
     for _ in 0..2 {
@@ -1452,9 +1631,9 @@ async fn a_second_sign_in_answers_the_calls_the_first_left_waiting() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
@@ -1492,10 +1671,10 @@ async fn an_own_thread_offline_keeps_its_hub_title_and_project() {
     write_fake_claude(&mut env, home.path());
     let rig = rig().await;
     let own = own_thread_with_notices(&rig).await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the own thread", || {
         (copy.events(own.id).ok()?.len() == 2).then_some(())
     })
@@ -1544,10 +1723,10 @@ async fn an_unlinked_client_on_a_paired_runner_sees_the_copy_and_cannot_message_
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_copy_cloud(&copy, cloud.id).await;
     wait_until("copy has the hub project", || {
         copy.projects()
@@ -1637,10 +1816,10 @@ async fn an_agent_event_reaches_a_linked_and_an_unlinked_subscriber() {
     write_fake_claude(&mut env, home.path());
     let rig = rig().await;
     let own = add_thread(&rig, Some(rig.laptop), "own thread").await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the own thread", || {
         copy.thread(own.id).ok().flatten().map(|_| ())
     })
@@ -1702,10 +1881,10 @@ async fn an_unlinked_client_sees_when_the_runners_hub_connection_drops() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     wait_until("copy has the hub project", || {
         copy.projects()
             .ok()?
@@ -1736,14 +1915,8 @@ async fn an_unlinked_client_sees_when_the_runners_hub_connection_drops() {
     abort_runner(runner).await;
 }
 
-fn local_db_has_thread(local_db: &Path, thread: ThreadId) -> bool {
-    let c = rusqlite::Connection::open(local_db).unwrap();
-    c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
-        [thread.to_string()],
-        |r| r.get(0),
-    )
-    .unwrap()
+fn data_dir_has_thread(data_dir: &Path, thread: ThreadId) -> bool {
+    open_copy(data_dir).thread(thread).unwrap().is_some()
 }
 
 #[tokio::test]
@@ -1754,10 +1927,10 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let rig = rig().await;
-    let local_db = home.path().join("local.db");
+    let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
-    let copy = open_copy(&local_db);
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
     let computer = wait_until("copy has this computer's project", || {
         copy.projects()
             .ok()?
@@ -1804,14 +1977,14 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
     rig.hub.delete_thread(made.id).await.unwrap();
     app.wait_for(|m| matches!(m, HubToApp::ThreadRemoved { thread } if *thread == made.id))
         .await;
-    assert!(!local_db_has_thread(&local_db, made.id));
+    assert!(!data_dir_has_thread(&data_dir, made.id));
     abort_runner(runner).await;
     std::fs::remove_file(&sock).ok();
 
-    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let (threads, _) = snapshot_parts(&app.next().await).expect("a snapshot on connect");
     assert!(!threads.iter().any(|t| t.id == made.id));
-    assert!(!local_db_has_thread(&local_db, made.id));
+    assert!(!data_dir_has_thread(&data_dir, made.id));
     abort_runner(runner).await;
 }

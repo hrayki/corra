@@ -10,11 +10,11 @@
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
   proxies local git traffic and file transfers, and serves the thread's panel (changes, files, streaming downloads,
   terminal). When started with `--local-socket PATH`, or `--local` for `~/.corra/local.sock` (mode `0600`), it also
-  speaks native `AppCall`/`HubToApp` directly to Desktop and stores local thread state in
-  `$XDG_DATA_HOME/corra/local.db` (default `~/.local/share/corra/local.db`) so threads keep working offline and replay
-  idempotently on reconnect. It updates itself from the hub once nothing has needed it for two minutes and nothing runs
-  in the background, or on demand from Settings or the project page. On Linux it starts as a small parent that reaps
-  orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
+  speaks native `AppCall`/`HubToApp` directly to Desktop and keeps the laptop's threads in
+  `$XDG_DATA_HOME/corra/copy.db` (default `~/.local/share/corra/copy.db`; `--data-dir` names another folder) so they
+  keep working offline and replay idempotently on reconnect. It updates itself from the hub once nothing has needed it
+  for two minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts
+  as a small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
 - **Desktop** (`desktop`, Electron, Linux x64): loads the bundled `web/dist` locally over `corra-app://local/` and
@@ -79,12 +79,13 @@ OpenCode share the ACP driver in `agents/acp/` and add what's particular to each
 folder. Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's
 tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
 socket; a message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a
-project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event goes
-into one log, the local store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its
-threads from it; a runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside
-`local.db`. A runner Desktop uses also keeps a copy of the hub's data in `copy.db` beside `local.db` (`copy/`): its own
+project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event waits
+in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A runner Desktop
+uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is the laptop's only thread store: its own
 threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
-log.
+log. An acked event moves from the queue into the copy in one step, and Desktop reads the copy with the queued events
+after it. Any other runner keeps the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db`
+moved into `copy.db` once, and the old file is kept as `local.db.old`.
 
 ## Inside the app
 
@@ -488,20 +489,20 @@ carries only their paths. While the thread's machine is a paired computer that's
 up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer before
 the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub.
 Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside
-the message; the hub, the runner and its local store each take the bytes out where they read them, into a blob, the
-runner's shelf or an upload, and pass a reference on. The runner fits each image to what the thread's agent and model
-take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG or PNG, and no
-image is larger than the model's native size or over its byte limit; one that already fits goes as it is. It decodes as
-many images at once as fit in a quarter of the box's memory at 192 MiB each, up to one per core (one on a 1 GB box),
-each HEIF image on its share of the cores (up to four threads), scaling down while it decodes where the format allows.
-Images share the room a request has left: the hub counts the images each thread's agent holds (count, bytes and tokens),
-and after a compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each
-new image gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images
-past the agent's count or with too little room go as files, with a notice. The agent gets each image with its original's
-path. The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long
-as an event not yet sent to the hub names them, which is also where Desktop shows a local thread's images from without
-the hub. A message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread
-shows, and both hub sockets take frames up to that limit.
+the message; the hub and the runner each take the bytes out where they read them (the runner also when it moves an old
+`local.db` into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits each
+image to what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF,
+TIFF, BMP) becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one that
+already fits goes as it is. It decodes as many images at once as fit in a quarter of the box's memory at 192 MiB each,
+up to one per core (one on a 1 GB box), each HEIF image on its share of the cores (up to four threads), scaling down
+while it decodes where the format allows. Images share the room a request has left: the hub counts the images each
+thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
+agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
+and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
+The agent gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
+`~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
+Desktop shows a local thread's images from without the hub. A message to the hub over its 64 MiB limit goes without its
+largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. A message to a thread whose paired computer is offline goes into the same queue, marked as

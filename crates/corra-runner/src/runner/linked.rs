@@ -151,7 +151,7 @@ impl Runner {
 
     fn is_local_linked_call(&self, call: &AppCall) -> bool {
         if let AppCall::ListFolders { machine, .. } = call {
-            return *machine == self.log.store().machine_id();
+            return *machine == self.log.machine_id();
         }
         if let AppCall::TermOpen { thread, .. }
         | AppCall::TermAttach { thread, .. }
@@ -215,19 +215,9 @@ impl Runner {
     }
 
     pub(super) fn after_pull(&mut self, pulled: &crate::copy::Pulled) {
-        let store = self.log.store().clone();
         for &thread in &pulled.gone {
-            match store.get_thread(thread) {
-                Ok(Some(_)) => {
-                    self.cmd(thread, SessionCmd::Stop);
-                    if let Err(e) = store.delete_thread(thread) {
-                        tracing::warn!(%thread, "couldn't drop a thread the hub deleted: {e:#}");
-                    }
-                    tokio::spawn(crate::files::cleanup_uploads(thread));
-                }
-                Ok(None) => {}
-                Err(e) => tracing::warn!(%thread, "couldn't read a thread the hub deleted: {e:#}"),
-            }
+            self.cmd(thread, SessionCmd::Stop);
+            tokio::spawn(crate::files::cleanup_uploads(thread));
         }
         if !self.linked.values().any(|l| !l.online()) {
             return;
@@ -717,7 +707,7 @@ impl Runner {
         threads.sort();
         let mut waits = HashMap::new();
         for thread in threads {
-            match self.log.store().unsynced_span(thread) {
+            match self.log.unsynced_span(thread) {
                 Ok(Some((_, newest))) => {
                     waits.insert(thread, newest);
                 }
@@ -858,14 +848,13 @@ impl Runner {
     }
 
     pub(super) fn maybe_flush_linked_resets(&mut self) {
-        let store = self.log.store().clone();
         for linked in self.linked.values_mut() {
             let tx = linked.tx.clone();
             let Some(waits) = linked.waits_mut() else {
                 continue;
             };
             waits.retain(|thread, newest| {
-                let sent = match store.unsynced_span(*thread) {
+                let sent = match self.log.unsynced_span(*thread) {
                     Ok(span) => span.is_none_or(|(oldest, _)| oldest > *newest),
                     Err(e) => {
                         tracing::warn!(%thread, "couldn't read unsent events: {e:#}");

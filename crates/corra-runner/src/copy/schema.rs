@@ -43,8 +43,28 @@ fn add_queued_sends(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn add_local_tables(tx: &Transaction) -> Result<()> {
+    crate::local::queue::tables(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE own_state (
+            thread TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'idle',
+            session_id TEXT
+        );
+        CREATE TABLE meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE folders (
+            path TEXT PRIMARY KEY,
+            last_used INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[add_queued_sends];
+const MIGRATIONS: &[Migration] = &[add_queued_sends, add_local_tables];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

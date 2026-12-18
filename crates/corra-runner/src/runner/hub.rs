@@ -281,7 +281,7 @@ impl Runner {
         *self.git_cred.write().unwrap() = self.git_token();
         self.agents.welcomed(managed);
         tokio::task::spawn_blocking(move || crate::cleanup::once(managed));
-        self.log.store().set_machine_id(machine);
+        self.log.set_machine_id(machine);
         self.upgrade.offered(build);
         for (t, s) in acks {
             self.log.acked(t, s);
@@ -316,19 +316,8 @@ impl Runner {
 
     fn replay(&mut self, out: &OutTx) {
         for t in self.log.unsent_threads() {
-            out.send(RunnerMsg::SyncLocalThread {
-                thread: t.id,
-                title: t.title,
-                agent: t.agent,
-                cwd: t.cwd,
-                settings: t.settings,
-                session_id: t.session_id,
-                created_at: t.created_at,
-                updated_at: t.updated_at,
-                pinned_at: t.pinned_at,
-                settled_at: t.settled_at,
-                hidden_at: t.hidden_at,
-            });
+            let t = self.offline_thread(t);
+            out.send(super::sync_local_thread_msg(&t));
         }
         self.outgoing.reconnected();
         for (thread, seq, ts, event) in self.log.unsent() {
@@ -470,17 +459,19 @@ impl Runner {
 
     fn on_ack(&mut self, thread: ThreadId, seq: i64, hub_seq: Option<i64>) {
         let placed = match &self.copy {
-            Some(copy) => match copy.place_ack(self.log.store(), thread, seq, hub_seq) {
+            Some(copy) => match copy.place_ack(thread, seq, hub_seq) {
                 Ok(placed) => placed,
                 Err(e) => {
                     tracing::warn!(%thread, "couldn't put an acked event in the copy: {e:#}");
                     false
                 }
             },
-            None => true,
+            None => {
+                self.log.acked(thread, seq);
+                true
+            }
         };
         if placed {
-            self.log.acked(thread, seq);
             self.maybe_flush_linked_resets();
         }
     }

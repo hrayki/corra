@@ -97,10 +97,10 @@ reached it yet; work that needs the hub's own code, like pricing old turns, runs
 is safe to repeat. A migration runs while the launcher waits for the hub to answer, on a database that can be gigabytes
 on a one-CPU box, so it reaches rows through an index and never reads every event's body; one that must look at every
 event marks the threads instead, and the hub rewrites each thread after it starts, with that migration's own code,
-before anything reads the thread (`Hub::thread_ready`). Each migration logs how long it took. The runner's local store
-follows the same rule in `crates/corra-runner/src/local/schema.rs`. So does the copy in
-`crates/corra-runner/src/copy/schema.rs`. Its thread and event tables come from `corra_core::schema`, which must match
-the hub's newest tables; `copy_schema.rs` fails until it does. A schema bump needs
+before anything reads the thread (`Hub::thread_ready`). Each migration logs how long it took. The runner's stores follow
+the same rule: the copy in `crates/corra-runner/src/copy/schema.rs`, and the queue in `events.db` in
+`crates/corra-runner/src/local/queue.rs`. The copy's thread and event tables come from `corra_core::schema`, which
+must match the hub's newest tables; `copy_schema.rs` fails until it does. A schema bump needs
 `crates/corra-hub/tests/old/corra-v{N}.db` and its `corra-v{N}.blobs` folder: make them with
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.

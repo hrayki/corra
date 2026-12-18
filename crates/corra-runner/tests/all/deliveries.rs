@@ -38,7 +38,7 @@ async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
         sync: false,
         update: false,
         local_socket: None,
-        local_db: None,
+        data_dir: None,
     }));
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
@@ -96,7 +96,7 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
         sync: false,
         update: false,
         local_socket: None,
-        local_db: None,
+        data_dir: None,
     }));
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();

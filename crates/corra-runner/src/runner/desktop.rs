@@ -16,7 +16,6 @@ use super::{OutTx, Runner};
 use crate::agents::SessionCmd;
 use crate::files;
 use crate::local::socket::send_app_msg;
-use crate::local::store::{LocalStore, LocalThread};
 
 pub(super) type Subs = Arc<Mutex<HashSet<ThreadId>>>;
 
@@ -26,7 +25,6 @@ pub(super) struct NewThread {
     pub(super) settings: AgentSettings,
     pub(super) input: Vec<InputPart>,
     pub(super) project: ProjectId,
-    pub(super) seed: bool,
 }
 
 pub(super) struct Client {
@@ -124,7 +122,7 @@ impl Runner {
             disk_used_mb: disk_used_mb(),
         });
         Machine {
-            id: self.log.store().machine_id(),
+            id: self.log.machine_id(),
             name,
             provider: EXISTING_PROVIDER.into(),
             kind: None,
@@ -145,7 +143,7 @@ impl Runner {
 
     pub(super) fn local_project(&self, machine: &Machine) -> Project {
         Project {
-            id: self.log.store().project_id(),
+            id: self.log.project_id(),
             name: machine.name.clone(),
             icon: None,
             repos: vec![],
@@ -168,14 +166,13 @@ impl Runner {
     }
 
     pub(super) fn local_state(&self, hub_connected: bool) -> LocalState {
-        let store = self.log.store();
         LocalState {
             hub_connected,
             hub_url: self.hub_url.clone(),
-            unsynced_events: store.unsynced_event_count().unwrap_or(0),
-            machine_id: Some(store.machine_id()),
-            project_id: Some(store.project_id()),
-            recent_folders: store.recent_folders(20).unwrap_or_default(),
+            unsynced_events: self.log.unsynced_event_count().unwrap_or(0),
+            machine_id: Some(self.log.machine_id()),
+            project_id: Some(self.log.project_id()),
+            recent_folders: self.log.recent_folders(20),
         }
     }
 
@@ -183,28 +180,45 @@ impl Runner {
         self.local_state(self.hub_up)
     }
     pub(super) fn is_own_thread(&self, thread: ThreadId) -> bool {
-        if self.log.store().get_thread(thread).ok().flatten().is_some() {
-            return true;
-        }
-        if let Some(copy) = &self.copy
-            && let Ok(Some(t)) = copy.thread(thread)
-        {
-            return t.machine == Some(self.log.store().machine_id());
-        }
-        false
+        let me = self.log.machine_id();
+        let Some(copy) = self.log.copy() else {
+            return false;
+        };
+        self.log.is_seeded(thread)
+            || copy
+                .thread(thread)
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.machine == Some(me))
     }
 
     pub(super) fn thread_cwd_any(&self, thread: ThreadId) -> Option<String> {
-        if let Ok(Some(t)) = self.log.store().get_thread(thread) {
-            return Some(t.cwd);
+        let me = self.log.machine_id();
+        let copy = self.log.copy()?;
+        let t = copy.thread(thread).ok().flatten()?;
+        if self.log.is_seeded(thread) || t.machine == Some(me) {
+            Some(t.cwd)
+        } else {
+            None
         }
-        if let Some(copy) = &self.copy
-            && let Ok(Some(t)) = copy.thread(thread)
-            && t.machine == Some(self.log.store().machine_id())
+    }
+
+    pub(super) fn offline_thread(&self, mut t: Thread) -> Thread {
+        if let Some(own) = self.log.own_thread(t.id) {
+            t.status = own.status;
+            if own.session_id.is_some() {
+                t.session_id = own.session_id;
+            }
+        }
+        if let Some(s) = self.sessions.get(&t.id) {
+            t.status = s.status;
+        }
+        if self.is_own_thread(t.id)
+            && let Some(last) = self.log.unacked_last_seq(t.id)
         {
-            return Some(t.cwd);
+            t.last_seq = t.last_seq.max(last);
         }
-        None
+        t
     }
 
     pub(super) fn forward_local_term(&mut self, msg: &RunnerMsg) {
@@ -244,7 +258,7 @@ impl Runner {
         }
     }
 
-    pub(super) fn thread_call(&mut self, client: &Client, store: &LocalStore, call: AppCall) {
+    pub(super) fn thread_call(&mut self, client: &Client, call: AppCall) {
         if let AppCall::Interrupt { thread } = call {
             self.cmd(thread, SessionCmd::Interrupt);
             client.answer(Ok(Interrupted { unsent: vec![] }));
@@ -259,40 +273,6 @@ impl Runner {
         {
             self.cmd(thread, SessionCmd::Respond { request, response });
             client.ok(Value::Null);
-        } else if let AppCall::UpdateThread {
-            thread,
-            title,
-            pinned,
-            settled,
-            hidden,
-            settings,
-        } = call
-        {
-            let updated =
-                store.update_thread_meta(thread, title, pinned, settled, hidden, settings.clone());
-            match updated {
-                Ok(Some(updated)) => {
-                    if let Some(s) = settings {
-                        self.cmd(thread, SessionCmd::Settings(s));
-                    }
-                    self.push(HubToApp::Thread {
-                        thread: updated.to_thread(store.project_id(), store.machine_id()),
-                    });
-                    client.ok(Value::Null);
-                }
-                Ok(None) => client.err("no such thread"),
-                Err(e) => client.err(format!("{e:#}")),
-            }
-        } else if let AppCall::DeleteThread { thread } = call {
-            self.cmd(thread, SessionCmd::Stop);
-            match store.delete_thread(thread) {
-                Ok(()) => {
-                    tokio::spawn(files::cleanup_uploads(thread));
-                    self.push(HubToApp::ThreadRemoved { thread });
-                    client.ok(Value::Null);
-                }
-                Err(e) => client.err(format!("{e:#}")),
-            }
         }
     }
 
@@ -321,7 +301,6 @@ impl Runner {
     pub(super) fn create_thread(
         &mut self,
         client: &Client,
-        store: &LocalStore,
         subs: &Subs,
         new: NewThread,
         tx: Option<&OutTx>,
@@ -332,7 +311,6 @@ impl Runner {
             settings,
             input,
             project,
-            seed,
         } = new;
         let tid = new_id();
         let now = now_ms();
@@ -341,57 +319,52 @@ impl Runner {
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "~".into());
         let title = local_title_from(&input);
-        let lt = LocalThread {
+        let status = if input.is_empty() {
+            ThreadStatus::Idle
+        } else {
+            ThreadStatus::Starting
+        };
+        let thread = Thread {
             id: tid,
-            title: title.clone(),
+            project,
+            title,
             agent,
+            machine: Some(self.log.machine_id()),
+            session_id: None,
             cwd: cwd.clone(),
             settings: settings.clone(),
-            session_id: None,
-            status: if input.is_empty() {
-                ThreadStatus::Idle
-            } else {
-                ThreadStatus::Starting
-            },
+            status,
+            last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: now,
             updated_at: now,
-            last_seq: 0,
-            synced_thread: false,
             pinned_at: None,
             settled_at: None,
             hidden_at: None,
+            started_by: None,
+            nested: false,
+            worktree: None,
         };
-        if let Err(e) = store.upsert_thread(&lt) {
+        let Some(copy) = &self.copy else {
+            client.err("no such thread");
+            return;
+        };
+        if let Err(e) = copy.seed_thread(&thread) {
             client.err(format!("{e:#}"));
             return;
         }
-        let thread = lt.to_thread(project, store.machine_id());
-        if seed
-            && let Some(copy) = &self.copy
-            && let Err(e) = copy.seed_thread(&thread)
-        {
-            client.err(format!("{e:#}"));
-            return;
-        }
+        self.log.status(tid, status);
         self.log.folder(&cwd);
         subs.lock().unwrap().insert(tid);
         self.push(HubToApp::Thread {
             thread: thread.clone(),
         });
-        if let Some(out) = tx {
-            out.send(RunnerMsg::SyncLocalThread {
-                thread: tid,
-                title,
-                agent,
-                cwd: cwd.clone(),
-                settings: settings.clone(),
-                session_id: None,
-                created_at: now,
-                updated_at: now,
-                pinned_at: None,
-                settled_at: None,
-                hidden_at: None,
-            });
+        if let Some(out) = tx
+            && let Ok(Some(row)) = copy.thread(tid)
+        {
+            let row = self.offline_thread(row);
+            out.send(super::sync_local_thread_msg(&row));
         }
         if input.is_empty() {
             client.answer(Ok(thread));
@@ -424,18 +397,17 @@ impl Runner {
     pub(super) fn local_send(
         &mut self,
         client: &Client,
-        store: &LocalStore,
         thread: ThreadId,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
         tx: Option<&OutTx>,
     ) {
-        self.name_from_first(store, thread, &input, tx);
+        self.name_from_first(thread, &input, tx);
         let settings = settings.map(|s| {
-            let mut merged = store
-                .get_thread(thread)
-                .ok()
-                .flatten()
+            let mut merged = self
+                .copy
+                .as_ref()
+                .and_then(|copy| copy.thread(thread).ok().flatten())
                 .map(|t| t.settings)
                 .unwrap_or_default();
             merged.merge(&s);
@@ -458,38 +430,34 @@ impl Runner {
         }
     }
 
-    fn name_from_first(
-        &mut self,
-        store: &LocalStore,
-        thread: ThreadId,
-        input: &[InputPart],
-        tx: Option<&OutTx>,
-    ) {
+    fn name_from_first(&mut self, thread: ThreadId, input: &[InputPart], tx: Option<&OutTx>) {
+        let Some(copy) = &self.copy else {
+            return;
+        };
         let placeholder = local_title_from(&[]);
         let title = local_title_from(input);
-        let unnamed = matches!(store.get_thread(thread), Ok(Some(t)) if t.last_seq == 0 && t.title == placeholder);
+        let unnamed = matches!(
+            copy.thread(thread),
+            Ok(Some(t)) if t.last_seq == 0 && t.title == placeholder
+        );
         if !unnamed || title == placeholder {
             return;
         }
-        match store.update_thread_meta(thread, Some(title.clone()), None, None, None, None) {
-            Ok(Some(t)) => {
-                if let Some(copy) = &self.copy
-                    && let Ok(Some(_)) = copy.thread(thread)
-                    && let Err(e) = copy.change(
-                        thread,
-                        &ThreadChange {
-                            title: Some(title.clone()),
-                            ..Default::default()
-                        },
-                    )
-                {
-                    tracing::warn!(%thread, "couldn't name the thread in the copy: {e:#}");
+        match copy.change(
+            thread,
+            &ThreadChange {
+                title: Some(title.clone()),
+                ..Default::default()
+            },
+        ) {
+            Ok(applied) => {
+                if let Some(t) = applied.into_thread() {
+                    let t = self.offline_thread(t);
+                    self.push(HubToApp::Thread { thread: t });
+                } else {
+                    return;
                 }
-                self.push(HubToApp::Thread {
-                    thread: t.to_thread(store.project_id(), store.machine_id()),
-                });
             }
-            Ok(None) => return,
             Err(e) => {
                 tracing::warn!(%thread, "couldn't name the local thread: {e:#}");
                 return;

@@ -210,7 +210,7 @@ impl Runner {
     pub(super) fn park_idle(&mut self) {
         secrets::sweep(&secrets::dir(), secrets::KEPT_FOR);
         if !self.hub_url.trim().is_empty() {
-            match self.log.store().unsent_images() {
+            match self.log.unsent_images() {
                 Ok(keep) => crate::images::Shelf::here().sweep(crate::images::KEPT_FOR, &keep),
                 Err(e) => tracing::warn!(
                     "couldn't read which images unsent events name, so the image shelf wasn't swept: {e:#}"

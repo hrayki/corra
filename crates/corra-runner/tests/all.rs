@@ -49,4 +49,5 @@ mod all {
     mod session_sync;
     mod setup;
     mod sign_in;
+    mod upgrade;
 }

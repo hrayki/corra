@@ -1,15 +1,24 @@
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::Result;
 use corra_proto::*;
 
+use crate::copy::{Copy, OwnThread};
 use crate::local;
-use crate::local::store::{LocalStore, LocalThread};
+use crate::local::queue::EventQueue;
+
+pub(super) enum Storage {
+    Copy {
+        copy: Copy,
+        local: crate::local::state::Local,
+    },
+    Queue(EventQueue),
+}
 
 pub(super) struct EventLog {
-    store: LocalStore,
+    storage: Storage,
     history: bool,
-    path: PathBuf,
 }
 
 fn noted(r: Result<()>, what: &str) {
@@ -19,41 +28,31 @@ fn noted(r: Result<()>, what: &str) {
 }
 
 impl EventLog {
-    pub(super) fn open(db: Option<&Path>, serving: bool) -> Result<EventLog> {
-        match db {
-            Some(path) => EventLog::at(path, true),
-            None if serving => EventLog::at(&local::default_db_path(), true),
-            None => EventLog::at(&local::default_db_path().with_file_name("events.db"), false),
-        }
-    }
-
-    pub(super) fn at(path: &Path, history: bool) -> Result<EventLog> {
-        EventLog::at_with_history(path, history)
-    }
-
-    fn at_with_history(path: &Path, history: bool) -> Result<EventLog> {
-        if !history {
-            let store = LocalStore::open(path).or_else(|e| {
-                tracing::warn!(
-                    "couldn't open {}, so unsent events are kept in memory only: {e:#}",
-                    path.display()
-                );
-                LocalStore::in_memory()
-            })?;
+    pub(super) fn open(data_dir: Option<&Path>, serving: bool) -> Result<EventLog> {
+        let dir = data_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(local::default_data_dir);
+        if serving {
+            let (copy, local) = Copy::open_shared(&dir.join("copy.db"))?;
+            if let Err(e) = copy.settle_interrupted() {
+                tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
+            }
             return Ok(EventLog {
-                store,
-                history,
-                path: path.to_path_buf(),
+                storage: Storage::Copy { copy, local },
+                history: true,
             });
         }
-        let store = LocalStore::open(path)?;
-        if let Err(e) = store.settle_interrupted() {
-            tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
-        }
+        let path = dir.join("events.db");
+        let queue = EventQueue::open(&path).or_else(|e| {
+            tracing::warn!(
+                "couldn't open {}, so unsent events are kept in memory only: {e:#}",
+                path.display()
+            );
+            EventQueue::in_memory()
+        })?;
         Ok(EventLog {
-            store,
-            history,
-            path: path.to_path_buf(),
+            storage: Storage::Queue(queue),
+            history: false,
         })
     }
 
@@ -61,32 +60,94 @@ impl EventLog {
         self.history
     }
 
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+    pub(super) fn copy(&self) -> Option<&Copy> {
+        match &self.storage {
+            Storage::Copy { copy, .. } => Some(copy),
+            Storage::Queue(_) => None,
+        }
     }
 
-    pub(super) fn store(&self) -> &LocalStore {
-        &self.store
+    pub(super) fn is_seeded(&self, thread: ThreadId) -> bool {
+        match &self.storage {
+            Storage::Copy { copy, .. } => copy.is_seeded(thread).unwrap_or(false),
+            Storage::Queue(_) => false,
+        }
+    }
+
+    pub(super) fn own_thread(&self, thread: ThreadId) -> Option<OwnThread> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.own_thread(thread).ok().flatten(),
+            Storage::Queue(_) => None,
+        }
+    }
+
+    pub(super) fn unacked_last_seq(&self, thread: ThreadId) -> Option<i64> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.unacked_last_seq(thread).ok().flatten(),
+            Storage::Queue(_) => None,
+        }
+    }
+
+    pub(super) fn queue_events_after(
+        &self,
+        thread: ThreadId,
+        after: i64,
+    ) -> Result<Vec<(i64, i64, Event)>> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.queue_events_after(thread, after),
+            Storage::Queue(queue) => queue.events_after(thread, after),
+        }
+    }
+
+    pub(super) fn machine_id(&self) -> MachineId {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.machine_id(),
+            Storage::Queue(_) => new_id(),
+        }
+    }
+
+    pub(super) fn set_machine_id(&self, id: MachineId) {
+        if let Storage::Copy { local, .. } = &self.storage {
+            local.set_machine_id(id);
+        }
+    }
+
+    pub(super) fn project_id(&self) -> ProjectId {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.project_id(),
+            Storage::Queue(_) => new_id(),
+        }
+    }
+
+    pub(super) fn recent_folders(&self, limit: usize) -> Vec<String> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.recent_folders(limit).unwrap_or_default(),
+            Storage::Queue(_) => vec![],
+        }
     }
 
     pub(super) fn append(&self, thread: ThreadId, seq: i64, ts: i64, event: &Event) {
-        noted(
-            self.store.append_event(thread, seq, ts, event),
-            "save an event",
-        );
+        let r = match &self.storage {
+            Storage::Copy { local, .. } => local.append_event(thread, seq, ts, event),
+            Storage::Queue(queue) => queue.append(thread, seq, ts, event),
+        };
+        noted(r, "save an event");
     }
 
     pub(super) fn acked(&self, thread: ThreadId, seq: i64) {
-        let r = if self.history {
-            self.store.mark_acked(thread, seq)
-        } else {
-            self.store.forget_acked(thread, seq)
+        let r = match &self.storage {
+            Storage::Copy { copy, .. } => copy.mark_acked(thread, seq),
+            Storage::Queue(queue) => queue.acked(thread, seq),
         };
         noted(r, "mark events the hub has");
     }
 
     pub(super) fn next_seq(&self, thread: ThreadId, offered: i64) -> i64 {
-        match self.store.last_seq(thread) {
+        let last = match &self.storage {
+            Storage::Copy { local, .. } => local.next_seq(thread),
+            Storage::Queue(queue) => queue.max_seq(thread),
+        };
+        match last {
             Ok(last) => offered.max(last + 1),
             Err(e) => {
                 tracing::warn!(%thread, "couldn't read the thread's last event: {e:#}");
@@ -96,21 +157,33 @@ impl EventLog {
     }
 
     pub(super) fn unsent(&self) -> Vec<(ThreadId, i64, i64, Event)> {
-        self.store.unsynced_events().unwrap_or_else(|e| {
+        let rows = match &self.storage {
+            Storage::Copy { local, .. } => local.unsynced_events(),
+            Storage::Queue(queue) => queue.unsent(),
+        };
+        rows.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the events the hub doesn't have yet: {e:#}");
             vec![]
         })
     }
 
-    pub(super) fn unsent_threads(&self) -> Vec<LocalThread> {
-        self.store.unsynced_threads().unwrap_or_else(|e| {
+    pub(super) fn unsent_threads(&self) -> Vec<Thread> {
+        let rows = match &self.storage {
+            Storage::Copy { copy, .. } => copy.seeded_threads(),
+            Storage::Queue(_) => Ok(vec![]),
+        };
+        rows.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the threads the hub doesn't have yet: {e:#}");
             vec![]
         })
     }
 
     pub(super) fn pending(&self) -> Vec<(ThreadId, i64)> {
-        self.store.unsynced_thread_ids().unwrap_or_else(|e| {
+        let rows = match &self.storage {
+            Storage::Copy { local, .. } => local.unsynced_thread_ids(),
+            Storage::Queue(queue) => queue.unsent_thread_ids(),
+        };
+        rows.unwrap_or_else(|e| {
             tracing::warn!("couldn't read which threads have unsent events: {e:#}");
             vec![]
         })
@@ -120,48 +193,57 @@ impl EventLog {
         if !self.history {
             return;
         }
-        let now = now_ms();
-        noted(
-            self.store.upsert_thread(&LocalThread {
-                id: spec.thread,
-                title: String::new(),
-                agent: spec.agent,
-                cwd: spec.cwd.clone(),
-                settings: spec.settings.clone(),
-                session_id: spec.resume_session.clone(),
-                status: ThreadStatus::Starting,
-                created_at: now,
-                updated_at: now,
-                last_seq: spec.next_seq.saturating_sub(1),
-                synced_thread: true,
-                pinned_at: None,
-                settled_at: None,
-                hidden_at: None,
-            }),
-            "save a thread",
-        );
+        if let Storage::Copy { local, .. } = &self.storage {
+            noted(local.mirror(spec), "save a thread");
+        }
         self.folder(&spec.cwd);
     }
 
     pub(super) fn folder(&self, cwd: &str) {
-        noted(self.store.record_folder(cwd), "record a folder");
+        if let Storage::Copy { local, .. } = &self.storage {
+            noted(local.record_folder(cwd), "record a folder");
+        }
     }
 
     pub(super) fn status(&self, thread: ThreadId, status: ThreadStatus) {
-        if self.history {
-            noted(
-                self.store.update_status(thread, status),
-                "save a thread's status",
-            );
+        if !self.history {
+            return;
+        }
+        if let Storage::Copy { local, .. } = &self.storage {
+            noted(local.set_status(thread, status), "save a thread's status");
         }
     }
 
     pub(super) fn session(&self, thread: ThreadId, session: &str) {
-        if self.history {
+        if !self.history {
+            return;
+        }
+        if let Storage::Copy { local, .. } = &self.storage {
             noted(
-                self.store.update_session(thread, session),
+                local.set_session(thread, session),
                 "save a thread's session",
             );
+        }
+    }
+
+    pub(super) fn unsent_images(&self) -> Result<HashSet<String>> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.unsent_images(),
+            Storage::Queue(queue) => queue.unsent_images(),
+        }
+    }
+
+    pub(super) fn unsynced_event_count(&self) -> Result<u64> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.unsynced_event_count(),
+            Storage::Queue(queue) => queue.unsent_count(),
+        }
+    }
+
+    pub(super) fn unsynced_span(&self, thread: ThreadId) -> Result<Option<(i64, i64)>> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.unsynced_span(thread),
+            Storage::Queue(queue) => queue.unsent_span(thread),
         }
     }
 }

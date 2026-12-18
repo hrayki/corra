@@ -1,17 +1,22 @@
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
-use corra_core::threads::ThreadChange;
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::runner::{CopiedEvent, CopyItem, HubMsg, RunnerMsg};
 use corra_proto::*;
 use corra_runner::copy::Copy;
-use corra_runner::local::store::{LocalStore, LocalThread};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite::Message;
+
+use super::linked::{
+    meta_value, own_state, queue_acked, queue_event, queue_events, queue_unacked_count,
+    record_folder, set_own_state, wait_until,
+};
 
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import sys, json, uuid
@@ -40,7 +45,7 @@ fn write_fake_claude(env: &mut crate::EnvGuard, home: &std::path::Path) -> std::
 }
 
 async fn spawn_unpaired(
-    db_path: &std::path::Path,
+    data_dir: &std::path::Path,
     sock_path: &std::path::Path,
 ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
     let handle = tokio::spawn(corra_runner::run(corra_runner::Options {
@@ -49,7 +54,7 @@ async fn spawn_unpaired(
         sync: false,
         update: false,
         local_socket: Some(sock_path.to_path_buf()),
-        local_db: Some(db_path.to_path_buf()),
+        data_dir: Some(data_dir.to_path_buf()),
     }));
     socket_made(sock_path).await;
     handle
@@ -91,25 +96,6 @@ async fn events_until_complete(
         grab_events(&msg, thread, &mut events);
     }
     events
-}
-
-fn local_thread(id: ThreadId, title: &str, at: i64) -> LocalThread {
-    LocalThread {
-        id,
-        title: title.into(),
-        agent: AgentKind::Claude,
-        cwd: "~".into(),
-        settings: AgentSettings::default(),
-        session_id: None,
-        status: ThreadStatus::Idle,
-        created_at: at,
-        updated_at: at,
-        last_seq: 0,
-        synced_thread: false,
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-    }
 }
 
 async fn next_app(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> HubToApp {
@@ -175,34 +161,50 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     env.set("HOME", dir.path());
     let sock_path = dir.path().join("local.sock");
-    let db_path = dir.path().join("local.db");
+    let data_dir = dir.path().join("data");
     let work_dir = dir.path().join("work-repo");
     std::fs::create_dir_all(&work_dir).unwrap();
     std::fs::write(work_dir.join("README.md"), "# Offline project\n").unwrap();
 
-    let store = LocalStore::open(&db_path).unwrap();
     let offline_tid = new_id();
     let now = now_ms();
-    store
-        .upsert_thread(&LocalThread {
+    {
+        let copy = Copy::open(&data_dir.join("copy.db")).unwrap();
+        let machine: MachineId = meta_value(&data_dir, "machine_id")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let thread = Thread {
             id: offline_tid,
+            project: new_id(),
             title: "Offline work".into(),
             agent: AgentKind::Claude,
+            machine: Some(machine),
+            session_id: None,
             cwd: work_dir.to_string_lossy().into(),
             settings: AgentSettings::default(),
-            session_id: Some("local-sess".into()),
             status: ThreadStatus::Running,
+            last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: now,
             updated_at: now,
-            last_seq: 0,
-            synced_thread: false,
             pinned_at: None,
             settled_at: Some(now),
             hidden_at: None,
-        })
-        .unwrap();
-    store
-        .append_event(
+            started_by: None,
+            nested: false,
+            worktree: None,
+        };
+        copy.seed_thread(&thread).unwrap();
+        set_own_state(
+            &data_dir,
+            offline_tid,
+            ThreadStatus::Running,
+            Some("local-sess"),
+        );
+        queue_event(
+            &data_dir,
             offline_tid,
             1,
             now + 1,
@@ -214,10 +216,9 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
                 settings: AgentSettings::default(),
                 cause: None,
             },
-        )
-        .unwrap();
-    store
-        .append_event(
+        );
+        queue_event(
+            &data_dir,
             offline_tid,
             2,
             now + 2,
@@ -230,9 +231,9 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
                 summary: None,
                 anchor: None,
             },
-        )
-        .unwrap();
-    store.record_folder(&work_dir.to_string_lossy()).unwrap();
+        );
+        record_folder(&data_dir, &work_dir.to_string_lossy());
+    }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -244,7 +245,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         sync: false,
         update: false,
         local_socket: Some(sock_path.clone()),
-        local_db: Some(db_path.clone()),
+        data_dir: Some(data_dir.clone()),
     }));
 
     socket_made(&sock_path).await;
@@ -388,10 +389,12 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             RunnerMsg::SyncLocalThread {
                 thread,
                 title,
+                session_id,
                 settled_at,
                 ..
             } if thread == offline_tid => {
                 assert_eq!(title, "Offline work");
+                assert_eq!(session_id.as_deref(), Some("local-sess"));
                 assert_eq!(settled_at, Some(now));
                 saw_sync_thread = true;
                 let ack = HubMsg::Ack {
@@ -435,8 +438,12 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    assert!(store.unsynced_threads().unwrap().is_empty());
-    assert!(store.unsynced_events().unwrap().is_empty());
+    assert_eq!(queue_unacked_count(&data_dir), 0);
+    assert!(
+        queue_acked(&data_dir, offline_tid)
+            .iter()
+            .all(|(_, acked)| *acked)
+    );
     runner.abort();
 }
 
@@ -448,7 +455,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
     env.set("HOME", dir.path());
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
-    let db_path = dir.path().join("local.db");
+    let data_dir = dir.path().join("data");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -458,7 +465,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
         sync: false,
         update: false,
         local_socket: Some(sock_path.clone()),
-        local_db: Some(db_path.clone()),
+        data_dir: Some(data_dir.clone()),
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -506,9 +513,9 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
     while !pushed.iter().any(named) {
         pushed.push(next_app(&mut reader).await);
     }
-    let stored = LocalStore::open(&db_path)
+    let stored = Copy::open(&data_dir.join("copy.db"))
         .unwrap()
-        .get_thread(made.id)
+        .thread(made.id)
         .unwrap()
         .unwrap();
     assert_eq!(stored.title, first);
@@ -532,7 +539,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         sync: false,
         update: false,
         local_socket: Some(sock_path.clone()),
-        local_db: Some(dir.path().join("local.db")),
+        data_dir: Some(dir.path().join("data")),
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -779,8 +786,8 @@ async fn a_never_paired_client_keeps_its_thread_and_events_across_a_restart() {
     env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     write_fake_claude(&mut env, dir.path());
     let sock_path = dir.path().join("local.sock");
-    let db_path = dir.path().join("local.db");
-    let runner = spawn_unpaired(&db_path, &sock_path).await;
+    let data_dir = dir.path().join("data");
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
     let (mut reader, mut wh, snapshot) = connect_client(&sock_path).await;
     let HubToApp::Snapshot {
         projects,
@@ -801,7 +808,7 @@ async fn a_never_paired_client_keeps_its_thread_and_events_across_a_restart() {
 
     abort_runner(runner).await;
     std::fs::remove_file(&sock_path).ok();
-    let runner = spawn_unpaired(&db_path, &sock_path).await;
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
     let (mut reader, mut wh, snapshot) = connect_client(&sock_path).await;
     let HubToApp::Snapshot { threads, .. } = snapshot else {
         panic!("expected immediate Snapshot on connect");
@@ -840,95 +847,16 @@ async fn a_never_paired_client_keeps_its_thread_and_events_across_a_restart() {
 
     abort_runner(runner).await;
     std::fs::remove_file(&sock_path).ok();
-    let runner = spawn_unpaired(&db_path, &sock_path).await;
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
     let (_reader, _wh, snapshot) = connect_client(&sock_path).await;
     let HubToApp::Snapshot { threads, .. } = snapshot else {
         panic!("expected immediate Snapshot on connect");
     };
     assert!(threads.iter().all(|t| t.id != made.id));
-    assert!(
-        LocalStore::open(&db_path)
-            .unwrap()
-            .get_thread(made.id)
-            .unwrap()
-            .is_none()
-    );
+    let copy = Copy::open(&data_dir.join("copy.db")).unwrap();
+    assert!(copy.thread(made.id).unwrap().is_none());
+    assert!(queue_events(&data_dir, made.id, 0).is_empty());
     runner.abort();
-}
-
-fn prepare_existing_copy(db_path: &std::path::Path) -> (ThreadId, ThreadId, ThreadId, ThreadId) {
-    let store = LocalStore::open(db_path).unwrap();
-    let now = now_ms();
-    let kept = new_id();
-    let doomed = new_id();
-    let only_local = new_id();
-    store
-        .upsert_thread(&local_thread(kept, "kept", now))
-        .unwrap();
-    store
-        .append_event(
-            kept,
-            1,
-            now + 1,
-            &Event::Notice {
-                level: NoticeLevel::Info,
-                text: "kept event".into(),
-            },
-        )
-        .unwrap();
-    store
-        .upsert_thread(&local_thread(doomed, "already deleted", now))
-        .unwrap();
-    store
-        .append_event(
-            doomed,
-            1,
-            now + 1,
-            &Event::Notice {
-                level: NoticeLevel::Info,
-                text: "deleted event".into(),
-            },
-        )
-        .unwrap();
-
-    let copy_path = corra_runner::copy::db_path(db_path);
-    let copy = Copy::open_with_local(&copy_path, &store).unwrap();
-    assert!(copy.thread(kept).unwrap().is_some());
-    assert!(copy.thread(doomed).unwrap().is_some());
-    copy.change(
-        doomed,
-        &ThreadChange {
-            hidden: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    copy.delete(doomed).unwrap();
-    assert!(copy.thread(doomed).unwrap().is_none());
-    drop(copy);
-
-    store
-        .upsert_thread(&local_thread(only_local, "only local", now + 5))
-        .unwrap();
-    store
-        .append_event(
-            only_local,
-            1,
-            now + 6,
-            &Event::Notice {
-                level: NoticeLevel::Info,
-                text: "new local event".into(),
-            },
-        )
-        .unwrap();
-    let hub_deleted = new_id();
-    store
-        .upsert_thread(&LocalThread {
-            synced_thread: true,
-            ..local_thread(hub_deleted, "deleted on the hub earlier", now + 7)
-        })
-        .unwrap();
-    (kept, doomed, only_local, hub_deleted)
 }
 
 #[tokio::test]
@@ -939,14 +867,34 @@ async fn opening_an_existing_copy_seeds_new_local_threads_and_drops_deleted_ones
     env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
-    let db_path = dir.path().join("local.db");
-    let (kept, doomed, only_local, hub_deleted) = prepare_existing_copy(&db_path);
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old/existing");
+    std::fs::copy(fixture.join("local.db"), data_dir.join("local.db")).unwrap();
+    std::fs::copy(fixture.join("copy.db"), data_dir.join("copy.db")).unwrap();
+    let kept: ThreadId = "01900000-0000-7000-8000-000000000031".parse().unwrap();
+    let doomed: ThreadId = "01900000-0000-7000-8000-000000000032".parse().unwrap();
+    let only_local: ThreadId = "01900000-0000-7000-8000-000000000033".parse().unwrap();
+    let hub_deleted: ThreadId = "01900000-0000-7000-8000-000000000034".parse().unwrap();
 
-    let runner = spawn_unpaired(&db_path, &sock_path).await;
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
     let (mut reader, mut wh, snapshot) = connect_client(&sock_path).await;
-    let HubToApp::Snapshot { threads, .. } = snapshot else {
+    let HubToApp::Snapshot { threads, local, .. } = snapshot else {
         panic!("expected immediate Snapshot on connect");
     };
+    let local = local.expect("the runner reports local state");
+    assert_eq!(
+        local.machine_id,
+        Some("01900000-0000-7000-8000-0000000000a3".parse().unwrap())
+    );
+    assert!(
+        local
+            .recent_folders
+            .iter()
+            .any(|f| f == "/home/tester/existing"),
+        "{:?}",
+        local.recent_folders
+    );
     assert!(threads.iter().any(|t| t.id == kept));
     assert!(
         threads
@@ -985,10 +933,372 @@ async fn opening_an_existing_copy_seeds_new_local_threads_and_drops_deleted_ones
         "the seeded thread's events came with it: {seen:?}"
     );
 
-    let local = LocalStore::open(&db_path).unwrap();
-    assert!(local.get_thread(doomed).unwrap().is_none());
-    assert!(local.events_after(doomed, 0).unwrap().is_empty());
-    assert!(local.get_thread(only_local).unwrap().is_some());
-    assert!(local.get_thread(kept).unwrap().is_some());
+    assert!(!data_dir.join("local.db").exists());
+    assert!(data_dir.join("local.db.old").exists());
+    let copy = Copy::open(&data_dir.join("copy.db")).unwrap();
+    assert!(copy.thread(doomed).unwrap().is_none());
+    assert!(copy.events_after(doomed, 0).unwrap().is_empty());
+    assert!(queue_events(&data_dir, doomed, 0).is_empty());
+    assert!(
+        own_state(&data_dir, doomed).is_none(),
+        "a gone thread must not keep own-state rows"
+    );
+    assert!(copy.thread(only_local).unwrap().is_some());
+    assert!(copy.thread(kept).unwrap().is_some());
     runner.abort();
+}
+
+fn old_id(n: u128) -> ThreadId {
+    uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + n)
+}
+
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/old")
+        .join(name)
+}
+
+#[tokio::test]
+async fn a_never_paired_laptop_upgrade_keeps_its_threads_and_events_across_a_restart() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let data = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        fixture_path("never_paired_local.db"),
+        data.path().join("local.db"),
+    )
+    .unwrap();
+    let sock = home.path().join("local.sock");
+    let thread_id = old_id(0x201);
+    let runner = spawn_unpaired(data.path(), &sock).await;
+    let (mut reader, mut wh, snapshot) = connect_client(&sock).await;
+    let HubToApp::Snapshot { threads, local, .. } = snapshot else {
+        panic!("expected a snapshot");
+    };
+    let local = local.expect("local state");
+    assert!(!local.hub_connected);
+    assert_eq!(local.machine_id, Some(old_id(0x11)));
+    assert_eq!(local.project_id, Some(old_id(0x12)));
+    assert_eq!(local.recent_folders, vec!["/work/never".to_string()]);
+    let shown = threads
+        .iter()
+        .find(|t| t.id == thread_id)
+        .expect("the migrated thread is visible");
+    assert_eq!(shown.title, "Never paired work");
+    let (sub, pushed) = call_app(
+        &mut reader,
+        &mut wh,
+        1,
+        AppCall::Subscribe {
+            thread: thread_id,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        },
+    )
+    .await;
+    assert_eq!(sub["last_seq"], 2);
+    let mut seen = vec![];
+    for msg in &pushed {
+        grab_events(msg, thread_id, &mut seen);
+    }
+    assert_eq!(seen.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    assert!(matches!(
+        &seen[0].event,
+        Event::Notice { text, .. } if text == "first local"
+    ));
+    assert!(matches!(
+        &seen[1].event,
+        Event::Notice { text, .. } if text == "second local"
+    ));
+    assert!(!data.path().join("local.db").exists());
+    assert!(data.path().join("local.db.old").exists());
+    abort_runner(runner).await;
+    std::fs::remove_file(&sock).ok();
+
+    let runner = spawn_unpaired(data.path(), &sock).await;
+    let (mut reader, mut wh, snapshot) = connect_client(&sock).await;
+    let HubToApp::Snapshot { threads, .. } = snapshot else {
+        panic!("expected a snapshot");
+    };
+    assert!(
+        threads
+            .iter()
+            .any(|t| t.id == thread_id && t.title == "Never paired work")
+    );
+    let (sub, pushed) = call_app(
+        &mut reader,
+        &mut wh,
+        1,
+        AppCall::Subscribe {
+            thread: thread_id,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        },
+    )
+    .await;
+    assert_eq!(sub["last_seq"], 2);
+    let mut seen = vec![];
+    for msg in &pushed {
+        grab_events(msg, thread_id, &mut seen);
+    }
+    assert_eq!(seen.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    assert!(matches!(
+        &seen[0].event,
+        Event::Notice { text, .. } if text == "first local"
+    ));
+    assert!(matches!(
+        &seen[1].event,
+        Event::Notice { text, .. } if text == "second local"
+    ));
+    assert!(!data.path().join("local.db").exists());
+    assert!(data.path().join("local.db.old").exists());
+    abort_runner(runner).await;
+}
+
+type HubWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+fn seed_welcome_event(data_dir: &std::path::Path, thread_id: ThreadId, event_ts: i64) {
+    std::fs::create_dir_all(data_dir).unwrap();
+    let copy = Copy::open(&data_dir.join("copy.db")).unwrap();
+    let machine: MachineId = meta_value(data_dir, "machine_id").unwrap().parse().unwrap();
+    let thread = Thread {
+        id: thread_id,
+        project: new_id(),
+        title: "Acked by welcome".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 1,
+        updated_at: 2,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    copy.seed_thread(&thread).unwrap();
+    set_own_state(data_dir, thread_id, ThreadStatus::Idle, None);
+    queue_event(
+        data_dir,
+        thread_id,
+        1,
+        event_ts,
+        &Event::Notice {
+            level: NoticeLevel::Info,
+            text: "acked through welcome".into(),
+        },
+    );
+}
+
+async fn welcome_acked_runner(
+    sock_path: &std::path::Path,
+    data_dir: &std::path::Path,
+    thread_id: ThreadId,
+) -> (
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+    HubWs,
+    MachineId,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{addr}"),
+        token: "test-tok".into(),
+        sync: false,
+        update: false,
+        local_socket: Some(sock_path.to_path_buf()),
+        data_dir: Some(data_dir.to_path_buf()),
+    }));
+    socket_made(sock_path).await;
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let (sock, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+    let RunnerMsg::Hello { threads, .. } = next_ws(&mut ws).await else {
+        panic!("expected Hello");
+    };
+    assert!(
+        threads
+            .iter()
+            .any(|t| t.thread == thread_id && t.last_seq == 1)
+    );
+    let hub_machine = new_id();
+    let welcome = HubMsg::Welcome {
+        machine: hub_machine,
+        acks: vec![(thread_id, 1)],
+        runner: None,
+        git_token: None,
+        managed: false,
+        api: None,
+        github: None,
+    };
+    ws.send(Message::Text(
+        serde_json::to_string(&welcome).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    let mut saw_sync = false;
+    loop {
+        let msg = next_ws(&mut ws).await;
+        if let RunnerMsg::Pull { .. } = msg {
+            break;
+        }
+        if let RunnerMsg::SyncLocalThread { thread, .. } = &msg
+            && *thread == thread_id
+        {
+            saw_sync = true;
+        }
+        if let RunnerMsg::Event { thread, .. } = &msg
+            && *thread == thread_id
+        {
+            panic!("the event acked by Welcome was sent again");
+        }
+    }
+    assert!(saw_sync);
+    (runner, ws, hub_machine)
+}
+
+fn assert_welcome_event(seen: &[StoredEvent]) {
+    assert_eq!(seen.iter().map(|e| e.seq).collect::<Vec<_>>(), [1]);
+    assert!(matches!(
+        &seen[0].event,
+        Event::Notice { text, .. } if text == "acked through welcome"
+    ));
+}
+
+async fn subscribe_welcome_event(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    wh: &mut tokio::net::unix::OwnedWriteHalf,
+    id: u64,
+    thread_id: ThreadId,
+) {
+    let (sub, pushed) = call_app(
+        reader,
+        wh,
+        id,
+        AppCall::Subscribe {
+            thread: thread_id,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        },
+    )
+    .await;
+    assert_eq!(sub["last_seq"], 1);
+    let mut seen = vec![];
+    for msg in &pushed {
+        grab_events(msg, thread_id, &mut seen);
+    }
+    assert_welcome_event(&seen);
+}
+
+async fn check_welcome_event_visible(
+    sock_path: &std::path::Path,
+    data_dir: &std::path::Path,
+    thread_id: ThreadId,
+) -> (
+    BufReader<tokio::net::unix::OwnedReadHalf>,
+    tokio::net::unix::OwnedWriteHalf,
+    Copy,
+) {
+    let (mut reader, mut wh, _snapshot) = connect_client(sock_path).await;
+    let (settings, _) = call_app(&mut reader, &mut wh, 1, AppCall::GetSettings).await;
+    assert_eq!(settings["hub_connected"], true);
+    assert_eq!(settings["unsynced_events"], 0);
+    subscribe_welcome_event(&mut reader, &mut wh, 2, thread_id).await;
+    let copy = Copy::open(&data_dir.join("copy.db")).unwrap();
+    assert!(copy.events_after(thread_id, 0).unwrap().is_empty());
+    (reader, wh, copy)
+}
+
+async fn fetch_welcome_event(
+    ws: &mut HubWs,
+    copy: &Copy,
+    data_dir: &std::path::Path,
+    thread_id: ThreadId,
+    hub_machine: MachineId,
+    event_ts: i64,
+) {
+    let mut hub_thread = copy.thread(thread_id).unwrap().unwrap();
+    hub_thread.machine = Some(hub_machine);
+    hub_thread.last_seq = 1;
+    let pulled = HubMsg::Pulled {
+        items: vec![CopyItem::Thread {
+            n: 1,
+            thread: hub_thread,
+            clocks: BTreeMap::new(),
+        }],
+        last: 1,
+        more: false,
+    };
+    ws.send(Message::Text(
+        serde_json::to_string(&pulled).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        if let RunnerMsg::Fetch { thread, .. } = next_ws(ws).await
+            && thread == thread_id
+        {
+            break;
+        }
+    }
+    let fetched = HubMsg::Fetched {
+        thread: thread_id,
+        start: 1,
+        events: vec![CopiedEvent {
+            seq: 1,
+            ts: event_ts,
+            event: Event::Notice {
+                level: NoticeLevel::Info,
+                text: "acked through welcome".into(),
+            },
+            runner_seq: Some(1),
+        }],
+        last_seq: 1,
+        more: false,
+    };
+    ws.send(Message::Text(
+        serde_json::to_string(&fetched).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    wait_until("welcome event fetched", || {
+        let events = copy.events_after(thread_id, 0).ok()?;
+        (events.len() == 1 && events[0].seq == 1 && queue_events(data_dir, thread_id, 0).is_empty())
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_event_acked_through_welcome_stays_visible_until_the_copy_has_it() {
+    let mut env = crate::EnvGuard::lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    env.set("HOME", dir.path());
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let sock_path = dir.path().join("local.sock");
+    let data_dir = dir.path().join("data");
+    let thread_id = new_id();
+    let event_ts = now_ms();
+    seed_welcome_event(&data_dir, thread_id, event_ts);
+    let (runner, mut ws, hub_machine) =
+        welcome_acked_runner(&sock_path, &data_dir, thread_id).await;
+    let (mut reader, mut wh, copy) =
+        check_welcome_event_visible(&sock_path, &data_dir, thread_id).await;
+    fetch_welcome_event(&mut ws, &copy, &data_dir, thread_id, hub_machine, event_ts).await;
+    subscribe_welcome_event(&mut reader, &mut wh, 3, thread_id).await;
+    abort_runner(runner).await;
 }

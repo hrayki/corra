@@ -93,19 +93,26 @@ impl Runner {
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {
-        let t = match self.log.store().get_thread(thread) {
-            Ok(t) => t?,
-            Err(e) => {
-                tracing::warn!(%thread, "couldn't read the thread from the local store: {e:#}");
+        let t = match self.copy.as_ref().map(|copy| copy.thread(thread)) {
+            Some(Ok(Some(t))) => t,
+            Some(Ok(None)) => return None,
+            Some(Err(e)) => {
+                tracing::warn!(%thread, "couldn't read the thread from the copy: {e:#}");
                 return None;
             }
+            None => return None,
         };
+        let session_id = self
+            .log
+            .own_thread(thread)
+            .and_then(|own| own.session_id)
+            .or(t.session_id);
         Some(StartSpec {
             thread,
             agent: t.agent,
             cwd: t.cwd,
             extra_dirs: vec![],
-            resume_session: t.session_id,
+            resume_session: session_id,
             settings: settings.unwrap_or(t.settings),
             next_seq: t.last_seq + 1,
             tools: vec![],

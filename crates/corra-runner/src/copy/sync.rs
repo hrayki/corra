@@ -1,6 +1,5 @@
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use anyhow::Result;
 use corra_core::threads::{Applied, ThreadChange};
@@ -8,7 +7,6 @@ use corra_proto::runner::{CopiedEvent, CopyItem, RunnerMsg};
 use corra_proto::{Machine, MachineId, Project, StoredEvent, Thread, ThreadId};
 
 use super::store::{Copy, Pending, Pulled, QueuedSend};
-use crate::local::store::LocalStore;
 
 pub struct Sync {
     copy: Copy,
@@ -19,10 +17,6 @@ pub struct Sync {
 }
 
 impl Sync {
-    pub fn open(path: &Path, local: &LocalStore) -> Result<Sync> {
-        Ok(Sync::with_copy(Copy::open_with_local(path, local)?))
-    }
-
     pub fn with_copy(copy: Copy) -> Sync {
         Sync {
             copy,
@@ -228,14 +222,16 @@ impl Sync {
 
     pub fn place_ack(
         &self,
-        local: &LocalStore,
         thread: ThreadId,
         runner_seq: i64,
         hub_seq: Option<i64>,
     ) -> Result<bool> {
         match hub_seq {
-            Some(hub_seq) => self.copy.place_acked(local, thread, runner_seq, hub_seq),
-            None => Ok(true),
+            Some(hub_seq) => self.copy.place_acked(thread, runner_seq, hub_seq),
+            None => {
+                self.copy.mark_acked(thread, runner_seq)?;
+                Ok(true)
+            }
         }
     }
 
