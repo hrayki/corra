@@ -7,28 +7,16 @@ use anyhow::{Result, anyhow};
 use corra_proto::AgentKind;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 use tokio::sync::mpsc;
-use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use super::AcpAgent;
 use crate::agents::SessionCtx;
 use crate::agents::child::JsonlChild;
 
-pub(super) type ReadGuard = OwnedRwLockReadGuard<()>;
-pub(crate) type WriteGuard = OwnedRwLockWriteGuard<()>;
-
 static PROCESSES: LazyLock<Mutex<HashMap<String, Arc<Process>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static GATE: LazyLock<Arc<RwLock<()>>> = LazyLock::new(|| Arc::new(RwLock::new(())));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-pub(crate) async fn exclusive() -> WriteGuard {
-    GATE.clone().write_owned().await
-}
-
-pub(super) async fn shared_read() -> ReadGuard {
-    GATE.clone().read_owned().await
-}
 
 pub(super) enum ProcMsg {
     Json(Value),
@@ -50,17 +38,6 @@ pub(super) struct Process {
     done: Arc<tokio::sync::Notify>,
 }
 
-impl Process {
-    pub fn startup_done(&self) {
-        let guard = self.state.lock().unwrap().startup.take();
-        drop(guard);
-    }
-
-    pub fn take_startup(&self) -> Option<ReadGuard> {
-        self.state.lock().unwrap().startup.take()
-    }
-}
-
 pub(super) struct Route {
     dead: bool,
     exit_code: Option<Option<i32>>,
@@ -71,7 +48,6 @@ pub(super) struct Route {
     children: HashMap<String, u64>,
     next_req: u64,
     next_attachment: u64,
-    startup: Option<ReadGuard>,
 }
 
 struct Pending {
@@ -84,7 +60,6 @@ pub(super) struct Link {
     pub proc: Arc<Process>,
     pub attachment: u64,
     inbox: mpsc::UnboundedReceiver<ProcMsg>,
-    pub guards: HashMap<u64, ReadGuard>,
     code: Option<Option<i32>>,
     released: bool,
 }
@@ -129,16 +104,8 @@ impl Link {
 
     pub async fn next(&mut self) -> Result<Option<Value>> {
         match self.inbox.recv().await {
-            Some(ProcMsg::Json(v)) => {
-                if v.get("method").is_none()
-                    && let Some(id) = v.get("id").and_then(Value::as_u64)
-                {
-                    self.guards.remove(&id);
-                }
-                Ok(Some(v))
-            }
+            Some(ProcMsg::Json(v)) => Ok(Some(v)),
             None => {
-                self.guards.clear();
                 self.code = Some(self.proc.state.lock().unwrap().exit_code.flatten());
                 Ok(None)
             }
@@ -172,18 +139,13 @@ impl Link {
             return;
         }
         self.released = true;
-        self.guards.clear();
         let last = {
             let mut st = self.proc.state.lock().unwrap();
             st.attached.remove(&self.attachment);
             st.pending.retain(|_, p| p.attachment != self.attachment);
             st.sessions.retain(|_, a| *a != self.attachment);
             st.children.retain(|_, a| *a != self.attachment);
-            let last = st.attached.is_empty();
-            if last {
-                st.startup.take();
-            }
-            last
+            st.attached.is_empty()
         };
         if last {
             if let Ok(mut map) = PROCESSES.lock()
@@ -240,7 +202,6 @@ fn attach_to(proc: &Arc<Process>, state: &mut Route) -> Link {
         proc: proc.clone(),
         attachment,
         inbox,
-        guards: HashMap::new(),
         code: None,
         released: false,
     }
@@ -250,7 +211,6 @@ pub(super) fn attach_or_spawn<F>(
     key: String,
     kind: AgentKind,
     program: &'static str,
-    guard: ReadGuard,
     spawn: F,
 ) -> Result<Link>
 where
@@ -263,7 +223,6 @@ where
             let link = attach_to(&proc, &mut st);
             drop(st);
             drop(map);
-            drop(guard);
             return Ok(link);
         }
         drop(st);
@@ -282,7 +241,6 @@ where
         children: HashMap::new(),
         next_req: 0,
         next_attachment: 0,
-        startup: Some(guard),
     }));
     let done = Arc::new(tokio::sync::Notify::new());
     let proc = Arc::new(Process {
@@ -367,7 +325,6 @@ fn finish(
         st.dead = true;
         st.exit_code = Some(code);
         st.stderr_tail = tail;
-        st.startup.take();
         st.attached.clear();
         st.pending.clear();
         st.sessions.clear();

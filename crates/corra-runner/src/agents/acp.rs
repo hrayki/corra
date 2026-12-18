@@ -31,7 +31,6 @@ use asks::{Ask, answer, form_fields, on_form, on_permission};
 use children::{Child, on_child, on_child_update, on_side};
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
 use settings::apply_settings;
-pub(crate) use shared::exclusive;
 use stream::{on_timers, on_update};
 use tools::Tool;
 use turn::{close_text, drop_held, finish_turn, hold, idle, prompt, start_turn};
@@ -136,7 +135,6 @@ struct Acp {
     bypass_flag: bool,
     can_respawn: bool,
     program: &'static str,
-    gate: Option<shared::WriteGuard>,
 }
 
 impl Acp {
@@ -190,9 +188,8 @@ impl Acp {
         spawn: impl FnOnce() -> Result<JsonlChild>,
     ) -> Result<Acp> {
         if agent.shares_process() {
-            let guard = shared::shared_read().await;
             let key = shared::key(agent, ctx);
-            let link = shared::attach_or_spawn(key, agent.kind(), agent.program(), guard, spawn)?;
+            let link = shared::attach_or_spawn(key, agent.kind(), agent.program(), spawn)?;
             Ok(Acp::from_shared(agent, link, bypass))
         } else {
             let io = spawn()?;
@@ -201,18 +198,10 @@ impl Acp {
     }
 
     async fn detached(agent: &'static dyn AcpAgent, bin: &Path, ctx: &SessionCtx) -> Result<Acp> {
-        if agent.shares_process() {
-            if let Some(link) = shared::attach_existing(agent.kind()) {
-                return Ok(Acp::from_shared(agent, link, false));
-            }
-            let guard = shared::exclusive().await;
-            if let Some(link) = shared::attach_existing(agent.kind()) {
-                drop(guard);
-                return Ok(Acp::from_shared(agent, link, false));
-            }
-            let mut acp = Acp::spawn_child(agent, bin, ctx, false)?;
-            acp.gate = Some(guard);
-            return Ok(acp);
+        if agent.shares_process()
+            && let Some(link) = shared::attach_existing(agent.kind())
+        {
+            return Ok(Acp::from_shared(agent, link, false));
         }
         Acp::spawn_child(agent, bin, ctx, false)
     }
@@ -225,7 +214,6 @@ impl Acp {
             bypass_flag: bypass,
             can_respawn: true,
             program: agent.program(),
-            gate: None,
         }
     }
 
@@ -237,7 +225,6 @@ impl Acp {
             bypass_flag: bypass,
             can_respawn: false,
             program: agent.program(),
-            gate: None,
         }
     }
 
@@ -250,7 +237,6 @@ impl Acp {
             bypass_flag: false,
             can_respawn: false,
             program: "agy",
-            gate: None,
         }
     }
 
@@ -283,7 +269,6 @@ impl Acp {
                     }
                 })
                 .await;
-            process.startup_done();
             return match outcome {
                 Ok(value) => Ok(value.clone()),
                 Err(message) => bail!("{message}"),
@@ -314,18 +299,9 @@ impl Acp {
                 Ok(id)
             }
             Link::Shared(link) => {
-                let guard = match method == "initialize" {
-                    true => match link.proc.take_startup() {
-                        Some(guard) => guard,
-                        None => shared::shared_read().await,
-                    },
-                    false => shared::shared_read().await,
-                };
                 let id = link.reserve(method, &params);
-                link.guards.insert(id, guard);
                 let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
                 if let Err(e) = link.send(msg) {
-                    link.guards.remove(&id);
                     link.cancel_request(id);
                     return Err(e);
                 }
@@ -400,7 +376,6 @@ impl Acp {
             Link::Child(io) => io.kill().await,
             Link::Shared(link) => link.release(),
         }
-        self.gate = None;
     }
 }
 

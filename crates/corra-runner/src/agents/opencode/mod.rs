@@ -59,7 +59,6 @@ impl Harness for Opencode {
             else {
                 return Ok(vec![]);
             };
-            let _gate = super::acp::exclusive().await;
             saved::export(&bin, &cwd, &session, &dir, saved::WAIT).await
         })
     }
@@ -129,10 +128,6 @@ impl AcpAgent for Opencode {
                 ctx.spec.resume_session.as_deref(),
                 ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
             ];
-            if sessions.into_iter().flatten().next().is_none() {
-                return;
-            }
-            let _gate = super::acp::exclusive().await;
             for session in sessions.into_iter().flatten() {
                 let Some(dir) = saved::export_dir(&store_dir(), session) else {
                     continue;

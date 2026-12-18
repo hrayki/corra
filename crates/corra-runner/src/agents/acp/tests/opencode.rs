@@ -4,6 +4,25 @@ use crate::agents::opencode::Opencode;
 
 const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
 
+struct SavedVar(&'static str, Option<std::ffi::OsString>);
+
+impl SavedVar {
+    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let old = std::env::var_os(key);
+        unsafe { std::env::set_var(key, value) };
+        Self(key, old)
+    }
+}
+
+impl Drop for SavedVar {
+    fn drop(&mut self) {
+        match self.1.take() {
+            Some(v) => unsafe { std::env::set_var(self.0, v) },
+            None => unsafe { std::env::remove_var(self.0) },
+        }
+    }
+}
+
 fn opencode_session() -> Value {
     json!({ "sessionId": "ses_root", "configOptions": [
         { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle", "options": [
@@ -627,6 +646,60 @@ async fn two_threads_of_one_project_share_one_process_and_each_turn_gets_its_own
     drop(cmd2);
     task1.await.unwrap();
     task2.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_export_runs_while_another_threads_turn_is_still_open() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (_rx, cmd, task) =
+        launch_shared(&Opencode, &fakes, corra_server(), "a long turn", |spec| {
+            spec.project = Some(project)
+        });
+    let mut server = spawns.recv().await.unwrap();
+    init_shared(&mut server).await;
+    let new = server.next().await;
+    assert_eq!(new["method"], "session/new");
+    server.answer(&new, session_with("ses_open")).await;
+    let prompt = server.expect("session/prompt").await;
+    assert_eq!(prompt["params"]["sessionId"], "ses_open");
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("opencode");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nprintf '{\"info\":{\"id\":\"%s\"},\"messages\":[]}' \"$4\"\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _home = SavedVar::set("HOME", home.path());
+    let _bin = SavedVar::set("CORRA_OPENCODE_BIN", &bin);
+    let session = "ses_saved";
+    let exported = tokio::time::timeout(
+        WAKE_QUIET,
+        crate::agents::harness(AgentKind::Opencode).export_session(
+            home.path().to_path_buf(),
+            session.into(),
+            vec![],
+        ),
+    )
+    .await
+    .expect("an export waited for another thread's whole turn")
+    .unwrap();
+    assert_eq!(
+        exported,
+        [home
+            .path()
+            .join(".local/share/opencode/corra")
+            .join(session)
+            .join(format!("{session}.json"))]
+    );
+    assert_eq!(fakes.spawned(), 1);
+    drop(cmd);
+    task.await.unwrap();
 }
 
 async fn serve_settings_sessions(
