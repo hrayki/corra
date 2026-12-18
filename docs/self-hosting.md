@@ -46,8 +46,8 @@ And if you need them:
 
 Open the address, sign in with the key, and in Settings add:
 
-- Claude Code: press Sign in with Claude in Settings → Agents, which runs `claude setup-token` on a machine; sign in and
-  paste the code back. Or paste a `claude.token` you have, or add `anthropic.api_key`.
+- Claude Code: run `claude setup-token` on any computer with Claude Code and paste the token as `claude.token` in
+  Settings → Agents, or add `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
 - Codex: press Continue with ChatGPT in Settings → Agents, sign in and allow Corra to use your ChatGPT plan. The browser
   then ends on a `127.0.0.1` page that doesn't load; paste its address back into Corra. Or add `openai.api_key`, which
@@ -65,7 +65,7 @@ Open the address, sign in with the key, and in Settings add:
 
 Any Linux computer can be paired from Settings › Machines with a one-time pairing code: run
 `corra-runner pair --hub URL --code CODE`. Corra Desktop pairs the computer it runs on by itself, once per hub; a
-computer removed in Settings › Machines stays unpaired until you pair it again from Settings › General. You can also add
+computer removed in Settings › Machines stays unpaired until you pair it again from Settings › Hub. You can also add
 one from the hub CLI with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and
 `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
@@ -83,4 +83,4 @@ a paired machine and revokes its token.
 A project is a name, where it runs, and what its machine needs: its repos, its rules, tools Corra installs with mise
 (like `node@22`), system packages it installs with apt, and a setup script for the rest, which has to be safe to run
 twice. A repo's own `mise.toml` is installed too. Make one from New project; its page changes it, and an awake machine
-applies a change at once.
+applies a change at once. Its page also takes an icon, a PNG of up to 2 MB, shown wherever the project is.

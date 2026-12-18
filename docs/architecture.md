@@ -32,7 +32,11 @@
   paired with or found paired, so a computer removed in Settings › Machines stays unpaired; a failed attempt is tried
   again at the next launch. Everything Desktop offers the app is one typed contract, `desktop/src/shared/bridge.ts`,
   which its main process, preload and the app all check against. It also handles multi-hub switching, the system tray,
-  pop-out thread windows and signed self-updates.
+  pop-out thread windows and signed self-updates. On Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`):
+  the palette from `colors.toml` in `~/.local/state/omarchy/current/theme/` (Omarchy 3's
+  `~/.config/omarchy/current/theme/` when that's missing), the monospace font from `fc-match monospace` and the corner
+  radius from `hyprctl`. It watches those folders and fontconfig's and Hyprland's, and sends a changed theme to every
+  window; `web/src/lib/omarchy.ts` turns the palette into the app's colours.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), including the launcher's
   contract with the hub: its socket requests and answers, exit code, health headers and bucket settings.
   `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys (its `corra-sign` binary makes keys, signs
@@ -46,7 +50,7 @@ The harnesses and sandboxes Corra supports, and what's particular to each, are i
 ## Inside the hub
 
 `ws.rs` carries messages over the app's and the runners' WebSockets, and answers the app calls that belong to one
-connection: subscribing to threads, presence, Web Push subscriptions, sign-in sessions and the Claude sign-in.
+connection: subscribing to threads, presence, Web Push subscriptions and sign-in sessions.
 `calls.rs` routes every other app call, and each tool call a runner makes, to a method of the hub, which keeps its state
 private behind those methods; nothing inside the hub calls back into `calls.rs`. What each app call answers is a type in
 `crates/corra-proto/src/reply.rs`, one field of `AppReplies` per call: `calls.rs` names that field for every call, so a
@@ -206,16 +210,8 @@ agent's, in order of preference, with the variable it sets), a cloud key (each p
 check value, machine tokens and env var values). Settings sets and lists only the first three, and changing an agent
 login rechecks that agent's usage. The hub keeps no key outside the registry.
 
-Claude Code's subscription token can come from Settings → Agents without a terminal. The hub picks a machine with
-Claude Code whose runner is on the hub's version, an awake one first (a cloud machine before a paired computer), else
-wakes the cloud machine seen last; a runner still on an older build is never sent the sign-in. Its runner runs
-`claude setup-token` in a pty with a fresh temporary `HOME` (`crates/corra-runner/src/claude_setup.rs`), and the hub
-keeps that machine awake until the sign-in ends. The runner hands back the sign-in link, types the code the user
-pastes, and returns the token once it's printed whole, which the hub saves as `claude.token`
-(`crates/corra-hub/src/claude_sign_in.rs`); the token never enters an event, a log or the app. The sign-in belongs to
-the app that started it, not to its connection, since a phone drops its socket while the user signs in elsewhere: it
-ends on Cancel, when another sign-in starts, when no window of that app has been back for five minutes, or after 15
-minutes, and the last two say it timed out.
+Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
+pastes it in Settings → Agents, and the hub saves it as `claude.token`.
 
 Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex use
 the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a `urn:uuid:` host
@@ -341,18 +337,19 @@ the event keeps only a reference (name, media type, size, dimensions and each co
 `/blob/<sha256>`, cached as immutable. The runner gives up on an image only when the hub refuses it (a 4xx other than
 408, 409, 429 or a bucket's RequestTimeout; a 409 means another upload of it overlapped) or its own copy no longer
 matches its name, and retries anything else; an image that never reached the hub shows as a notice in its place. A
-thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
+project's icon is a PNG of at most 2 MB, kept as one blob the project names by its sha256. A thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
 in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
 only the chunks the hub lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in
 order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
 through links the hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes
 don't match the sha256 it is sent with (it checks once by sending one that doesn't), and every upload carries that
 sha256, so an object always holds the bytes its name says; an object the hub didn't write itself counts only once the
-bucket reports that sha256 for it. A blob nothing names (no event, session file, or message queued or on its way) is
+bucket reports that sha256 for it. A blob nothing names (no event, session file, project icon, or message queued or on its way) is
 deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded through a link but never
 saved in a manifest is found by listing the store, a page at a time, and deleted after the same seven days, unless the
 hub is storing or adopting that blob right then: those hold a claim on it from before they look at its row until they
-have recorded it, and the sweeper backs off from a claimed blob. Tool calls that old runners stored under the names they
+have recorded it, and the sweeper backs off from a claimed blob. An icon a project stops using, because it was
+replaced or removed or the project was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the names they
 used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies: the
 background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
 thread at a time. A rename changes an event only if it still holds what was read, so an event written in its place since
@@ -623,8 +620,8 @@ new thread works in the caller's folder when it runs on the caller's machine in 
 its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
 folder, made from the last commit on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so
 the caller's working copy stays as it was, or run on a fresh temporary machine. By default a new thread is an ordinary
-thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and the sidebar
-shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
+thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
+open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
 hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
 default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
 default for several); or not at all. A thread started with others that starts a new turn after they all reported is

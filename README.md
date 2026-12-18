@@ -27,7 +27,7 @@ It installs into `~/.local/share/corra/desktop` with launchers in `~/.local/bin`
 `SHA256SUMS`, and updates itself from the Update button. At launch it starts `corra-runner`, first installing its own
 release's runner if the computer has none, has one too old for it, or has an unpaired one from another release; the hub
 keeps a paired runner up to date. It pairs the computer with its hub on its own, once per hub. If you remove the
-computer in Settings › Machines, pair it again from Settings › General. When the hub is unreachable, local threads on
+computer in Settings › Machines, pair it again from Settings › Hub. When the hub is unreachable, local threads on
 your computer keep running through `corra-runner` and sync back when the hub returns.
 
 Corra drives harnesses through interfaces that aren't all documented, so an update to one can break it. It was built by
@@ -39,5 +39,6 @@ AI with close to no supervision, and so were most of these docs.
 - [Providers](docs/providers.md): the harnesses and sandboxes Corra supports, and the ones it doesn't.
 - [Architecture](docs/architecture.md): how it fits together and what it protects.
 - [Development](docs/development.md): working on Corra.
+- [Themes](docs/themes.md): how a theme plugs into the app, and how to add one.
 
 MIT licensed.
