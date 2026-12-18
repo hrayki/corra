@@ -81,8 +81,12 @@
     linear-gradient(90deg, var(--grid-bold) 1px, transparent 1px) 0 0 / 80px 80px,
     linear-gradient(var(--grid-fine) 1px, transparent 1px) 0 0 / 16px 16px,
     linear-gradient(90deg, var(--grid-fine) 1px, transparent 1px) 0 0 / 16px 16px,
-    linear-gradient(rgb(from var(--chat-bg) r g b / var(--wallpaper-dim)) 0 0),
+    linear-gradient(rgb(from var(--chat-bg) r g b / var(--veil, var(--wallpaper-dim))) 0 0),
     var(--chat-wallpaper) 50% 100% / cover no-repeat;
+}
+
+:root[data-theme-name='blueprint'] main:not(:has([data-ui='composer'])) {
+  --veil: 0.93;
 }
 
 :root[data-theme-name='blueprint'] main::before,

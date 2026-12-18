@@ -108,6 +108,11 @@
   animation: glasshouse-sway calc(12s * var(--motion)) ease-in-out infinite alternate-reverse;
 }
 
+:root[data-theme-name='glasshouse'] main:not(:has([data-ui='composer']))::before,
+:root[data-theme-name='glasshouse'] main:not(:has([data-ui='composer']))::after {
+  opacity: calc((1 - var(--wallpaper-dim)) * 0.4);
+}
+
 @keyframes glasshouse-sway {
   from {
     transform: rotate(-1.3deg);
