@@ -155,10 +155,10 @@ start_phone() {
   mark=0
   [[ -f $state/logs/hub.log ]] && mark=$(wc -c <"$state/logs/hub.log")
   local base=(env -i LANG=C.UTF-8 CORRA_DEV_HUB="$state")
-  start phone "$state/home-phone" "${base[@]}" PATH="$state/bin:$nodedir:/usr/bin:/bin" HOME="$state/home-phone" USER="$(id -un)"     SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info CORRA_ADB="$state/bin/adb" \
+  start phone "$state/home-phone" "${base[@]}" PATH="$state/bin:$nodedir:/usr/bin:/bin" HOME="$state/home-phone" USER="$(id -un)" SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info CORRA_ADB="$state/bin/adb" \
     "$state/bin/corra-runner" --hub "$url" --token-file "$state/phone-token"
   for _ in $(seq 1 100); do
-    if [[ -f $state/logs/hub.log ]] && tail -c +$((mark + 1)) "$state/logs/hub.log" 2>/dev/null | grep -q 'runner connected'; then return 0; fi
+    if [[ -f $state/logs/hub.log ]] && grep -q 'runner connected' < <(tail -c +$((mark + 1)) "$state/logs/hub.log" 2>/dev/null); then return 0; fi
     sleep 0.1
   done
   failed "the phone runner didn't connect" phone

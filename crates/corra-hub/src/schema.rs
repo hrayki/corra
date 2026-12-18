@@ -1646,8 +1646,7 @@ fn phone_machines(tx: &Transaction) -> Result<()> {
         "ALTER TABLE settings ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE settings ADD COLUMN phone_size TEXT NOT NULL DEFAULT '4x8';
          ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
-         ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE machines ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;",
+         ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }

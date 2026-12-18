@@ -783,25 +783,11 @@ impl Db {
         .await
     }
 
-    pub async fn set_machine_phone(&self, id: MachineId) -> Result<()> {
-        self.write(move |c| -> rusqlite::Result<()> {
-            let n = c.execute(
-                "UPDATE machines SET phone = 1 WHERE id = ?1",
-                [id.to_string()],
-            )?;
-            if n > 0 {
-                changes::note(c, ChangeKind::Machine, id)?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
     pub async fn phone_machine(&self) -> Result<Option<Machine>> {
         self.read(|c| {
             c.query_row(
                 &format!(
-                    "{MACHINE_SELECT} WHERE phone = 1 AND status != 'destroyed' ORDER BY created_at DESC LIMIT 1"
+                    "{MACHINE_SELECT} WHERE provider = 'agent37' AND kind = 'android' AND project IS NULL AND status NOT IN ('destroyed', 'destroying') ORDER BY created_at DESC LIMIT 1"
                 ),
                 [],
                 row_machine,

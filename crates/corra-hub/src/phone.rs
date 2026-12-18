@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::db::{NewMachine, PhoneHolder};
 use crate::hub::{Hub, HubRef, Outbound, hash_token, new_token};
-use crate::providers::ProviderStatus;
 
 const PROVIDER: &str = "agent37";
 const KIND: &str = "android";
@@ -24,14 +23,42 @@ fn enabled(hub: &Hub) -> Result<()> {
     Ok(())
 }
 
+async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
+    let (holder, user) = hub.db().phone_holder().await.unwrap_or_else(|e| {
+        tracing::warn!("couldn't read who holds the phone: {e:#}");
+        (None, false)
+    });
+    if user {
+        return (None, true);
+    }
+    let Some(thread) = holder else {
+        return (None, false);
+    };
+    let live = match hub.db().thread(thread).await {
+        Ok(Some(t)) => {
+            t.hidden_at.is_none()
+                && (matches!(
+                    t.status,
+                    ThreadStatus::Running | ThreadStatus::Starting | ThreadStatus::Waiting
+                ) || hub.db().open_turn(thread).await.ok().flatten().is_some())
+        }
+        _ => false,
+    };
+    if live {
+        (Some(thread), false)
+    } else {
+        if let Err(e) = hub.db().release_phone(thread).await {
+            tracing::warn!(%thread, "couldn't release a stale phone holder: {e:#}");
+        }
+        (None, false)
+    }
+}
+
 pub async fn status(hub: &Hub) -> PhoneStatus {
     let settings = hub.settings();
     let machine = hub.db().phone_machine().await.ok().flatten().map(|m| m.id);
     let (holder, user) = if settings.phone {
-        hub.db().phone_holder().await.unwrap_or_else(|e| {
-            tracing::warn!("couldn't read who holds the phone: {e:#}");
-            (None, false)
-        })
+        holder_state(hub).await
     } else {
         (None, false)
     };
@@ -73,6 +100,7 @@ fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
 
 async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
     enabled(hub)?;
+    let _ = holder_state(hub).await;
     match hub.db().claim_phone(thread).await? {
         Ok(()) => {
             publish_status(hub).await;
@@ -113,52 +141,62 @@ async fn create_phone_machine(hub: &HubRef) -> Result<MachineId> {
             kind: Some(KIND.into()),
         })
         .await?;
-    hub.db().set_machine_phone(m.id).await?;
     publish_status(hub).await;
     let id = hub.providers().start_machine(hub, &m).await?;
     Ok(id)
 }
 
-async fn reconnect_or_start(hub: &HubRef, m: &Machine) -> Result<MachineId> {
-    if matches!(m.status, MachineStatus::Connected | MachineStatus::Offline)
-        && let Some(r) = hub.db().machine_provider_ref(m.id).await?
-        && let Some(provider) = hub.providers().get(&m.provider)
-        && matches!(provider.status(hub, &r).await, Ok(ProviderStatus::Running))
-        && crate::providers::await_runner(hub, provider.as_ref(), m.id, &r)
-            .await
-            .is_ok()
+async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<MachineId>> {
+    if m.status == MachineStatus::Failed {
+        crate::lifecycle::delete_machine(hub, m.id).await?;
+        return Ok(None);
+    }
+    if m.status == MachineStatus::Connected
+        && hub.runner_connected(m.id)
+        && !hub.providers().is_starting(m.id)
     {
         hub.touch_machine(m.id);
-        return Ok(m.id);
+        return Ok(Some(m.id));
     }
-    let id = hub.providers().start_machine(hub, m).await?;
-    boot(hub, id).await?;
-    Ok(id)
+    match hub.providers().start_machine(hub, m).await {
+        Ok(id) => Ok(Some(id)),
+        Err(e) => {
+            let still = hub.db().machine(m.id).await.ok().flatten();
+            if still.as_ref().is_some_and(|x| {
+                !matches!(x.status, MachineStatus::Failed | MachineStatus::Destroyed)
+            }) {
+                return Err(e);
+            }
+            if let Some(still) = still
+                && still.status != MachineStatus::Destroyed
+                && let Err(cleanup) = crate::lifecycle::delete_machine(hub, still.id).await
+            {
+                tracing::warn!(machine = %still.name, "couldn't delete an old phone machine: {cleanup:#}");
+            }
+            Ok(None)
+        }
+    }
 }
 
-pub async fn up(hub: &HubRef) -> Result<MachineId> {
-    enabled(hub)?;
-    let _guard = STARTING.lock().await;
-    if let Some(m) = hub.db().phone_machine().await? {
-        if m.status == MachineStatus::Connected
-            && hub.runner_connected(m.id)
-            && !hub.providers().is_starting(m.id)
-        {
-            hub.touch_machine(m.id);
-            publish_status(hub).await;
-            return Ok(m.id);
-        }
-        let id = reconnect_or_start(hub, &m).await?;
-        publish_status(hub).await;
-        return Ok(id);
-    }
-    let id = create_phone_machine(hub).await?;
+async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
     if let Err(e) = boot(hub, id).await {
         publish_status(hub).await;
         return Err(e);
     }
     publish_status(hub).await;
     Ok(id)
+}
+
+pub async fn up(hub: &HubRef) -> Result<MachineId> {
+    enabled(hub)?;
+    let _guard = STARTING.lock().await;
+    if let Some(m) = hub.db().phone_machine().await?
+        && let Some(id) = start_existing_phone(hub, &m).await?
+    {
+        return boot_phone(hub, id).await;
+    }
+    let id = create_phone_machine(hub).await?;
+    boot_phone(hub, id).await
 }
 
 async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
@@ -242,7 +280,6 @@ pub async fn settings_changed(
 }
 
 pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
-    hub.touch_machine(machine);
     hub.publish(Outbound::All(HubToApp::PhoneVideo {
         machine,
         width,
@@ -251,7 +288,6 @@ pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
 }
 
 pub fn frame(hub: &Hub, machine: MachineId, data: String, config: bool, key: bool) {
-    hub.touch_machine(machine);
     hub.publish(Outbound::All(HubToApp::PhoneFrame {
         machine,
         data,
@@ -572,7 +608,9 @@ pub async fn run(
     let machine = match up(hub).await {
         Ok(m) => m,
         Err(e) => {
-            release_holder(hub, thread).await;
+            if action == "phone.start" {
+                release_holder(hub, thread).await;
+            }
             return Err(e);
         }
     };

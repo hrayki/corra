@@ -160,7 +160,6 @@ const MACHINES = [
     kind: "android",
     status: "connected",
     seen: 0,
-    phone: true,
   },
 ];
 
@@ -940,6 +939,7 @@ function runnerBuild() {
 
 function machineRow(m, now, build) {
   const project = PROJECTS.find((p) => p.machine === m.n);
+  const phone = m.provider === "agent37" && m.kind === "android";
   const info =
     m.status === "creating" || m.status === "failed"
       ? null
@@ -968,26 +968,25 @@ function machineRow(m, now, build) {
       m.provider === "existing" ? null : project ? id("b", project.n) : null,
     size: m.provider === "existing" ? "existing" : "4x8",
     info: info && JSON.stringify(info),
-    token_hash: m.phone
+    token_hash: phone
       ? createHash("sha256").update(PHONE_TOKEN).digest("hex")
       : `seed-${id("a", m.n)}`,
     provider_ref: m.provider === "existing" ? null : `sb-seed-${m.n}`,
     sleep_ref: m.sleep ? `im-seed-${m.n}` : null,
-    created_at: m.phone
+    created_at: phone
       ? now - 1 * MIN
       : m.status === "creating" || m.status === "failed"
         ? now - 2 * MIN
         : now - 3 * DAY,
     last_seen: m.seen === null ? null : now - m.seen,
     kind: m.kind ?? null,
-    phone: m.phone ? 1 : 0,
   };
 }
 
 function putMachine(db, m, now, build) {
   const r = machineRow(m, now, build);
   db.prepare(
-    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, provider = excluded.provider, status = excluded.status, project = excluded.project, size = excluded.size, info = excluded.info, token_hash = excluded.token_hash, provider_ref = excluded.provider_ref, created_at = excluded.created_at, last_seen = excluded.last_seen, install_id = NULL, sleep_ref = excluded.sleep_ref, kind = excluded.kind, phone = excluded.phone, starting_since = NULL, fresh_for = NULL, expires_at = NULL, use_hub_logins = 0, apply_setup = 0",
+    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, provider = excluded.provider, status = excluded.status, project = excluded.project, size = excluded.size, info = excluded.info, token_hash = excluded.token_hash, provider_ref = excluded.provider_ref, created_at = excluded.created_at, last_seen = excluded.last_seen, install_id = NULL, sleep_ref = excluded.sleep_ref, kind = excluded.kind, starting_since = NULL, fresh_for = NULL, expires_at = NULL, use_hub_logins = 0, apply_setup = 0",
   ).run(
     r.id,
     r.name,
@@ -1002,7 +1001,6 @@ function putMachine(db, m, now, build) {
     r.last_seen,
     r.sleep_ref,
     r.kind,
-    r.phone,
   );
   db.prepare("UPDATE machines SET awake_since = ? WHERE id = ?").run(
     m.status === "connected" ? now - 20 * MIN : null,

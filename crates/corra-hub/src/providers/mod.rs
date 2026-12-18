@@ -664,7 +664,9 @@ impl Providers {
                 ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
             })
             .max_by_key(|m| m.created_at)
-            && self.await_offline(hub, provider.as_ref(), p, m.id).await?
+            && self
+                .await_offline(hub, provider.as_ref(), Some(p), m.id)
+                .await?
         {
             return Ok(m.id);
         }
@@ -820,11 +822,7 @@ impl Providers {
     }
 
     pub async fn start_machine(&self, hub: &Arc<Hub>, m: &Machine) -> Result<MachineId> {
-        if hub.runner_connected(m.id) && !self.is_starting(m.id) {
-            return Ok(m.id);
-        }
-        let woke = m.status == MachineStatus::Asleep;
-        self.start(hub, None, m, woke, "").await
+        self.boot_or_wake(hub, None, m.id, "").await
     }
 
     pub fn begin_retiring(&self, machine: MachineId) -> Option<Retiring> {
@@ -940,7 +938,7 @@ impl Providers {
                 if !eph.live() {
                     bail!("this thread's temporary machine reached its time limit");
                 }
-                self.boot_or_wake(hub, p, machine, "temporary ").await
+                self.boot_or_wake(hub, Some(p), machine, "temporary ").await
             }
         }
     }
@@ -964,7 +962,7 @@ impl Providers {
                             .set_machine_kind_size(m.id, &kind, &owner.size)
                             .await?;
                     }
-                    return self.boot_or_wake(hub, p, m.id, "").await;
+                    return self.boot_or_wake(hub, Some(p), m.id, "").await;
                 }
             }
         }
@@ -974,7 +972,7 @@ impl Providers {
     async fn boot_or_wake(
         &self,
         hub: &Arc<Hub>,
-        p: &Project,
+        p: Option<&Project>,
         machine: MachineId,
         what: &str,
     ) -> Result<MachineId> {
@@ -995,7 +993,7 @@ impl Providers {
                 }
                 MachineStatus::Creating | MachineStatus::Asleep => {
                     return self
-                        .start(hub, Some(p), &m, m.status == MachineStatus::Asleep, what)
+                        .start(hub, p, &m, m.status == MachineStatus::Asleep, what)
                         .await;
                 }
                 MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
@@ -1010,14 +1008,16 @@ impl Providers {
         &self,
         hub: &Arc<Hub>,
         provider: &dyn Provider,
-        p: &Project,
+        p: Option<&Project>,
         m: MachineId,
     ) -> Result<bool> {
         self.starting.lock().unwrap().insert(m);
         let _starting = Starting(self.starting.clone(), m);
-        let _stage = ProjectStageGuard(hub.clone(), p.id);
-        hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()))
-            .await;
+        let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
+        if let Some(p) = p {
+            hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()))
+                .await;
+        }
         let mut checked: Option<tokio::time::Instant> = None;
         let every = self.status_every();
         let poll = Duration::from_millis(250).min(every);
