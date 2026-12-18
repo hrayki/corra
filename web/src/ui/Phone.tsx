@@ -453,13 +453,13 @@ export function PhonePanel() {
             </Show>
           </div>
           <div class="flex shrink-0 items-center justify-center gap-1 border-t border-line px-2 py-1.5">
-            <IconBtn label="Back" disabled={heldByThread()} onClick={() => press('back')}>
+            <IconBtn label="Back" onClick={() => press('back')}>
               <ChevronLeft size={17} />
             </IconBtn>
-            <IconBtn label="Home" disabled={heldByThread()} onClick={() => press('home')}>
+            <IconBtn label="Home" onClick={() => press('home')}>
               <Circle size={13} />
             </IconBtn>
-            <IconBtn label="Recent apps" disabled={heldByThread()} onClick={() => press('recents')}>
+            <IconBtn label="Recent apps" onClick={() => press('recents')}>
               <Square size={12} />
             </IconBtn>
           </div>
