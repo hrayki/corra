@@ -126,6 +126,7 @@ impl Runner {
             waiting: self.calls.waiting(),
             unsaved: self.unsaved.lock().unwrap().iter().copied().collect(),
             fresh: self.fresh,
+            copy: false,
         })
     }
 
@@ -349,7 +350,7 @@ impl Runner {
     fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
         match msg {
             HubMsg::Welcome { .. } => {}
-            HubMsg::Ack { thread, seq } => self.log.acked(thread, seq),
+            HubMsg::Ack { thread, seq, .. } => self.log.acked(thread, seq),
             HubMsg::SaveSessions { sessions } => {
                 self.fresh = false;
                 for s in sessions {
@@ -417,6 +418,10 @@ impl Runner {
                 token.ok_or_else(|| error.unwrap_or_else(|| "the hub gave no token".into())),
             ),
             HubMsg::Github { sign_in } => apply_gh(sign_in),
+            HubMsg::Pulled { .. }
+            | HubMsg::Fetched { .. }
+            | HubMsg::Changed { .. }
+            | HubMsg::ChangeDone { .. } => {}
         }
     }
 

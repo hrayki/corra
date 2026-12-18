@@ -132,6 +132,7 @@ mod all {
     mod change_log;
     mod chatgpt;
     mod computers;
+    mod copy_sync;
     mod deliveries;
     mod devices;
     mod downloads;

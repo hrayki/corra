@@ -46,8 +46,8 @@ pub fn append_event(
         .unwrap_or("")
         .to_string();
     tx.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![thread.to_string(), seq, ts, kind, json(event)],
+        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![thread.to_string(), seq, ts, kind, json(event), runner_seq],
     )?;
     let agent = AgentKind::parse(&agent).unwrap_or(AgentKind::Claude);
     tx.execute(
@@ -240,6 +240,46 @@ pub fn turn_start(
         |r| r.get(0),
     )
     .optional()
+}
+
+pub fn event_seq_for_runner_seq(
+    c: &Connection,
+    thread: ThreadId,
+    runner_seq: i64,
+) -> rusqlite::Result<Option<i64>> {
+    c.query_row(
+        "SELECT seq FROM events WHERE thread = ?1 AND runner_seq = ?2 ORDER BY seq LIMIT 1",
+        params![thread.to_string(), runner_seq],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn events_with_runner_seq(
+    c: &Connection,
+    thread: ThreadId,
+    from: i64,
+    limit: i64,
+) -> rusqlite::Result<Vec<(StoredEvent, Option<i64>)>> {
+    let mut st = c.prepare(
+        "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1), runner_seq FROM events WHERE thread = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?3",
+    )?;
+    st.query_map(params![thread.to_string(), from, limit], |r| {
+        let agent = AgentKind::parse(&r.get::<_, String>(3)?);
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            agent,
+            r.get::<_, Option<i64>>(4)?,
+        ))
+    })?
+    .map(|row| {
+        row.map(|(seq, ts, data, agent, runner_seq)| {
+            (stored_event(seq, ts, data, agent), runner_seq)
+        })
+    })
+    .collect()
 }
 
 pub fn event_at(
@@ -492,15 +532,15 @@ fn stored_events(
             agent,
         ))
     })?
-    .map(|row| {
-        row.map(|(seq, ts, data, agent)| {
-            let mut event = serde_json::from_str(&data).unwrap_or(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: "unreadable event".into(),
-            });
-            event.explain(agent.unwrap_or(AgentKind::Claude));
-            StoredEvent { seq, ts, event }
-        })
-    })
+    .map(|row| row.map(|(seq, ts, data, agent)| stored_event(seq, ts, data, agent)))
     .collect()
+}
+
+fn stored_event(seq: i64, ts: i64, data: String, agent: Option<AgentKind>) -> StoredEvent {
+    let mut event = serde_json::from_str(&data).unwrap_or(Event::Notice {
+        level: NoticeLevel::Warning,
+        text: "unreadable event".into(),
+    });
+    event.explain(agent.unwrap_or(AgentKind::Claude));
+    StoredEvent { seq, ts, event }
 }

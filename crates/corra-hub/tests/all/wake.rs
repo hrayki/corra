@@ -408,6 +408,7 @@ async fn fresh_runner(url: &str, token: &str) -> Ws {
             waiting: vec![],
             unsaved: vec![],
             fresh: false,
+            copy: false,
         },
     )
     .await;

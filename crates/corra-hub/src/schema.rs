@@ -162,6 +162,7 @@ const MIGRATIONS: &[Migration] = &[
     shrink_due,
     project_icons,
     field_clocks_and_changes,
+    event_runner_seq,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1586,6 +1587,11 @@ fn field_clocks_and_changes(tx: &Transaction) -> Result<()> {
          );
          CREATE INDEX changes_by_n ON changes(n);",
     )?;
+    Ok(())
+}
+
+fn event_runner_seq(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE events ADD COLUMN runner_seq INTEGER;")?;
     Ok(())
 }
 

@@ -205,11 +205,27 @@ impl Hub {
         ts: i64,
         event: Event,
     ) -> Result<()> {
+        self.append_with_seq(thread, runner_seq, ts, event)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn append_with_seq(
+        &self,
+        thread: ThreadId,
+        runner_seq: Option<i64>,
+        ts: i64,
+        event: Event,
+    ) -> Result<Option<i64>> {
         let mut event = event;
         self.confirm_images(&mut event).await?;
         let Some(stored) = self.db.append_event(thread, runner_seq, ts, &event).await? else {
-            return Ok(());
+            return match runner_seq {
+                Some(rs) => self.db.event_seq_for_runner_seq(thread, rs).await,
+                None => Ok(None),
+            };
         };
+        let hub_seq = stored.seq;
         let event = stored.event.clone();
         if let Ok(Some(t)) = self.db.thread(thread).await
             && let Some(m) = t.machine
@@ -282,7 +298,7 @@ impl Hub {
         ));
         self.pass_on(thread, &event, drain).await?;
         self.after_turn(thread, &event).await;
-        Ok(())
+        Ok(Some(hub_seq))
     }
 
     async fn pass_on(&self, thread: ThreadId, event: &Event, drain: bool) -> Result<()> {
@@ -962,11 +978,12 @@ pub(super) enum Session {
 }
 
 pub struct RunnerConn {
-    tx: mpsc::UnboundedSender<HubMsg>,
+    pub(super) tx: mpsc::UnboundedSender<HubMsg>,
     live: HashSet<ThreadId>,
     prepared: HashSet<ProjectId>,
-    conn_id: u64,
-    ready: bool,
+    pub(super) conn_id: u64,
+    pub(super) ready: bool,
+    pub(super) copy: bool,
     api: u32,
     github: Option<GhSignIn>,
 }
@@ -1032,6 +1049,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: true,
+                copy: false,
                 api: RUNNER_API,
                 github: Some(github),
             },
@@ -1105,6 +1123,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: false,
+                copy: false,
                 api: RELEASED_RUNNER_API,
                 github: None,
             },
@@ -1121,7 +1140,14 @@ impl Hub {
     ) {
         match self.db.thread(thread).await {
             Ok(t) if t.as_ref().is_none_or(|t| t.machine != Some(machine)) => {
-                tell(tx, HubMsg::Ack { thread, seq });
+                tell(
+                    tx,
+                    HubMsg::Ack {
+                        thread,
+                        seq,
+                        hub_seq: None,
+                    },
+                );
             }
             Ok(_) => {}
             Err(e) => {
@@ -1163,6 +1189,7 @@ impl Hub {
             waiting,
             unsaved,
             fresh,
+            copy,
         } = hello
         else {
             bail!("expected hello");
@@ -1170,22 +1197,33 @@ impl Hub {
         if protocol != PROTOCOL_VERSION {
             bail!("runner speaks protocol {protocol}, hub {PROTOCOL_VERSION}");
         }
+        let copy = copy
+            && self
+                .db
+                .machine(machine)
+                .await?
+                .is_some_and(|m| self.paired(&m));
         if !self.claim_runner_gated(machine, conn_id, tx).await {
             bail!("this machine is already connected");
         }
         self.hello_unsaved(machine, unsaved);
-        let welcomed = self
+        if let Err(e) = self
             .welcome(machine, conn_id, tx, info, threads, waiting)
-            .await;
-        if welcomed.is_err() {
+            .await
+        {
             self.release_runner(machine, conn_id);
-        } else if fresh
+            return Err(e);
+        }
+        if copy {
+            self.copy_runner_connected(machine, conn_id, tx).await;
+        }
+        if fresh
             && !self.runner_behind(machine)
             && let Err(e) = self.save_sessions(machine, tx).await
         {
             tracing::warn!(%machine, "couldn't ask the runner to save its sessions: {e:#}");
         }
-        welcomed
+        Ok(())
     }
 
     async fn welcome(
@@ -1378,8 +1416,15 @@ impl Hub {
                 if matches!(event, Event::TurnCompleted { .. }) {
                     self.session_saved(machine, thread, false);
                 }
-                self.append(thread, Some(seq), ts, event).await?;
-                tell(tx, HubMsg::Ack { thread, seq });
+                let hub_seq = self.append_with_seq(thread, Some(seq), ts, event).await?;
+                tell(
+                    tx,
+                    HubMsg::Ack {
+                        thread,
+                        seq,
+                        hub_seq,
+                    },
+                );
             }
             RunnerMsg::Delta {
                 thread,
@@ -1427,6 +1472,13 @@ impl Hub {
                 let answer = err.map_or_else(|| Ok(ok.unwrap_or(Value::Null)), Err);
                 self.resolve_pending(machine, id, answer);
             }
+            RunnerMsg::Pull { after } => self.copy_pull(machine, tx, after).await,
+            RunnerMsg::Fetch { thread, after } => {
+                self.copy_fetch(machine, tx, thread, after).await;
+            }
+            RunnerMsg::Change { id, at, change } => {
+                self.copy_change(machine, tx, id, at, change).await;
+            }
             RunnerMsg::AgentUsage { .. }
             | RunnerMsg::AgentToken { .. }
             | RunnerMsg::Call { .. }
@@ -1443,7 +1495,14 @@ impl Hub {
     ) {
         let thread = sync.thread;
         match self.sync_local_thread(machine, sync).await {
-            Ok(seq) => tell(tx, HubMsg::Ack { thread, seq }),
+            Ok(seq) => tell(
+                tx,
+                HubMsg::Ack {
+                    thread,
+                    seq,
+                    hub_seq: None,
+                },
+            ),
             Err(e) => tracing::warn!(%machine, %thread, "local thread sync refused: {e:#}"),
         }
     }

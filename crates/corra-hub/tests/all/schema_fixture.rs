@@ -201,9 +201,14 @@ async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
     .into_iter()
     .enumerate()
     {
-        hub.append(thread, None, 1_764_000_001_000 + i as i64, event)
-            .await
-            .unwrap();
+        hub.append(
+            thread,
+            (i == 0).then_some(1),
+            1_764_000_001_000 + i as i64,
+            event,
+        )
+        .await
+        .unwrap();
     }
 }
 

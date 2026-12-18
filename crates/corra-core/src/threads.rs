@@ -193,6 +193,17 @@ pub fn runner_seq(c: &Connection, thread: ThreadId) -> rusqlite::Result<i64> {
     .map(|o| o.unwrap_or(0))
 }
 
+pub fn clocks(c: &Connection, thread: ThreadId) -> rusqlite::Result<BTreeMap<String, String>> {
+    Ok(c.query_row(
+        "SELECT clocks FROM threads WHERE id = ?1",
+        [thread.to_string()],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|raw| parse_clocks(&raw))
+    .unwrap_or_default())
+}
+
 pub fn delete_thread(
     tx: &Transaction,
     thread: ThreadId,

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
 use corra_core::changes::{self, ChangeKind};
-use corra_core::clock::Clock;
+use corra_core::clock::{Clock, Hlc};
 use corra_core::{json, opt_uuid, parse, uuid};
 use corra_host::Host;
 use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
@@ -482,15 +482,7 @@ impl Db {
     }
 
     pub async fn project(&self, id: ProjectId) -> Result<Option<Project>> {
-        self.read(move |c| {
-            c.query_row(
-                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
-                [id.to_string()],
-                row_project,
-            )
-            .optional()
-        })
-        .await
+        self.read(move |c| project_by_id(c, id)).await
     }
 
     pub async fn insert_project(&self, p: &Project) -> Result<()> {
@@ -622,9 +614,7 @@ impl Db {
     }
 
     pub async fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
-        let sql = format!("{MACHINE_SELECT} WHERE id = ?1");
-        self.read(move |c| c.query_row(&sql, [id.to_string()], row_machine).optional())
-            .await
+        self.read(move |c| machine_by_id(c, id)).await
     }
 
     pub async fn machine_provider_ref(&self, id: MachineId) -> Result<Option<String>> {
@@ -1080,6 +1070,24 @@ impl Db {
             .await
     }
 
+    pub(crate) async fn event_seq_for_runner_seq(
+        &self,
+        thread: ThreadId,
+        runner_seq: i64,
+    ) -> Result<Option<i64>> {
+        self.read(move |c| corra_core::events::event_seq_for_runner_seq(c, thread, runner_seq))
+            .await
+    }
+
+    pub async fn latest_change(&self) -> Result<i64> {
+        self.read(|c| c.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0)))
+            .await
+    }
+
+    pub(crate) fn admit(&self, at: &Hlc, now: i64, max_ahead_ms: i64) -> Hlc {
+        self.clock.admit(at, now, max_ahead_ms)
+    }
+
     pub async fn append_event(
         &self,
         thread: ThreadId,
@@ -1240,17 +1248,22 @@ impl Db {
         &self,
         thread: ThreadId,
         change: &corra_core::ThreadChange,
+        at: Option<Hlc>,
     ) -> Result<corra_core::threads::Applied> {
         let now = now_ms();
-        let at = self.clock.now(now);
+        let at = at.unwrap_or_else(|| self.clock.now(now));
         let change = change.clone();
         self.write(move |tx| corra_core::threads::apply_change(tx, thread, &change, &at, now))
             .await
     }
 
     pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
+        self.delete_thread_at(thread, None).await
+    }
+
+    pub(crate) async fn delete_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
         let now = now_ms();
-        let at = self.clock.now(now);
+        let at = at.unwrap_or_else(|| self.clock.now(now));
         self.write(move |c| corra_core::threads::delete_thread(c, thread, &at, now))
             .await
     }
@@ -1490,6 +1503,24 @@ fn record_usage(
 const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
 
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
+
+pub(crate) fn project_by_id(c: &Connection, id: ProjectId) -> rusqlite::Result<Option<Project>> {
+    c.query_row(
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
+        [id.to_string()],
+        row_project,
+    )
+    .optional()
+}
+
+pub(crate) fn machine_by_id(c: &Connection, id: MachineId) -> rusqlite::Result<Option<Machine>> {
+    c.query_row(
+        &format!("{MACHINE_SELECT} WHERE id = ?1"),
+        [id.to_string()],
+        row_machine,
+    )
+    .optional()
+}
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
     Ok(Project {

@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::runner::Session;
 use super::{Delivery, Hub, Outbound, title_from};
+use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
@@ -1200,7 +1201,16 @@ impl Hub {
     pub async fn change_thread(
         self: &Arc<Self>,
         thread: ThreadId,
+        c: super::ThreadChange,
+    ) -> Result<()> {
+        self.change_thread_at(thread, c, None).await
+    }
+
+    pub(crate) async fn change_thread_at(
+        self: &Arc<Self>,
+        thread: ThreadId,
         mut c: super::ThreadChange,
+        at: Option<Hlc>,
     ) -> Result<()> {
         if c.settled == Some(false) || c.hidden == Some(false) {
             let t = self
@@ -1214,17 +1224,17 @@ impl Hub {
         }
         let settings = c.settings.take();
         if c.title.is_some() || c.pinned.is_some() || c.settled.is_some() || c.hidden.is_some() {
-            let t = match self.db.apply_thread_change(thread, &c).await? {
-                Applied::Changed { thread: t, .. } => Some(t),
+            let t = match self.db.apply_thread_change(thread, &c, at.clone()).await? {
+                Applied::Changed { thread: t, fields } => Some((t, fields)),
                 Applied::Unchanged(_) => None,
                 Applied::Gone | Applied::Missing => bail!("no such thread"),
             };
-            if let Some(t) = t {
-                self.after_thread_change(thread, &c, &t).await;
+            if let Some((t, fields)) = t {
+                self.after_thread_change(thread, &c, &t, &fields).await;
             }
         }
         if let Some(s) = settings {
-            self.update_settings(thread, s).await?;
+            self.update_settings_at(thread, s, at).await?;
         }
         Ok(())
     }
@@ -1234,15 +1244,19 @@ impl Hub {
         thread: ThreadId,
         c: &super::ThreadChange,
         t: &Thread,
+        fields: &[String],
     ) {
-        if c.hidden == Some(true) {
+        let changed = |field: &str| fields.iter().any(|f| f == field);
+        if changed("hidden") && c.hidden == Some(true) {
             crate::reminders::clear_thread(self, thread).await;
         }
         self.publish_thread(t);
-        if c.settled.is_some() || c.hidden.is_some() {
+        if changed("settled") || changed("hidden") {
             self.github_recheck().await;
         }
-        if c.settled == Some(true) || c.hidden == Some(true) {
+        if (changed("settled") && c.settled == Some(true))
+            || (changed("hidden") && c.hidden == Some(true))
+        {
             let hub = self.clone();
             tokio::spawn(async move {
                 crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
@@ -1251,11 +1265,20 @@ impl Hub {
     }
 
     pub async fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {
+        self.update_settings_at(thread, settings, None).await
+    }
+
+    async fn update_settings_at(
+        &self,
+        thread: ThreadId,
+        settings: AgentSettings,
+        at: Option<Hlc>,
+    ) -> Result<()> {
         let change = super::ThreadChange {
             settings: Some(settings.clone()),
             ..Default::default()
         };
-        let applied = self.db.apply_thread_change(thread, &change).await?;
+        let applied = self.db.apply_thread_change(thread, &change, at).await?;
         let t = match applied {
             Applied::Changed { thread: t, .. } => t,
             Applied::Unchanged(_) => return Ok(()),
@@ -1346,6 +1369,14 @@ impl Hub {
     }
 
     pub async fn delete_thread(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
+        self.delete_thread_at(thread, None).await
+    }
+
+    pub(crate) async fn delete_thread_at(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        at: Option<Hlc>,
+    ) -> Result<()> {
         let t = self
             .db
             .thread(thread)
@@ -1354,10 +1385,14 @@ impl Hub {
         if t.hidden_at.is_none() {
             bail!("move the thread to the trash first");
         }
-        self.delete_with_nested(&t).await
+        self.delete_with_nested_at(&t, at).await
     }
 
     pub(crate) async fn delete_with_nested(self: &Arc<Self>, t: &Thread) -> Result<()> {
+        self.delete_with_nested_at(t, None).await
+    }
+
+    async fn delete_with_nested_at(self: &Arc<Self>, t: &Thread, at: Option<Hlc>) -> Result<()> {
         let mut gone: Vec<Thread> = self
             .db
             .threads()
@@ -1391,7 +1426,7 @@ impl Hub {
         });
         futures_util::future::join_all(removals).await;
         for n in &gone {
-            self.discard_thread(n).await?;
+            self.discard_thread_at(n, at.clone()).await?;
         }
         Ok(())
     }
@@ -1417,12 +1452,12 @@ impl Hub {
         .await
     }
 
-    pub(crate) async fn discard_thread(self: &Arc<Self>, t: &Thread) -> Result<()> {
+    async fn discard_thread_at(self: &Arc<Self>, t: &Thread, at: Option<Hlc>) -> Result<()> {
         crate::reminders::clear_thread(self, t.id).await;
         self.stop_live(t);
         self.cleanup_uploads(t);
         crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
-        self.remove_thread(t.id).await
+        self.remove_thread_at(t.id, at).await
     }
 
     pub(crate) fn cleanup_uploads(&self, t: &Thread) {
@@ -1475,10 +1510,14 @@ impl Hub {
     }
 
     pub async fn remove_thread(&self, thread: ThreadId) -> Result<()> {
+        self.remove_thread_at(thread, None).await
+    }
+
+    async fn remove_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
         if let Some((waiter, text)) = self.member_deleted(thread).await {
             self.say_to(thread, waiter, text).await;
         }
-        self.db.delete_thread(thread).await?;
+        self.db.delete_thread_at(thread, at).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));

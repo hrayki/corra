@@ -91,7 +91,10 @@ pub async fn from_runner(
         | RunnerMsg::Took { .. }
         | RunnerMsg::Saved { .. }
         | RunnerMsg::ThreadEnded { .. }
-        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg).await,
+        | RunnerMsg::Reply { .. }
+        | RunnerMsg::Pull { .. }
+        | RunnerMsg::Fetch { .. }
+        | RunnerMsg::Change { .. }) => hub.from_runner(machine, tx, msg).await,
     }
 }
 

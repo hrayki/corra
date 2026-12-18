@@ -42,6 +42,7 @@ pub async fn spawn(hub: Arc<Hub>) {
             }
         },
     );
+    watch_changes(&hub);
     every(&hub, Duration::ZERO, soon, |hub| async move {
         if let Err(e) = sweep(&hub).await {
             tracing::warn!("machine sweep failed: {e:#}");
@@ -116,6 +117,19 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     hourly(&hub, soon);
+}
+
+fn watch_changes(hub: &Arc<Hub>) {
+    every(
+        hub,
+        Duration::from_millis(250),
+        Duration::from_millis(250),
+        |hub| async move {
+            if let Err(e) = hub.poll_changes().await {
+                tracing::warn!("couldn't tell copy runners about changes: {e:#}");
+            }
+        },
+    );
 }
 
 fn hourly(hub: &Arc<Hub>, soon: Duration) {

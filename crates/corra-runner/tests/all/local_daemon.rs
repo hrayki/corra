@@ -293,14 +293,22 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
                 assert_eq!(title, "Offline work");
                 assert_eq!(settled_at, Some(now));
                 saw_sync_thread = true;
-                let ack = HubMsg::Ack { thread, seq: 0 };
+                let ack = HubMsg::Ack {
+                    thread,
+                    seq: 0,
+                    hub_seq: None,
+                };
                 ws.send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
                     .await
                     .unwrap();
             }
             RunnerMsg::Event { thread, seq, .. } if thread == offline_tid => {
                 synced_seqs.push(seq);
-                let ack = HubMsg::Ack { thread, seq };
+                let ack = HubMsg::Ack {
+                    thread,
+                    seq,
+                    hub_seq: None,
+                };
                 ws.send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
                     .await
                     .unwrap();

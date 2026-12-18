@@ -16,13 +16,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use axum::http::HeaderMap;
+use corra_core::ChangeKind;
+use corra_core::clock::Hlc;
 use corra_proto::app::HubToApp;
+use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, HubMsg};
 use corra_proto::*;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
@@ -105,6 +108,8 @@ pub struct Hub {
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
+    changes_lock: tokio::sync::Mutex<()>,
+    changes_seen: Mutex<Option<i64>>,
     github_out: tokio::sync::Mutex<()>,
     github_due: std::sync::atomic::AtomicBool,
     apps: broadcast::Sender<Arc<Outbound>>,
@@ -219,6 +224,8 @@ impl Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
             connecting: tokio::sync::Mutex::new(()),
+            changes_lock: tokio::sync::Mutex::new(()),
+            changes_seen: Mutex::new(None),
             github_out: tokio::sync::Mutex::new(()),
             github_due: std::sync::atomic::AtomicBool::new(false),
             delivering: Mutex::new(HashMap::new()),
@@ -1195,6 +1202,330 @@ impl Hub {
 
     pub fn auto_settle_days(&self) -> Option<i64> {
         self.settings().auto_settle_days.map(i64::from)
+    }
+}
+
+fn in_scope(t: &Thread, machine: MachineId) -> bool {
+    t.machine == Some(machine) || (t.settled_at.is_none() && t.hidden_at.is_none())
+}
+
+fn empty_fetch(thread: ThreadId, after: i64) -> HubMsg {
+    HubMsg::Fetched {
+        thread,
+        start: after.saturating_add(1),
+        events: vec![],
+        last_seq: 0,
+        more: false,
+    }
+}
+
+impl Hub {
+    pub(crate) fn runner_copy(&self, machine: MachineId) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.ready && c.copy)
+    }
+
+    fn has_copy_runners(&self) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .values()
+            .any(|c| c.ready && c.copy)
+    }
+
+    fn notify_copies(&self, n: i64) {
+        let runners = self.runners.lock().unwrap();
+        for c in runners.values().filter(|c| c.ready && c.copy) {
+            tell(&c.tx, HubMsg::Changed { n });
+        }
+    }
+
+    fn set_runner_copy(&self, machine: MachineId, conn_id: u64, copy: bool) {
+        if let Some(c) = self
+            .runners
+            .lock()
+            .unwrap()
+            .get_mut(&machine)
+            .filter(|c| c.conn_id == conn_id)
+        {
+            c.copy = copy;
+        }
+    }
+
+    pub(crate) async fn copy_runner_connected(
+        &self,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) {
+        let _guard = self.changes_lock.lock().await;
+        match self.db.latest_change().await {
+            Ok(n) => {
+                let grown = {
+                    let mut seen = self.changes_seen.lock().unwrap();
+                    let grown = seen.is_none_or(|prev| n > prev);
+                    if grown {
+                        *seen = Some(n);
+                    }
+                    grown
+                };
+                if grown {
+                    self.notify_copies(n);
+                }
+                tell(tx, HubMsg::Changed { n });
+            }
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't read the change log for a copy runner: {e:#}");
+            }
+        }
+        self.set_runner_copy(machine, conn_id, true);
+    }
+
+    pub(crate) async fn poll_changes(&self) -> Result<()> {
+        if !self.has_copy_runners() {
+            return Ok(());
+        }
+        let _guard = self.changes_lock.lock().await;
+        if !self.has_copy_runners() {
+            return Ok(());
+        }
+        let n = self.db.latest_change().await?;
+        let grown = {
+            let mut seen = self.changes_seen.lock().unwrap();
+            let grown = seen.is_none_or(|prev| n > prev);
+            if grown {
+                *seen = Some(n);
+            }
+            grown
+        };
+        if grown {
+            self.notify_copies(n);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn copy_pull(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        after: i64,
+    ) {
+        let (items, last, more) = if self.runner_copy(machine) {
+            match self.pull(machine, after).await {
+                Ok(page) => page,
+                Err(e) => {
+                    tracing::warn!(%machine, "couldn't read a copy page: {e:#}");
+                    (vec![], after, false)
+                }
+            }
+        } else {
+            (vec![], after, false)
+        };
+        tell(tx, HubMsg::Pulled { items, last, more });
+    }
+
+    async fn pull(&self, machine: MachineId, after: i64) -> Result<(Vec<CopyItem>, i64, bool)> {
+        let (mut items, last, more) = self
+            .db
+            .read(move |c| -> rusqlite::Result<_> {
+                let rows = corra_core::changes::after(c, after, 500)?;
+                let mut items = Vec::with_capacity(rows.len());
+                let mut last = after;
+                let mut count = 0;
+                for (kind, raw_id, n) in rows {
+                    count += 1;
+                    last = n;
+                    match kind {
+                        ChangeKind::Thread => {
+                            let id = corra_core::uuid(raw_id);
+                            if let Some(t) = corra_core::threads::thread(c, id)? {
+                                if in_scope(&t, machine) {
+                                    let clocks = corra_core::threads::clocks(c, id)?;
+                                    items.push(CopyItem::Thread {
+                                        n,
+                                        thread: t,
+                                        clocks,
+                                    });
+                                } else {
+                                    items.push(CopyItem::ThreadOut { n, thread: id });
+                                }
+                            } else {
+                                let gone: bool = c.query_row(
+                                    "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                                    [id.to_string()],
+                                    |r| r.get(0),
+                                )?;
+                                if gone {
+                                    items.push(CopyItem::ThreadGone { n, thread: id });
+                                }
+                            }
+                        }
+                        ChangeKind::Project => {
+                            let id = corra_core::uuid(raw_id);
+                            match crate::db::project_by_id(c, id)? {
+                                Some(project) => items.push(CopyItem::Project { n, project }),
+                                None => items.push(CopyItem::ProjectGone { n, project: id }),
+                            }
+                        }
+                        ChangeKind::Machine => {
+                            let id = corra_core::uuid(raw_id);
+                            match crate::db::machine_by_id(c, id)? {
+                                Some(machine) => items.push(CopyItem::Machine { n, machine }),
+                                None => items.push(CopyItem::MachineGone { n, machine: id }),
+                            }
+                        }
+                    }
+                }
+                Ok((items, last, count == 500))
+            })
+            .await?;
+        for item in &mut items {
+            if let CopyItem::Machine { machine, .. } = item {
+                self.decorate_machine(machine);
+            }
+        }
+        Ok((items, last, more))
+    }
+
+    pub(crate) async fn copy_fetch(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        thread: ThreadId,
+        after: i64,
+    ) {
+        let msg = if self.runner_copy(machine) {
+            match self.fetch(machine, thread, after).await {
+                Ok(msg) => msg,
+                Err(e) => {
+                    tracing::warn!(%machine, %thread, "couldn't fetch copied events: {e:#}");
+                    empty_fetch(thread, after)
+                }
+            }
+        } else {
+            empty_fetch(thread, after)
+        };
+        tell(tx, msg);
+    }
+
+    async fn fetch(&self, machine: MachineId, thread: ThreadId, after: i64) -> Result<HubMsg> {
+        self.db
+            .read(move |c| -> rusqlite::Result<HubMsg> {
+                let Some(t) = corra_core::threads::thread(c, thread)? else {
+                    return Ok(empty_fetch(thread, after));
+                };
+                let last_seq = t.last_seq;
+                if !in_scope(&t, machine) {
+                    return Ok(HubMsg::Fetched {
+                        thread,
+                        start: after.saturating_add(1),
+                        events: vec![],
+                        last_seq,
+                        more: false,
+                    });
+                }
+                let start = if t.machine == Some(machine) {
+                    after.saturating_add(1)
+                } else {
+                    let turns = corra_core::events::last_turns_started(c, thread, 3)?;
+                    let cutoff = if turns.len() == 3 { turns[2].seq } else { 0 };
+                    after.saturating_add(1).max(cutoff)
+                };
+                let mut rows = corra_core::events::events_with_runner_seq(c, thread, start, 501)?;
+                let more = rows.len() > 500;
+                rows.truncate(500);
+                let events = rows
+                    .into_iter()
+                    .map(|(e, runner_seq)| CopiedEvent {
+                        seq: e.seq,
+                        ts: e.ts,
+                        event: e.event,
+                        runner_seq,
+                    })
+                    .collect();
+                Ok(HubMsg::Fetched {
+                    thread,
+                    start,
+                    events,
+                    last_seq,
+                    more,
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn copy_change(
+        self: &Arc<Self>,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        id: String,
+        at: String,
+        change: CopyChange,
+    ) {
+        let result = if self.runner_copy(machine) {
+            self.apply_copy_change(machine, &at, change).await
+        } else {
+            Err(anyhow!("this runner doesn't keep a copy"))
+        };
+        let error = result.err().map(|e| format!("{e:#}"));
+        tell(tx, HubMsg::ChangeDone { id, error });
+    }
+
+    async fn apply_copy_change(
+        self: &Arc<Self>,
+        machine: MachineId,
+        raw_at: &str,
+        change: CopyChange,
+    ) -> Result<()> {
+        let parsed = raw_at
+            .parse::<Hlc>()
+            .map_err(|e| anyhow!("bad change time: {e}"))?;
+        let thread = match &change {
+            CopyChange::Update { thread, .. } | CopyChange::Delete { thread } => *thread,
+        };
+        let Some(t) = self.db.thread(thread).await? else {
+            let gone: bool = self
+                .db
+                .read(move |c| {
+                    c.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                        [thread.to_string()],
+                        |r| r.get(0),
+                    )
+                })
+                .await?;
+            if gone {
+                return Ok(());
+            }
+            bail!("no such thread");
+        };
+        if t.machine != Some(machine) {
+            bail!("thread belongs to another machine");
+        }
+        let at = self.db.admit(&parsed, now_ms(), 60_000);
+        match change {
+            CopyChange::Update {
+                thread,
+                title,
+                pinned,
+                settled,
+                hidden,
+                settings,
+            } => {
+                let c = corra_core::ThreadChange {
+                    title,
+                    pinned,
+                    settled,
+                    hidden,
+                    settings,
+                };
+                self.change_thread_at(thread, c, Some(at)).await
+            }
+            CopyChange::Delete { thread } => self.delete_thread_at(thread, Some(at)).await,
+        }
     }
 }
 

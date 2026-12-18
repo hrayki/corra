@@ -173,6 +173,7 @@ async fn connect(rig: &Rig, api: Option<u32>, fresh: bool, running: &[ThreadId])
             waiting: vec![],
             unsaved: vec![],
             fresh,
+            copy: false,
         },
     )
     .await;

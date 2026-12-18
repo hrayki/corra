@@ -224,6 +224,7 @@ async fn runner(addr: &str, token: &str) -> Ws {
         waiting: vec![],
         unsaved: vec![],
         fresh: false,
+        copy: false,
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await
