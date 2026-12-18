@@ -91,3 +91,18 @@ test('with the sidebar the thread actions open by right-click and move to the he
     assertActions(await menuLabels(page), true)
   })
 })
+
+test('the command palette offers every action for the open thread when the sidebar hides them', async () => {
+  await withPage({ width: 1280, height: 800 }, '#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).count(), 0)
+    await page.evaluate(() => window.headerFixture.openPalette())
+    const palette = page.locator('[data-ui="command-palette"]')
+    await palette.waitFor()
+    const labels = (await palette.getByRole('button').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim())
+    for (const action of ACTIONS)
+      assert.ok(
+        labels.some((l) => l.startsWith(action)),
+        `${action} is missing from the command palette: ${labels.join(', ')}`,
+      )
+  })
+})

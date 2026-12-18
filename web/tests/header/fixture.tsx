@@ -5,12 +5,20 @@ import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
 import { ContextMenuHost } from '../../src/ui/menus'
 import { RenameDialog } from '../../src/ui/Overlays'
+import { CommandPalette } from '../../src/ui/CommandPalette'
 import { setState } from '../../src/lib/state'
+import { setPaletteOpen } from '../../src/lib/dialogs'
 import { buildView } from '../../src/lib/timeline'
 import { poppedOut, sidebarCollapsed } from '../../src/lib/layout'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
 import type { Thread } from '../../src/proto/Thread'
+
+declare global {
+  interface Window {
+    headerFixture: { openPalette(): void }
+  }
+}
 
 const project: Project = {
   id: 'p',
@@ -79,8 +87,11 @@ function Fixture() {
       </main>
       <RenameDialog />
       <ContextMenuHost />
+      <CommandPalette />
     </div>
   )
 }
+
+window.headerFixture = { openPalette: () => setPaletteOpen(true) }
 
 render(() => <Fixture />, document.getElementById('root')!)

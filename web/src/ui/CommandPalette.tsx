@@ -16,6 +16,8 @@ import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
+import { threadActions } from './actions'
+import { pushToast } from '../lib/toast'
 import { ProjectIcon } from './icons'
 import type { Project } from '../proto/Project'
 import { escapeCloses, keyLabel } from '../lib/keymap'
@@ -28,6 +30,7 @@ type PaletteEntry = {
   status?: Shown
   icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   project?: Project
+  disabled?: boolean
   run: () => void
 }
 
@@ -109,6 +112,22 @@ export function CommandPalette() {
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 
     const cur = route().kind === 'thread' ? (route() as { id: string }).id : undefined
+    const open = cur ? state.threads[cur] : undefined
+    if (open) {
+      let index = 0
+      for (const item of threadActions(open, (m) => pushToast(m))) {
+        if (typeof item === 'string' || 'heading' in item) continue
+        if (!matches(item.label, item.hint)) continue
+        out.push({
+          id: `thread-action:${index++}`,
+          section: 'Thread actions',
+          label: item.label,
+          hint: item.hint || undefined,
+          disabled: item.disabled,
+          run: item.onSelect,
+        })
+      }
+    }
     const threads = Object.values(state.threads)
       .filter((t) => !t.hidden_at)
       .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting') || b.updated_at - a.updated_at)
@@ -152,7 +171,7 @@ export function CommandPalette() {
 
   const runSelected = (item?: PaletteEntry) => {
     const target = item ?? entries()[selected()]
-    if (!target) return
+    if (!target || target.disabled) return
     setPaletteOpen(false)
     target.run()
   }
@@ -237,11 +256,12 @@ export function CommandPalette() {
                       <button
                         data-ui="button"
                         type="button"
-                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px]"
+                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] disabled:opacity-40"
                         classList={{
                           'bg-ink/[0.07] text-ink': selected() === idx(),
                           'text-ink/85 hover:bg-ink/[0.04]': selected() !== idx(),
                         }}
+                        disabled={item.disabled}
                         onMouseEnter={() => setSelected(idx())}
                         onClick={() => runSelected(item)}
                       >
