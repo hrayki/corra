@@ -13,7 +13,7 @@ pub fn valid_version(v: &str) -> bool {
         && v.len() <= 64
         && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -132,6 +132,9 @@ mod tests {
     #[test]
     fn versions_are_plain_names() {
         assert!(valid_version("2026.11.26-1432-6793d3e"));
+        assert!(valid_version("v0.13.0"));
+        assert!(valid_version("v0.13.0-rc.1"));
+        assert!(valid_version("v0.13.0+build.5"));
         for bad in ["", "../x", ".hidden", "a/b", "a b", &"x".repeat(65)] {
             assert!(!valid_version(bad), "{bad}");
         }

@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -69,10 +70,126 @@ fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
     named.then_some(built)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Semver<'a> {
+    core: [&'a str; 3],
+    pre: Vec<&'a str>,
+}
+
+fn numeric_id(s: &str) -> Option<&str> {
+    (!s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && (s.len() == 1 || !s.starts_with('0')))
+    .then_some(s)
+}
+
+fn identifiers(s: &str) -> Option<Vec<&str>> {
+    let ids: Vec<&str> = s.split('.').collect();
+    let valid = ids.iter().all(|id| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && (!id.bytes().all(|b| b.is_ascii_digit()) || numeric_id(id).is_some())
+    });
+    valid.then_some(ids)
+}
+
+fn semver(version: &str) -> Option<Semver<'_>> {
+    let rest = version.strip_prefix('v')?;
+    let (rest, build) = match rest.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (rest, None),
+    };
+    if build.is_some_and(|b| identifiers(b).is_none()) {
+        return None;
+    }
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let pre = match pre {
+        Some(pre) => identifiers(pre)?,
+        None => Vec::new(),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let core = [
+        numeric_id(parts[0])?,
+        numeric_id(parts[1])?,
+        numeric_id(parts[2])?,
+    ];
+    Some(Semver { core, pre })
+}
+
+fn numeric_cmp(a: &str, b: &str) -> Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn pre_cmp(a: &[&str], b: &[&str]) -> Ordering {
+    for (a, b) in a.iter().zip(b) {
+        let an = a.bytes().all(|c| c.is_ascii_digit());
+        let bn = b.bytes().all(|c| c.is_ascii_digit());
+        let order = match (an, bn) {
+            (true, true) => numeric_cmp(a, b),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => a.cmp(b),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+impl Semver<'_> {
+    fn cmp(&self, other: &Semver<'_>) -> Ordering {
+        for (a, b) in self.core.iter().zip(&other.core) {
+            let order = numeric_cmp(a, b);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => pre_cmp(&self.pre, &other.pre),
+        }
+    }
+}
+
+enum Version<'a> {
+    Date((u32, u32, u32, u32)),
+    Semver(Semver<'a>),
+}
+
+fn parse_version(version: &str) -> Option<Version<'_>> {
+    if let Some(s) = semver(version) {
+        return Some(Version::Semver(s));
+    }
+    built_at(version).map(Version::Date)
+}
+
 pub fn newer(latest: &str, current: &str) -> bool {
-    built_at(latest).is_some_and(|latest| {
-        current == "dev" || built_at(current).is_some_and(|current| latest > current)
-    })
+    if current == "dev" {
+        return parse_version(latest).is_some();
+    }
+    let Some(latest) = parse_version(latest) else {
+        return false;
+    };
+    let Some(current) = parse_version(current) else {
+        return false;
+    };
+    match (latest, current) {
+        (Version::Semver(latest), Version::Semver(current)) => {
+            latest.cmp(&current) == Ordering::Greater
+        }
+        (Version::Semver(_), Version::Date(_)) => true,
+        (Version::Date(_), Version::Semver(_)) => false,
+        (Version::Date(latest), Version::Date(current)) => latest > current,
+    }
 }
 
 pub fn spawn(hub: HubRef) {
@@ -195,6 +312,13 @@ fn commit(version: &str) -> Option<&str> {
         .then_some(sha)
 }
 
+fn version_ref(version: &str) -> Option<&str> {
+    semver(version)
+        .is_some()
+        .then_some(version)
+        .or_else(|| commit(version))
+}
+
 pub fn changes(releases: &str, from: &str, to: &str) -> Option<String> {
     let repo = releases.strip_suffix("/releases")?;
     if !repo.starts_with("https://github.com/") {
@@ -202,8 +326,8 @@ pub fn changes(releases: &str, from: &str, to: &str) -> Option<String> {
     }
     Some(format!(
         "{repo}/compare/{}...{}",
-        commit(from)?,
-        commit(to)?
+        version_ref(from)?,
+        version_ref(to)?
     ))
 }
 
@@ -336,12 +460,64 @@ mod tests {
     }
 
     #[test]
-    fn what_changed_links_to_the_two_commits() {
+    fn semver_versions_are_newer_than_date_versions_and_order_by_precedence() {
+        let date = "2026.12.18-120000-655892c";
+        assert!(newer("v0.13.0", date));
+        assert!(!newer(date, "v0.13.0"));
+        assert!(newer("v0.13.0", "dev"));
+        assert!(!newer("v0.13.0", "v0.13.0"));
+        assert!(newer("v0.10.0", "v0.9.0"));
+        assert!(!newer("v0.9.0", "v0.10.0"));
+        assert!(!newer("v0.13.0-rc.1", "v0.13.0"));
+        assert!(newer("v0.13.0", "v0.13.0-rc.1"));
+        assert!(newer("v0.13.0-rc.2", "v0.13.0-rc.1"));
+        assert!(!newer("v0.13.0+build.2", "v0.13.0+build.1"));
+        assert!(!newer("v0.13.0+build.1", "v0.13.0"));
+        let chain = [
+            "v1.0.0-alpha",
+            "v1.0.0-alpha.1",
+            "v1.0.0-alpha.beta",
+            "v1.0.0-beta",
+            "v1.0.0-beta.2",
+            "v1.0.0-beta.11",
+            "v1.0.0-rc.1",
+            "v1.0.0",
+        ];
+        for (i, older) in chain.iter().enumerate() {
+            for later in &chain[i + 1..] {
+                assert!(newer(later, older), "{later} > {older}");
+                assert!(!newer(older, later), "{older} < {later}");
+            }
+        }
+        for bad in [
+            "v1.0",
+            "v01.0.0",
+            "v1.0.0-01",
+            "v1.0.0-",
+            "v1.0.0+",
+            "v1.0.0-rc..1",
+            "1.0.0",
+        ] {
+            assert!(!newer(bad, date), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_changed_links_to_the_two_commits_or_tags() {
         let gh = "https://github.com/hrayki/corra/releases";
         assert_eq!(
             changes(gh, "2026.11.26-143205-6793d3e", "2026.11.27-090000-abc1234").as_deref(),
             Some("https://github.com/hrayki/corra/compare/6793d3e...abc1234")
         );
+        assert_eq!(
+            changes(gh, "v0.12.0", "v0.13.0").as_deref(),
+            Some("https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0")
+        );
+        assert_eq!(
+            changes(gh, "2026.11.27-090000-abc1234", "v0.13.0").as_deref(),
+            Some("https://github.com/hrayki/corra/compare/abc1234...v0.13.0")
+        );
+        assert_eq!(changes(gh, "dev", "v0.13.0"), None);
         assert_eq!(changes(gh, "dev", "2026.11.27-090000-abc1234"), None);
         assert_eq!(
             changes("http://127.0.0.1:7862/releases", "a-6793d3e", "b-abc1234"),

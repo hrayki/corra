@@ -1050,22 +1050,22 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let keys = corra_sign::generate().unwrap();
         let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
-        releases.publish("v1", None);
+        releases.publish("v0.12.0", None);
         releases.publish_signed(
-            "v2",
+            "v0.13.0",
             None,
             Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
         );
         let mut l = launcher(t.path(), None, releases);
         l.policy = Policy::new(keys.public.clone(), false);
         set(&mut l, |s| {
-            s.start_with("v1");
-            s.confirm("v1");
+            s.start_with("v0.12.0");
+            s.confirm("v0.12.0");
         });
         assert!(!l.st.signed_only);
 
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v2".into(), "v1", reply);
+        l.ask_switch("v0.13.0".into(), "v0.12.0", reply);
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1075,7 +1075,7 @@ mod tests {
         assert!(store::load(&*l.state).unwrap().0.signed_only);
 
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v1".into(), "v2", reply);
+        l.ask_switch("v0.12.0".into(), "v0.13.0", reply);
         assert!(!fetched(&mut l));
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(refusal(&told).contains("isn't signed"), "{told:?}");
