@@ -422,21 +422,23 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     }
     assert_eq!(synced_seqs, vec![1, 2]);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let (st, _) = call_app(&mut reader, &mut wh, 5, AppCall::GetSettings).await;
-        if st["hub_connected"] == true
-            && st["unsynced_events"] == 0
-            && st["machine_id"] == hub_machine_id.to_string()
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "local daemon did not reflect hub reconnect: {st}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let HubToApp::Snapshot {
+        local: Some(local), ..
+    } = next_app(&mut reader).await
+    else {
+        panic!("expected the reconnect Snapshot to be pushed");
+    };
+    assert!(local.hub_connected);
+    assert_eq!(local.machine_id, Some(hub_machine_id));
+
+    wait_until("the offline events are acked", || {
+        (queue_unacked_count(&data_dir) == 0).then_some(())
+    })
+    .await;
+    let (st, _) = call_app(&mut reader, &mut wh, 5, AppCall::GetSettings).await;
+    assert_eq!(st["hub_connected"], true);
+    assert_eq!(st["unsynced_events"], 0);
+    assert_eq!(st["machine_id"], hub_machine_id.to_string());
 
     assert_eq!(queue_unacked_count(&data_dir), 0);
     assert!(
