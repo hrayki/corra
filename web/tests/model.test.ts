@@ -87,6 +87,8 @@ const localState = (overrides: Partial<LocalState> = {}): LocalState => ({
   ...overrides,
 })
 
+const wire = (value: unknown): StateMessage => JSON.parse(JSON.stringify(value))
+
 test('a snapshot keeps the runner local state in state.local', () => {
   const s = initialState()
   s.connection = 'runner-linked'
@@ -311,4 +313,63 @@ test('cached snapshot hydrates before live data arrives and never overwrites a l
   reduce(s, snapshot([project('p-cached')], [machine('m-cached', 'connected')], [thread('t-new-live', 'p-cached', 'm-cached', 'idle', 1)]))
   assert.equal(s.hubSynced, true)
   assert.equal(s.threads['t-new-live']?.id, 't-new-live')
+})
+
+test('a thread update clears started_by and worktree when the hub omits them', () => {
+  const s = initialState()
+  const base = thread('t-hub', 'p-hub', 'm-laptop', 'idle')
+  reduce(
+    s,
+    snapshot(
+      [project('p-hub')],
+      [machine('m-laptop', 'connected')],
+      [{ ...base, started_by: 'parent', worktree: { path: '/work', branch: 'feature' } }],
+    ),
+  )
+  reduce(s, wire({ t: 'thread', thread: base }))
+  assert.equal(s.threads['t-hub'].started_by, undefined)
+  assert.equal(s.threads['t-hub'].worktree, undefined)
+})
+
+test('a machine update clears optional fields the hub omits', () => {
+  const s = initialState()
+  const full: Machine = {
+    ...machine('m-cloud', 'connected'),
+    kind: 'vm',
+    project: 'p-hub',
+    info: {
+      hostname: 'cloud',
+      os: 'Linux',
+      cpus: 2,
+      memory_mb: 1024,
+      runner_version: '1',
+      home: '/root',
+      agents: [],
+      disk_used_mb: 0,
+    },
+    last_seen: 5,
+    expires_at: 9,
+  }
+  reduce(s, snapshot([project('p-hub')], [full], []))
+  reduce(s, wire({ t: 'machine', machine: { ...machine('m-cloud', 'destroyed'), ephemeral: true } }))
+  const m = s.machines['m-cloud']
+  assert.equal(m.kind, undefined)
+  assert.equal(m.project, undefined)
+  assert.equal(m.info, undefined)
+  assert.equal(m.last_seen, undefined)
+  assert.equal(m.expires_at, undefined)
+})
+
+test('a usage update clears an error the hub omits', () => {
+  const s = initialState()
+  reduce(
+    s,
+    wire({
+      t: 'usage',
+      usage: { agent: 'claude', updated_at: 1, windows: [], error: 'boom', refreshable: true, complete: true },
+    }),
+  )
+  assert.equal(s.usage.claude?.error, 'boom')
+  reduce(s, wire({ t: 'usage', usage: { agent: 'claude', updated_at: 2, windows: [], refreshable: true, complete: true } }))
+  assert.equal(s.usage.claude?.error, undefined)
 })

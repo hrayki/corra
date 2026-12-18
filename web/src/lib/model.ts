@@ -168,8 +168,29 @@ function putThread(s: State, t: Thread) {
     pinned_at: undefined,
     settled_at: undefined,
     hidden_at: undefined,
+    started_by: undefined,
+    worktree: undefined,
     ...t,
   })
+}
+
+function putMachine(s: State, m: Machine) {
+  merge(
+    s.machines,
+    m.id,
+    connectedMachine(s, {
+      kind: undefined,
+      project: undefined,
+      info: undefined,
+      last_seen: undefined,
+      expires_at: undefined,
+      ...m,
+    }),
+  )
+}
+
+function putUsage(s: State, u: AgentUsage) {
+  merge(s.usage, u.agent, { error: undefined, ...u })
 }
 
 function cleanProject(p: Project): Project {
@@ -228,7 +249,7 @@ export function hydrateSnapshot(
   reduce(s, snapshot)
   s.hubSynced = false
   if (extras?.sent) for (const [k, v] of Object.entries(extras.sent)) s.sent[k] = v
-  if (extras?.usage) for (const u of Object.values(extras.usage)) if (u) merge(s.usage, u.agent, u)
+  if (extras?.usage) for (const u of Object.values(extras.usage)) if (u) putUsage(s, u)
   if (extras?.projectStatus) for (const [k, v] of Object.entries(extras.projectStatus)) merge(s.projectStatus, k, v)
 }
 
@@ -273,7 +294,7 @@ export function reduce(s: State, m: StateMessage) {
       merge(s.projectStatus, m.project, { stage: m.stage, setup: m.setup })
       return
     case 'machine':
-      merge(s.machines, m.machine.id, connectedMachine(s, m.machine))
+      putMachine(s, m.machine)
       return
     case 'thread':
       putThread(s, m.thread)
@@ -297,7 +318,7 @@ export function reduce(s: State, m: StateMessage) {
       setPicks(s, m.picks)
       return
     case 'usage':
-      merge(s.usage, m.usage.agent, m.usage)
+      putUsage(s, m.usage)
       return
     case 'sent':
       s.sent[m.thread] = m.at
