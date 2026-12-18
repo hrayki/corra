@@ -282,6 +282,109 @@ impl Copy {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn import_synced_thread(
+        &self,
+        tx: &Transaction,
+        t: &old::OldThread,
+        current: Option<&Thread>,
+        machine: MachineId,
+        project: ProjectId,
+        untouched: bool,
+    ) -> Result<()> {
+        if current.is_none() && !untouched {
+            return Ok(());
+        }
+        let now = now_ms();
+        let at = Clock::new(machine.to_string()).now(t.updated_at.min(now));
+        let title = (!t.title.trim().is_empty()).then(|| t.title.clone());
+        let pinned = t.pinned_at.is_some();
+        let settled = t.settled_at.is_some();
+        let hidden = t.hidden_at.is_some();
+        if let Some(current) = current {
+            let change = ThreadChange {
+                title: title.filter(|value| value != &current.title),
+                pinned: (pinned != current.pinned_at.is_some()).then_some(pinned),
+                settled: (settled != current.settled_at.is_some()).then_some(settled),
+                hidden: (hidden != current.hidden_at.is_some()).then_some(hidden),
+                settings: (t.settings != current.settings).then(|| t.settings.clone()),
+            };
+            if change.title.is_none()
+                && change.pinned.is_none()
+                && change.settled.is_none()
+                && change.hidden.is_none()
+                && change.settings.is_none()
+            {
+                return Ok(());
+            }
+            let applied = corra_core::threads::apply_change(tx, t.id, &change, &at, now)?;
+            if applied.is_gone() || applied.is_missing() {
+                return Ok(());
+            }
+            let wire = CopyChange::Update {
+                thread: t.id,
+                title: change.title,
+                pinned: change.pinned,
+                settled: change.settled,
+                hidden: change.hidden,
+                settings: change.settings,
+            };
+            self.add_outbox(tx, &at, wire, now)?;
+            return Ok(());
+        }
+        let thread = t.to_thread(project, machine);
+        write_thread(tx, &thread, &BTreeMap::new())?;
+        let wire = CopyChange::Update {
+            thread: t.id,
+            title,
+            pinned: Some(pinned),
+            settled: Some(settled),
+            hidden: Some(hidden),
+            settings: Some(t.settings.clone()),
+        };
+        self.add_outbox(tx, &at, wire, now)?;
+        Ok(())
+    }
+
+    fn import_old_threads(
+        &self,
+        tx: &Transaction,
+        threads: &[old::OldThread],
+        machine: MachineId,
+        project: ProjectId,
+        gone: &HashSet<ThreadId>,
+    ) -> Result<()> {
+        let untouched: bool = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM threads)
+                AND NOT EXISTS (SELECT 1 FROM seeded)
+                AND NOT EXISTS (SELECT 1 FROM outbox)
+                AND NOT EXISTS (SELECT 1 FROM copy_projects)
+                AND NOT EXISTS (SELECT 1 FROM copy_machines)
+                AND (SELECT cursor FROM copy_cursor) = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        for t in threads {
+            if gone.contains(&t.id) {
+                continue;
+            }
+            if !t.synced_thread {
+                if thread_in_copy(tx, t.id)? {
+                    continue;
+                }
+                let thread = t.to_thread(project, machine);
+                write_thread(tx, &thread, &BTreeMap::new())?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
+                    [t.id.to_string()],
+                )?;
+                continue;
+            }
+            let current = corra_core::threads::thread(tx, t.id)?;
+            self.import_synced_thread(tx, t, current.as_ref(), machine, project, untouched)?;
+        }
+        Ok(())
+    }
+
     fn import_old_local(&self, old_path: &Path) -> Result<()> {
         let data = old::read(old_path)?;
         let meta: BTreeMap<String, String> = data.meta.iter().cloned().collect();
@@ -320,17 +423,7 @@ impl Copy {
                 .into_iter()
                 .filter_map(|raw| raw.parse().ok())
                 .collect();
-            for t in data.threads.iter().filter(|t| !t.synced_thread) {
-                if gone.contains(&t.id) || thread_in_copy(&tx, t.id)? {
-                    continue;
-                }
-                let thread = t.to_thread(project, machine);
-                write_thread(&tx, &thread, &BTreeMap::new())?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
-                    [t.id.to_string()],
-                )?;
-            }
+            self.import_old_threads(&tx, &data.threads, machine, project, &gone)?;
             for (thread, seq, ts, event) in &data.events {
                 if gone.contains(thread) {
                     continue;

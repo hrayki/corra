@@ -293,7 +293,13 @@ fn migrating_a_laptop_local_store_twice_neither_duplicates_nor_loses_anything() 
     assert!(data.join("local.db.old").exists());
     let copied = Copy::open(&data.join("copy.db")).unwrap();
     assert_eq!(copied.seeded().unwrap(), vec![old_id(0x102)]);
-    assert!(copied.thread(old_id(0x101)).unwrap().is_none());
+    let confirmed = copied
+        .thread(old_id(0x101))
+        .unwrap()
+        .expect("the synced thread's local state came across");
+    assert_eq!(confirmed.title, "Confirmed work");
+    assert!(confirmed.pinned_at.is_some());
+    assert_eq!(copied.outbox().unwrap().len(), 1);
     assert_eq!(queue_unacked_count(&data), 3);
     assert_eq!(
         own_state(&data, old_id(0x102)).unwrap().0,
@@ -308,6 +314,103 @@ fn migrating_a_laptop_local_store_twice_neither_duplicates_nor_loses_anything() 
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(folders, vec!["/work/a".to_string(), "/work/b".to_string()]);
+}
+
+#[test]
+fn moving_a_synced_threads_local_rename_and_pin_keeps_them_and_stays_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fixture(&data, "renamed_synced_local.db", "local.db");
+    let id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let first = Copy::open(&data.join("copy.db")).unwrap();
+    let thread = first
+        .thread(id)
+        .unwrap()
+        .expect("the synced thread came across");
+    assert_eq!(thread.title, "Renamed while away");
+    assert!(thread.pinned_at.is_some());
+    let outbox = first.outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert!(matches!(
+        &outbox[0].change,
+        corra_proto::runner::CopyChange::Update {
+            thread,
+            title: Some(title),
+            pinned: Some(true),
+            ..
+        } if *thread == id && title == "Renamed while away"
+    ));
+    assert!(first.seeded().unwrap().is_empty());
+    drop(first);
+    assert!(!data.join("local.db").exists());
+    assert!(data.join("local.db.old").exists());
+
+    std::fs::copy(data.join("local.db.old"), data.join("local.db")).unwrap();
+    let second = Copy::open(&data.join("copy.db")).unwrap();
+    let kept = second.thread(id).unwrap().unwrap();
+    assert_eq!(kept.title, thread.title);
+    assert_eq!(kept.pinned_at, thread.pinned_at);
+    assert_eq!(second.outbox().unwrap(), outbox);
+    assert!(second.seeded().unwrap().is_empty());
+    assert!(!data.join("local.db").exists());
+    assert!(data.join("local.db.old").exists());
+}
+
+#[test]
+fn moving_a_synced_thread_into_a_copy_holding_it_sends_only_changed_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let existing = Thread {
+        id,
+        project: new_id(),
+        title: "Hub title".into(),
+        agent: AgentKind::Claude,
+        machine: Some(new_id()),
+        session_id: None,
+        cwd: "/work/offline".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 1,
+        updated_at: 1,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    let copy = Copy::open(&data.join("copy.db")).unwrap();
+    copy.seed_thread(&existing).unwrap();
+    drop(copy);
+    fixture(&data, "renamed_synced_local.db", "local.db");
+    let copy = Copy::open(&data.join("copy.db")).unwrap();
+    let outbox = copy.outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    match &outbox[0].change {
+        corra_proto::runner::CopyChange::Update {
+            thread,
+            title,
+            pinned,
+            settled,
+            hidden,
+            settings,
+        } => {
+            assert_eq!(*thread, id);
+            assert_eq!(title.as_deref(), Some("Renamed while away"));
+            assert_eq!(*pinned, Some(true));
+            assert_eq!(*settled, None);
+            assert_eq!(*hidden, None);
+            assert_eq!(*settings, None);
+        }
+        other => panic!("expected a copy update, got {other:?}"),
+    }
+    let thread = copy.thread(id).unwrap().unwrap();
+    assert_eq!(thread.title, "Renamed while away");
+    assert!(thread.pinned_at.is_some());
 }
 
 #[test]

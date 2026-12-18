@@ -297,6 +297,135 @@ async fn wait_laptop_copy_matches(copy: &Copy, data_dir: &Path, thread: ThreadId
 }
 
 #[tokio::test]
+async fn a_synced_threads_local_rename_and_pin_survive_the_move_and_reach_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let thread_id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let mut confirmed = thread_row(rig.project, Some(rig.laptop), "Confirmed before rename");
+    confirmed.id = thread_id;
+    rig.hub.db().insert_thread(&confirmed).await.unwrap();
+    rig.gate.set(false);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path()).unwrap();
+    std::fs::copy(
+        fixture_path("renamed_synced_local.db"),
+        data.path().join("local.db"),
+    )
+    .unwrap();
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data.path().to_path_buf(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let HubToApp::Snapshot {
+        threads,
+        local: Some(local),
+        ..
+    } = app.next().await
+    else {
+        panic!("expected the migrated copy snapshot");
+    };
+    assert!(!local.hub_connected);
+    assert_eq!(local.machine_id, Some(old_id(1)));
+    assert!(!data.path().join("local.db").exists());
+    assert!(data.path().join("local.db.old").exists());
+    let shown = threads
+        .iter()
+        .find(|t| t.id == thread_id)
+        .expect("the renamed and pinned synced thread came across");
+    assert_eq!(shown.title, "Renamed while away");
+    assert!(shown.pinned_at.is_some());
+    let copy = open_copy(data.path());
+    assert_eq!(copy.outbox().unwrap().len(), 1);
+    rig.gate.set(true);
+    wait_until("the local rename and pin reach the hub", || {
+        copy.outbox().ok()?.is_empty().then_some(())
+    })
+    .await;
+    let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
+    assert_eq!(hub_thread.title, "Renamed while away");
+    assert!(hub_thread.pinned_at.is_some());
+    assert_eq!(hub_thread.machine, Some(rig.laptop));
+    let kept = copy.thread(thread_id).unwrap().unwrap();
+    assert_eq!(kept.title, "Renamed while away");
+    assert!(kept.pinned_at.is_some());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_synced_threads_older_local_rename_loses_to_a_newer_hub_rename() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let thread_id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let mut confirmed = thread_row(rig.project, Some(rig.laptop), "Confirmed before rename");
+    confirmed.id = thread_id;
+    rig.hub.db().insert_thread(&confirmed).await.unwrap();
+    rig.gate.set(false);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path()).unwrap();
+    std::fs::copy(
+        fixture_path("renamed_synced_local.db"),
+        data.path().join("local.db"),
+    )
+    .unwrap();
+    let old_local_time = now_ms() - 60_000;
+    let local = rusqlite::Connection::open(data.path().join("local.db")).unwrap();
+    local
+        .execute("UPDATE threads SET updated_at = ?1", [old_local_time])
+        .unwrap();
+    drop(local);
+    rig.hub
+        .change_thread(
+            thread_id,
+            corra_hub::hub::ThreadChange {
+                title: Some("Renamed from phone".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data.path().to_path_buf(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let HubToApp::Snapshot {
+        threads,
+        local: Some(local),
+        ..
+    } = app.next().await
+    else {
+        panic!("expected the migrated copy snapshot");
+    };
+    assert!(!local.hub_connected);
+    let shown = threads
+        .iter()
+        .find(|t| t.id == thread_id)
+        .expect("the renamed and pinned synced thread came across");
+    assert_eq!(shown.title, "Renamed while away");
+    assert!(shown.pinned_at.is_some());
+    let copy = open_copy(data.path());
+    assert_eq!(copy.outbox().unwrap().len(), 1);
+    rig.gate.set(true);
+    wait_until("the local change reaches the hub", || {
+        copy.outbox().ok()?.is_empty().then_some(())
+    })
+    .await;
+    let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
+    assert_eq!(hub_thread.title, "Renamed from phone");
+    assert!(hub_thread.pinned_at.is_some());
+    assert_eq!(hub_thread.machine, Some(rig.laptop));
+    let kept = copy.thread(thread_id).unwrap().unwrap();
+    assert_eq!(kept.title, "Renamed from phone");
+    assert!(kept.pinned_at.is_some());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
 async fn a_thread_created_offline_reaches_the_hub_with_its_state_and_events_in_order() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
