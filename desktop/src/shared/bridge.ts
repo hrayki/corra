@@ -1,6 +1,4 @@
-import type { AppCall } from "../../../web/src/proto/AppCall.ts";
-import type { AppReplies } from "../../../web/src/proto/AppReplies.ts";
-import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
+import type { LocalState } from "../../../web/src/proto/LocalState.ts";
 
 export type HubProfile = { id: string; name: string; url: string };
 
@@ -50,6 +48,14 @@ export type TrayStats = {
   waitingThreads: { id: string; title: string }[];
 };
 
+export type OmarchyTheme = {
+  name: string;
+  mode: "light" | "dark";
+  colors: Record<string, string>;
+  font?: string;
+  rounding?: number;
+};
+
 export type NotifyPayload = {
   threadId: string;
   title: string;
@@ -64,8 +70,10 @@ export type Invokes = {
   "corra:hubs:add": (input: { name: string; url: string }) => HubProfile;
   "corra:hubs:switch": (id: string) => HubProfile;
   "corra:hubs:remove": (id: string) => boolean;
-  "corra:local:connected": () => boolean;
-  "corra:local:call": (body: AppCall) => unknown;
+  "corra:local:state": () => LocalState | null;
+  "corra:local:open": (pipe: number) => void;
+  "corra:local:send": (pipe: number, line: string) => void;
+  "corra:local:close": (pipe: number) => void;
   "corra:runner:status": () => RunnerStatus;
   "corra:runner:pair": (req: PairRequest) => PairResult;
   "corra:runner:start": () => void;
@@ -79,13 +87,16 @@ export type Invokes = {
   "corra:windows:active-thread": (threadId: string | null) => boolean;
   "corra:windows:notify": (payload: NotifyPayload) => boolean;
   "corra:windows:tray-stats": (stats: TrayStats) => boolean;
+  "corra:omarchy:theme": () => OmarchyTheme | null;
 };
 
 export type Events = {
-  "corra:local:message": HubToApp;
-  "corra:local:connected": boolean;
+  "corra:local:line": { pipe: number; line: string };
+  "corra:local:connected": { pipe: number; up: boolean };
+  "corra:local:changed": LocalState | null;
   "corra:updates:state": UpdateState;
   "corra:navigate": string;
+  "corra:omarchy:theme": OmarchyTheme | null;
 };
 
 type Invoke<C extends keyof Invokes> = (
@@ -106,10 +117,13 @@ export type CorraDesktopApi = {
     remove: Invoke<"corra:hubs:remove">;
   };
   local: {
-    connected: Invoke<"corra:local:connected">;
-    call<C extends AppCall>(body: C): Promise<AppReplies[C["op"]]>;
-    onMessage: Listen<"corra:local:message">;
+    state: Invoke<"corra:local:state">;
+    open: Invoke<"corra:local:open">;
+    send: Invoke<"corra:local:send">;
+    close: Invoke<"corra:local:close">;
+    onLine: Listen<"corra:local:line">;
     onConnected: Listen<"corra:local:connected">;
+    onChanged: Listen<"corra:local:changed">;
   };
   runner: {
     status: Invoke<"corra:runner:status">;
@@ -130,6 +144,10 @@ export type CorraDesktopApi = {
     setActiveThread: Invoke<"corra:windows:active-thread">;
     notify: Invoke<"corra:windows:notify">;
     setTrayStats: Invoke<"corra:windows:tray-stats">;
+  };
+  omarchy: {
+    theme: Invoke<"corra:omarchy:theme">;
+    onTheme: Listen<"corra:omarchy:theme">;
   };
   onNavigate: Listen<"corra:navigate">;
 };

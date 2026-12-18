@@ -2,11 +2,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::app::{Found, HubSettings, UsageReport};
+use crate::app::{Found, HubSettings, SkillDetails, UsageReport};
 use crate::{
-    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, ClaudeSignIn, EnvSecret, GithubSignIn,
-    HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
-    ThreadId,
+    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, GithubSignIn, HubVersion,
+    MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -337,6 +336,8 @@ pub struct AppReplies {
     pub delete_project: (),
     pub wake_project: Woken,
     pub sleep_project: (),
+    pub set_project_icon: Project,
+    pub remove_project_icon: Project,
     pub rerun_setup: SetupLog,
     pub project_setup_log: ProjectRuntime,
     pub reset_machine: (),
@@ -357,6 +358,7 @@ pub struct AppReplies {
     pub get_settings: HubSettings,
     pub set_settings: HubSettings,
     pub set_skill: HubSettings,
+    pub get_skill: SkillDetails,
     pub delete_skill: HubSettings,
     pub set_pick: Vec<AgentPick>,
     pub refresh_usage: Vec<AgentUsage>,
@@ -386,17 +388,20 @@ pub struct AppReplies {
     pub chatgpt_finish_sign_in: ChatgptSignIn,
     pub chatgpt_cancel_sign_in: ChatgptSignIn,
     pub chatgpt_sign_out: ChatgptSignIn,
-    pub claude_auth: ClaudeSignIn,
-    pub claude_sign_in: ClaudeSignIn,
-    pub claude_finish_sign_in: ClaudeSignIn,
-    pub claude_cancel_sign_in: ClaudeSignIn,
     pub list_providers: Vec<ProviderInfo>,
+    pub phone_status: crate::PhoneStatus,
+    pub phone_open: crate::PhoneStatus,
+    pub phone_close: crate::PhoneStatus,
+    pub phone_input: (),
+    pub phone: serde_json::Value,
+    pub phone_take_over: crate::PhoneStatus,
     pub presence: (),
     pub push_key: PushKey,
     pub push_subscribe: (),
     pub push_unsubscribe: (),
     pub push_test: (),
     pub ping: (),
+    pub use_hub: (),
     pub destroy_machine: (),
     pub remove_machine: (),
     pub update_project: Project,

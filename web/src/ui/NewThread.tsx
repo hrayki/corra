@@ -15,7 +15,7 @@ import { InputBox, SendButton, SettingsPickers, UploadBar, cancelUpload, outgoin
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
-import { AgentIcon, ProviderIcon } from './icons'
+import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { providerLabel, providerOf } from '../lib/catalog'
@@ -169,7 +169,11 @@ export function NewThread(props: { project?: string }) {
   const projectItems = createMemo<MenuItem[]>(() => {
     const items: MenuItem[] = projects().map((p) => ({
       label: p.name,
-      icon: <ProviderIcon provider={p.provider} mono size={14} />,
+      icon: (
+        <Show when={p.icon} fallback={<ProviderIcon provider={p.provider} mono size={14} />}>
+          <ProjectIcon project={p} size={14} />
+        </Show>
+      ),
       checked: project()?.id === p.id,
       onSelect: () => setName(p.name),
     }))
@@ -251,6 +255,7 @@ export function NewThread(props: { project?: string }) {
             <div class="mb-3 flex items-center gap-2">
               <Menu label="Project" items={projectItems()} class={pill}>
                 <span class="text-mute max-md:hidden">Project</span>
+                <ProjectIcon project={project()} size={16} />
                 <span class="max-w-40 truncate font-medium">{project()?.name ?? ''}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
@@ -295,6 +300,7 @@ export function NewThread(props: { project?: string }) {
                     <div class="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5">
                       <Folder size={14} class="shrink-0 text-mute" />
                       <input
+                        data-ui="input"
                         aria-label="Folder path"
                         class="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-ink placeholder:text-faint"
                         placeholder={home()}
@@ -303,6 +309,7 @@ export function NewThread(props: { project?: string }) {
                       />
                       <Show when={machine()?.status === 'connected'}>
                         <button
+                          data-ui="button"
                           type="button"
                           onClick={() => {
                             const next = !browsing()
@@ -320,6 +327,7 @@ export function NewThread(props: { project?: string }) {
                         <For each={folderChoices()}>
                           {(path) => (
                             <button
+                              data-ui="button"
                               type="button"
                               title={path}
                               onClick={() => setFolder(path)}
@@ -342,10 +350,11 @@ export function NewThread(props: { project?: string }) {
                           <Show when={dirList()?.parent}>
                             {(parent) => (
                               <button
+                                data-ui="button"
                                 type="button"
                                 aria-label="Parent folder"
                                 onClick={() => setBrowsePath(parent())}
-                                class="flex items-center gap-1 rounded px-1.5 py-0.5 text-mute hover:bg-ink/[0.06] hover:text-ink"
+                                class="flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-mute hover:bg-ink/[0.06] hover:text-ink"
                               >
                                 <CornerLeftUp size={12} />
                                 Up
@@ -358,6 +367,7 @@ export function NewThread(props: { project?: string }) {
                           <Show when={dirList()?.path}>
                             {(cur) => (
                               <button
+                                data-ui="button"
                                 type="button"
                                 onClick={() => {
                                   setFolder(cur())
@@ -380,6 +390,7 @@ export function NewThread(props: { project?: string }) {
                                 {(entry) => (
                                   <div class="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] hover:bg-ink/[0.03]">
                                     <button
+                                      data-ui="button"
                                       type="button"
                                       onClick={() => setBrowsePath(entry.path)}
                                       class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -387,16 +398,17 @@ export function NewThread(props: { project?: string }) {
                                       <Folder size={13} class="shrink-0 text-mute" />
                                       <span class="truncate">{entry.name}</span>
                                       <Show when={entry.git}>
-                                        <span class="rounded bg-ink/[0.06] px-1 text-[10.5px] text-faint">git</span>
+                                        <span class="rounded-sm bg-ink/[0.06] px-1 text-[10.5px] text-faint">git</span>
                                       </Show>
                                     </button>
                                     <button
+                                      data-ui="button"
                                       type="button"
                                       onClick={() => {
                                         setFolder(entry.path)
                                         setBrowsing(false)
                                       }}
-                                      class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+                                      class="shrink-0 rounded-sm px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"
                                     >
                                       Pick
                                     </button>
@@ -422,6 +434,7 @@ export function NewThread(props: { project?: string }) {
                   {pickers.mode}
                   <Show when={makes()}>
                     <button
+                      data-ui="button"
                       type="button"
                       aria-pressed={fresh()}
                       title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"

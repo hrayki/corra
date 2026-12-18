@@ -2,9 +2,10 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use corra_hub::db::NewMachine;
-use corra_hub::hub::{Hub, NewProject};
-use corra_hub::providers::{CreateRequest, Description, Provider};
+use corra_hub::db::{Db, NewMachine};
+use corra_hub::hub::{Hub, HubRef, NewProject};
+use corra_hub::providers::{CreateRequest, Description, Provider, Providers};
+use corra_hub::secrets::Secrets;
 use corra_proto::*;
 
 #[derive(Default)]
@@ -119,4 +120,163 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
             .any(|s| s == "snap-old"),
         "the sleep the machine still points at was deleted"
     );
+    assert_eq!(
+        hub.db().sleep_cleanups().await.unwrap(),
+        vec![("snapshots".to_string(), "snap-new".to_string())]
+    );
+}
+
+struct FlakySnapshots {
+    fail_once: std::sync::atomic::AtomicBool,
+    forgotten: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Provider for FlakySnapshots {
+    fn name(&self) -> &'static str {
+        "flaky"
+    }
+    fn describe(&self) -> Description {
+        Description {
+            label: "Flaky",
+            about: "",
+            keys_url: None,
+            credentials: &[],
+            kinds: vec![],
+            listed: true,
+        }
+    }
+    fn creates_machines(&self) -> bool {
+        true
+    }
+    fn sleeps(&self) -> bool {
+        true
+    }
+    async fn create(&self, _hub: &Hub, _req: CreateRequest) -> Result<String> {
+        Ok("box-1".into())
+    }
+    async fn sleep(&self, _hub: &Hub, _provider_ref: &str) -> Result<String> {
+        Ok("snap-new".into())
+    }
+    async fn forget(&self, _hub: &Hub, sleep_ref: &str) -> Result<()> {
+        self.forgotten.lock().unwrap().push(sleep_ref.into());
+        if self
+            .fail_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            anyhow::bail!("image delete failed");
+        }
+        Ok(())
+    }
+}
+
+async fn flaky_hub(
+    dir: &std::path::Path,
+    provider: std::sync::Arc<FlakySnapshots>,
+) -> (HubRef, Project, MachineId) {
+    let db = Db::open(
+        &dir.join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+        || {},
+    )
+    .unwrap();
+    let secrets = Secrets::open(db.clone(), dir).await.unwrap();
+    let hub = Hub::new(
+        db,
+        Providers::new("http://127.0.0.1:1".into()),
+        secrets,
+        dir.to_path_buf(),
+        corra_hub::blobs::Store::new(dir, None),
+    );
+    hub.providers().add(provider);
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("flaky".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "flaky".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (runner, _heard) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(m, runner, Default::default()).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap-old"))
+        .await
+        .unwrap();
+    (hub, p, m)
+}
+
+#[tokio::test]
+async fn a_previous_sleep_image_that_fails_to_delete_is_retried_by_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = std::sync::Arc::new(FlakySnapshots {
+        fail_once: true.into(),
+        forgotten: Mutex::new(vec![]),
+    });
+    let (hub, p, m) = flaky_hub(dir.path(), provider.clone()).await;
+    corra_hub::lifecycle::sleep_project(&hub, p.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-new")
+    );
+    assert_eq!(
+        *provider.forgotten.lock().unwrap(),
+        vec!["snap-old".to_string()]
+    );
+    assert_eq!(hub.db().sleep_cleanups().await.unwrap().len(), 1);
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        *provider.forgotten.lock().unwrap(),
+        vec!["snap-old".to_string(), "snap-old".to_string()]
+    );
+    assert!(hub.db().sleep_cleanups().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_sleep_image_that_cannot_be_deleted_on_retire_is_retried_by_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = std::sync::Arc::new(FlakySnapshots {
+        fail_once: true.into(),
+        forgotten: Mutex::new(vec![]),
+    });
+    let (hub, _p, m) = flaky_hub(dir.path(), provider.clone()).await;
+    let err = corra_hub::lifecycle::delete_machine(&hub, m)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("image delete failed"), "{err}");
+    let row = hub.db().machine(m).await.unwrap().unwrap();
+    assert_eq!(row.status, MachineStatus::Destroying);
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-old")
+    );
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert_eq!(hub.db().machine_sleep_ref(m).await.unwrap(), None);
+    assert_eq!(
+        *provider.forgotten.lock().unwrap(),
+        vec!["snap-old".to_string(), "snap-old".to_string()]
+    );
+    assert!(hub.db().sleep_cleanups().await.unwrap().is_empty());
 }

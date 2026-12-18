@@ -79,6 +79,7 @@ export function Thumbs(props: { parts: InputPart[]; class?: string }) {
         <For each={files()}>
           {(p) => (
             <button
+              data-ui="button"
               type="button"
               title={p.path}
               onClick={() => openFile({ path: p.path })}
@@ -109,6 +110,7 @@ export function PictureViewer() {
         >
           <img class="max-h-full max-w-full rounded-lg object-contain shadow-2xl" src={viewing()!} />
           <button
+            data-ui="button"
             aria-label="Close"
             class="absolute top-4 right-4 flex size-9 items-center justify-center rounded-full bg-white/10 text-[18px] leading-none text-white hover:bg-white/20"
             onClick={close}

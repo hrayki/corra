@@ -1,0 +1,55 @@
+[data-theme-name='blueprint'] {
+  --bg: #f2f5fa;
+  --panel: #e6ecf5;
+  --raised: #fbfcfe;
+  --line: #b7c5db;
+  --ink: #0d2450;
+  --mute: #33466b;
+  --faint: #7585a5;
+  --accent: #a83c06;
+  --ok: #13703f;
+  --warn: #7d5a00;
+  --bad: #b81d3a;
+  --done: #6a3fc0;
+  --selection: #a83c0633;
+  --sidebar-bg: #e9eef6;
+  --sidebar-border: #8fa3c4;
+  --sidebar-row-hover: #ffffffa6;
+  --sidebar-row-selected: #d6e2f5;
+  --header-border: #0d2450;
+  --composer-border: #0d2450;
+  --composer-focus: #a83c06;
+  --user-message-bg: #dde7f6;
+  --code-bg: #e9eef7;
+  --chat-wallpaper: url('./sheet-day.svg');
+  --wallpaper-dim: 0.8;
+  color-scheme: light;
+}
+
+[data-theme-name='blueprint'][data-theme='dark'] {
+  --bg: #0a2853;
+  --panel: #0d2f61;
+  --raised: #11366e;
+  --line: #36598f;
+  --ink: #f1f6ff;
+  --mute: #bdd0ef;
+  --faint: #8fa9d3;
+  --accent: #ff9a4d;
+  --ok: #79e2a6;
+  --warn: #ffd666;
+  --bad: #ff97a3;
+  --done: #c9bbff;
+  --selection: #ff9a4d40;
+  --sidebar-bg: #09254d;
+  --sidebar-border: #5c7fb8;
+  --sidebar-row-hover: #17437fb3;
+  --sidebar-row-selected: #174283;
+  --header-border: #dbe7fb;
+  --composer-bg: #0d2f61;
+  --composer-border: #dbe7fb;
+  --composer-focus: #ff9a4d;
+  --user-message-bg: #17427f;
+  --code-bg: #0a2650;
+  --chat-wallpaper: url('./sheet-night.svg');
+  color-scheme: dark;
+}

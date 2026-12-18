@@ -6,13 +6,13 @@ use serde_json::json;
 
 use super::schema::{copy_tree, migrate, old};
 
-async fn thread(
-    hub: &HubRef,
+fn thread_row(
     project: ProjectId,
     machine: Option<MachineId>,
     title: &str,
+    parent: Option<ThreadId>,
 ) -> Thread {
-    let t = Thread {
+    Thread {
         id: new_id(),
         project,
         title: title.into(),
@@ -33,10 +33,34 @@ async fn thread(
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
+        started_by: parent,
+        nested: parent.is_some(),
+        worktree: parent.map(|_| Worktree {
+            path: "~/worktrees/builder".into(),
+            branch: "corra/builder".into(),
+        }),
+    }
+}
+
+async fn thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+) -> Thread {
+    let t = thread_row(project, machine, title, None);
+    hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+async fn nested_thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+    parent: ThreadId,
+) -> Thread {
+    let t = thread_row(project, machine, title, Some(parent));
     hub.db().insert_thread(&t).await.unwrap();
     t
 }
@@ -58,24 +82,28 @@ async fn fixture_project(hub: &HubRef) -> Project {
     )
     .await
     .unwrap();
-    hub.create_project(NewProject {
-        name: "fixture".into(),
-        repos: vec!["o/r".into()],
-        provider: Some("modal".into()),
-        kind: Some("vm".into()),
-        size: Some("4x8".into()),
-        rules: "Run the checks before pushing.".into(),
-        tools: vec!["node@22".into(), "go@latest".into()],
-        packages: vec!["ffmpeg".into()],
-        script: "cargo fetch\n".into(),
-        env: vec!["FOO".into()],
-        permission_mode: Some("acceptEdits".into()),
-        allow_main: true,
-        trusted: true,
-        ..Default::default()
-    })
-    .await
-    .unwrap()
+    let p = hub
+        .create_project(NewProject {
+            name: "fixture".into(),
+            repos: vec!["o/r".into()],
+            provider: Some("modal".into()),
+            kind: Some("vm".into()),
+            size: Some("4x8".into()),
+            rules: "Run the checks before pushing.".into(),
+            tools: vec!["node@22".into(), "go@latest".into()],
+            packages: vec!["ffmpeg".into()],
+            script: "cargo fetch\n".into(),
+            env: vec!["FOO".into()],
+            permission_mode: Some("acceptEdits".into()),
+            allow_main: true,
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    hub.set_project_icon(p.id, crate::icon_png([0xd9, 0x48, 0x0f, 0xff]))
+        .await
+        .unwrap()
 }
 
 async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
@@ -115,17 +143,6 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
 }
 
 async fn fixture_nested(hub: &HubRef, lead: &Thread, worker: &Thread) {
-    let row = Thread {
-        started_by: Some(lead.id),
-        nested: true,
-        worktree: Some(Worktree {
-            path: "~/worktrees/builder".into(),
-            branch: "corra/builder".into(),
-        }),
-        ..worker.clone()
-    };
-    hub.db().delete_thread(worker.id).await.unwrap();
-    hub.db().insert_thread(&row).await.unwrap();
     hub.wait_on(lead.id, vec![worker.id]).await.unwrap();
 }
 
@@ -184,9 +201,14 @@ async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
     .into_iter()
     .enumerate()
     {
-        hub.append(thread, None, 1_764_000_001_000 + i as i64, event)
-            .await
-            .unwrap();
+        hub.append(
+            thread,
+            (i == 0).then_some(1),
+            1_764_000_001_000 + i as i64,
+            event,
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -254,6 +276,38 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
         .set_machine_awake(temporary.id, Some(1_764_000_005_000))
         .await
         .unwrap();
+    hub.db()
+        .queue_sleep_cleanup("modal", "im-left-behind", 1_764_000_006_000)
+        .await
+        .unwrap();
+    hub.db()
+        .set_provider_env("agent37", "inst-fixture", "env-fixture")
+        .await
+        .unwrap();
+}
+
+async fn fixture_field_clocks_and_gone(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+) {
+    let edited = thread(hub, project, machine, "an edited fixture thread").await;
+    hub.change_thread(
+        edited.id,
+        corra_hub::hub::ThreadChange {
+            title: Some("an edited fixture thread".into()),
+            settings: Some(AgentSettings {
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let removed = thread(hub, project, machine, "a deleted fixture thread").await;
+    hub.db().delete_thread(removed.id).await.unwrap();
 }
 
 async fn fixture_hub_records(hub: &HubRef) {
@@ -352,7 +406,7 @@ async fn make_the_schema_fixture() {
     let p = fixture_project(&hub).await;
     let (laptop, sleeper) = fixture_machines(&hub, p.id).await;
     let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work").await;
-    let worker = thread(&hub, p.id, Some(sleeper.id), "build the fixture").await;
+    let worker = nested_thread(&hub, p.id, Some(sleeper.id), "build the fixture", lead.id).await;
     let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread").await;
     done.settled_at = Some(1_764_000_100_000);
     done.pinned_at = Some(1_764_000_050_000);
@@ -366,6 +420,16 @@ async fn make_the_schema_fixture() {
         .unwrap();
     fixture_nested(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
+    hub.db()
+        .record_exa_call(
+            lead.id,
+            p.id,
+            1_764_000_002_000,
+            "web_search_exa".into(),
+            0.007,
+        )
+        .await
+        .unwrap();
     fixture_image(&hub, &lead).await;
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     drop(
@@ -397,6 +461,7 @@ async fn make_the_schema_fixture() {
     .unwrap();
     assert_eq!(hub.queued(away.id).await[0].waits_for, Some(laptop.id));
     fixture_machine_records(&hub, &p, &laptop, &lead).await;
+    fixture_field_clocks_and_gone(&hub, p.id, Some(laptop.id)).await;
     fixture_hub_records(&hub).await;
     for change in [
         corra_proto::app::SettingChange::RetentionDays(Some(10)),
@@ -408,6 +473,8 @@ async fn make_the_schema_fixture() {
             done: false,
             failed: true,
         }),
+        corra_proto::app::SettingChange::Phone(true),
+        corra_proto::app::SettingChange::PhoneSize("4x16".into()),
     ] {
         hub.change_setting(change).await.unwrap();
     }

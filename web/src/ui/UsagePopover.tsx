@@ -57,6 +57,7 @@ export function UsageMeter() {
     <Show when={loaded()}>
       <>
         <button
+          data-ui="button"
           ref={btn}
           type="button"
           aria-label={anyBlocked() ? 'Usage limits (limit reached)' : 'Usage limits'}
@@ -79,8 +80,9 @@ export function UsageMeter() {
             <div
               role="dialog"
               aria-label="Usage limits"
+              data-ui="dialog"
               style={style()}
-              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
+              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
               <div class="text-[11.5px] font-medium text-faint">Usage limits</div>
 

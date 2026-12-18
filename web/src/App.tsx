@@ -10,7 +10,7 @@ import { RenameDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
 import { paletteOpen, setPaletteOpen } from './lib/dialogs'
-import { canLeaveHubSetup, hubConfigured, hubDown, localConnected, localUnsynced, screen } from './lib/state'
+import { canLeaveHubSetup, hubConfigured, hubDown, localActive, localUnsynced, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
@@ -19,9 +19,9 @@ import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import SettingsIcon from 'lucide-solid/icons/settings'
-import { setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
+import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
 
-const rail = 'flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
+const rail = 'flex size-8 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
@@ -105,8 +105,9 @@ function Main() {
           <CommandPalette />
         </LazyPane>
       </Show>
-      <Show when={sidebarCollapsed()}>
-        <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
+      <Show when={!poppedOut() && sidebarCollapsed()}>
+        <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
+          <div data-ui="sidebar-wallpaper" aria-hidden="true" />
           <div class="flex flex-col items-center gap-1 py-2.5">
             <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
               <img src="/favicon.svg" alt="" class="size-[22px]" />
@@ -132,13 +133,14 @@ function Main() {
         </div>
       </Show>
       <div
-        class="relative h-full shrink-0 md:border-r md:border-line"
+        class="relative h-full shrink-0 md:border-r md:border-sidebar-border"
         style={{ '--sidebar': `${sidebarWidth()}px` }}
         classList={{
           'max-md:hidden': r().kind !== 'home',
           'max-md:w-full': r().kind === 'home',
           'md:w-[var(--sidebar)]': true,
           'md:hidden': sidebarCollapsed(),
+          hidden: poppedOut(),
         }}
       >
         <Sidebar />
@@ -172,10 +174,10 @@ function Main() {
           />
         </div>
       </div>
-      <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' }}>
+      <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' && !poppedOut() }}>
         <Show when={offline()}>
           <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
-            <Show when={localConnected()} fallback="Reconnecting to the hub…">
+            <Show when={localActive()} fallback="Reconnecting to the hub…">
               Hub offline · local computer active
               <Show when={localUnsynced() > 0}> · {localUnsynced()} queued to sync</Show>
             </Show>

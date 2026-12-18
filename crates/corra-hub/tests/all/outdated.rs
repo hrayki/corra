@@ -173,6 +173,7 @@ async fn connect(rig: &Rig, api: Option<u32>, fresh: bool, running: &[ThreadId])
             waiting: vec![],
             unsaved: vec![],
             fresh,
+            copy: false,
         },
     )
     .await;
@@ -378,6 +379,17 @@ async fn save_notices(rig: &Rig) -> usize {
                 if text.starts_with("Couldn't save this session to the hub, so its machine stays on"))
         })
         .count()
+}
+
+#[tokio::test]
+async fn a_runner_on_the_previous_api_is_asked_to_update_and_gets_no_work() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let mut old = connect(&rig, Some(3), false, &[peer]).await;
+    let first = next(&mut old).await;
+    assert!(asks_to_update(&first), "{first:?}");
+    assert!(kept(&rig).await);
 }
 
 #[tokio::test]

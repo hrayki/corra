@@ -15,8 +15,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::db::Readable;
 use crate::hub::{HubRef, Outbound, hash_token, new_token};
+use corra_core::Readable;
 
 const COOKIE: &str = "corra_session";
 const SESSION_DAYS: i64 = 365;

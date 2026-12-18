@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, buildView, emptyView, folds, isCompactCommand, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
+import { apply, applyDelta, buildView, emptyView, folds, isCompactCommand, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 let seq = 0
@@ -61,6 +61,32 @@ test('two messages in a row sit together, with no empty fold between them', () =
       ['t3:input', 1],
     ],
   )
+})
+
+test('a message that gets more text after a step moves to its latest place and stays one item', () => {
+  const v = emptyView()
+  apply(v, ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }))
+  applyDelta(v, 't1', 'm', undefined, { type: 'text', text: 'Let me ' })
+  apply(v, tool('t1', 'a', 2000))
+  applyDelta(v, 't1', 'm', undefined, { type: 'text', text: 'check.' })
+  const live = v.turns[0].entries[0]
+  assert.ok(live.type === 'item' && live.item.id === 'a')
+  const before = turnOf([
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
+    tool('t1', 'a', 2000),
+    answer('t1', 'm', 3000, 'Let me check.'),
+    ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+  ])
+  assert.deepEqual(ids(before.entries), ['a', 'm'])
+  assert.deepEqual(
+    folds('t1', v.turns[0].entries).map((x) => [ids(x.work), ids(x.rest)]),
+    [[['a'], ['m']]],
+  )
+  apply(v, answer('t1', 'm', 3000, 'Let me check.'))
+  apply(v, ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }))
+  assert.deepEqual(ids(v.turns[0].entries), ['a', 'm'])
+  const m = v.turns[0].entries[1]
+  assert.ok(m.type === 'item' && m.item.done && m.item.body.type === 'agent_message' && m.item.body.text === 'Let me check.')
 })
 
 test('a turn without one folds its work once, as before', () => {

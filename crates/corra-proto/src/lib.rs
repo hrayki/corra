@@ -20,7 +20,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 3;
+pub const RUNNER_API: u32 = 4;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -33,6 +33,14 @@ pub fn now_ms() -> i64 {
 
 pub fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
+}
+
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 pub fn computer_project_name(computer: &str) -> String {
@@ -616,21 +624,24 @@ pub struct AgentPick {
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub icon: Option<String>,
     pub repos: Vec<Repo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub default_machine: Option<MachineId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub computer: Option<MachineId>,
     pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub kind: Option<String>,
     pub size: String,
     pub settings: AgentSettings,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub path: Option<String>,
     pub rules: String,
     pub tools: Vec<String>,
@@ -964,31 +975,6 @@ pub enum ChatgptSignIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
-#[serde(tag = "state", rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", ts(export))]
-pub enum ClaudeSignIn {
-    Idle {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        error: Option<String>,
-    },
-    Waking {
-        machine: MachineId,
-    },
-    Starting {
-        machine: MachineId,
-    },
-    Waiting {
-        machine: MachineId,
-        url: String,
-    },
-    Finishing {
-        machine: MachineId,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ForkSource {
     pub session: String,
@@ -1042,6 +1028,9 @@ pub struct CredentialInfo {
 pub struct SizeLimits {
     pub cpus: Vec<u32>,
     pub memory_gb: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sizes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1058,6 +1047,105 @@ pub struct KindInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub max_hours: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "do", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum PhoneOp {
+    Setup,
+    Boot,
+    Stream,
+    Shot,
+    Ui,
+    Tap {
+        x: u32,
+        y: u32,
+    },
+    TapText {
+        text: String,
+        #[serde(default)]
+        index: u32,
+    },
+    Swipe {
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        ms: Option<u32>,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+    Shell {
+        command: String,
+    },
+    Install {
+        paths: Vec<String>,
+    },
+    Forward {
+        port: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum PhoneInput {
+    Touch {
+        action: TouchAction,
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        dx: f32,
+        dy: f32,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum TouchAction {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct PhoneStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub holder: Option<ThreadId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1173,6 +1261,50 @@ mod tests {
         for kept in ["Bash", "Run update_steps", "Read", "mcp__broken", "Agent"] {
             assert_eq!(canonical_tool_name(kept), kept);
         }
+    }
+
+    #[test]
+    fn a_project_sends_cleared_optional_fields_and_reads_messages_without_them() {
+        let id = new_id();
+        let project = Project {
+            id,
+            name: "p".into(),
+            icon: None,
+            repos: vec![],
+            default_machine: None,
+            computer: None,
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            size: String::new(),
+            settings: AgentSettings::default(),
+            path: None,
+            rules: String::new(),
+            tools: vec![],
+            packages: vec![],
+            script: String::new(),
+            env: vec![],
+            allow_main: false,
+            trusted: false,
+            created_at: 1,
+        };
+        let sent = serde_json::to_value(&project).unwrap();
+        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+            assert!(
+                sent.get(field).is_some_and(serde_json::Value::is_null),
+                "{field}"
+            );
+        }
+        let mut old = sent.clone();
+        let map = old.as_object_mut().unwrap();
+        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+            map.remove(field);
+        }
+        let read: Project = serde_json::from_value(old).unwrap();
+        assert_eq!(read, project);
+        let mut cleared = sent;
+        cleared["icon"] = serde_json::json!(null);
+        let read: Project = serde_json::from_value(cleared).unwrap();
+        assert_eq!(read.icon, None);
     }
 
     #[test]

@@ -300,7 +300,7 @@ fn shared_agents(hub: &HubRef) -> Value {
     let a = hub.settings().agents;
     json!({
         "rules": a.rules,
-        "skills": a.skills.iter().map(|s| json!({ "name": s.name, "files": s.files, "bytes": s.bytes })).collect::<Vec<_>>(),
+        "skills": a.skills.iter().map(|s| json!({ "name": s.name, "description": s.description, "files": s.files, "bytes": s.bytes })).collect::<Vec<_>>(),
         "git_name": a.git_name,
         "git_email": a.git_email,
         "memory": a.memory,

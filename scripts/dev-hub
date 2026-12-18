@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
 pointer=$repo/.dev/hub.env
-names=(runner vite hub)
+names=(runner phone vite hub)
 
 usage() {
   cat >&2 <<'EOF'
@@ -144,6 +144,20 @@ lib_files() {
   printf 'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n' >"$p/lib.rs"
 }
 
+start_phone() {
+  [[ -f $state/phone-token ]] || return 0
+  if ours phone >/dev/null; then return 0; fi
+  local nodedir url
+  url="${HUB_URL:-${hub_url:-}}"
+  nodedir=$(dirname "$node")
+  "$node" "$repo/scripts/dev/fake-phone.ts" "$state" >/dev/null
+  mkdir -p "$state/home-phone"
+  local base=(env -i LANG=C.UTF-8 CORRA_DEV_HUB="$state")
+  start phone "$state/home-phone" "${base[@]}" PATH="$state/bin:$nodedir:/usr/bin:/bin" HOME="$state/home-phone" USER="$(id -un)" SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info CORRA_ADB="$state/bin/adb" \
+    "$state/bin/corra-runner" --hub "$url" --token-file "$state/phone-token"
+  helper wait-machine corra-phone-7a1c >/dev/null || failed "the phone runner didn't connect" phone
+}
+
 up() {
   local runner=1 build=1 seed=0 port=""
   while (($#)); do
@@ -178,9 +192,10 @@ up() {
   for b in corra-hub corra-runner; do
     [[ -x $target/debug/$b ]] || die "$target/debug/$b isn't built; run without --no-build"
   done
-  if [[ ! -d web/node_modules ]]; then
+  if [[ ! -d web/node_modules || web/package.json -nt web/node_modules || web/pnpm-lock.yaml -nt web/node_modules ]]; then
     echo "installing the app's dependencies"
     (cd web && pnpm install --frozen-lockfile >/dev/null)
+    touch web/node_modules
   fi
 
   local hub_port app_port
@@ -249,7 +264,10 @@ up() {
     helper wait-thread "$thread" idle || failed "the first turn didn't finish" runner
     printf 'MACHINE=%s\nPROJECT=%s\nTHREAD=%s\n' "$machine" "$project" "$thread" >"$state/ids.env"
   fi
-  ((seed)) && helper seed
+  if ((seed)); then
+    helper seed
+    start_phone
+  fi
 
   echo
   echo "dev hub up; state in $state"
@@ -306,6 +324,7 @@ case $cmd in
   seed)
     load
     helper seed
+    start_phone
     echo "reload the app to see them"
     ;;
   reset-machines)

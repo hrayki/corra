@@ -9,7 +9,7 @@ import {
   shell,
   type WebContents,
 } from "electron";
-import type { Events } from "../shared/bridge.ts";
+import type { Events, OmarchyTheme } from "../shared/bridge.ts";
 import type { ConfigStore } from "./config.ts";
 import { hubPartition } from "./config.ts";
 import {
@@ -36,6 +36,12 @@ export function registerCorraAppScheme(): void {
   ]);
 }
 
+export type WindowManagerOptions = {
+  currentTheme?: () => OmarchyTheme | null;
+  onFocus?: () => void;
+  onWindowGone?: (webContentsId: number) => void;
+};
+
 export class WindowManager {
   private mainWindow: BrowserWindow | null = null;
   private popouts = new Map<string, BrowserWindow>();
@@ -45,6 +51,9 @@ export class WindowManager {
   private readonly preloadPath: string;
   private readonly canHide: () => boolean;
   private readonly localDirs: () => LocalDirs | null;
+  private readonly currentTheme: () => OmarchyTheme | null;
+  private readonly onFocus: () => void;
+  private readonly onWindowGone: (webContentsId: number) => void;
   private readonly registeredPartitions = new Set<string>();
 
   constructor(
@@ -52,11 +61,15 @@ export class WindowManager {
     preloadPath: string,
     canHide: () => boolean,
     localDirs: () => LocalDirs | null,
+    options: WindowManagerOptions = {},
   ) {
     this.config = config;
     this.preloadPath = preloadPath;
     this.canHide = canHide;
     this.localDirs = localDirs;
+    this.currentTheme = options.currentTheme ?? (() => null);
+    this.onFocus = options.onFocus ?? (() => {});
+    this.onWindowGone = options.onWindowGone ?? (() => {});
   }
 
   markQuitting(): void {
@@ -74,7 +87,14 @@ export class WindowManager {
 
   private track(win: BrowserWindow): void {
     const id = win.webContents.id;
-    win.on("closed", () => this.shown.delete(id));
+    win.on("closed", () => {
+      this.shown.delete(id);
+      this.onWindowGone(id);
+    });
+    win.webContents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && !details.isSameDocument) this.onWindowGone(id);
+    });
+    win.on("focus", () => this.onFocus());
   }
 
   private packagedWebDir(): string {
@@ -101,6 +121,8 @@ export class WindowManager {
   }
 
   private windowBackground(): string {
+    const background = this.currentTheme()?.colors.background;
+    if (background) return background;
     return nativeTheme.shouldUseDarkColors ? "#121211" : "#fcfcfb";
   }
 
@@ -155,10 +177,15 @@ export class WindowManager {
     });
   }
 
-  private loadTarget(win: BrowserWindow, hash?: string): void {
+  private loadTarget(
+    win: BrowserWindow,
+    hash?: string,
+    popout?: boolean,
+  ): void {
     const target = resolveStartTarget({
       devUrl: process.env.CORRA_DESKTOP_URL,
       hash,
+      popout,
     });
     void win.loadURL(target);
   }
@@ -307,7 +334,7 @@ export class WindowManager {
       if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });
     this.popouts.set(threadId, win);
-    this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`);
+    this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`, true);
     return win;
   }
 

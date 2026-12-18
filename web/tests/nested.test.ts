@@ -33,6 +33,44 @@ test('nested threads go under a listed parent and stay top level when it is not 
   assert.equal(children.has('gone'), false)
 })
 
+test('a thread nests only while its parent and itself are both open or both settled', () => {
+  const openParent = thread('p1')
+  const settledParent = thread('p2', { settled_at: 9 })
+  const openUnderOpen = thread('c3', { started_by: 'p1', nested: true })
+  const settledUnderOpen = thread('c4', { started_by: 'p1', nested: true, settled_at: 4 })
+  const openUnderSettled = thread('c5', { started_by: 'p2', nested: true })
+  const settledUnderSettled = thread('c6', { started_by: 'p2', nested: true, settled_at: 6 })
+  const { children, nested } = nestUnder([
+    openParent,
+    settledParent,
+    openUnderOpen,
+    settledUnderOpen,
+    openUnderSettled,
+    settledUnderSettled,
+  ])
+  assert.deepEqual(
+    children.get('p1')?.map((t) => t.id),
+    ['c3'],
+  )
+  assert.deepEqual(
+    children.get('p2')?.map((t) => t.id),
+    ['c6'],
+  )
+  assert.deepEqual([...nested].sort(), ['c3', 'c6'])
+})
+
+test('a settled child of an open parent is top level, and an open child of a settled parent is top level', () => {
+  const list = [
+    thread('p1'),
+    thread('p2', { settled_at: 9 }),
+    thread('c3', { started_by: 'p1', nested: true, settled_at: 4 }),
+    thread('c4', { started_by: 'p2', nested: true }),
+  ]
+  const { children, nested } = nestUnder(list)
+  assert.equal(children.size, 0)
+  assert.equal(nested.size, 0)
+})
+
 test('the panel lists every thread a thread started, nested or not, but not trashed ones', () => {
   const list = [under('w2', 'l'), thread('p1', { started_by: 'l' }), thread('t3', { started_by: 'l', hidden_at: 1 }), thread('x4')]
   assert.deepEqual(

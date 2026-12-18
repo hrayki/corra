@@ -87,19 +87,20 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
         <For each={agents()}>
           {(a) => (
             <button
+              data-ui="button"
               type="button"
-              class="-mx-1 flex items-center gap-1.5 rounded px-1 hover:bg-ink/5 hover:text-ink"
+              class="-mx-1 flex items-center gap-1.5 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
               title={`Show only ${harnessOf(a).name}`}
               onClick={() => props.onPick(a)}
             >
-              <span class="size-2.5 rounded-[3px]" style={{ background: seriesColor(a) }} />
+              <span class="size-2.5 rounded-[calc(3px_*_var(--round))]" style={{ background: seriesColor(a) }} />
               {harnessOf(a).name}
             </button>
           )}
         </For>
         <Show when={anyTint()}>
           <span class="flex items-center gap-1.5">
-            <span class="size-2.5 rounded-[3px] bg-ink/25" />
+            <span class="size-2.5 rounded-[calc(3px_*_var(--round))] bg-ink/25" />
             Faded: estimated from list prices
           </span>
         </Show>

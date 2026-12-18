@@ -52,7 +52,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
             name: "ops".into(),
             provider: Some("modal".into()),
             env: vec![stripe.key.clone()],
-            allow_main: true,
+            allow_main: false,
             trusted: true,
             ..Default::default()
         })
@@ -73,7 +73,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         manager,
         "Corra runtime for this thread:\n\
          - Project: ops. It is a manager project: you have the tools that manage Corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com use the hub's GitHub sign-in while every open thread on this machine is a manager thread.\n\
-         - Pushing to the default branch or a tag, and merging pull requests (allow_main is on): allowed without asking, in any repo.\n\
+         - Pushing to the default branch or a tag, and merging pull requests (allow_main is on): Corra doesn't block it, in any repo; whether to ask first is up to the rules below.\n\
          - Env vars Corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 

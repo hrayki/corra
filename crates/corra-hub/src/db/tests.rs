@@ -302,6 +302,45 @@ async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
 }
 
 #[tokio::test]
+async fn a_large_write_leaves_only_a_small_write_ahead_log() {
+    for mode in [Checkpoints::Sqlite, Checkpoints::Litestream] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corra.db");
+        let db = Db::open(&path, mode, || {}).unwrap();
+        let big = NewSkillFile {
+            path: "big".into(),
+            executable: false,
+            data: vec![0; 24 << 20],
+        };
+        db.set_skill("big", vec![big], u64::MAX).await.unwrap();
+        if mode == Checkpoints::Litestream {
+            let checkpointer = Connection::open(&path).unwrap();
+            checkpointer
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
+                .unwrap();
+        }
+        db.first_send("later", 1).await.unwrap();
+        let wal = std::fs::metadata(dir.path().join("corra.db-wal"))
+            .unwrap()
+            .len();
+        assert!(wal <= WAL_LIMIT as u64, "{mode:?}: {wal} bytes");
+        drop(db);
+        let db = Db::open(&path, mode, || {}).unwrap();
+        let len: i64 = db
+            .read(|c| {
+                c.query_row(
+                    "SELECT length(data) FROM skill_files WHERE skill = 'big'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(len, 24 << 20, "{mode:?}");
+    }
+}
+
+#[tokio::test]
 async fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
     let dir = tempfile::tempdir().unwrap();
     let running = dir.path().join("running");

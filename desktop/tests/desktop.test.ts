@@ -16,6 +16,7 @@ import {
   normalizeHubUrl,
 } from "../src/main/config.ts";
 import { LocalSocketClient } from "../src/main/localSocket.ts";
+import { WindowPipes, type PipeEvent } from "../src/main/localPipe.ts";
 import {
   CORRA_APP_ORIGIN,
   handleCorraAppRequest,
@@ -485,6 +486,145 @@ test("local socket client speaks native AppRequest and HubToApp messages", async
   }
 });
 
+test("each window's runner pipe gets only its own lines and only its current pipe closes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pipe-"));
+  const sockPath = path.join(dir, "local.sock");
+  const serverSockets = new Map<number, net.Socket>();
+  const server = net.createServer((socket) => {
+    let buf = "";
+    let windowId: number | null = null;
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) {
+          const msg = JSON.parse(line) as { window: number };
+          windowId = msg.window;
+          serverSockets.set(windowId, socket);
+          socket.write(JSON.stringify({ window: windowId }) + "\n");
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+
+  const events = new Map<number, PipeEvent[]>();
+  const waiters: Array<() => void> = [];
+  const changed = () => {
+    for (const w of waiters.splice(0)) w();
+  };
+  const waitFor = (check: () => boolean): Promise<void> =>
+    check()
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const run = () => {
+            if (check()) resolve();
+            else waiters.push(run);
+          };
+          waiters.push(run);
+        });
+  const pipes = new WindowPipes(
+    async () => sockPath,
+    (windowId, event) => {
+      const list = events.get(windowId) ?? [];
+      list.push(event);
+      events.set(windowId, list);
+      changed();
+    },
+  );
+  const linesOf = (windowId: number, pipe?: number) =>
+    (events.get(windowId) ?? []).flatMap((e) =>
+      e.kind === "line" && (pipe === undefined || e.pipe === pipe)
+        ? [e.line]
+        : [],
+    );
+  const connected = (windowId: number, pipe: number) =>
+    (events.get(windowId) ?? []).some(
+      (e) => e.kind === "connected" && e.pipe === pipe && e.up,
+    );
+  try {
+    await Promise.all([pipes.open(1, 11), pipes.open(2, 21)]);
+    await waitFor(() => connected(1, 11) && connected(2, 21));
+    pipes.send(1, 11, JSON.stringify({ window: 1 }));
+    pipes.send(2, 21, JSON.stringify({ window: 2 }));
+    await waitFor(() => linesOf(1).length === 1 && linesOf(2).length === 1);
+    assert.deepEqual(
+      linesOf(1).map((l) => JSON.parse(l)),
+      [{ window: 1 }],
+    );
+    assert.deepEqual(
+      linesOf(2).map((l) => JSON.parse(l)),
+      [{ window: 2 }],
+    );
+
+    const second = serverSockets.get(2);
+    assert.ok(second);
+    const closedFromServer = new Promise<void>((resolve) => {
+      second.once("close", () => resolve());
+    });
+    pipes.close(2, 21);
+    await closedFromServer;
+    assert.equal(linesOf(2).length, 1);
+    assert.throws(
+      () => pipes.send(2, 21, JSON.stringify({ window: 2 })),
+      /isn't open/,
+    );
+
+    await pipes.open(1, 12);
+    await waitFor(() => connected(1, 12));
+    pipes.close(1, 11);
+    assert.throws(
+      () => pipes.send(1, 11, JSON.stringify({ window: 1 })),
+      /isn't open/,
+    );
+    pipes.send(1, 12, JSON.stringify({ window: 1 }));
+    await waitFor(() => linesOf(1, 12).length === 1);
+    assert.equal(linesOf(1, 11).length, 1);
+  } finally {
+    pipes.closeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a runner line split inside a character arrives whole", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-utf8-"));
+  const sockPath = path.join(dir, "local.sock");
+  const line = JSON.stringify({ text: "日本語😀".repeat(4) });
+  const bytes = Buffer.from(line + "\n", "utf8");
+  const cut = Buffer.byteLength('{"text":"日') + 1;
+  const server = net.createServer((socket) => {
+    socket.write(bytes.subarray(0, cut));
+    setTimeout(() => socket.write(bytes.subarray(cut)), 50);
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  const got: string[] = [];
+  let arrived: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  const pipes = new WindowPipes(
+    async () => sockPath,
+    (_windowId, event) => {
+      if (event.kind !== "line") return;
+      got.push(event.line);
+      arrived();
+    },
+  );
+  try {
+    await pipes.open(1, 1);
+    await done;
+    assert.deepEqual(got, [line]);
+  } finally {
+    pipes.closeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an error the runner can't tie to a call fails the one call waiting instead of timing out", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
   const sockPath = path.join(dir, "local.sock");
@@ -680,6 +820,9 @@ test("release signature verification enforces hybrid P-384 and ML-DSA-87 signatu
 
 test("desktop updater checks, verifies signed tarball, swaps atomically, and rejects tampered downloads", async () => {
   assert.equal(validVersion("2026.12.06-120000-abcdef1"), true);
+  assert.equal(validVersion("v0.13.0"), true);
+  assert.equal(validVersion("v0.13.0-rc.1"), true);
+  assert.equal(validVersion("v0.13.0+build.5"), true);
   assert.equal(validVersion("../evil"), false);
   assert.equal(
     isNewer("2026.12.06-120000-abcdef1", "2026.12.05-120000-1234567"),
@@ -695,9 +838,26 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     false,
   );
   assert.equal(isNewer("2026.12.06-120000-abcdef1", "dev"), true);
+  assert.equal(isNewer("v0.13.0", "2026.12.06-120000-abcdef1"), true);
+  assert.equal(isNewer("2026.12.06-120000-abcdef1", "v0.13.0"), false);
+  assert.equal(isNewer("v0.10.0", "v0.9.0"), true);
+  assert.equal(isNewer("v0.9.0", "v0.10.0"), false);
+  assert.equal(isNewer("v0.13.0-rc.1", "v0.13.0"), false);
+  assert.equal(isNewer("v0.13.0", "v0.13.0-rc.1"), true);
+  assert.equal(isNewer("v0.13.0-rc.2", "v0.13.0-rc.1"), true);
+  assert.equal(isNewer("v0.13.0+build.2", "v0.13.0+build.1"), false);
+  assert.equal(isNewer("v0.13.0", "dev"), true);
   assert.equal(
     compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
     "https://github.com/hrayki/corra/compare/1234567...abcdef1",
+  );
+  assert.equal(
+    compareUrl("v0.12.0", "v0.13.0"),
+    "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
+  );
+  assert.equal(
+    compareUrl("2026.12.05-120000-1234567", "v0.13.0"),
+    "https://github.com/hrayki/corra/compare/1234567...v0.13.0",
   );
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
@@ -706,10 +866,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
   const tarPath = path.join(dir, "corra-desktop-linux-x64.tar.gz");
 
   fs.mkdirSync(installDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(installDir, "VERSION"),
-    "2026.12.05-100000-1111111\n",
-  );
+  fs.writeFileSync(path.join(installDir, "VERSION"), "v0.12.0\n");
   fs.writeFileSync(path.join(installDir, "marker.txt"), "old-build");
 
   fs.mkdirSync(payloadDir, { recursive: true });
@@ -718,7 +875,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
 
   const tarBytes = fs.readFileSync(tarPath);
   const tarSha = crypto.createHash("sha256").update(tarBytes).digest("hex");
-  const nextVersion = "2026.12.06-120000-2222222";
+  const nextVersion = "v0.13.0";
   const sumsBytes = Buffer.from(
     `${tarSha}  corra-desktop-linux-x64.tar.gz\n${sha256(`${nextVersion}\n`)}  VERSION\n`,
     "utf8",
@@ -782,7 +939,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     assert.equal(checked.availableVersion, nextVersion);
     assert.equal(
       checked.changesUrl,
-      "https://github.com/hrayki/corra/compare/1111111...2222222",
+      "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
     );
 
     tamperTar = true;
@@ -1010,7 +1167,7 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-"));
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
   const asset = ASSET;
-  const nextVersion = "2026.12.06-120000-2222222";
+  const nextVersion = "v0.13.0";
   const release: FakeRelease = {
     version: nextVersion,
     sums: sumsFor(asset, "2026.12.04-090000-0000000"),

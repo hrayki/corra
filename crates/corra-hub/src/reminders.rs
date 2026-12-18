@@ -4,8 +4,8 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::db::{Readable, uuid};
 use crate::hub::{Hub, HubRef};
+use corra_core::{Readable, uuid};
 
 const MAX_PER_THREAD: usize = 20;
 const MIN_DELAY_MS: i64 = 10 * 1000;

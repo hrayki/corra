@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runningLine, versionName } from '../src/lib/hubversion.ts'
+import { isNewer, runningLine, versionName } from '../src/lib/hubversion.ts'
 import type { HubVersion } from '../src/proto/HubVersion.ts'
 
 const hub = (o: Partial<HubVersion>): HubVersion => ({
@@ -34,4 +34,17 @@ test('a release name reads as the moment it was built, with its commit', () => {
   assert.match(versionName('2026.11.30-090130-649b136', jan2027, 'UTC', 'en-US').when!, /2026/)
   assert.deepEqual(versionName('dev'), {})
   assert.deepEqual(versionName('2026.11.30-0901-649b136'), {})
+})
+
+test('a SemVer version shows as itself and orders after date versions', () => {
+  assert.deepEqual(versionName('v0.13.0'), { when: 'v0.13.0' })
+  assert.deepEqual(versionName('v0.13.0-rc.1'), { when: 'v0.13.0-rc.1' })
+  assert.equal(isNewer('v0.13.0', '2026.12.18-120000-655892c'), true)
+  assert.equal(isNewer('2026.12.18-120000-655892c', 'v0.13.0'), false)
+  assert.equal(isNewer('v0.10.0', 'v0.9.0'), true)
+  assert.equal(isNewer('v0.9.0', 'v0.10.0'), false)
+  assert.equal(isNewer('v0.13.0-rc.1', 'v0.13.0'), false)
+  assert.equal(isNewer('v0.13.0', 'v0.13.0-rc.1'), true)
+  assert.equal(isNewer('v0.13.0+build.2', 'v0.13.0+build.1'), false)
+  assert.equal(isNewer('v0.13.0', 'dev'), true)
 })

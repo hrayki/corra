@@ -248,6 +248,7 @@ impl Provider for Modal {
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
+                        sizes: &[],
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
@@ -260,6 +261,7 @@ impl Provider for Modal {
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
+                        sizes: &[],
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),

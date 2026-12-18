@@ -1,3 +1,4 @@
+pub mod agent37;
 pub mod daytona;
 pub mod e2b;
 mod existing;
@@ -53,6 +54,7 @@ pub struct Description {
 pub struct Limits {
     pub cpus: &'static [u32],
     pub memory_gb: &'static [u32],
+    pub sizes: &'static [&'static str],
 }
 
 pub struct Kind {
@@ -73,6 +75,8 @@ impl From<Kind> for KindInfo {
             limits: k.limits.map(|l| SizeLimits {
                 cpus: l.cpus.to_vec(),
                 memory_gb: l.memory_gb.to_vec(),
+                sizes: (!l.sizes.is_empty())
+                    .then(|| l.sizes.iter().map(|s| (*s).to_string()).collect()),
             }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
@@ -82,6 +86,22 @@ impl From<Kind> for KindInfo {
 
 pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
     let w = Size::parse(want);
+    if let Some(sizes) = limits.sizes.as_deref().filter(|sizes| !sizes.is_empty()) {
+        let mut shapes: Vec<(Size, &str)> = sizes
+            .iter()
+            .filter_map(|s| Size::exact(s).map(|size| (size, s.as_str())))
+            .collect();
+        shapes.sort_by_key(|(size, _)| (size.cpu, size.memory_gb));
+        if let Some((_, shape)) = shapes
+            .iter()
+            .find(|(size, _)| size.cpu >= w.cpu && size.memory_gb >= w.memory_gb)
+        {
+            return (*shape).to_string();
+        }
+        if let Some((_, shape)) = shapes.last() {
+            return (*shape).to_string();
+        }
+    }
     let pick = |xs: &[u32], want: u32| {
         xs.iter()
             .copied()
@@ -97,6 +117,16 @@ pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
 }
 
 pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
+    if let Some(sizes) = limits.sizes.as_deref().filter(|sizes| !sizes.is_empty()) {
+        let parsed = Size::exact(size);
+        if parsed.is_some() && sizes.iter().any(|allowed| Size::exact(allowed) == parsed) {
+            return Ok(());
+        }
+        bail!(
+            "{size} isn't a size this kind offers: give one of {}",
+            sizes.join(", ")
+        );
+    }
     let list = |xs: &[u32]| {
         xs.iter()
             .map(|x| x.to_string())
@@ -439,6 +469,7 @@ impl Providers {
         let all: Vec<Arc<dyn Provider>> = vec![
             Arc::new(existing::Existing),
             Arc::new(modal::Modal::new()),
+            Arc::new(agent37::Agent37::new()),
             Arc::new(sprites::Sprites::new()),
             Arc::new(daytona::Daytona::new()),
             Arc::new(e2b::E2b::new()),
@@ -586,18 +617,22 @@ impl Providers {
     }
 
     async fn ready(&self, hub: &Hub, p: &Project) -> Result<Option<MachineId>> {
-        let up = |m: MachineId| hub.runner_connected(m) && !self.is_starting(m);
-        if let Some(m) = p.default_machine
+        let machines = hub.db().machines().await?;
+        let up = |m: &Machine| {
+            m.status == MachineStatus::Connected
+                && hub.runner_connected(m.id)
+                && !self.is_starting(m.id)
+                && !hub.going_to_sleep(m.id)
+        };
+        if let Some(id) = p.default_machine
+            && let Some(m) = machines.iter().find(|m| m.id == id)
             && up(m)
         {
-            return Ok(Some(m));
+            return Ok(Some(id));
         }
-        Ok(hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .find(|m| self.ours(p, m) && up(m.id))
+        Ok(machines
+            .iter()
+            .find(|m| self.ours(p, m) && up(m))
             .map(|m| m.id))
     }
 
@@ -653,6 +688,22 @@ impl Providers {
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
         let ours = |m: &Machine| self.ours(p, m);
+        loop {
+            let sleeping: Vec<MachineId> = hub
+                .db()
+                .machines()
+                .await?
+                .into_iter()
+                .filter(|m| ours(m) && hub.going_to_sleep(m.id))
+                .map(|m| m.id)
+                .collect();
+            if sleeping.is_empty() {
+                break;
+            }
+            for id in sleeping {
+                hub.wait_for_sleep(id).await;
+            }
+        }
         if let Some(m) = hub
             .db()
             .machines()
@@ -662,7 +713,9 @@ impl Providers {
                 ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
             })
             .max_by_key(|m| m.created_at)
-            && self.await_offline(hub, provider.as_ref(), p, m.id).await?
+            && self
+                .await_offline(hub, provider.as_ref(), Some(p), m.id)
+                .await?
         {
             return Ok(m.id);
         }
@@ -671,10 +724,16 @@ impl Providers {
             .machines()
             .await?
             .into_iter()
-            .filter(|m| ours(m) && m.status == MachineStatus::Asleep)
+            .filter(|m| {
+                ours(m) && matches!(m.status, MachineStatus::Asleep | MachineStatus::Creating)
+            })
             .max_by_key(|m| m.created_at);
         let (m, woke) = match asleep {
-            Some(m) => (m, true),
+            Some(m) => {
+                let woke = m.status == MachineStatus::Asleep
+                    || hub.db().machine_sleep_ref(m.id).await?.is_some();
+                (m, woke)
+            }
             None => {
                 let m = hub
                     .db()
@@ -702,13 +761,181 @@ impl Providers {
         } else {
             m
         };
-        self.start(hub, p, &m, woke, "").await
+        self.start(hub, Some(p), &m, woke, "").await
+    }
+
+    async fn announce_start(
+        hub: &Arc<Hub>,
+        p: Option<&Project>,
+        woke: bool,
+        what: &str,
+        label: &str,
+    ) {
+        if let Some(p) = p {
+            hub.set_project_stage(
+                p.id,
+                Some(if woke {
+                    format!("Waking {what}{label} machine…")
+                } else {
+                    format!("Starting {what}{label} machine…")
+                }),
+            )
+            .await;
+        }
+    }
+
+    async fn park_failed_wake(
+        hub: &Arc<Hub>,
+        provider: &Arc<dyn Provider>,
+        m: &Machine,
+        runtime: Option<&str>,
+        sleep_ref: &str,
+    ) -> bool {
+        let target = runtime.unwrap_or(sleep_ref);
+        let parked = if provider.sleep_keeps_machine() {
+            Self::park_persistent_wake(hub, provider.as_ref(), m, target).await
+        } else {
+            Self::park_disposable_wake(hub, provider.as_ref(), m, runtime, sleep_ref).await
+        };
+        if !parked {
+            return false;
+        }
+        if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
+            tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
+            return false;
+        }
+        hub.mark_asleep(m).await;
+        true
+    }
+
+    async fn park_persistent_wake(
+        hub: &Hub,
+        provider: &dyn Provider,
+        m: &Machine,
+        target: &str,
+    ) -> bool {
+        match provider.status(hub, target).await {
+            Ok(ProviderStatus::Gone) => false,
+            Ok(ProviderStatus::Stopped) => true,
+            _ => {
+                let Ok(new) = provider.sleep(hub, target).await else {
+                    return false;
+                };
+                if let Err(e) = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await {
+                    tracing::warn!(machine = %m.name, "couldn't record the machine's sleep: {e:#}");
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    async fn park_disposable_wake(
+        hub: &Hub,
+        provider: &dyn Provider,
+        m: &Machine,
+        runtime: Option<&str>,
+        sleep_ref: &str,
+    ) -> bool {
+        if let Some(r) = runtime.filter(|r| *r != sleep_ref) {
+            if let Err(e) = provider.destroy(hub, r).await {
+                tracing::warn!(machine = %m.name, "couldn't delete a failed wake's instance: {e:#}");
+                return false;
+            }
+            if let Err(e) = hub.db().clear_machine_provider_ref(m.id).await {
+                tracing::warn!(machine = %m.name, "couldn't clear the machine's provider id: {e:#}");
+                return false;
+            }
+            return true;
+        }
+        !matches!(
+            provider.status(hub, sleep_ref).await,
+            Ok(ProviderStatus::Gone)
+        )
+    }
+
+    async fn launch(
+        &self,
+        hub: &Arc<Hub>,
+        provider: &Arc<dyn Provider>,
+        m: &Machine,
+        woke: bool,
+    ) -> Result<String> {
+        let req = CreateRequest {
+            name: m.name.clone(),
+            machine: m.id,
+            kind: self.kind_name(&m.provider, m.kind.as_deref()),
+            size: Size::parse(&m.size),
+            env: self.machine_env(hub, m.id).await?,
+        };
+        let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;
+        let started = match (woke, sleep_ref.as_deref()) {
+            (true, Some(sleep_ref)) => provider.wake(hub, sleep_ref, req).await,
+            _ => provider.create(hub, req).await,
+        };
+        match started {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                hub.machine_failed(
+                    m.id,
+                    format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
+                );
+                let parked = if woke && let Some(sleep_ref) = sleep_ref.as_deref() {
+                    Self::park_failed_wake(hub, provider, m, None, sleep_ref).await
+                } else {
+                    false
+                };
+                if !parked
+                    && let Err(move_err) = hub.db().move_machine(m.id, MachineStatus::Failed).await
+                {
+                    tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {move_err:#}");
+                }
+                hub.publish_machine(m.id).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn wait_and_prepare(
+        hub: &Arc<Hub>,
+        provider: &Arc<dyn Provider>,
+        p: Option<&Project>,
+        m: &Machine,
+        r: &str,
+        woke: bool,
+    ) -> Result<()> {
+        if let Some(p) = p {
+            hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
+                .await;
+        }
+        if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, r).await {
+            hub.machine_failed(m.id, failure.to_string());
+            let parked = if woke && let Some(sleep_ref) = hub.db().machine_sleep_ref(m.id).await? {
+                Self::park_failed_wake(hub, provider, m, Some(r), &sleep_ref).await
+            } else {
+                false
+            };
+            if !parked {
+                if let Err(e) = hub.db().move_machine(m.id, MachineStatus::Failed).await {
+                    tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {e:#}");
+                }
+                if !woke {
+                    provider.destroy_unstarted(hub, r).await;
+                }
+            }
+            hub.publish_machine(m.id).await;
+            bail!(failure);
+        }
+        if let Some(p) = p {
+            hub.prepare_setup(p, m.id).await?;
+        }
+        Ok(())
     }
 
     async fn start(
         &self,
         hub: &Arc<Hub>,
-        p: &Project,
+        p: Option<&Project>,
         m: &Machine,
         woke: bool,
         what: &str,
@@ -718,67 +945,28 @@ impl Providers {
             .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
         self.starting.lock().unwrap().insert(m.id);
         let _starting = Starting(self.starting.clone(), m.id);
-        let _stage = ProjectStageGuard(hub.clone(), p.id);
-        let label = provider.describe().label;
-        hub.set_project_stage(
-            p.id,
-            Some(if woke {
-                format!("Waking {what}{label} machine…")
-            } else {
-                format!("Starting {what}{label} machine…")
-            }),
-        )
-        .await;
+        let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
+        Self::announce_start(hub, p, woke, what, provider.describe().label).await;
         hub.db().set_machine_starting(m.id, now_ms()).await?;
         if !hub.db().move_machine(m.id, MachineStatus::Creating).await? {
             bail!("the machine was removed before it started");
         }
         hub.publish_machine(m.id).await;
-        let req = CreateRequest {
-            name: m.name.clone(),
-            machine: m.id,
-            kind: self.kind_name(&m.provider, m.kind.as_deref()),
-            size: Size::parse(&m.size),
-            env: self.machine_env(hub, m.id).await?,
+        let r = if !woke && let Some(existing) = hub.db().machine_provider_ref(m.id).await? {
+            existing
+        } else {
+            self.launch(hub, &provider, m, woke).await?
         };
-        let started = match (woke, hub.db().machine_sleep_ref(m.id).await?) {
-            (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
-            _ => provider.create(hub, req).await,
-        };
-        let r = match started {
-            Ok(r) => r,
-            Err(e) => {
-                hub.machine_failed(
-                    m.id,
-                    format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
-                );
-                hub.db()
-                    .move_machine(
-                        m.id,
-                        if woke {
-                            MachineStatus::Asleep
-                        } else {
-                            MachineStatus::Failed
-                        },
-                    )
-                    .await?;
-                hub.publish_machine(m.id).await;
-                return Err(e);
-            }
-        };
-        hub.db().set_machine_provider_ref(m.id, &r).await?;
-        hub.db().set_machine_awake(m.id, Some(now_ms())).await?;
-        hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
-            .await;
-        if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
-            hub.machine_failed(m.id, failure.to_string());
-            hub.db().move_machine(m.id, MachineStatus::Failed).await?;
-            hub.publish_machine(m.id).await;
+        if !hub.db().activate_machine(m.id, &r, now_ms()).await? {
             provider.destroy_unstarted(hub, &r).await;
-            bail!(failure);
+            bail!("the machine was removed before it started");
         }
-        hub.prepare_setup(p, m.id).await?;
+        Self::wait_and_prepare(hub, &provider, p, m, &r, woke).await?;
         Ok(m.id)
+    }
+
+    pub async fn start_machine(&self, hub: &Arc<Hub>, m: &Machine) -> Result<MachineId> {
+        self.boot_or_wake(hub, None, m.id, "").await
     }
 
     pub fn begin_retiring(&self, machine: MachineId) -> Option<Retiring> {
@@ -894,7 +1082,7 @@ impl Providers {
                 if !eph.live() {
                     bail!("this thread's temporary machine reached its time limit");
                 }
-                self.boot_or_wake(hub, p, machine, "temporary ").await
+                self.boot_or_wake(hub, Some(p), machine, "temporary ").await
             }
         }
     }
@@ -918,7 +1106,7 @@ impl Providers {
                             .set_machine_kind_size(m.id, &kind, &owner.size)
                             .await?;
                     }
-                    return self.boot_or_wake(hub, p, m.id, "").await;
+                    return self.boot_or_wake(hub, Some(p), m.id, "").await;
                 }
             }
         }
@@ -928,7 +1116,7 @@ impl Providers {
     async fn boot_or_wake(
         &self,
         hub: &Arc<Hub>,
-        p: &Project,
+        p: Option<&Project>,
         machine: MachineId,
         what: &str,
     ) -> Result<MachineId> {
@@ -948,9 +1136,9 @@ impl Providers {
                     }
                 }
                 MachineStatus::Creating | MachineStatus::Asleep => {
-                    return self
-                        .start(hub, p, &m, m.status == MachineStatus::Asleep, what)
-                        .await;
+                    let woke = m.status == MachineStatus::Asleep
+                        || hub.db().machine_sleep_ref(m.id).await?.is_some();
+                    return self.start(hub, p, &m, woke, what).await;
                 }
                 MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
                     return Err(gone());
@@ -964,14 +1152,16 @@ impl Providers {
         &self,
         hub: &Arc<Hub>,
         provider: &dyn Provider,
-        p: &Project,
+        p: Option<&Project>,
         m: MachineId,
     ) -> Result<bool> {
         self.starting.lock().unwrap().insert(m);
         let _starting = Starting(self.starting.clone(), m);
-        let _stage = ProjectStageGuard(hub.clone(), p.id);
-        hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()))
-            .await;
+        let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
+        if let Some(p) = p {
+            hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()))
+                .await;
+        }
         let mut checked: Option<tokio::time::Instant> = None;
         let every = self.status_every();
         let poll = Duration::from_millis(250).min(every);

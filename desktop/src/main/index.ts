@@ -1,11 +1,13 @@
 import path from "node:path";
-import { Menu, Notification, app } from "electron";
-import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Menu, Notification, app, webContents } from "electron";
 import { enableAutoscroll, launchArgv, parseCliTrigger } from "./cli.ts";
 import { ConfigStore } from "./config.ts";
 import { handle, send } from "./ipc.ts";
+import { WindowPipes } from "./localPipe.ts";
 import { LocalSocketClient, socketReachable } from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
+import { OmarchyWatcher, omarchyFolders } from "./omarchy.ts";
 import {
   ensureRunner,
   pairRunner,
@@ -14,6 +16,7 @@ import {
   runnerStatus,
   startRunner,
 } from "./runner.ts";
+import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
 import type { LocalDirs } from "./protocol.ts";
 import { DesktopTray } from "./tray.ts";
 import {
@@ -50,7 +53,9 @@ let lastWaitingThread: string | null = null;
 let localSocket: LocalSocketClient | null = null;
 let localDirs: LocalDirs | null = null;
 let runnerReady: Promise<void> = Promise.resolve();
+let runnerStartup: Promise<void> = Promise.resolve();
 let runnerProblem: string | undefined;
+const RUNNER_BOOT_WAIT_MS = 3_000;
 const localConnected = () => !!localSocket?.connected;
 const preloadPath = path.join(__dirname, "..", "preload", "index.cjs");
 const installDir = defaultInstallDir();
@@ -78,11 +83,38 @@ const tray = new DesktopTray({
     app.quit();
   },
 });
+const omarchy = new OmarchyWatcher({
+  folders: omarchyFolders(),
+  delayMs: 250,
+  onTheme: (theme) => windows.broadcast("corra:omarchy:theme", theme),
+});
+const pipes = new WindowPipes(
+  async () => {
+    await runnerStartup;
+    return localSocket?.path ?? null;
+  },
+  (windowId, event) => {
+    const wc = webContents.fromId(windowId);
+    if (!wc || wc.isDestroyed()) return;
+    if (event.kind === "line") {
+      send(wc, "corra:local:line", { pipe: event.pipe, line: event.line });
+    } else {
+      send(wc, "corra:local:connected", { pipe: event.pipe, up: event.up });
+    }
+  },
+);
 const windows = new WindowManager(
   config,
   preloadPath,
   () => tray.present(),
   () => localDirs,
+  {
+    currentTheme: () => omarchy.latest(),
+    onFocus: () => {
+      void omarchy.refresh();
+    },
+    onWindowGone: (id) => pipes.closeWindow(id),
+  },
 );
 const updater = new DesktopUpdater({
   currentVersion,
@@ -146,14 +178,20 @@ function registerIpc(): void {
     return true;
   });
 
-  handle("corra:local:connected", async (event) => {
+  handle("corra:local:state", async () => {
+    await Promise.race([runnerStartup, sleep(RUNNER_BOOT_WAIT_MS)]);
     const snap = await localSocket?.snapshot();
-    if (snap) send(event.sender, "corra:local:message", snap);
-    return localConnected();
+    if (!snap || snap.t !== "snapshot") return null;
+    return snap.local ?? null;
   });
-  handle("corra:local:call", (_e, body) => {
-    if (!localSocket) throw new Error("corra-runner isn't installed");
-    return localSocket.call(body);
+  handle("corra:local:open", async (event, pipe) => {
+    await pipes.open(event.sender.id, pipe);
+  });
+  handle("corra:local:send", (event, pipe, line) => {
+    pipes.send(event.sender.id, pipe, line);
+  });
+  handle("corra:local:close", (event, pipe) => {
+    pipes.close(event.sender.id, pipe);
   });
 
   handle("corra:runner:status", async () => {
@@ -210,6 +248,8 @@ function registerIpc(): void {
     tray.updateStats({ ...stats, localConnected: localConnected() });
     return true;
   });
+
+  handle("corra:omarchy:theme", () => omarchy.current());
 }
 
 async function checkRunner(): Promise<void> {
@@ -222,24 +262,60 @@ async function checkRunner(): Promise<void> {
   }
 }
 
+async function waitForSocket(
+  socketPath: string,
+  timeoutMs = 5000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await socketReachable(socketPath, 250)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
+function waitLocalConnected(
+  socket: LocalSocketClient,
+  timeoutMs = 6000,
+): Promise<void> {
+  if (socket.connected) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      socket.off("connected", on);
+      resolve();
+    };
+    const on = (up: boolean) => {
+      if (up) done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    socket.on("connected", on);
+  });
+}
+
 async function connectLocal(): Promise<void> {
   const paths = await runnerPaths();
-  if (!localSocket) {
-    localDirs = { uploads: paths.uploads, blobs: paths.blobs };
-    const socket = new LocalSocketClient(paths.socket);
-    socket.on("message", (msg: HubToApp) =>
-      windows.broadcast("corra:local:message", msg),
-    );
-    socket.on("connected", (up: boolean) =>
-      windows.broadcast("corra:local:connected", up),
-    );
+  localDirs = { uploads: paths.uploads, blobs: paths.blobs };
+  let socket = localSocket;
+  if (!socket) {
+    socket = new LocalSocketClient(paths.socket);
     localSocket = socket;
+    socket.on("connected", (up: boolean) => {
+      if (!up) windows.broadcast("corra:local:changed", null);
+    });
+    socket.on("message", (msg: HubToApp) => {
+      if (msg.t === "snapshot" && msg.local) {
+        windows.broadcast("corra:local:changed", msg.local);
+      }
+    });
     socket.start();
   }
   if (!(await socketReachable(paths.socket))) {
     await startRunner();
-    localSocket.retryNow();
+    await waitForSocket(paths.socket);
+    socket.retryNow();
   }
+  await waitLocalConnected(socket);
 }
 
 if (gotLock) {
@@ -254,8 +330,10 @@ if (gotLock) {
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
     windows.markQuitting();
+    pipes.closeAll();
     localSocket?.stop();
     tray.destroy();
+    omarchy.stop();
   });
   app.on("activate", () => {
     windows.showOrFocus();
@@ -266,11 +344,12 @@ if (gotLock) {
     runnerReady = checkRunner();
     registerIpc();
     updater.on("state", (st) => windows.broadcast("corra:updates:state", st));
-    void runnerReady
+    runnerStartup = runnerReady
       .then(connectLocal)
       .catch((e) => console.warn("couldn't start the local runner", e));
     tray.init(windows.appIconPath());
     hubsChanged(false);
+    void omarchy.start();
     const initial = parseCliTrigger(process.argv);
     windows.createMain(initial.kind === "navigate" ? initial.hash : undefined);
     if (currentVersion !== "dev" || process.env.CORRA_CHECK_UPDATES === "1") {

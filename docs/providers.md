@@ -63,6 +63,12 @@ harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline
   Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one whose memory can't be
   restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
   team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs out.
+- **Agent37**: supported, on `api.agent37.com`. Corra builds its base image there once, as a template, and makes a
+  persistent VM or a lighter container from it, picked per project. Agent37 takes whole sizes only: a container is 2×4,
+  4×8, 4×16 or 4×32 (CPUs × GB), a VM any of those or 2×8, 8×32 or 8×64, and the picker offers just those. Asleep, an
+  instance is frozen with its memory, so programs carry on when it wakes; one whose memory can't be restored boots from
+  its disk and Corra starts its runner again. Only the disk is billed while it sleeps. Agent37 also runs the hub's
+  Android phone (see [architecture.md](architecture.md#the-phone)).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder at
   `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
@@ -72,4 +78,3 @@ harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline
 
 - **Gemini CLI** and **Cursor**: not built.
 - **DigitalOcean**: supported until 89779da, which removed it as unused.
-- **Agent37**: supported until 89779da, which removed it as unused.

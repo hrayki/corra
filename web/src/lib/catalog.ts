@@ -1,6 +1,7 @@
 import { refreshCatalogState } from './hub'
 import { state } from './state'
 import type { KindInfo } from '../proto/KindInfo'
+import type { SizeLimits } from '../proto/SizeLimits'
 
 export const providers = () => state.providers
 
@@ -16,14 +17,44 @@ export const paired = (provider: string) => providerOf(provider)?.creates_machin
 
 export const makers = () => providers().filter((p) => p.creates_machines && p.connected)
 
-export function kindOf(provider: string | undefined, kind: string | undefined): KindInfo | undefined {
+export function kindOf(provider: string | undefined, kind: string | null | undefined): KindInfo | undefined {
   const kinds = providerOf(provider)?.kinds ?? []
   return kinds.find((k) => k.name === kind) ?? kinds[0]
 }
 
+const exactSize = (size: string) => {
+  const [c, m, extra] = size.split('x')
+  if (extra !== undefined || c === undefined || m === undefined) return undefined
+  const cpuText = c.trim()
+  const memoryText = m
+    .trim()
+    .replace(/(?:gb)+$/, '')
+    .replace(/(?:GB)+$/, '')
+  if (!/^\d+$/.test(cpuText) || !/^\d+$/.test(memoryText)) return undefined
+  const cpu = Number(cpuText)
+  const memory_gb = Number(memoryText)
+  if (!cpu || !memory_gb) return undefined
+  return { cpu, memory_gb }
+}
+
 export function parseSize(size: string) {
-  const [c, m] = size.split('x').map((x) => parseInt(x, 10))
-  return { cpu: c > 0 ? c : 4, memory_gb: m > 0 ? m : 8 }
+  return exactSize(size) ?? { cpu: 4, memory_gb: 8 }
+}
+
+export function fitSize(limits: SizeLimits, want: string) {
+  const wanted = parseSize(want)
+  const shapes = (limits.sizes ?? [])
+    .flatMap((size) => {
+      const shape = exactSize(size)
+      return shape ? [{ size, shape }] : []
+    })
+    .sort((a, b) => a.shape.cpu - b.shape.cpu || a.shape.memory_gb - b.shape.memory_gb)
+  if (shapes.length) {
+    const found = shapes.find((s) => s.shape.cpu >= wanted.cpu && s.shape.memory_gb >= wanted.memory_gb)
+    return (found ?? shapes[shapes.length - 1]).size
+  }
+  const pick = (xs: number[], value: number) => xs.find((x) => x >= value) ?? xs[xs.length - 1] ?? value
+  return `${pick(limits.cpus, wanted.cpu)}x${pick(limits.memory_gb, wanted.memory_gb)}`
 }
 
 export const cpuLabel = (n: number) => (n === 1 ? '1 CPU' : `${n} CPUs`)

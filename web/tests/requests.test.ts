@@ -56,6 +56,15 @@ async function withPage(run: (page: Page) => Promise<void>) {
 
 const sent = (page: Page) => page.evaluate(() => (window as unknown as { calls: { response: unknown }[] }).calls.map((c) => c.response))
 
+async function scrollPane(page: Page, name: string, top: number) {
+  await page.locator(`[data-pane="${name}"]`).evaluate(async (el, top) => {
+    await new Promise<void>((resolve) => {
+      el.addEventListener('scroll', () => resolve(), { once: true })
+      el.scrollTop = top
+    })
+  }, top)
+}
+
 test('Enter with nothing focused allows once and Escape denies', async () => {
   await withPage(async (page) => {
     await page.keyboard.press('Enter')
@@ -101,4 +110,36 @@ test('Escape closes a context menu without denying', () =>
     await page.keyboard.press('Escape')
     assert.equal(await page.getByRole('menu').count(), 0)
     assert.deepEqual(await sent(page), [])
+  }))
+
+test('a context menu stays open while another pane scrolls', () =>
+  withPage(async (page) => {
+    await page.getByText('A reply in the thread').click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await scrollPane(page, 'timeline', 120)
+    assert.equal(await page.getByRole('menu').count(), 1)
+  }))
+
+test('a menu stays open while another pane scrolls', () =>
+  withPage(async (page) => {
+    await page.getByRole('button', { name: 'Thread actions' }).click()
+    await page.getByRole('menu').waitFor()
+    await scrollPane(page, 'timeline', 120)
+    assert.equal(await page.getByRole('menu').count(), 1)
+  }))
+
+test('a menu closes when the pane holding its button scrolls', () =>
+  withPage(async (page) => {
+    await page.getByRole('button', { name: 'Thread actions' }).click()
+    await page.getByRole('menu').waitFor()
+    await scrollPane(page, 'sidebar', 120)
+    assert.equal(await page.getByRole('menu').count(), 0)
+  }))
+
+test('a context menu closes when the pane holding it scrolls', () =>
+  withPage(async (page) => {
+    await page.getByText('A reply in the thread').click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await scrollPane(page, 'sidebar', 120)
+    assert.equal(await page.getByRole('menu').count(), 0)
   }))

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -17,16 +17,12 @@ pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> 
         caps["_meta"] = meta;
     }
     let init = acp
-        .call(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": caps,
-                "clientInfo": { "name": "corra", "version": env!("CARGO_PKG_VERSION") },
-            }),
-        )
-        .await?
-        .map_err(|(_, m)| anyhow!("{} didn't start: {m}", acp.program))?;
+        .initialize(json!({
+            "protocolVersion": 1,
+            "clientCapabilities": caps,
+            "clientInfo": { "name": "corra", "version": env!("CARGO_PKG_VERSION") },
+        }))
+        .await?;
     tracing::info!(
         "{} {}",
         acp.program,
@@ -138,7 +134,7 @@ pub(super) async fn respawn_without_bypass(
     }
     acp.kill().await;
     st.pending.clear();
-    *acp = Acp::spawn(st.agent, bin, ctx, false)?;
+    *acp = Acp::spawn_child(st.agent, bin, ctx, false)?;
     initialize_acp(acp, st).await?;
     authenticate(ctx, acp, bin, st).await?;
     let params = session_params(ctx, st, servers, Some(&st.session));

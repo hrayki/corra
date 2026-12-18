@@ -5,7 +5,7 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import Bot from 'lucide-solid/icons/bot'
 import Cpu from 'lucide-solid/icons/cpu'
 import Server from 'lucide-solid/icons/server'
-import { state } from '../lib/state'
+import { hubConnected, state } from '../lib/state'
 import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { KeysPage } from './settings/KeysPage'
@@ -14,6 +14,7 @@ import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
 import { href } from '../lib/route'
 import { prefs } from '../lib/prefs'
+import { desktop } from '../lib/bridge'
 
 type PageKey = 'general' | 'agents' | 'keys' | 'machines' | 'hub'
 
@@ -26,14 +27,14 @@ const PAGES: Record<string, PageKey> = {
 }
 
 export function Settings() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   const pages = createMemo(() => {
     const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
       { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },
       { key: 'agents', label: 'Agents', icon: Bot, show: hubUp() },
       { key: 'keys', label: 'Keys', icon: KeyRound, show: hubUp() },
       { key: 'machines', label: 'Machines', icon: Cpu, show: true },
-      { key: 'hub', label: 'Hub', icon: Server, show: hubUp(), dot: !!state.hubUpdate?.version },
+      { key: 'hub', label: 'Hub', icon: Server, show: hubUp() || !!desktop(), dot: !!state.hubUpdate?.version },
     ]
     return all.filter((p) => p.show)
   })

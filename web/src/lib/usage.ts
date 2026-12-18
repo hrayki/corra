@@ -12,10 +12,21 @@ export type UsagePace = {
   text?: string
 }
 
-export function windowDurationMs(key: string): number | undefined {
+export function windowDurationMs(key: string, resetsAt: number): number | undefined {
   if (key === 'five_hour' || key.startsWith('five_hour_') || key.endsWith('-5h') || key === '5h') return 5 * HOUR_MS
   if (key === 'seven_day' || key.startsWith('seven_day_') || key.endsWith('-weekly') || key === '7d') return 7 * DAY_MS
+  if (key === 'monthly' || key.endsWith('-monthly')) return resetsAt - monthBefore(resetsAt)
   return undefined
+}
+
+function monthBefore(ms: number): number {
+  const at = new Date(ms)
+  const day = at.getUTCDate()
+  at.setUTCDate(1)
+  at.setUTCMonth(at.getUTCMonth() - 1)
+  const lastDay = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate()
+  at.setUTCDate(Math.min(day, lastDay))
+  return at.getTime()
 }
 
 export function within(ms: number): string {
@@ -33,7 +44,7 @@ export function within(ms: number): string {
 
 export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefined {
   if (w.resets_at === undefined || w.resets_at <= now || w.used_pct === undefined) return undefined
-  const duration = windowDurationMs(w.key)
+  const duration = windowDurationMs(w.key, w.resets_at)
   if (!duration) return undefined
   const remaining = w.resets_at - now
   if (remaining > duration * 1.05) return undefined

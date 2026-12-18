@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use super::requests::RequestId;
 use super::{Hub, Outbound};
-use crate::db::{from_json, json, uuid};
+use corra_core::{from_json, json, uuid};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
@@ -79,6 +79,11 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such machine"))?;
         if m.provider != "existing" {
             bail!("local thread sync is only allowed for paired computers");
+        }
+        if let Some(session) = &s.session_id
+            && !valid_session_id(session)
+        {
+            bail!("invalid session id");
         }
         if let Some(existing) = self.db.thread(s.thread).await? {
             if existing.machine != Some(machine) {
@@ -205,11 +210,27 @@ impl Hub {
         ts: i64,
         event: Event,
     ) -> Result<()> {
+        self.append_with_seq(thread, runner_seq, ts, event)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn append_with_seq(
+        &self,
+        thread: ThreadId,
+        runner_seq: Option<i64>,
+        ts: i64,
+        event: Event,
+    ) -> Result<Option<i64>> {
         let mut event = event;
         self.confirm_images(&mut event).await?;
         let Some(stored) = self.db.append_event(thread, runner_seq, ts, &event).await? else {
-            return Ok(());
+            return match runner_seq {
+                Some(rs) => self.db.event_seq_for_runner_seq(thread, rs).await,
+                None => Ok(None),
+            };
         };
+        let hub_seq = stored.seq;
         let event = stored.event.clone();
         if let Ok(Some(t)) = self.db.thread(thread).await
             && let Some(m) = t.machine
@@ -234,15 +255,17 @@ impl Hub {
         let seen = event.clone();
         let changed = self
             .db
-            .change_thread(thread, move |t| {
+            .change_thread_at(thread, ts, move |t| {
                 let event = seen;
                 if let Event::Session {
                     session_id, model, ..
                 } = &event
                 {
-                    t.session_id = Some(session_id.clone());
-                    if t.settings.model.is_none() {
-                        t.settings.model = model.clone();
+                    if valid_session_id(session_id) {
+                        t.session_id = Some(session_id.clone());
+                        if t.settings.model.is_none() {
+                            t.settings.model = model.clone();
+                        }
                     }
                 } else if let Event::SettingsChanged { settings } = &event {
                     t.settings.merge(settings);
@@ -282,7 +305,7 @@ impl Hub {
         ));
         self.pass_on(thread, &event, drain).await?;
         self.after_turn(thread, &event).await;
-        Ok(())
+        Ok(Some(hub_seq))
     }
 
     async fn pass_on(&self, thread: ThreadId, event: &Event, drain: bool) -> Result<()> {
@@ -313,18 +336,22 @@ impl Hub {
         Ok(())
     }
 
-    async fn after_turn(&self, thread: ThreadId, event: &Event) {
-        match event {
-            Event::TurnStarted { input, .. } => {
-                crate::schedule::cancel_continue(self, thread).await;
-                if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
-                {
-                    self.quiet_turns.lock().unwrap().remove(&thread);
-                    if let Some(m) = self.machine_of(thread).await {
-                        self.used_beyond_compacting(m);
-                    }
-                }
+    async fn after_turn_started(&self, thread: ThreadId, input: &[InputPart]) {
+        crate::schedule::cancel_continue(self, thread).await;
+        if !matches!(input, [InputPart::Text { text }] if text == crate::schedule::COMPACT) {
+            self.quiet_turns.lock().unwrap().remove(&thread);
+            if let Some(m) = self.machine_of(thread).await {
+                self.used_beyond_compacting(m);
             }
+        }
+    }
+
+    async fn after_turn(&self, thread: ThreadId, event: &Event) {
+        if matches!(event, Event::TurnCompleted { .. }) {
+            crate::phone::turn_ended(self, thread).await;
+        }
+        match event {
+            Event::TurnStarted { input, .. } => self.after_turn_started(thread, input).await,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
@@ -673,12 +700,15 @@ impl Hub {
     async fn hold_finish(&self, thread: ThreadId, event: &Event) -> Result<()> {
         let held = json(event);
         self.db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET held_finish = ?2 WHERE id = ?1",
                     params![thread.to_string(), held],
-                )
-                .map(|_| ())
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
     }
@@ -705,11 +735,15 @@ impl Hub {
     pub(crate) async fn drop_held_finish(&self, thread: ThreadId) {
         if let Err(e) = self
             .db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET held_finish = NULL WHERE id = ?1",
                     [thread.to_string()],
-                )
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
         {
@@ -732,10 +766,13 @@ impl Hub {
                     )
                     .optional()?
                     .flatten();
-                tx.execute(
+                let n = tx.execute(
                     "UPDATE threads SET held_finish = NULL WHERE id = ?1",
                     [thread.to_string()],
                 )?;
+                if n > 0 {
+                    corra_core::changes::note(tx, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
                 held.map(|s| from_json::<Event>(0, s)).transpose()
             })
             .await;
@@ -933,7 +970,6 @@ impl Hub {
         }
     }
 }
-
 fn working_message(thread: ThreadId, b: &super::Background) -> HubToApp {
     HubToApp::Working {
         thread,
@@ -952,11 +988,12 @@ pub(super) enum Session {
 }
 
 pub struct RunnerConn {
-    tx: mpsc::UnboundedSender<HubMsg>,
+    pub(super) tx: mpsc::UnboundedSender<HubMsg>,
     live: HashSet<ThreadId>,
     prepared: HashSet<ProjectId>,
-    conn_id: u64,
-    ready: bool,
+    pub(super) conn_id: u64,
+    pub(super) ready: bool,
+    pub(super) copy: bool,
     api: u32,
     github: Option<GhSignIn>,
 }
@@ -972,7 +1009,7 @@ impl RunnerConn {
             .map_err(|_| anyhow!("machine connection closed"))
     }
 
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         !self.tx.is_closed()
     }
 }
@@ -1022,6 +1059,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: true,
+                copy: false,
                 api: RUNNER_API,
                 github: Some(github),
             },
@@ -1095,6 +1133,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: false,
+                copy: false,
                 api: RELEASED_RUNNER_API,
                 github: None,
             },
@@ -1111,7 +1150,14 @@ impl Hub {
     ) {
         match self.db.thread(thread).await {
             Ok(t) if t.as_ref().is_none_or(|t| t.machine != Some(machine)) => {
-                tell(tx, HubMsg::Ack { thread, seq });
+                tell(
+                    tx,
+                    HubMsg::Ack {
+                        thread,
+                        seq,
+                        hub_seq: None,
+                    },
+                );
             }
             Ok(_) => {}
             Err(e) => {
@@ -1153,6 +1199,7 @@ impl Hub {
             waiting,
             unsaved,
             fresh,
+            copy,
         } = hello
         else {
             bail!("expected hello");
@@ -1160,22 +1207,33 @@ impl Hub {
         if protocol != PROTOCOL_VERSION {
             bail!("runner speaks protocol {protocol}, hub {PROTOCOL_VERSION}");
         }
+        let copy = copy
+            && self
+                .db
+                .machine(machine)
+                .await?
+                .is_some_and(|m| self.paired(&m));
         if !self.claim_runner_gated(machine, conn_id, tx).await {
             bail!("this machine is already connected");
         }
         self.hello_unsaved(machine, unsaved);
-        let welcomed = self
+        if let Err(e) = self
             .welcome(machine, conn_id, tx, info, threads, waiting)
-            .await;
-        if welcomed.is_err() {
+            .await
+        {
             self.release_runner(machine, conn_id);
-        } else if fresh
+            return Err(e);
+        }
+        if copy {
+            self.copy_runner_connected(machine, conn_id, tx).await;
+        }
+        if fresh
             && !self.runner_behind(machine)
             && let Err(e) = self.save_sessions(machine, tx).await
         {
             tracing::warn!(%machine, "couldn't ask the runner to save its sessions: {e:#}");
         }
-        welcomed
+        Ok(())
     }
 
     async fn welcome(
@@ -1236,7 +1294,7 @@ impl Hub {
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
-        self.touch_machine(machine);
+        self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
             && let Err(e) = self.computer_project(machine).await
@@ -1303,25 +1361,6 @@ impl Hub {
         Ok(())
     }
 
-    fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
-        let mut runners = self.runners.lock().unwrap();
-        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
-            runners.remove(&machine);
-            return true;
-        }
-        false
-    }
-
-    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
-        self.machine_log.dropped(machine, error);
-        self.release_runner(machine, conn_id);
-        match self.offline_if_gone(machine).await {
-            Ok(true) => self.publish_machine(machine).await,
-            Ok(false) => {}
-            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
-        }
-    }
-
     pub async fn offline_if_gone(&self, machine: MachineId) -> Result<bool> {
         let _connecting = self.connecting.lock().await;
         if self
@@ -1342,6 +1381,54 @@ impl Hub {
         tx: &mpsc::UnboundedSender<HubMsg>,
         msg: RunnerMsg,
     ) -> Result<()> {
+        match msg {
+            RunnerMsg::Hello { .. } => {}
+            RunnerMsg::TunnelOpen { id, port } => crate::tunnels::open(self, machine, tx, id, port),
+            RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, tx, id, data),
+            RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
+            RunnerMsg::PhoneVideo { width, height } => {
+                if self.accepts_phone_frames(machine).await {
+                    crate::phone::video(self, machine, width, height);
+                }
+            }
+            RunnerMsg::PhoneFrame { data, config, key } => {
+                if self.accepts_phone_frames(machine).await {
+                    crate::phone::frame(self, machine, data, config, key);
+                }
+            }
+            sync @ RunnerMsg::SyncLocalThread { .. } => {
+                if let Some(sync) = LocalThreadSync::of(sync) {
+                    self.answer_local_sync(machine, tx, sync).await;
+                }
+            }
+            msg @ (RunnerMsg::Event { .. }
+            | RunnerMsg::Delta { .. }
+            | RunnerMsg::ThreadStatus { .. }
+            | RunnerMsg::Status { .. }
+            | RunnerMsg::ThreadEnded { .. }
+            | RunnerMsg::Agents { .. }
+            | RunnerMsg::TermOutput { .. }
+            | RunnerMsg::TermExit { .. }
+            | RunnerMsg::Took { .. }
+            | RunnerMsg::Saved { .. }
+            | RunnerMsg::Reply { .. }
+            | RunnerMsg::Pull { .. }
+            | RunnerMsg::Fetch { .. }
+            | RunnerMsg::Change { .. }) => self.from_runner_events(machine, tx, msg).await?,
+            RunnerMsg::AgentUsage { .. }
+            | RunnerMsg::AgentToken { .. }
+            | RunnerMsg::Call { .. }
+            | RunnerMsg::Titled { .. } => {}
+        }
+        Ok(())
+    }
+
+    async fn from_runner_events(
+        self: &Arc<Self>,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        msg: RunnerMsg,
+    ) -> Result<()> {
         let owned = if let RunnerMsg::Event { thread, .. }
         | RunnerMsg::Delta { thread, .. }
         | RunnerMsg::ThreadStatus { thread, .. }
@@ -1353,12 +1440,6 @@ impl Hub {
             false
         };
         match msg {
-            RunnerMsg::Hello { .. } => {}
-            sync @ RunnerMsg::SyncLocalThread { .. } => {
-                if let Some(sync) = LocalThreadSync::of(sync) {
-                    self.answer_local_sync(machine, tx, sync).await;
-                }
-            }
             RunnerMsg::Event {
                 thread,
                 seq,
@@ -1368,8 +1449,15 @@ impl Hub {
                 if matches!(event, Event::TurnCompleted { .. }) {
                     self.session_saved(machine, thread, false);
                 }
-                self.append(thread, Some(seq), ts, event).await?;
-                tell(tx, HubMsg::Ack { thread, seq });
+                let hub_seq = self.append_with_seq(thread, Some(seq), ts, event).await?;
+                tell(
+                    tx,
+                    HubMsg::Ack {
+                        thread,
+                        seq,
+                        hub_seq,
+                    },
+                );
             }
             RunnerMsg::Delta {
                 thread,
@@ -1417,7 +1505,21 @@ impl Hub {
                 let answer = err.map_or_else(|| Ok(ok.unwrap_or(Value::Null)), Err);
                 self.resolve_pending(machine, id, answer);
             }
-            RunnerMsg::AgentUsage { .. }
+            RunnerMsg::Pull { after } => self.copy_pull(machine, tx, after).await,
+            RunnerMsg::Fetch { thread, after } => {
+                self.copy_fetch(machine, tx, thread, after).await;
+            }
+            RunnerMsg::Change { id, at, change } => {
+                self.copy_change(machine, tx, id, at, change).await;
+            }
+            RunnerMsg::Hello { .. }
+            | RunnerMsg::TunnelOpen { .. }
+            | RunnerMsg::TunnelData { .. }
+            | RunnerMsg::TunnelClose { .. }
+            | RunnerMsg::PhoneVideo { .. }
+            | RunnerMsg::PhoneFrame { .. }
+            | RunnerMsg::SyncLocalThread { .. }
+            | RunnerMsg::AgentUsage { .. }
             | RunnerMsg::AgentToken { .. }
             | RunnerMsg::Call { .. }
             | RunnerMsg::Titled { .. } => {}
@@ -1433,7 +1535,14 @@ impl Hub {
     ) {
         let thread = sync.thread;
         match self.sync_local_thread(machine, sync).await {
-            Ok(seq) => tell(tx, HubMsg::Ack { thread, seq }),
+            Ok(seq) => tell(
+                tx,
+                HubMsg::Ack {
+                    thread,
+                    seq,
+                    hub_seq: None,
+                },
+            ),
             Err(e) => tracing::warn!(%machine, %thread, "local thread sync refused: {e:#}"),
         }
     }

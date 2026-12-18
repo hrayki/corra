@@ -103,7 +103,7 @@ VERSION="$(curl -fsSL --retry 3 --retry-delay 1 "$RELEASES_URL/latest/download/V
 if [[ -z "$VERSION" ]]; then
   die "Failed to read latest Corra release version"
 fi
-if [[ ! "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]; then
+if [[ ! "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$ ]]; then
   die "Unexpected release version: $VERSION"
 fi
 

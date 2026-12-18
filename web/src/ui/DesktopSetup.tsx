@@ -2,7 +2,7 @@ import { For, Show, createSignal, onMount } from 'solid-js'
 import Laptop from 'lucide-solid/icons/laptop'
 import Trash2 from 'lucide-solid/icons/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
-import { enterOfflineMode } from '../lib/connect'
+import { connectLocalRunner, enterOfflineMode } from '../lib/connect'
 import { localConnected } from '../lib/state'
 import { Btn, inputClass } from './controls'
 import { errorText } from '../lib/action'
@@ -85,13 +85,10 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       if (!localConnected()) {
         await d.runner.start()
-        const deadline = Date.now() + 6000
-        while (!localConnected() && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 150))
-        }
-        if (!localConnected()) {
-          throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
-        }
+        await connectLocalRunner()
+      }
+      if (!localConnected()) {
+        throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
       }
       enterOfflineMode()
     } catch (e) {
@@ -111,6 +108,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
           </div>
           <Show when={props.canBack && props.onBack}>
             <button
+              data-ui="button"
               type="button"
               class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
               onClick={() => props.onBack?.()}
@@ -133,6 +131,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
           }}
         >
           <input
+            data-ui="input"
             type="text"
             class={`${inputClass} h-10 w-full font-mono text-[13px]`}
             placeholder="https://corra.example.com"
@@ -156,16 +155,23 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
               <For each={hubs()}>
                 {(h) => (
                   <div class="flex items-center gap-2 px-3 py-2">
-                    <button type="button" class="min-w-0 flex-1 text-left" disabled={busy()} onClick={() => void switchTo(h.id)}>
+                    <button
+                      data-ui="button"
+                      type="button"
+                      class="min-w-0 flex-1 text-left"
+                      disabled={busy()}
+                      onClick={() => void switchTo(h.id)}
+                    >
                       <div class="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                         <span class="truncate">{h.name}</span>
                         <Show when={h.id === activeId()}>
-                          <span class="rounded bg-ink/[0.07] px-1.5 py-px text-[10.5px] font-medium text-mute">Current</span>
+                          <span class="rounded-sm bg-ink/[0.07] px-1.5 py-px text-[10.5px] font-medium text-mute">Current</span>
                         </Show>
                       </div>
                       <div class="truncate font-mono text-[11.5px] text-mute">{h.url}</div>
                     </button>
                     <button
+                      data-ui="button"
                       type="button"
                       aria-label={`Remove ${h.name}`}
                       title="Remove hub"

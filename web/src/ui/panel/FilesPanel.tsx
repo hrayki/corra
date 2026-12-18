@@ -26,6 +26,7 @@ function DownloadButton(props: { thread: string; path: string; name: string; lab
   const label = () => (busy() ? startingLabel(props.thread) : props.label)
   return (
     <button
+      data-ui="button"
       type="button"
       aria-label={label()}
       title={label()}
@@ -84,7 +85,7 @@ export function FilesPanel(props: { thread: string }) {
   const away = 'invisible pointer-events-none'
   return (
     <Show when={!machineAway(props.thread)} fallback={<WakeNotice thread={props.thread} />}>
-      <div class="flex h-full flex-col">
+      <div data-ui="files-panel" class="flex h-full flex-col">
         <div class="relative min-h-0 flex-1">
           <div class="absolute inset-0 flex flex-col" classList={{ [away]: reading() }}>
             <FindBox thread={props.thread} q={q()} setQ={setQ} onOpen={(path) => show({ path })} />
@@ -154,6 +155,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
         <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink/[0.045] px-2.5 text-mute focus-within:bg-ink/[0.075]">
           <Search size={13} class="shrink-0" />
           <input
+            data-ui="input"
             aria-label="Find a file"
             placeholder="Find a file"
             class="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-faint"
@@ -186,6 +188,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
               const slash = path.lastIndexOf('/')
               return (
                 <button
+                  data-ui="button"
                   class="flex w-full min-w-0 items-baseline gap-2 px-3 py-[5px] text-left text-[12.5px] hover:bg-ink/5"
                   classList={{ 'bg-ink/[0.06]': i() === active() }}
                   onMouseMove={() => setActive(i())}
@@ -236,7 +239,8 @@ function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
                 }
               >
                 <button
-                  class="rounded px-1 py-0.5 text-mute hover:bg-ink/5 hover:text-ink"
+                  data-ui="button"
+                  class="rounded-sm px-1 py-0.5 text-mute hover:bg-ink/5 hover:text-ink"
                   title={`Show ${parts()
                     .slice(0, i() + 1)
                     .join('/')} in the files`}
@@ -291,6 +295,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
     <>
       <div class="group/row flex items-center hover:bg-ink/5" classList={{ 'bg-ink/[0.06] font-medium': props.selected === props.path }}>
         <button
+          data-ui="button"
           ref={(b) =>
             createEffect(() => {
               if (props.selected === props.path) queueMicrotask(() => b.scrollIntoView({ block: 'nearest' }))
@@ -311,7 +316,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
           name={props.e.dir ? `${props.e.name}.zip` : props.e.name}
           label={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
           size={12}
-          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
+          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
         />
       </div>
       <Show when={props.e.dir && expanded()}>
@@ -377,6 +382,7 @@ function FileView(props: {
     <div>
       <div class="sticky top-0 z-10 flex h-10 items-center gap-1 border-b border-line bg-bg pr-2 pl-1.5">
         <button
+          data-ui="button"
           aria-label="Back to the files"
           title="Back to the files"
           class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
@@ -406,6 +412,7 @@ function FileView(props: {
                 <For each={list()}>
                   {(m) => (
                     <button
+                      data-ui="button"
                       class="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-[12.5px] hover:bg-ink/5"
                       onClick={() => props.onPick(m)}
                     >

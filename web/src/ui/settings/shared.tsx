@@ -1,7 +1,7 @@
 import { Show, createResource, createRoot, createSignal, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import { call } from '../../lib/transport'
-import { state } from '../../lib/state'
+import { hubConnected } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, InlineConfirm, inputClass } from '../controls'
 import { Row } from '../kit'
@@ -11,7 +11,7 @@ import { useAction } from '../../lib/action'
 const [wanted, setWanted] = createSignal(false)
 const [secretNames, secretsRes] = createRoot(() =>
   createResource(
-    () => wanted() && state.conn === 'open',
+    () => wanted() && hubConnected(),
     (up) => (up ? call({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
   ),
 )
@@ -36,13 +36,8 @@ export function KeyRow(props: {
   unsetText?: string
   indent?: boolean
   inset?: boolean
-  open?: boolean
-  onOpen?: (open: boolean) => void
-  extra?: JSX.Element
 }) {
-  const [own, setOwn] = createSignal(false)
-  const open = () => props.open ?? own()
-  const setOpen = (v: boolean) => (props.onOpen ? props.onOpen(v) : setOwn(v))
+  const [open, setOpen] = createSignal(false)
   const [value, setValue] = createSignal('')
   const { run, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)
@@ -89,7 +84,6 @@ export function KeyRow(props: {
         <Show when={!props.icon}>
           <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
         </Show>
-        {props.extra}
         <Btn small kind={open() ? 'ghost' : 'plain'} class={props.icon ? 'min-w-[4.5rem]' : 'ml-2 min-w-[4.5rem]'} onClick={toggle}>
           {open() ? 'Cancel' : saved() ? 'Replace' : 'Add'}
         </Btn>
@@ -97,6 +91,7 @@ export function KeyRow(props: {
       <Show when={open()}>
         <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent || !!props.icon }}>
           <input
+            data-ui="input"
             class={`${inputClass} min-w-48 flex-1`}
             type="password"
             autocomplete="off"
@@ -162,6 +157,7 @@ export function DaysField(props: {
   }
   return (
     <input
+      data-ui="input"
       aria-label={props.label}
       class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
       inputmode="numeric"
@@ -181,6 +177,17 @@ export function DaysField(props: {
 }
 
 export const code = 'font-mono text-[12px] whitespace-nowrap'
+
+export function LinkBtn(props: { href: string; children: JSX.Element }) {
+  return (
+    <a
+      href={props.href}
+      class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint"
+    >
+      {props.children}
+    </a>
+  )
+}
 
 export function ExtLink(props: { href: string; label: string }) {
   return (

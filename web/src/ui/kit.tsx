@@ -36,7 +36,7 @@ export function Section(props: { title: string; hint?: JSX.Element; note?: JSX.E
 
 export function Card(props: { children: JSX.Element }) {
   return (
-    <div class="divide-y divide-line rounded-xl border border-line bg-raised [&>*:first-child]:rounded-t-[11px] [&>*:last-child]:rounded-b-[11px]">
+    <div class="divide-y divide-line rounded-xl border border-line bg-raised [&>*:first-child]:rounded-t-[calc(var(--radius-xl)_-_1px)] [&>*:last-child]:rounded-b-[calc(var(--radius-xl)_-_1px)]">
       {props.children}
     </div>
   )

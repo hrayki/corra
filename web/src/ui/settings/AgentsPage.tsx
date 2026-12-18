@@ -1,14 +1,10 @@
-import { For, Match, Show, Switch, createEffect, createSignal, on, onMount, type JSX } from 'solid-js'
+import { Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
-import FolderUp from 'lucide-solid/icons/folder-up'
-import Sparkles from 'lucide-solid/icons/sparkles'
-import { call } from '../../lib/transport'
-import { state, setState } from '../../lib/state'
-import { chatgpt, claude, finishChatgpt, finishClaude, updateSettings } from '../../lib/hub'
+import { hubConnected, state } from '../../lib/state'
+import { chatgpt, finishChatgpt, updateSettings } from '../../lib/hub'
 import { now } from '../../lib/now'
 import { useAction } from '../../lib/action'
-import { MAX_BYTES, MAX_TOTAL_BYTES, readSkills, type SkillUpload } from '../../lib/skills'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
@@ -22,8 +18,8 @@ import { Btn, InlineConfirm, Toggle, inputClass } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { TextBox } from '../SetupFields'
-import { ExtLink, KeyRow, hasSecret, refreshKeys } from './shared'
-import { SignInForm } from '../SignInForm'
+import { ExtLink, KeyRow, code, hasSecret } from './shared'
+import { Skills } from './Skills'
 
 const NONE: SharedAgentSettings = {
   rules: '',
@@ -86,96 +82,6 @@ function Rules() {
   )
 }
 
-function Skills() {
-  const { run, busy, error, fail } = useAction()
-  let picker: HTMLInputElement | undefined
-  onMount(() => {
-    if (picker) picker.webkitdirectory = true
-  })
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return
-    let skills: SkillUpload[]
-    try {
-      skills = await readSkills(Array.from(files))
-    } catch (e) {
-      fail(e instanceof Error ? e.message : String(e))
-      return
-    }
-    await run(async () => {
-      for (const s of skills) {
-        const next = await call({ op: 'set_skill', name: s.name, files: s.files })
-        setState('settings', next)
-      }
-    })
-  }
-  const remove = (name: string) =>
-    run(async () => {
-      setState('settings', await call({ op: 'delete_skill', name }))
-    })
-  const used = () => shared().skills.reduce((n, s) => n + s.bytes, 0)
-  const note = () => {
-    const files = reaching('skills', 'files')
-    return files
-      ? `${files.text} ${files.one ? 'reads' : 'read'} skills only from a folder in the home folder, so Corra links them there.`
-      : undefined
-  }
-  return (
-    <Section
-      title="Skills"
-      hint={`Folders with a SKILL.md that agents load when a task needs them, up to ${size(MAX_BYTES)} each and ${size(MAX_TOTAL_BYTES)} together. ${size(used())} used.`}
-      note={note()}
-    >
-      <Card>
-        <For each={shared().skills}>
-          {(s) => (
-            <Row
-              icon={
-                <IconBox>
-                  <Sparkles size={15} />
-                </IconBox>
-              }
-              title={<span class="truncate font-mono text-[13px]">{s.name}</span>}
-              detail={`${s.files} ${s.files === 1 ? 'file' : 'files'} · ${size(s.bytes)}`}
-            >
-              <InlineConfirm
-                label="Remove"
-                kind="danger-ghost"
-                confirmLabel="Remove"
-                danger
-                disabled={busy()}
-                onConfirm={() => remove(s.name)}
-              />
-            </Row>
-          )}
-        </For>
-        <label class="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink max-md:min-h-12">
-          <FolderUp size={15} />
-          {busy() ? 'Adding…' : shared().skills.length ? 'Add or replace a skill folder' : 'Add a skill folder'}
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            class="sr-only"
-            disabled={busy()}
-            onChange={(e) => {
-              const input = e.currentTarget
-              void upload(input.files).finally(() => (input.value = ''))
-            }}
-          />
-        </label>
-      </Card>
-      <Problem text={error()} />
-    </Section>
-  )
-}
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  const mb = bytes / (1024 * 1024)
-  return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`
-}
-
 function GitIdentity() {
   const [name, setName] = createSignal<string | null>(null)
   const [email, setEmail] = createSignal<string | null>(null)
@@ -194,6 +100,7 @@ function GitIdentity() {
       <Card>
         <div class="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
           <input
+            data-ui="input"
             class={`${inputClass} max-md:h-10`}
             aria-label="Name"
             placeholder="Name"
@@ -202,6 +109,7 @@ function GitIdentity() {
             onInput={(e) => setName(e.currentTarget.value)}
           />
           <input
+            data-ui="input"
             class={`${inputClass} max-md:h-10`}
             aria-label="Email"
             type="email"
@@ -338,20 +246,12 @@ function AgentKeys(props: {
   detail: JSX.Element
   children: JSX.Element
   startOpen?: boolean
-  reveal?: number
   action?: JSX.Element
 }) {
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
     if (props.startOpen) setOpen(true)
   })
-  createEffect(
-    on(
-      () => props.reveal,
-      (n) => n && setOpen(true),
-      { defer: true },
-    ),
-  )
   return (
     <>
       <Row
@@ -386,137 +286,31 @@ function AgentKeys(props: {
 }
 
 function ClaudeAgent() {
-  const [adding, setAdding] = createSignal(false)
-  const [reveal, setReveal] = createSignal(0)
-  const [link, setLink] = createSignal('')
-  const [lost, setLost] = createSignal(false)
-  const { run, busy, error } = useAction()
-  createEffect(
-    on(
-      () => state.conn,
-      (conn) => {
-        if (conn !== 'open') return
-        const was = state.claude?.state
-        void run(async () => {
-          await claude('claude_auth')
-          const now = state.claude
-          if ((was === 'waking' || was === 'starting' || was === 'waiting') && now?.state === 'idle' && !now.error) setLost(true)
-        })
-      },
-    ),
-  )
-  const auth = () => state.claude
-  const active = () => !!auth() && auth()!.state !== 'idle'
-  const machineName = () => {
-    const a = auth()
-    return a && 'machine' in a ? (state.machines[a.machine]?.name ?? 'a machine') : ''
-  }
-  createEffect(() => {
-    const a = auth()
-    if (a?.state === 'waiting') setLink(a.url)
-  })
-  createEffect(
-    on(
-      () => auth()?.state,
-      (now, before) => {
-        if (before === 'finishing' && now === 'idle') refreshKeys()
-      },
-    ),
-  )
-  const signIn = () => {
-    setLost(false)
-    setAdding(false)
-    setReveal(reveal() + 1)
-    void run(() => claude('claude_sign_in'))
-  }
-  const cancel = () => {
-    setLost(false)
-    void run(() => claude('claude_cancel_sign_in'))
-  }
-  const failed = () => {
-    const a = auth()
-    if (error()) return error()
-    if (a?.state !== 'idle') return ''
-    return a.error ?? (lost() ? 'The sign-in ended. Start it again.' : '')
-  }
-  const unset = () => !hasSecret('claude.token') && !hasSecret('anthropic.api_key')
   const status = (): { tone: Tone; text: string } =>
-    active()
-      ? { tone: 'accent', text: 'Signing in' }
-      : hasSecret('claude.token')
-        ? { tone: 'ok', text: 'Subscription' }
-        : hasSecret('anthropic.api_key')
-          ? { tone: 'ok', text: 'API key' }
-          : { tone: 'off', text: 'Not set' }
+    hasSecret('claude.token')
+      ? { tone: 'ok', text: 'Subscription' }
+      : hasSecret('anthropic.api_key')
+        ? { tone: 'ok', text: 'API key' }
+        : { tone: 'off', text: 'Not set' }
   return (
     <AgentKeys
       agent="claude"
       title="Claude Code"
       status={status()}
       detail="Runs on your Claude plan with a subscription token, or with an Anthropic API key."
-      startOpen={active()}
-      reveal={reveal()}
-      action={
-        <Show when={unset() && !active()}>
-          <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={signIn}>
-            Sign in with Claude
-          </Btn>
-        </Show>
-      }
     >
       <KeyRow
         inset
         indent
-        open={adding()}
-        onOpen={setAdding}
         name="claude.token"
         label="Subscription token"
-        hint="Sign in with Claude to make one, or paste one you have. Used before an API key."
-        extra={
-          <Show when={!active()}>
-            <Btn small kind="plain" class="ml-2" disabled={busy() || state.conn !== 'open'} onClick={signIn}>
-              Sign in
-            </Btn>
-          </Show>
+        hint={
+          <>
+            Run <code class={code}>claude setup-token</code> on any computer with Claude Code, then paste the token here. Used before an API
+            key.
+          </>
         }
       />
-      <Show when={active() || failed()}>
-        <div class="bg-panel px-4 py-3 sm:pl-[60px]">
-          <Switch>
-            <Match when={auth()?.state === 'waking' || auth()?.state === 'starting'}>
-              <div class="flex flex-wrap items-center gap-3">
-                <span class="inline-flex min-w-0 items-center gap-2 text-[13px]">
-                  <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
-                  {auth()?.state === 'waking' ? `Waking ${machineName()}…` : `Starting the sign-in on ${machineName()}…`}
-                </span>
-                <Btn small kind="ghost" onClick={cancel}>
-                  Cancel
-                </Btn>
-              </div>
-            </Match>
-            <Match when={auth()?.state === 'waiting' || auth()?.state === 'finishing'}>
-              <SignInForm
-                title="Sign in to Claude"
-                detail="Sign in with your Claude account, then paste the code the page shows you."
-                link="Open Claude sign-in"
-                note={`Claude Code runs on ${machineName()} to make a subscription token, which goes straight to Corra.`}
-                url={link()}
-                disabled={auth()?.state === 'finishing'}
-                onSend={(c) => run(() => finishClaude(c))}
-                onCancel={cancel}
-              />
-            </Match>
-            <Match when={failed()}>
-              <div class="flex flex-wrap items-center gap-3">
-                <p class="min-w-0 flex-1 text-[12.5px] text-bad">{failed()}</p>
-                <Btn small kind="plain" disabled={busy() || state.conn !== 'open'} onClick={signIn}>
-                  Try again
-                </Btn>
-              </div>
-            </Match>
-          </Switch>
-        </div>
-      </Show>
       <KeyRow
         inset
         indent
@@ -572,7 +366,7 @@ function codexStatus(a: ChatgptSignIn | null, key: boolean): { tone: Tone; text:
 function CodexAgent() {
   const { run, busy, error } = useAction()
   createEffect(() => {
-    if (state.conn === 'open') void run(() => chatgpt('chatgpt_auth'))
+    if (hubConnected()) void run(() => chatgpt('chatgpt_auth'))
   })
   const unset = () => state.chatgpt?.state === 'signed_out' && !hasSecret('openai.api_key')
   return (
@@ -584,7 +378,7 @@ function CodexAgent() {
       startOpen={state.chatgpt?.state === 'waiting'}
       action={
         <Show when={unset()}>
-          <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
+          <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
             Continue with ChatGPT
           </Btn>
         </Show>
@@ -692,7 +486,7 @@ function ChatgptRow() {
             </Btn>
           </Match>
           <Match when={true}>
-            <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void act('chatgpt_sign_in')}>
+            <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
               Continue with ChatGPT
             </Btn>
           </Match>
@@ -716,6 +510,7 @@ function ChatgptRow() {
                 <ArrowUpRight size={13} />
               </a>
               <input
+                data-ui="input"
                 class={`${inputClass} min-w-48 flex-1`}
                 autocomplete="off"
                 spellcheck={false}

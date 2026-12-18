@@ -193,7 +193,8 @@ export function Pre(props: { text: string; error?: boolean }) {
   const text = () => (props.text.length > 30000 ? props.text.slice(0, 30000) + '\n…' : props.text)
   return (
     <pre
-      class="max-h-72 overflow-auto rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap"
+      data-ui="code-block"
+      class="max-h-72 overflow-auto rounded-lg border border-line px-3 py-2 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap"
       classList={{ 'text-bad': props.error }}
     >
       {text()}
@@ -223,7 +224,7 @@ export function CodeBlock(props: { code: string; path?: string; line?: number })
   })
   const plain = () => (props.code.length > 60000 ? props.code.slice(0, 60000) + '\n…' : props.code)
   return (
-    <div ref={el} class="max-h-96 overflow-auto rounded-lg border border-line bg-panel font-mono text-[12px] leading-[1.55]">
+    <div data-ui="code-block" ref={el} class="max-h-96 overflow-auto rounded-lg border border-line font-mono text-[12px] leading-[1.55]">
       <Show
         when={html()}
         fallback={
@@ -270,7 +271,7 @@ export function lineDiff(a: string, b: string): Line[] {
 export function MiniDiff(props: { before: string; after: string }) {
   const lines = createMemo(() => lineDiff(props.before, props.after))
   return (
-    <div class="max-h-80 overflow-auto rounded-lg border border-line bg-panel py-1 font-mono text-[12px] leading-[1.5]">
+    <div data-ui="code-block" class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]">
       <For each={lines()}>
         {(l) => (
           <div class="flex px-2" classList={{ 'bg-ok/10': l.t === '+', 'bg-bad/10': l.t === '-' }}>

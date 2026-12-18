@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use corra_proto::reply::{PushKey, Subscribed};
-use corra_proto::runner::{HubMsg, MAX_MESSAGE, RunnerMsg};
+use corra_proto::runner::{HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg};
 use corra_proto::*;
 use flate2::{Compression, write::ZlibEncoder};
 use futures_util::{SinkExt, StreamExt};
@@ -51,7 +51,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let conn_id = hub.next_id();
 
     let writer = tokio::spawn(async move {
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
         loop {
             tokio::select! {
                 msg = rx.recv() => {
@@ -99,7 +99,9 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             let msg = tokio::select! {
                 _ = shutdown.changed() => break,
                 _ = removed.changed() => {
-                    if hub.is_removed(machine).await {
+                    if !hub.runner_is_current(machine, conn_id)
+                        || hub.runner_closed(machine).await
+                    {
                         break;
                     }
                     continue;
@@ -203,12 +205,11 @@ pub struct Client {
     pub device: crate::notify::Device,
 }
 
-struct Connected(HubRef, u64, String);
+struct Connected(HubRef, u64);
 
 impl Drop for Connected {
     fn drop(&mut self) {
         crate::notify::disconnected(&self.0, self.1);
-        self.0.app_left(&self.2);
     }
 }
 
@@ -393,8 +394,7 @@ async fn app_loop(
         device,
     });
     crate::notify::connected(&hub, client.id, client.device.clone());
-    hub.app_joined(&client.session);
-    let _connected = Connected(hub.clone(), client.id, client.session.clone());
+    let _connected = Connected(hub.clone(), client.id);
     let (sink, mut stream) = socket.split();
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<Message>();
     let (data_tx, data_rx) = mpsc::unbounded_channel::<Message>();
@@ -604,11 +604,9 @@ async fn handle_app_call(
 ) -> Result<Value> {
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
-        AppCall::ClaudeSignIn => reply(
-            crate::calls::claude_call(hub, AppCall::ClaudeSignIn, Some(client.session.clone()))
-                .await?,
-            |r| r.claude_sign_in,
-        )?,
+        AppCall::UseHub { .. } => {
+            return Err(anyhow!("the hub doesn't take a sign-in from an app"));
+        }
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             reply((), |r| r.presence)?

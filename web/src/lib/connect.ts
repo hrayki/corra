@@ -1,12 +1,14 @@
 import { produce } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
-import { authState, clearDeviceToken, deviceToken, setHubOrigin } from './auth'
+import type { LocalState } from '../proto/LocalState'
+import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
 import { desktop } from './bridge'
 import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCachedSnapshot, type SnapshotMessage } from './cache'
-import { Conn, deviceQuery } from './conn'
+import { Conn, deviceQuery, type ConnSocket } from './conn'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
-import { hydrateSnapshot, isLocalThread, reduce, type HubPhase, type Source, type StateMessage } from './model'
-import { setState, state } from './state'
+import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
+import { chooseConnection, RunnerPipeSocket } from './runner'
+import { localActive, setState, state } from './state'
 import { useConn } from './transport'
 import { checkBuild } from './version'
 
@@ -28,6 +30,13 @@ export function listenTerm(term: string, l: TermListener) {
   return () => termListeners.delete(term)
 }
 
+export type PhoneMsg = Extract<HubToApp, { t: 'phone_video' | 'phone_frame' }>
+const phoneListeners = new Set<(m: PhoneMsg) => void>()
+export function listenPhone(f: (m: PhoneMsg) => void) {
+  phoneListeners.add(f)
+  return () => phoneListeners.delete(f)
+}
+
 export function b64bytes(s: string): Uint8Array {
   const bin = atob(s)
   const out = new Uint8Array(bin.length)
@@ -35,7 +44,7 @@ export function b64bytes(s: string): Uint8Array {
   return out
 }
 
-type QueuedMsg = { m: StateMessage; source: Source }
+type QueuedMsg = { m: StateMessage }
 let queuedMsgs: QueuedMsg[] = []
 let flushScheduled = false
 let snapSaveTimer: ReturnType<typeof setTimeout> | undefined
@@ -66,9 +75,9 @@ function isCacheable(m: StateMessage): boolean {
     case 'hub_update':
     case 'github_auth':
     case 'chatgpt_auth':
-    case 'claude_auth':
     case 'queue':
     case 'not_sent':
+    case 'phone_status':
       return false
   }
 }
@@ -79,13 +88,11 @@ function scheduleSnapshotSave(immediate = false) {
   clearTimeout(snapSaveTimer)
   snapSaveTimer = setTimeout(
     () => {
-      const hub = state.sources.hub
-      if (!hub) return
       const snapshot: SnapshotMessage = plain({
         t: 'snapshot',
-        projects: hub.projects,
-        machines: hub.machines,
-        threads: hub.threads,
+        projects: Object.values(state.projects),
+        machines: Object.values(state.machines),
+        threads: Object.values(state.threads),
         settings: state.settings ?? undefined,
         providers: state.providers,
         picks: Object.values(state.picks).filter((p): p is NonNullable<typeof p> => !!p),
@@ -116,31 +123,28 @@ function flushQueued() {
   if (!queuedMsgs.length) return
   const batch = queuedMsgs
   queuedMsgs = []
-  let localSnap = false
   let hubSnap = false
   let hubChanged = false
   const removed: string[] = []
   setState(
     produce((s) => {
-      for (const { m, source } of batch) {
-        reduce(s, m, source)
-        if (m.t === 'snapshot' && source === 'local') localSnap = true
-        if (m.t === 'snapshot' && source === 'hub') hubSnap = true
-        if (source === 'hub' && isCacheable(m)) hubChanged = true
-        if (source === 'hub' && m.t === 'thread_removed') removed.push(m.thread)
+      for (const { m } of batch) {
+        reduce(s, m)
+        if (m.t === 'snapshot') hubSnap = true
+        if (isCacheable(m)) hubChanged = true
+        if (m.t === 'thread_removed') removed.push(m.thread)
       }
     }),
   )
   for (const id of removed) dropThreadCache(id)
   if (hubSnap && activeScope) {
-    const keep = new Set(state.sources.hub?.threads.map((t) => t.id) ?? [])
+    const keep = new Set(Object.keys(state.threads))
     void pruneCachedThreads(activeScope, keep)
   }
   if (hubChanged) scheduleSnapshotSave(hubSnap)
-  if (localSnap) resubscribe((t, loaded) => isLocalThread(state, t) && !loaded)
 }
 
-function receive(m: HubToApp, source: Source) {
+function receive(m: HubToApp) {
   switch (m.t) {
     case 'events':
     case 'window':
@@ -156,14 +160,19 @@ function receive(m: HubToApp, source: Source) {
     case 'term_exit':
       termListeners.get(m.term)?.exit()
       return
+    case 'phone_video':
+    case 'phone_frame':
+      for (const f of phoneListeners) f(m)
+      return
     case 'reply':
+    case 'signed_out':
       return
   }
-  if (m.t === 'snapshot' && source === 'hub') {
+  if (m.t === 'snapshot') {
     checkBuild(m.build)
     registerAssetSw()
   }
-  queuedMsgs.push({ m, source })
+  queuedMsgs.push({ m })
   if (!flushScheduled) {
     flushScheduled = true
     queueMicrotask(flushQueued)
@@ -212,7 +221,18 @@ function wsOriginFrom(httpOrigin: string): string {
   return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`
 }
 
-function startConn(wsBase: string, scope: string, retry: boolean) {
+type Via = 'hub' | 'runner-linked' | 'runner-local'
+
+type StartConn = {
+  url: () => string
+  socket?: () => ConnSocket
+  via: Via
+  scope: string
+  retry: boolean
+}
+
+function startConn(opts: StartConn): number {
+  const { via, scope } = opts
   const gen = ++connGen
   activeScope = scope
   listenOffline()
@@ -226,45 +246,45 @@ function startConn(wsBase: string, scope: string, retry: boolean) {
     void clearCache(scope)
     setHub('signin')
   }
+  const onRefused =
+    via === 'hub'
+      ? () => {
+          if (gen !== connGen || checkingAuth) return
+          checkingAuth = true
+          void authState()
+            .then((a) => {
+              if (gen !== connGen) return
+              if (a.signed_in) return
+              useConn(null)
+              signedOut()
+            })
+            .catch((e) => {
+              if (gen !== connGen) return
+              console.warn("couldn't check the sign-in after the hub refused the connection", e)
+              setState('hubFailed', true)
+              if (!state.hubLoaded) {
+                setHub('unreachable')
+                if (!opts.retry) useConn(null)
+              } else {
+                setState('connDown', true)
+              }
+            })
+            .finally(() => {
+              checkingAuth = false
+            })
+        }
+      : undefined
   const conn = new Conn(
-    () => {
-      const token = deviceToken()
-      const query = deviceQuery(!!desktop(), navigator)
-      return `${wsBase}/app?${query}${token ? `&token=${encodeURIComponent(token)}` : ''}`
-    },
-    (m) => receive(m, 'hub'),
+    opts.url,
+    (m) => receive(m),
     () => {
       if (gen !== connGen) return
       clearDownNotice()
       setState('hubFailed', false)
-      resubscribe((t) => !isLocalThread(state, t) || !state.local.connected)
-      setHub('open')
+      if (via !== 'runner-local') setHub('open')
+      resubscribe(() => true)
     },
-    () => {
-      if (gen !== connGen || checkingAuth) return
-      checkingAuth = true
-      void authState()
-        .then((a) => {
-          if (gen !== connGen) return
-          if (a.signed_in) return
-          useConn(null)
-          signedOut()
-        })
-        .catch((e) => {
-          if (gen !== connGen) return
-          console.warn("couldn't check the sign-in after the hub refused the connection", e)
-          setState('hubFailed', true)
-          if (!state.hubLoaded) {
-            setHub('unreachable')
-            if (!retry) useConn(null)
-          } else {
-            setState('connDown', true)
-          }
-        })
-        .finally(() => {
-          checkingAuth = false
-        })
-    },
+    onRefused,
     (s) => {
       if (gen !== connGen) return
       setState('conn', s)
@@ -279,14 +299,13 @@ function startConn(wsBase: string, scope: string, retry: boolean) {
       }
     },
     signedOut,
+    opts.socket,
   )
   useConn(conn)
   return gen
 }
 
-function connectHub(httpOrigin: string, retry: boolean) {
-  const scope = cacheScope(httpOrigin)
-  const gen = startConn(wsOriginFrom(httpOrigin), scope, retry)
+function loadCached(scope: string, gen: number) {
   void loadCachedSnapshot(scope).then((cached) => {
     if (!cached || gen !== connGen || state.hubLoaded) return
     if (state.hub === 'signin' || state.hub === 'unreachable') return
@@ -304,9 +323,98 @@ function connectHub(httpOrigin: string, retry: boolean) {
   })
 }
 
+function connectHub(httpOrigin: string, retry: boolean) {
+  const scope = cacheScope(httpOrigin)
+  const wsBase = wsOriginFrom(httpOrigin)
+  const gen = startConn({
+    url: () => {
+      const token = deviceToken()
+      const query = deviceQuery(!!desktop(), navigator)
+      return `${wsBase}/app?${query}${token ? `&token=${encodeURIComponent(token)}` : ''}`
+    },
+    via: 'hub',
+    scope,
+    retry,
+  })
+  loadCached(scope, gen)
+}
+
+function connectRunner(linked: boolean) {
+  const d = desktop()
+  if (!d) return
+  const scope = cacheScope(hubOrigin())
+  const gen = startConn({
+    url: () => '',
+    socket: () => new RunnerPipeSocket(d.local, linked),
+    via: linked ? 'runner-linked' : 'runner-local',
+    scope,
+    retry: false,
+  })
+  if (linked) loadCached(scope, gen)
+}
+
+function applyLocal(local: LocalState) {
+  setState('local', {
+    connected: true,
+    unsynced: local.unsynced_events,
+    hubUrl: local.hub_url,
+    machine: local.machine_id ?? null,
+    project: local.project_id ?? null,
+    recentFolders: local.recent_folders,
+  })
+  if (state.connection !== 'runner-linked') setState('local', 'hubConnected', local.hub_connected)
+}
+
+let pushedRunner: LocalState | null | undefined
+
+function followRunner(local: LocalState | null) {
+  pushedRunner = local
+  if (local) applyLocal(local)
+  else setState('local', 'connected', false)
+  if (state.connection === null) {
+    if (local && !hubOrigin() && !state.hubLoaded) useLocalOnly()
+    return
+  }
+  if (state.connection !== 'hub' && state.connection !== 'runner-linked') return
+  if (state.hub === 'signin' || state.offline) return
+  const active = hubOrigin()
+  if (!active) return
+  const choice = chooseConnection(active, local)
+  if (choice.kind === 'runner' && choice.linked && state.connection === 'hub') {
+    setState('connection', 'runner-linked')
+    connectRunner(true)
+  } else if (choice.kind === 'hub' && state.connection === 'runner-linked') {
+    setState('connection', 'hub')
+    connectHub(active, true)
+  }
+}
+
+export async function connectLocalRunner(): Promise<void> {
+  const d = desktop()
+  if (!d) return
+  const local = await d.local.state().catch((e) => {
+    console.warn("couldn't read the runner state", e)
+    return null
+  })
+  if (!local) throw new Error("The local runner isn't answering yet.")
+  applyLocal(local)
+  useLocalOnly()
+}
+
+function useLocalOnly() {
+  setState('connection', 'runner-local')
+  setHubOrigin('')
+  setState('hubFailed', true)
+  setHub('unset')
+  connectRunner(false)
+}
+
 export function enterOfflineMode() {
   clearDownNotice()
   setState({ hubFailed: true, offline: true, setupOpen: false })
+  if (desktop() && !localActive()) {
+    void connectLocalRunner().catch((e) => console.warn("couldn't use the local runner offline", e))
+  }
 }
 
 export function openHubSetup() {
@@ -324,20 +432,40 @@ export async function boot() {
     connectHub(location.origin, false)
     return
   }
-  d.local.onMessage((m) => receive(m, 'local'))
-  d.local.onConnected((up) => {
-    setState('local', 'connected', up)
-    if (up) resubscribe((t) => isLocalThread(state, t))
-  })
-  if (await d.local.connected().catch(() => false)) setState('local', 'connected', true)
-  const active = await d.hubs.active().catch(() => null)
-  const origin = active?.url ?? (location.protocol === 'http:' || location.protocol === 'https:' ? location.origin : null)
-  if (!origin) {
-    setHubOrigin('')
-    setState('hubFailed', true)
-    setHub('unset')
-    return
+  d.local.onChanged(followRunner)
+  const [active, fetched] = await Promise.all([
+    d.hubs.active().catch((e) => {
+      console.warn("couldn't read the active hub", e)
+      return null
+    }),
+    d.local.state().catch((e) => {
+      console.warn("couldn't read the runner state", e)
+      return null
+    }),
+  ])
+  const local = pushedRunner === undefined ? fetched : pushedRunner
+  if (local) applyLocal(local)
+  const choice = chooseConnection(active?.url ?? null, local)
+  switch (choice.kind) {
+    case 'runner':
+      if (!choice.linked) {
+        useLocalOnly()
+        return
+      }
+      setState('connection', 'runner-linked')
+      setHubOrigin(choice.hubUrl)
+      connectRunner(true)
+      return
+    case 'hub':
+      setState('connection', 'hub')
+      setHubOrigin(choice.hubUrl)
+      connectHub(choice.hubUrl, true)
+      return
+    case 'none':
+      setState('connection', null)
+      setHubOrigin('')
+      setState('hubFailed', true)
+      setHub('unset')
+      return
   }
-  setHubOrigin(origin)
-  connectHub(origin, true)
 }

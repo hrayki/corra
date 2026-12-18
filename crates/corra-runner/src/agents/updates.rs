@@ -67,10 +67,18 @@ impl Places {
         self.opencode_dir().join("opencode")
     }
 
-    pub fn opencode_context(&self, thread: &str) -> PathBuf {
+    pub fn opencode_context(&self, name: &str) -> PathBuf {
         self.opencode_dir()
             .join("context")
-            .join(format!("{thread}.md"))
+            .join(format!("{name}.md"))
+    }
+
+    pub(super) fn opencode_sessions(&self) -> PathBuf {
+        self.opencode_dir().join("sessions")
+    }
+
+    pub(super) fn opencode_git(&self) -> PathBuf {
+        self.opencode_dir().join("bin/git")
     }
 
     pub(super) fn registry(&self, package: &str) -> String {

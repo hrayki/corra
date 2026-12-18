@@ -19,6 +19,7 @@ pub mod login;
 mod open;
 mod quota;
 mod settings;
+mod shared;
 mod stream;
 pub mod titled;
 mod tools;
@@ -122,8 +123,13 @@ pub async fn run(mut ctx: SessionCtx, agent: &'static dyn AcpAgent) {
     ctx.out.exited(error);
 }
 
+enum Link {
+    Child(Box<JsonlChild>),
+    Shared(shared::Link),
+}
+
 struct Acp {
-    io: JsonlChild,
+    link: Link,
     next: u64,
     early: VecDeque<Value>,
     bypass_flag: bool,
@@ -132,33 +138,95 @@ struct Acp {
 }
 
 impl Acp {
-    fn spawn(agent: &dyn AcpAgent, bin: &Path, ctx: &SessionCtx, bypass: bool) -> Result<Acp> {
-        let bypass = bypass && agent.bypass_flag();
+    fn child_io(
+        agent: &dyn AcpAgent,
+        bin: &Path,
+        ctx: &SessionCtx,
+        bypass: bool,
+    ) -> Result<JsonlChild> {
         let cmd = command(agent, bin, ctx, bypass);
         let rec = super::record::Recorder::open(
             ctx.spec.thread,
             json!({ "agent": agent.kind().as_str(), "settings": ctx.spec.settings, "bypass": bypass }),
         );
-        let io = JsonlChild::spawn(
+        JsonlChild::spawn(
             cmd,
             &format!("{} acp", agent.program()),
             agent.kind().as_str(),
             rec,
-        )?;
-        Ok(Acp {
-            io,
+        )
+    }
+
+    fn spawn_child(
+        agent: &dyn AcpAgent,
+        bin: &Path,
+        ctx: &SessionCtx,
+        bypass: bool,
+    ) -> Result<Acp> {
+        let bypass = bypass && agent.bypass_flag();
+        let io = Acp::child_io(agent, bin, ctx, bypass)?;
+        Ok(Acp::from_child(agent, io, bypass))
+    }
+
+    async fn open(
+        agent: &'static dyn AcpAgent,
+        bin: &Path,
+        ctx: &SessionCtx,
+        bypass: bool,
+    ) -> Result<Acp> {
+        let bypass = bypass && agent.bypass_flag();
+        Acp::open_with(agent, ctx, bypass, || {
+            Acp::child_io(agent, bin, ctx, bypass)
+        })
+        .await
+    }
+
+    async fn open_with(
+        agent: &dyn AcpAgent,
+        ctx: &SessionCtx,
+        bypass: bool,
+        spawn: impl FnOnce() -> Result<JsonlChild>,
+    ) -> Result<Acp> {
+        if agent.shares_process() {
+            let key = shared::key(agent, ctx);
+            let link = shared::attach_or_spawn(key, agent.program(), spawn)?;
+            Ok(Acp::from_shared(agent, link, bypass))
+        } else {
+            let io = spawn()?;
+            Ok(Acp::from_child(agent, io, bypass))
+        }
+    }
+
+    async fn detached(agent: &'static dyn AcpAgent, bin: &Path, ctx: &SessionCtx) -> Result<Acp> {
+        Acp::open_with(agent, ctx, false, || Acp::child_io(agent, bin, ctx, false)).await
+    }
+
+    fn from_child(agent: &dyn AcpAgent, io: JsonlChild, bypass: bool) -> Acp {
+        Acp {
+            link: Link::Child(Box::new(io)),
             next: 0,
             early: VecDeque::new(),
             bypass_flag: bypass,
             can_respawn: true,
             program: agent.program(),
-        })
+        }
+    }
+
+    fn from_shared(agent: &dyn AcpAgent, link: shared::Link, bypass: bool) -> Acp {
+        Acp {
+            link: Link::Shared(link),
+            next: 0,
+            early: VecDeque::new(),
+            bypass_flag: bypass,
+            can_respawn: false,
+            program: agent.program(),
+        }
     }
 
     #[cfg(test)]
     fn piped(reader: super::child::Reader, writer: super::child::Writer) -> Acp {
         Acp {
-            io: JsonlChild::piped(reader, writer),
+            link: Link::Child(Box::new(JsonlChild::piped(reader, writer))),
             next: 0,
             early: VecDeque::new(),
             bypass_flag: false,
@@ -167,16 +235,74 @@ impl Acp {
         }
     }
 
+    fn is_shared(&self) -> bool {
+        matches!(&self.link, Link::Shared(_))
+    }
+
+    fn record_app(&mut self, cmd: &SessionCmd) {
+        if let Link::Child(io) = &mut self.link
+            && let Some(rec) = &mut io.rec
+        {
+            rec.app(cmd, false);
+        }
+    }
+
+    async fn initialize(&mut self, params: Value) -> Result<Value> {
+        let process = match &self.link {
+            Link::Shared(link) => Some(link.proc.clone()),
+            Link::Child(_) => None,
+        };
+        if let Some(process) = process {
+            let program = self.program;
+            let outcome = process
+                .init
+                .get_or_init(|| async {
+                    match self.call("initialize", params).await {
+                        Ok(Ok(value)) => Ok(value),
+                        Ok(Err((_, message))) => Err(format!("{program} didn't start: {message}")),
+                        Err(e) => Err(format!("{e:#}")),
+                    }
+                })
+                .await;
+            return match outcome {
+                Ok(value) => Ok(value.clone()),
+                Err(message) => bail!("{message}"),
+            };
+        }
+        match self.call("initialize", params).await? {
+            Ok(value) => Ok(value),
+            Err((_, message)) => bail!("{} didn't start: {message}", self.program),
+        }
+    }
+
     async fn write(&mut self, v: &Value) -> Result<()> {
-        self.io.write_json(v).await
+        match &mut self.link {
+            Link::Child(io) => io.write_json(v).await,
+            Link::Shared(link) => link.send(v.clone()),
+        }
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
-        self.next += 1;
-        let id = self.next;
-        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
-            .await?;
-        Ok(id)
+        match &mut self.link {
+            Link::Child(io) => {
+                self.next += 1;
+                let id = self.next;
+                io.write_json(
+                    &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+                )
+                .await?;
+                Ok(id)
+            }
+            Link::Shared(link) => {
+                let id = link.reserve(method, &params);
+                let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+                if let Err(e) = link.send(msg) {
+                    link.cancel_request(id);
+                    return Err(e);
+                }
+                Ok(id)
+            }
+        }
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
@@ -190,7 +316,10 @@ impl Acp {
     }
 
     async fn read(&mut self) -> Result<Option<Value>> {
-        self.io.next_json().await
+        match &mut self.link {
+            Link::Child(io) => io.next_json().await,
+            Link::Shared(link) => link.next().await,
+        }
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Result<Value, (i64, String)>> {
@@ -224,15 +353,24 @@ impl Acp {
     }
 
     async fn tail(&mut self) -> String {
-        self.io.stderr_tail().await
+        match &mut self.link {
+            Link::Child(io) => io.stderr_tail().await,
+            Link::Shared(link) => link.tail().await,
+        }
     }
 
     async fn wait_code(&mut self) -> Option<i32> {
-        self.io.wait().await.ok().and_then(|s| s.code())
+        match &mut self.link {
+            Link::Child(io) => io.wait().await.ok().and_then(|s| s.code()),
+            Link::Shared(link) => link.wait_code(),
+        }
     }
 
     async fn kill(&mut self) {
-        self.io.kill().await
+        match &mut self.link {
+            Link::Child(io) => io.kill().await,
+            Link::Shared(link) => link.release(),
+        }
     }
 }
 
@@ -490,6 +628,12 @@ enum Inject {
     SystemPrompt,
 }
 
+struct Slot {
+    id: String,
+    text: String,
+    message_id: Option<String>,
+}
+
 struct State {
     session: String,
     settings: AgentSettings,
@@ -501,8 +645,8 @@ struct State {
     steers: HashMap<u64, String>,
     stop: Option<String>,
     failed: Option<String>,
-    text: Option<(String, String)>,
-    thought: Option<(String, String)>,
+    text: Option<Slot>,
+    thought: Option<Slot>,
     n: u64,
     tools: HashMap<String, Tool>,
     asks: Asks<Ask>,
@@ -618,7 +762,7 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
         }));
     }
     let start_bypass = ctx.spec.settings.permission_mode.as_deref() == Some(BYPASS);
-    let mut acp = Acp::spawn(agent, &bin, ctx, start_bypass)?;
+    let mut acp = Acp::open(agent, &bin, ctx, start_bypass).await?;
     let result = talk(ctx, &mut acp, agent, &bin, servers, turn).await;
     acp.kill().await;
     drop(server);
@@ -687,6 +831,7 @@ async fn talk(
         ctx.out.status(ThreadStatus::Idle);
     }
     connect(ctx, acp, bin, &servers, &mut st).await?;
+    agent.session_ready(ctx, &st.session);
     st.watch = agent.watch(&st.session);
     apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await?;
     quota::ask(ctx, acp, &st).await;
@@ -759,9 +904,7 @@ async fn step(
         }
         cmd = ctx.cmds.recv() => {
             let Some(cmd) = cmd else { return Ok(false); };
-            if let Some(r) = &mut acp.io.rec {
-                r.app(&cmd, false);
-            }
+            acp.record_app(&cmd);
             return on_command(ctx, acp, bin, servers, st, cmd).await;
         }
         side = async { st.watch.as_mut().unwrap().events.recv().await }, if watching => {
@@ -837,6 +980,17 @@ fn announce(ctx: &SessionCtx, st: &State) {
     });
 }
 
+async fn cancel_shared(acp: &mut Acp, st: &State) {
+    if acp.is_shared()
+        && !st.session.is_empty()
+        && let Err(e) = acp
+            .notify("session/cancel", json!({ "sessionId": st.session }))
+            .await
+    {
+        tracing::debug!("couldn't cancel a stopped shared session: {e:#}");
+    }
+}
+
 async fn on_command(
     ctx: &mut SessionCtx,
     acp: &mut Acp,
@@ -847,45 +1001,9 @@ async fn on_command(
 ) -> Result<bool> {
     match cmd {
         SessionCmd::Send { input, settings } => {
-            if let Some(s) = settings {
-                apply_settings(ctx, acp, st, s, false).await?;
-                if st.needs_respawn && !st.turns.is_open() {
-                    respawn_without_bypass(ctx, acp, bin, servers, st).await?;
-                }
-                while let Some(msg) = acp.early.pop_front() {
-                    on_message(ctx, acp, bin, servers, st, msg).await?;
-                }
-            }
-            match st.turns.open().cloned() {
-                None => {
-                    start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
-                    prompt(acp, st, &input).await?;
-                }
-                Some(_) if !st.asks.is_empty() => hold(ctx, st, input),
-                Some(running) => {
-                    close_text(ctx, st);
-                    let item = uuid::Uuid::now_v7().to_string();
-                    ctx.out.user_message(&running, &item, input.clone());
-                    let rpc = prompt(acp, st, &input).await?;
-                    st.steers.insert(rpc, item);
-                }
-            }
+            send_command(ctx, acp, bin, servers, st, input, settings).await?;
         }
-        SessionCmd::Interrupt => {
-            acp.notify("session/cancel", json!({ "sessionId": st.session }))
-                .await?;
-            drop_held(ctx, st);
-            for id in st.asks.ids() {
-                answer(ctx, acp, st, &id, RequestResponse::Cancelled).await?;
-            }
-            if st.prompts.is_empty() && st.turns.is_open() {
-                finish_turn(ctx, st, TurnOutcome::Interrupted, None);
-                idle(ctx, st);
-                if st.needs_respawn {
-                    respawn_without_bypass(ctx, acp, bin, servers, st).await?;
-                }
-            }
-        }
+        SessionCmd::Interrupt => interrupt_command(ctx, acp, bin, servers, st).await?,
         SessionCmd::Respond { request, response } => {
             answer(ctx, acp, st, &request, response).await?
         }
@@ -898,14 +1016,75 @@ async fn on_command(
                 on_message(ctx, acp, bin, servers, st, msg).await?;
             }
         }
-        SessionCmd::Stop => {
-            drop_held(ctx, st);
-            finish_turn(ctx, st, TurnOutcome::Interrupted, None);
-            return Ok(false);
-        }
+        SessionCmd::Stop => return stop_command(ctx, acp, st).await,
         SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
+}
+
+async fn send_command(
+    ctx: &mut SessionCtx,
+    acp: &mut Acp,
+    bin: &Path,
+    servers: &[Value],
+    st: &mut State,
+    input: Vec<InputPart>,
+    settings: Option<AgentSettings>,
+) -> Result<()> {
+    if let Some(s) = settings {
+        apply_settings(ctx, acp, st, s, false).await?;
+        if st.needs_respawn && !st.turns.is_open() {
+            respawn_without_bypass(ctx, acp, bin, servers, st).await?;
+        }
+        while let Some(msg) = acp.early.pop_front() {
+            on_message(ctx, acp, bin, servers, st, msg).await?;
+        }
+    }
+    match st.turns.open().cloned() {
+        None => {
+            start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
+            prompt(acp, st, &input).await?;
+        }
+        Some(_) if !st.asks.is_empty() => hold(ctx, st, input),
+        Some(running) => {
+            close_text(ctx, st);
+            let item = uuid::Uuid::now_v7().to_string();
+            ctx.out.user_message(&running, &item, input.clone());
+            let rpc = prompt(acp, st, &input).await?;
+            st.steers.insert(rpc, item);
+        }
+    }
+    Ok(())
+}
+
+async fn interrupt_command(
+    ctx: &mut SessionCtx,
+    acp: &mut Acp,
+    bin: &Path,
+    servers: &[Value],
+    st: &mut State,
+) -> Result<()> {
+    acp.notify("session/cancel", json!({ "sessionId": st.session }))
+        .await?;
+    drop_held(ctx, st);
+    for id in st.asks.ids() {
+        answer(ctx, acp, st, &id, RequestResponse::Cancelled).await?;
+    }
+    if st.prompts.is_empty() && st.turns.is_open() {
+        finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+        idle(ctx, st);
+        if st.needs_respawn {
+            respawn_without_bypass(ctx, acp, bin, servers, st).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn stop_command(ctx: &mut SessionCtx, acp: &mut Acp, st: &mut State) -> Result<bool> {
+    drop_held(ctx, st);
+    finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+    cancel_shared(acp, st).await;
+    Ok(false)
 }
 
 async fn on_message(

@@ -160,6 +160,13 @@ const MIGRATIONS: &[Migration] = &[
     queue_waits_for_computers,
     tool_calls_by_thread,
     shrink_due,
+    project_icons,
+    field_clocks_and_changes,
+    event_runner_seq,
+    fill_changes,
+    machine_and_exa_usage,
+    phone_machines,
+    sleep_cleanup_and_provider_env,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1560,6 +1567,106 @@ fn tool_calls_by_thread(tx: &Transaction) -> Result<()> {
 
 fn shrink_due(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE hub ADD COLUMN shrink_due_since INTEGER;")?;
+    Ok(())
+}
+
+fn project_icons(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE projects ADD COLUMN icon TEXT;")?;
+    Ok(())
+}
+
+fn field_clocks_and_changes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE threads ADD COLUMN clocks TEXT NOT NULL DEFAULT '{}';
+         CREATE TABLE thread_gone (
+             thread TEXT PRIMARY KEY,
+             hlc TEXT NOT NULL,
+             at INTEGER NOT NULL
+         );
+         CREATE TABLE changes (
+             kind TEXT NOT NULL,
+             id TEXT NOT NULL,
+             n INTEGER NOT NULL,
+             PRIMARY KEY (kind, id)
+         );
+         CREATE INDEX changes_by_n ON changes(n);",
+    )?;
+    Ok(())
+}
+
+fn event_runner_seq(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE events ADD COLUMN runner_seq INTEGER;")?;
+    Ok(())
+}
+
+fn fill_changes(tx: &Transaction) -> Result<()> {
+    let base: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    tx.execute(
+        "INSERT OR IGNORE INTO changes(kind, id, n)
+         SELECT kind, id, ?1 + ROW_NUMBER() OVER (ORDER BY ord, id)
+         FROM (SELECT 'machine' AS kind, id, 0 AS ord FROM machines
+               UNION ALL SELECT 'project', id, 1 FROM projects
+               UNION ALL SELECT 'thread', id, 2 FROM threads)",
+        [base],
+    )?;
+    Ok(())
+}
+
+fn machine_and_exa_usage(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE machine_usage (
+             id INTEGER PRIMARY KEY,
+             machine TEXT NOT NULL,
+             project TEXT,
+             provider TEXT NOT NULL,
+             kind TEXT,
+             size TEXT NOT NULL,
+             state TEXT NOT NULL,
+             start_at INTEGER NOT NULL,
+             end_at INTEGER
+         );
+         CREATE INDEX machine_usage_by_machine ON machine_usage(machine, start_at);
+         CREATE INDEX machine_usage_by_start ON machine_usage(start_at);
+         CREATE TABLE exa_calls (
+             id INTEGER PRIMARY KEY,
+             ts INTEGER NOT NULL,
+             tool TEXT NOT NULL,
+             thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+             project TEXT NOT NULL,
+             usd REAL NOT NULL
+         );
+         CREATE INDEX exa_calls_by_ts ON exa_calls(ts);
+         CREATE INDEX exa_calls_by_project ON exa_calls(project, ts);
+         CREATE INDEX exa_calls_by_thread ON exa_calls(thread, ts);",
+    )?;
+    Ok(())
+}
+
+fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE sleep_cleanup (
+             provider TEXT NOT NULL,
+             sleep_ref TEXT NOT NULL,
+             since INTEGER NOT NULL,
+             PRIMARY KEY (provider, sleep_ref)
+         ) WITHOUT ROWID;
+         CREATE TABLE provider_env (
+             provider TEXT NOT NULL,
+             provider_ref TEXT NOT NULL,
+             fingerprint TEXT NOT NULL,
+             PRIMARY KEY (provider, provider_ref)
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn phone_machines(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE settings ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN phone_size TEXT NOT NULL DEFAULT '4x8';
+         ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
+         ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
+    )?;
     Ok(())
 }
 

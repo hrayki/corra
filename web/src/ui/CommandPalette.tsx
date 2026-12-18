@@ -14,8 +14,12 @@ import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
-import { choice, setChoice, type ThemeChoice } from '../lib/theme'
+import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
+import { threadActions } from './actions'
+import { pushToast } from '../lib/toast'
+import { ProjectIcon } from './icons'
+import type { Project } from '../proto/Project'
 import { escapeCloses, keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
@@ -25,6 +29,8 @@ type PaletteEntry = {
   hint?: string
   status?: Shown
   icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
+  project?: Project
+  disabled?: boolean
   run: () => void
 }
 
@@ -81,18 +87,47 @@ export function CommandPalette() {
       {
         id: 'act:theme',
         section: 'Actions',
-        label: 'Cycle theme',
+        label: 'Next theme',
+        hint: theme().name,
+        icon: 'theme',
+        run: () => {
+          const all = themes()
+          pickTheme(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length].id)
+        },
+      },
+    ]
+    if (theme().modes.length > 1) {
+      actions.push({
+        id: 'act:mode',
+        section: 'Actions',
+        label: 'Cycle light and dark',
         hint: choice(),
         icon: 'theme',
         run: () => {
           const order: ThemeChoice[] = ['auto', 'light', 'dark']
           setChoice(order[(order.indexOf(choice()) + 1) % order.length])
         },
-      },
-    ]
+      })
+    }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 
     const cur = route().kind === 'thread' ? (route() as { id: string }).id : undefined
+    const open = cur ? state.threads[cur] : undefined
+    if (open) {
+      let index = 0
+      for (const item of threadActions(open, (m) => pushToast(m))) {
+        if (typeof item === 'string' || 'heading' in item) continue
+        if (!matches(item.label, item.hint)) continue
+        out.push({
+          id: `thread-action:${index++}`,
+          section: 'Thread actions',
+          label: item.label,
+          hint: item.hint || undefined,
+          disabled: item.disabled,
+          run: item.onSelect,
+        })
+      }
+    }
     const threads = Object.values(state.threads)
       .filter((t) => !t.hidden_at)
       .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting') || b.updated_at - a.updated_at)
@@ -121,6 +156,7 @@ export function CommandPalette() {
         label: p.name,
         hint: p.repos.length ? p.repos.map((r) => r.name).join(', ') : 'Project settings',
         icon: 'project',
+        project: p,
         run: () => go({ kind: 'project', id: p.id }),
       })
     }
@@ -135,7 +171,7 @@ export function CommandPalette() {
 
   const runSelected = (item?: PaletteEntry) => {
     const target = item ?? entries()[selected()]
-    if (!target) return
+    if (!target || target.disabled) return
     setPaletteOpen(false)
     target.run()
   }
@@ -159,6 +195,7 @@ export function CommandPalette() {
 
   const renderIcon = (e: PaletteEntry) => {
     if (e.status) return <StatusMark status={e.status} />
+    if (e.project?.icon) return <ProjectIcon project={e.project} size={14} />
     switch (e.icon) {
       case 'new':
         return <SquarePen size={14} class="shrink-0 text-mute" />
@@ -187,13 +224,15 @@ export function CommandPalette() {
           <div
             role="dialog"
             aria-label="Quick switcher"
-            class="flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-raised shadow-[var(--shadow)]"
+            data-ui="command-palette"
+            class="flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line shadow-[var(--shadow)]"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onKeyDown}
           >
             <label class="flex h-11 shrink-0 items-center gap-2.5 border-b border-line px-3.5 text-mute">
               <Search size={15} class="shrink-0" />
               <input
+                data-ui="input"
                 ref={inputRef}
                 class="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint"
                 placeholder="Jump to a thread, project, or action…"
@@ -203,7 +242,7 @@ export function CommandPalette() {
                   setSelected(0)
                 }}
               />
-              <kbd class="rounded border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint">Esc</kbd>
+              <kbd class="rounded-sm border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint">Esc</kbd>
             </label>
             <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
               <For each={entries()} fallback={<div class="px-3 py-6 text-center text-[13px] text-faint">Nothing matches.</div>}>
@@ -215,12 +254,14 @@ export function CommandPalette() {
                         <div class="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">{item.section}</div>
                       </Show>
                       <button
+                        data-ui="button"
                         type="button"
-                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px]"
+                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] disabled:opacity-40"
                         classList={{
                           'bg-ink/[0.07] text-ink': selected() === idx(),
                           'text-ink/85 hover:bg-ink/[0.04]': selected() !== idx(),
                         }}
+                        disabled={item.disabled}
                         onMouseEnter={() => setSelected(idx())}
                         onClick={() => runSelected(item)}
                       >

@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal, onMount } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
-import { harnessOf, state } from '../../lib/state'
+import { harnessOf, hubConnected, state } from '../../lib/state'
 import { refreshUsage } from '../../lib/hub'
 import { duration, tokens } from '../../lib/format'
 import { href } from '../../lib/route'
@@ -17,6 +17,7 @@ import { AgentIcon } from '../icons'
 import { Section } from '../kit'
 import { Segmented } from '../controls'
 import { Breakdown, Price, UsageFigures, usageReport } from './parts'
+import { CorraSpend } from './CorraSpend'
 import { UsageChart, stepWord, type Measure } from './UsageChart'
 import { LimitHistory } from './LimitHistory'
 
@@ -47,10 +48,10 @@ export function UsagePage() {
   onMount(() => void refreshUsage().catch((e) => console.warn("couldn't refresh the usage limits", e)))
   const [filter, setFilter] = createSignal<UsageFilter>({})
   const pick = (key: FilterKey, value: string) => setFilter(toggled(filter(), key, value))
-  const ask = createMemo(() => (state.conn === 'open' ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
+  const ask = createMemo(() => (hubConnected() ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
   const [data, { refetch }] = createResource(ask, (a) => usageReport(a.range, a.filter))
   const view = (): View => {
-    if (state.conn !== 'open') return { kind: 'offline' }
+    if (!hubConnected()) return { kind: 'offline' }
     if (data.state === 'errored') {
       const failed: unknown = data.error
       return { kind: 'failed', error: failed instanceof Error ? failed.message : String(failed) }
@@ -94,7 +95,12 @@ export function UsagePage() {
             {(v) => (
               <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13.5px]">
                 <span class="text-bad">Couldn't load usage: {v().error}</span>
-                <button type="button" class="font-medium text-ink underline underline-offset-2" onClick={() => void refetch()}>
+                <button
+                  data-ui="button"
+                  type="button"
+                  class="font-medium text-ink underline underline-offset-2"
+                  onClick={() => void refetch()}
+                >
                   Try again
                 </button>
               </div>
@@ -120,9 +126,9 @@ function Skeleton() {
   return (
     <div aria-busy="true" aria-label="Loading usage" class="space-y-9">
       <div>
-        <div class="h-[18px] w-32 rounded bg-ink/[0.05]" />
+        <div class="h-[18px] w-32 rounded-sm bg-ink/[0.05]" />
         <div class="mt-1 h-12 w-44 rounded-lg bg-ink/[0.06]" />
-        <div class="mt-2 h-4 w-72 max-w-full rounded bg-ink/[0.05]" />
+        <div class="mt-2 h-4 w-72 max-w-full rounded-sm bg-ink/[0.05]" />
         <div class="mt-5 h-[60px] rounded-lg bg-ink/[0.04]" />
       </div>
       <div class="h-[250px] rounded-xl bg-ink/[0.04]" />
@@ -145,6 +151,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
       <For each={chips()}>
         {(c) => (
           <button
+            data-ui="button"
             type="button"
             class="flex h-7 items-center gap-1.5 rounded-full bg-ink/[0.06] pr-2 pl-3 font-medium text-ink hover:bg-ink/[0.1]"
             aria-label={`Remove ${c.label} from the filter`}
@@ -156,7 +163,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
           </button>
         )}
       </For>
-      <button type="button" class="h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
+      <button data-ui="button" type="button" class="h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
         Clear filter
       </button>
     </div>
@@ -166,7 +173,9 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
 function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFilter; pick: (key: FilterKey, value: string) => void }) {
   const [measure, setMeasure] = createSignal<Measure>('cost')
   const r = () => props.report
-  const empty = () => r().totals.turns === 0 && allTokens(r().totals) === 0
+  const hasAgent = () => r().totals.turns > 0 || allTokens(r().totals) > 0
+  const hasCorra = () => (r().machines?.length ?? 0) > 0 || (r().exa?.length ?? 0) > 0
+  const empty = () => !hasAgent() && !hasCorra()
   const rangeWords = () =>
     props.range === 'all' ? 'yet' : `in the last ${RANGES.find((x) => x.value === props.range)?.label.toLowerCase()}`
   return (
@@ -179,37 +188,42 @@ function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFi
           </p>
         }
       >
-        <UsageFigures totals={r().totals} by={props.filter.agent ? harnessOf(props.filter.agent).name : undefined} />
-        <section>
-          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
-            <h2 class="text-[13.5px] font-semibold">
-              {measure() === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(r().step)}
-            </h2>
-            <Segmented
-              label="Measure"
-              value={measure()}
-              options={[
-                { value: 'cost', label: 'Cost' },
-                { value: 'tokens', label: 'Tokens' },
-              ]}
-              onChange={setMeasure}
-            />
-          </div>
-          <UsageChart buckets={r().buckets} step={r().step} measure={measure()} onPick={(a) => props.pick('agent', a)} />
-          <Show when={measure() === 'cost' && r().totals.unpriced_tokens > 0}>
-            <p class="mt-2 px-1 text-[12.5px] text-mute">
-              {tokens(r().totals.unpriced_tokens)} tokens from models with no known price aren't in these bars; switch to Tokens to see
-              them.
-            </p>
-          </Show>
-        </section>
+        <Show when={hasAgent()}>
+          <UsageFigures totals={r().totals} by={props.filter.agent ? harnessOf(props.filter.agent).name : undefined} />
+          <section>
+            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
+              <h2 class="text-[13.5px] font-semibold">
+                {measure() === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(r().step)}
+              </h2>
+              <Segmented
+                label="Measure"
+                value={measure()}
+                options={[
+                  { value: 'cost', label: 'Cost' },
+                  { value: 'tokens', label: 'Tokens' },
+                ]}
+                onChange={setMeasure}
+              />
+            </div>
+            <UsageChart buckets={r().buckets} step={r().step} measure={measure()} onPick={(a) => props.pick('agent', a)} />
+            <Show when={measure() === 'cost' && r().totals.unpriced_tokens > 0}>
+              <p class="mt-2 px-1 text-[12.5px] text-mute">
+                {tokens(r().totals.unpriced_tokens)} tokens from models with no known price aren't in these bars; switch to Tokens to see
+                them.
+              </p>
+            </Show>
+          </section>
+        </Show>
+        <Show when={hasCorra()}>
+          <CorraSpend report={r()} />
+        </Show>
       </Show>
       <Show when={r().limits.length > 0 && r().since !== undefined}>
         <Section title="Usage limits">
           <LimitHistory limits={r().limits} since={r().since!} until={r().until} thinned={r().limits_thinned} />
         </Section>
       </Show>
-      <Show when={!empty()}>
+      <Show when={hasAgent()}>
         <div class="grid grid-cols-1 gap-x-6 gap-y-10 lg:grid-cols-3">
           <Section title="By agent">
             <Breakdown
@@ -269,6 +283,7 @@ function Threads(props: { report: UsageReport }) {
         <For each={shown()}>{(t) => <ThreadRow t={t} />}</For>
         <Show when={hidden() > 0}>
           <button
+            data-ui="button"
             type="button"
             class="flex h-10 w-full items-center px-4 text-[13px] text-mute hover:bg-ink/[0.03] hover:text-ink"
             onClick={() => setAll(true)}

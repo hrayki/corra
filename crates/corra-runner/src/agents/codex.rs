@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
-use corra_proto::{AgentKind, NoticeLevel};
+use corra_proto::{AgentKind, NoticeLevel, valid_session_id};
 use futures_util::future::BoxFuture;
 use tokio::process::Command;
 
@@ -318,6 +318,9 @@ fn store_dir() -> PathBuf {
 }
 
 fn session_files(session: &str) -> Vec<PathBuf> {
+    if !valid_session_id(session) {
+        return vec![];
+    }
     let mut out = vec![];
     let mut stack = vec![store_dir().join("sessions")];
     while let Some(d) = stack.pop() {

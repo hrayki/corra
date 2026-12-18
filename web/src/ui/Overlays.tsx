@@ -27,6 +27,7 @@ export function ToastHost() {
               >
                 <span class="min-w-0 flex-1 leading-snug">{t.message}</span>
                 <button
+                  data-ui="button"
                   type="button"
                   aria-label="Dismiss"
                   class="-mt-0.5 -mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/5 hover:text-ink"
@@ -81,7 +82,8 @@ export function RenameDialog() {
           <form
             role="dialog"
             aria-label="Rename thread"
-            class="w-full max-w-sm rounded-2xl border border-line bg-raised p-4 shadow-[var(--shadow)]"
+            data-ui="dialog"
+            class="w-full max-w-sm rounded-2xl border border-line p-4 shadow-[var(--shadow)]"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault()
@@ -90,6 +92,7 @@ export function RenameDialog() {
           >
             <div class="text-[14px] font-semibold">Rename thread</div>
             <input
+              data-ui="input"
               ref={inputRef}
               class={`${inputClass} mt-3 w-full`}
               placeholder="Thread title"

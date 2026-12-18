@@ -39,6 +39,7 @@ export function SignInForm(props: {
         </a>
       </div>
       <input
+        data-ui="input"
         class={`${inputClass} mt-3 w-full font-mono`}
         autocomplete="off"
         spellcheck={false}

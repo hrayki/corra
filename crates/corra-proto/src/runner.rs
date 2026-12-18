@@ -1,12 +1,17 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, MachineInfo,
-    RequestResponse, StartSpec, ThreadId, ThreadStatus,
+    AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
+    MachineId, MachineInfo, Project, ProjectId, RequestResponse, StartSpec, Thread, ThreadId,
+    ThreadStatus,
 };
 
 pub const MAX_MESSAGE: usize = 64 << 20;
+pub const HUB_PING_INTERVAL: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineSetup {
@@ -38,6 +43,26 @@ pub struct SkillFileRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum RunnerMsg {
+    TunnelOpen {
+        id: String,
+        port: u16,
+    },
+    TunnelData {
+        id: String,
+        data: String,
+    },
+    TunnelClose {
+        id: String,
+    },
+    PhoneVideo {
+        width: u32,
+        height: u32,
+    },
+    PhoneFrame {
+        data: String,
+        config: bool,
+        key: bool,
+    },
     Hello {
         protocol: u32,
         info: MachineInfo,
@@ -48,6 +73,8 @@ pub enum RunnerMsg {
         unsaved: Vec<ThreadId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        copy: bool,
     },
     Event {
         thread: ThreadId,
@@ -138,6 +165,85 @@ pub enum RunnerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hidden_at: Option<i64>,
     },
+    Pull {
+        after: i64,
+    },
+    Fetch {
+        thread: ThreadId,
+        after: i64,
+    },
+    Change {
+        id: String,
+        at: String,
+        change: CopyChange,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum CopyItem {
+    Thread {
+        n: i64,
+        thread: Thread,
+        clocks: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_at: Option<String>,
+    },
+    ThreadGone {
+        n: i64,
+        thread: ThreadId,
+    },
+    ThreadOut {
+        n: i64,
+        thread: ThreadId,
+    },
+    Project {
+        n: i64,
+        project: Project,
+    },
+    ProjectGone {
+        n: i64,
+        project: ProjectId,
+    },
+    Machine {
+        n: i64,
+        machine: Machine,
+    },
+    MachineGone {
+        n: i64,
+        machine: MachineId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopiedEvent {
+    pub seq: i64,
+    pub ts: i64,
+    #[serde(flatten)]
+    pub event: Event,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_seq: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum CopyChange {
+    Update {
+        thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<AgentSettings>,
+    },
+    Delete {
+        thread: ThreadId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +275,21 @@ pub struct LocalSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HubMsg {
+    TunnelOpen {
+        id: String,
+        port: u16,
+    },
+    TunnelData {
+        id: String,
+        data: String,
+    },
+    TunnelClose {
+        id: String,
+    },
+    PhoneInput {
+        input: crate::PhoneInput,
+    },
+    PhoneStop,
     Welcome {
         machine: crate::MachineId,
         acks: Vec<(ThreadId, i64)>,
@@ -186,6 +307,28 @@ pub enum HubMsg {
     Ack {
         thread: ThreadId,
         seq: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hub_seq: Option<i64>,
+    },
+    Pulled {
+        items: Vec<CopyItem>,
+        last: i64,
+        more: bool,
+    },
+    Fetched {
+        thread: ThreadId,
+        start: i64,
+        events: Vec<CopiedEvent>,
+        last_seq: i64,
+        more: bool,
+    },
+    Changed {
+        n: i64,
+    },
+    ChangeDone {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     SaveSessions {
         sessions: Vec<LocalSession>,
@@ -338,6 +481,9 @@ pub enum RunnerRequest {
         name: String,
         value: String,
     },
+    Phone {
+        action: crate::PhoneOp,
+    },
     Changes {
         cwd: String,
     },
@@ -382,16 +528,6 @@ pub enum RunnerRequest {
         prompt: String,
         #[serde(default)]
         env: Vec<(String, String)>,
-    },
-    ClaudeSetupToken {
-        id: String,
-    },
-    ClaudeSetupTokenCode {
-        id: String,
-        code: String,
-    },
-    ClaudeSetupTokenStop {
-        id: String,
     },
     AgentSignIn {
         id: String,

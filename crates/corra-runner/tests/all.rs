@@ -37,14 +37,19 @@ impl Drop for EnvGuard {
 }
 
 mod all {
+    mod copy;
     mod deliveries;
     mod gh;
+    mod hub_silence;
+    mod linked;
     mod local_daemon;
     mod local_store;
     #[cfg(target_os = "linux")]
     mod reaper;
     mod reliability;
+    mod rewind;
     mod session_sync;
     mod setup;
     mod sign_in;
+    mod upgrade;
 }

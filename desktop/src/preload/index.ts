@@ -27,10 +27,13 @@ const api: CorraDesktopApi = {
     remove: invoke("corra:hubs:remove"),
   },
   local: {
-    connected: invoke("corra:local:connected"),
-    call: (body) => ipcRenderer.invoke("corra:local:call", body),
-    onMessage: listen("corra:local:message"),
+    state: invoke("corra:local:state"),
+    open: invoke("corra:local:open"),
+    send: invoke("corra:local:send"),
+    close: invoke("corra:local:close"),
+    onLine: listen("corra:local:line"),
     onConnected: listen("corra:local:connected"),
+    onChanged: listen("corra:local:changed"),
   },
   runner: {
     status: invoke("corra:runner:status"),
@@ -51,6 +54,10 @@ const api: CorraDesktopApi = {
     setActiveThread: invoke("corra:windows:active-thread"),
     notify: invoke("corra:windows:notify"),
     setTrayStats: invoke("corra:windows:tray-stats"),
+  },
+  omarchy: {
+    theme: invoke("corra:omarchy:theme"),
+    onTheme: listen("corra:omarchy:theme"),
   },
   onNavigate: listen("corra:navigate"),
 };

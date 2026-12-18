@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use corra_sign::release::{Policy, SUMS, SUMS_SIG, copy_hashed, valid_version};
+use corra_sign::release::{Policy, SUMS, SUMS_SIG, copy_hashed, sha256_hex, valid_version};
 
 use crate::store::{Blobs, Reading};
 
@@ -97,13 +97,14 @@ impl Releases for Http {
 }
 
 fn verified(
+    version: &str,
     sums: &[u8],
     sig: Option<&[u8]>,
     policy: &Policy,
     mut hash: impl FnMut(&str) -> Result<Option<String>>,
 ) -> Result<Option<bool>> {
     policy.verify_hashed(sums, sig, &[])?;
-    let mut hashed = Vec::new();
+    let mut hashed = vec![(VERSION_FILE, sha256_hex(format!("{version}\n").as_bytes()))];
     for name in FILES {
         let Some(h) = hash(name)? else {
             return Ok(None);
@@ -155,7 +156,7 @@ fn from_blobs(b: &dyn Blobs, local: &Path, version: &str, policy: &Policy) -> Re
         .get(&format!("releases/{version}/{SUMS_SIG}"))?
         .map(|(x, _)| x);
     let dir = fresh_partial(local, version)?;
-    let signed = verified(&sums, sig.as_deref(), policy, |name| {
+    let signed = verified(version, &sums, sig.as_deref(), policy, |name| {
         let Some(mut from) = b.open(&format!("releases/{version}/{name}"))? else {
             return Ok(None);
         };
@@ -171,7 +172,7 @@ fn from_releases(r: &dyn Releases, local: &Path, version: &str, policy: &Policy)
     let sums = r.get(version, SUMS)?;
     let sig = r.get_optional(version, SUMS_SIG)?;
     let dir = fresh_partial(local, version)?;
-    let signed = verified(&sums, sig.as_deref(), policy, |name| {
+    let signed = verified(version, &sums, sig.as_deref(), policy, |name| {
         save(&mut r.open(version, name)?, &dir.join(name)).map(Some)
     })?
     .ok_or_else(|| anyhow!("release {version} is missing a file"))?;
@@ -193,14 +194,14 @@ pub fn local_dir(local: &Path, version: &str) -> PathBuf {
     local.join("releases").join(version)
 }
 
-fn verify_dir(dir: &Path, policy: &Policy) -> Result<bool> {
+fn verify_dir(dir: &Path, policy: &Policy, version: &str) -> Result<bool> {
     let sums = std::fs::read(dir.join(SUMS))?;
     let sig = match std::fs::read(dir.join(SUMS_SIG)) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    verified(&sums, sig.as_deref(), policy, |name| {
+    verified(version, &sums, sig.as_deref(), policy, |name| {
         let mut file = std::fs::File::open(dir.join(name))?;
         Ok(Some(copy_hashed(&mut file, &mut std::io::sink())?))
     })?
@@ -232,7 +233,7 @@ pub fn ensure(
         bail!("{version:?} isn't a version");
     }
     let dir = local_dir(local, version);
-    if let Ok(signed) = verify_dir(&dir, policy) {
+    if let Ok(signed) = verify_dir(&dir, policy, version) {
         return Ok(Ensured {
             dir,
             from: From::Disk,
@@ -320,7 +321,7 @@ pub mod testing {
     }
 
     pub struct Fake {
-        dir: PathBuf,
+        pub dir: PathBuf,
         calls: Mutex<Vec<String>>,
     }
 
@@ -382,6 +383,12 @@ pub mod testing {
                     out.write_all(b"tampered\n").unwrap();
                 }
             }
+            sums.push_str(&format!(
+                "{}  {}\n",
+                sha256_hex(format!("{version}\n").as_bytes()),
+                VERSION_FILE
+            ));
+            std::fs::write(d.join(VERSION_FILE), format!("{version}\n")).unwrap();
             if let Some((pq, ec)) = signer {
                 let sig = corra_sign::sign(sums.as_bytes(), pq, ec).unwrap();
                 std::fs::write(d.join(SUMS_SIG), sig).unwrap();
@@ -796,6 +803,31 @@ mod tests {
             .is_err()
         );
         assert!(d.releases.calls().is_empty());
+    }
+
+    #[test]
+    fn a_signed_release_must_be_the_version_that_was_asked_for() {
+        let d = dirs();
+        let keys = corra_sign::generate().unwrap();
+        let enforce = Policy::new(keys.public.clone(), true);
+        d.releases.publish_signed(
+            "v0.13.0",
+            None,
+            Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
+        );
+        let from = d.releases.dir.join("v0.13.0");
+        let to = d.releases.dir.join("v0.14.0");
+        std::fs::create_dir_all(&to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+        let err = ensure("v0.14.0", &d.local, None, &d.releases, &enforce).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("VERSION doesn't match"),
+            "{err:#}"
+        );
+        assert!(!local_dir(&d.local, "v0.14.0").exists());
     }
 
     #[test]

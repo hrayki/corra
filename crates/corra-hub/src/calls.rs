@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use corra_proto::app::{AppCall, Found, HubSettings, UsageReport};
+use base64::Engine;
+use corra_proto::app::{AppCall, Found, HubSettings, SkillDetails, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -10,8 +11,6 @@ use serde_json::Value;
 use std::future::{Future, ready};
 
 use crate::hub::HubRef;
-
-const EARLIER_TURNS: i64 = 6;
 
 pub async fn from_runner(
     hub: &HubRef,
@@ -79,6 +78,11 @@ pub async fn from_runner(
             Ok(())
         }
         msg @ (RunnerMsg::Hello { .. }
+        | RunnerMsg::TunnelOpen { .. }
+        | RunnerMsg::TunnelData { .. }
+        | RunnerMsg::TunnelClose { .. }
+        | RunnerMsg::PhoneVideo { .. }
+        | RunnerMsg::PhoneFrame { .. }
         | RunnerMsg::SyncLocalThread { .. }
         | RunnerMsg::Event { .. }
         | RunnerMsg::Delta { .. }
@@ -90,7 +94,10 @@ pub async fn from_runner(
         | RunnerMsg::Took { .. }
         | RunnerMsg::Saved { .. }
         | RunnerMsg::ThreadEnded { .. }
-        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg).await,
+        | RunnerMsg::Reply { .. }
+        | RunnerMsg::Pull { .. }
+        | RunnerMsg::Fetch { .. }
+        | RunnerMsg::Change { .. }) => hub.from_runner(machine, tx, msg).await,
     }
 }
 
@@ -158,6 +165,26 @@ fn misrouted() -> anyhow::Error {
     anyhow!("the hub sent a call to the wrong handler")
 }
 
+fn create_pairing_code_call<'a>(
+    hub: &'a HubRef,
+    name: Option<String>,
+) -> BoxFuture<'a, Result<Value>> {
+    to(ready(Ok(hub.pairing_command(name))), |r| {
+        r.create_pairing_code
+    })
+}
+
+fn refresh_usage_call<'a>(
+    hub: &'a HubRef,
+    agent: Option<AgentKind>,
+) -> BoxFuture<'a, Result<Value>> {
+    to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "splits the long app call dispatch into two functions"
+)]
 pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
@@ -169,6 +196,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::DeleteProject { .. } => to(delete_project(hub, call), |r| r.delete_project),
         c @ AppCall::WakeProject { .. } => to(wake_project(hub, c), |r| r.wake_project),
         call @ AppCall::SleepProject { .. } => to(sleep_project(hub, call), |r| r.sleep_project),
+        c @ AppCall::SetProjectIcon { .. } => to(set_project_icon(hub, c), |r| r.set_project_icon),
+        c @ AppCall::RemoveProjectIcon { .. } => {
+            to(remove_project_icon(hub, c), |r| r.remove_project_icon)
+        }
         c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
         c @ AppCall::ProjectSetupLog { .. } => to(runtime_info(hub, c), |r| r.project_setup_log),
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
@@ -198,12 +229,20 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::AgentCancelSignIn { .. }) => agent_sign_in(hub, c),
         call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
         call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
-        AppCall::CreatePairingCode { name } => to(ready(Ok(hub.pairing_command(name))), |r| {
-            r.create_pairing_code
-        }),
+        AppCall::CreatePairingCode { name } => create_pairing_code_call(hub, name),
         call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
         call @ AppCall::RemoveMachine { .. } => to(remove_machine(hub, call), |r| r.remove_machine),
         c @ AppCall::DestroyMachine { .. } => to(destroy_machine(hub, c), |r| r.destroy_machine),
+        other => exec_call_more(hub, other),
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the other half of the app call dispatch"
+)]
+fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Value>> {
+    match call {
         c @ AppCall::TermOpen { .. } => to(term_open(hub, c), |r| r.term_open),
         c @ AppCall::TermAttach { .. } => to(term_attach(hub, c), |r| r.term_attach),
         c @ AppCall::TermInput { .. } => to(term_input(hub, c), |r| r.term_input),
@@ -230,11 +269,13 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::ChatgptFinishSignIn { .. }
         | AppCall::ChatgptCancelSignIn
         | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
-        c @ (AppCall::ClaudeAuth
-        | AppCall::ClaudeSignIn
-        | AppCall::ClaudeFinishSignIn { .. }
-        | AppCall::ClaudeCancelSignIn) => to(claude_call(hub, c, None), |r| r.claude_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
+        AppCall::PhoneStatus => to(phone_status(hub), |r| r.phone_status),
+        AppCall::PhoneOpen => to(phone_open(hub), |r| r.phone_open),
+        AppCall::PhoneClose => to(phone_close(hub), |r| r.phone_close),
+        AppCall::PhoneInput { input } => to(phone_input(hub, input), |r| r.phone_input),
+        AppCall::Phone { action } => to(crate::phone::panel_action(hub, action), |r| r.phone),
+        AppCall::PhoneTakeOver => to(phone_take_over(hub), |r| r.phone_take_over),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
@@ -244,12 +285,12 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
         c @ AppCall::SetPick { .. } => to(set_pick(hub, c), |r| r.set_pick),
         c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
+        c @ AppCall::GetSkill { .. } => to(get_skill(hub, c), |r| r.get_skill),
         c @ AppCall::DeleteSkill { .. } => to(delete_skill(hub, c), |r| r.delete_skill),
-        AppCall::RefreshUsage { agent } => {
-            to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
-        }
+        AppCall::RefreshUsage { agent } => refresh_usage_call(hub, agent),
         c @ AppCall::UsageStats { .. } => to(usage_stats(hub, c), |r| r.usage_stats),
         AppCall::Subscribe { .. }
+        | AppCall::UseHub { .. }
         | AppCall::Unsubscribe { .. }
         | AppCall::Presence { .. }
         | AppCall::PushKey
@@ -257,6 +298,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::PushUnsubscribe
         | AppCall::PushTest
         | AppCall::Ping => Box::pin(ready(Err(misrouted()))),
+        other => {
+            drop(other);
+            Box::pin(ready(Err(misrouted())))
+        }
     }
 }
 
@@ -277,23 +322,6 @@ async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
     Ok(chatgpt.status().await)
 }
 
-pub async fn claude_call(
-    hub: &HubRef,
-    call: AppCall,
-    owner: Option<String>,
-) -> Result<ClaudeSignIn> {
-    if let AppCall::ClaudeFinishSignIn { code } = &call {
-        return hub.finish_claude_sign_in(code).await;
-    }
-    if matches!(call, AppCall::ClaudeSignIn) {
-        return hub.start_claude_sign_in(owner).await;
-    }
-    if matches!(call, AppCall::ClaudeCancelSignIn) {
-        return Ok(hub.cancel_claude_sign_in());
-    }
-    Ok(hub.claude_sign_in_status())
-}
-
 async fn runtime_info(hub: &HubRef, call: AppCall) -> Result<ProjectRuntime> {
     let AppCall::ProjectSetupLog { project } = call else {
         return Err(misrouted());
@@ -309,6 +337,26 @@ async fn list_providers(hub: &HubRef) -> Result<Vec<ProviderInfo>> {
     Ok(hub.providers().info(hub).await)
 }
 
+async fn phone_status(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_status(hub).await)
+}
+
+async fn phone_open(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_open(hub).await)
+}
+
+async fn phone_close(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::panel_close(hub).await)
+}
+
+async fn phone_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
+    crate::phone::panel_input(hub, input).await
+}
+
+async fn phone_take_over(hub: &HubRef) -> Result<PhoneStatus> {
+    Ok(crate::phone::take_over(hub).await)
+}
+
 async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     let AppCall::Earlier {
         thread,
@@ -318,16 +366,7 @@ async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     else {
         return Err(misrouted());
     };
-    let (turns, cap) = match to_seq {
-        Some(to) => (
-            EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
-            None,
-        ),
-        None => (EARLIER_TURNS, Some(crate::hub::threads::TAIL_MAX_EVENTS)),
-    };
-    let mut h = hub.history_window(thread, before_seq, turns, cap).await?;
-    crate::hub::threads::slim_events(&mut h.events);
-    Ok(h)
+    hub.earlier(thread, before_seq, to_seq).await
 }
 
 async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
@@ -422,6 +461,26 @@ async fn wake_project(hub: &HubRef, call: AppCall) -> Result<Woken> {
         let m = hub.wake_project(project).await?;
         Woken { machine: m }
     })
+}
+
+async fn set_project_icon(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::SetProjectIcon { project, png } = call else {
+        return Err(misrouted());
+    };
+    if png.len() > crate::hub::MAX_PROJECT_ICON_BYTES.div_ceil(3) * 4 {
+        bail!("a project icon is at most 2 MB");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|_| anyhow!("the project icon didn't arrive whole"))?;
+    hub.set_project_icon(project, bytes).await
+}
+
+async fn remove_project_icon(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::RemoveProjectIcon { project } = call else {
+        return Err(misrouted());
+    };
+    hub.remove_project_icon(project).await
 }
 
 async fn sleep_project(hub: &HubRef, call: AppCall) -> Result<()> {
@@ -978,6 +1037,13 @@ async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
         return Err(misrouted());
     };
     hub.set_skill(&name, files).await
+}
+
+async fn get_skill(hub: &HubRef, call: AppCall) -> Result<SkillDetails> {
+    let AppCall::GetSkill { name } = call else {
+        return Err(misrouted());
+    };
+    hub.skill(&name).await
 }
 
 async fn delete_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {

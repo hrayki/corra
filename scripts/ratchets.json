@@ -96,14 +96,11 @@
     "crates/corra-runner/src/agents/claude/import.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 1,
-    "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 2
   },
   "clippy::wildcard_enum_match_arm": {
-    "crates/corra-hub/src/db.rs": 1,
     "crates/corra-hub/src/exa.rs": 1,
-    "crates/corra-hub/src/find.rs": 4,
     "crates/corra-hub/src/follow.rs": 4,
     "crates/corra-hub/src/gitproxy.rs": 1,
     "crates/corra-hub/src/hub/approvals.rs": 1,
@@ -131,8 +128,6 @@
     "crates/corra-runner/src/agents/claude/import.rs": 2,
     "crates/corra-runner/src/agents/mod.rs": 2,
     "crates/corra-runner/src/agents/replay.rs": 21,
-    "crates/corra-runner/src/local/socket.rs": 1,
-    "crates/corra-runner/src/local/store.rs": 5,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 1
   },
@@ -155,17 +150,16 @@
     "rust field-leak corra_hub::hub::Hub::providers": 1,
     "rust field-leak corra_hub::hub::Hub::secrets": 1,
     "rust field-leak corra_runner::agents::acp::Acp::early": 1,
-    "rust field-leak corra_runner::agents::acp::Acp::io": 1,
     "rust field-leak corra_runner::agents::acp::Choices::collab": 1,
     "rust field-leak corra_runner::agents::acp::Choices::effort": 1,
     "rust field-leak corra_runner::agents::acp::Choices::model": 1,
     "rust field-leak corra_runner::agents::acp::Watch::events": 1,
     "rust field-leak corra_runner::agents::child::JsonlChild::rec": 1,
-    "rust module-cycle corra_hub::auth,corra_hub::context,corra_hub::downloads,corra_hub::exa,corra_hub::files,corra_hub::github,corra_hub::github_auth,corra_hub::hub,corra_hub::lifecycle,corra_hub::manage,corra_hub::notify,corra_hub::providers,corra_hub::reminders,corra_hub::schedule,corra_hub::tools,corra_hub::uploads,corra_hub::usage": 1,
+    "rust module-cycle corra_hub::auth,corra_hub::context,corra_hub::downloads,corra_hub::exa,corra_hub::files,corra_hub::github,corra_hub::github_auth,corra_hub::hub,corra_hub::lifecycle,corra_hub::manage,corra_hub::notify,corra_hub::phone,corra_hub::providers,corra_hub::reminders,corra_hub::schedule,corra_hub::tools,corra_hub::tunnels,corra_hub::uploads,corra_hub::usage": 1,
     "rust module-cycle corra_hub::hub::approvals,corra_hub::hub::projects,corra_hub::hub::runner,corra_hub::hub::threads": 1,
+    "rust shallow-module corra_core": 1,
     "rust shallow-module corra_proto": 1,
-    "rust shallow-module corra_runner::local": 1,
-    "rust tangle corra_hub::github::Api,corra_hub::github::Gh,corra_hub::github::checks_summary,corra_hub::github::run,corra_hub::github_auth::client_id,corra_hub::github_auth::current,corra_hub::github_auth::needs_sign_in,corra_hub::github_auth::post_form,corra_hub::github_auth::publish,corra_hub::github_auth::publish_if_changed,corra_hub::github_auth::refresh,corra_hub::github_auth::save,corra_hub::github_auth::save_same_sign_in,corra_hub::github_auth::sign_in_count,corra_hub::github_auth::status,corra_hub::github_auth::stored,corra_hub::github_auth::token,corra_hub::github_auth::token_after_rejected,corra_hub::github_auth::web,corra_hub::hub::Hub,corra_hub::hub::HubRef,corra_hub::lifecycle::delete_machine,corra_hub::lifecycle::lost,corra_hub::lifecycle::provider_gone,corra_hub::lifecycle::reset_project,corra_hub::lifecycle::rest,corra_hub::lifecycle::retire,corra_hub::lifecycle::retire_replaced,corra_hub::lifecycle::retire_thread_ephemeral,corra_hub::lifecycle::settle_threads,corra_hub::lifecycle::sleep_now,corra_hub::lifecycle::sleep_project,corra_hub::lifecycle::stop_sessions,corra_hub::lifecycle::unused_old,corra_hub::manage::defs,corra_hub::notify::deliver,corra_hub::notify::enabled,corra_hub::notify::on_event,corra_hub::notify::send,corra_hub::notify::someone_looking,corra_hub::notify::subscriptions,corra_hub::notify::unsubscribe,corra_hub::notify::vapid_key,corra_hub::providers::ProjectStageGuard,corra_hub::providers::Provider,corra_hub::providers::Providers,corra_hub::providers::await_runner,corra_hub::providers::daytona::Daytona,corra_hub::providers::e2b::E2b,corra_hub::providers::http::optional_secret,corra_hub::providers::http::secret,corra_hub::providers::hub_id,corra_hub::providers::hub_tag,corra_hub::providers::modal::Modal,corra_hub::providers::runner_label,corra_hub::providers::sprites::Sprites,corra_hub::reminders::clear_thread,corra_hub::reminders::list,corra_hub::reminders::publish,corra_hub::schedule::auto_resume,corra_hub::schedule::cancel_continue,corra_hub::schedule::is_quiet_turn,corra_hub::schedule::note_cache_use,corra_hub::schedule::plan_continue,corra_hub::schedule::planned_continue,corra_hub::schedule::resume_off,corra_hub::schedule::save_cache_use,corra_hub::schedule::take_quiet_turn,corra_hub::schedule::tries,corra_hub::tools::defs_for,corra_hub::tools::defs_for_async,corra_hub::tools::resume,corra_hub::tools::store_secret,corra_hub::usage::ingest_rate_limit,corra_hub::usage::load,corra_hub::usage::load_stored,corra_hub::usage::note_turn_completed,corra_hub::usage::publish_current,corra_hub::usage::record_limit_hit": 1,
+    "rust tangle corra_hub::github::Api,corra_hub::github::Gh,corra_hub::github::checks_summary,corra_hub::github::run,corra_hub::github_auth::client_id,corra_hub::github_auth::current,corra_hub::github_auth::needs_sign_in,corra_hub::github_auth::post_form,corra_hub::github_auth::publish,corra_hub::github_auth::publish_if_changed,corra_hub::github_auth::refresh,corra_hub::github_auth::save,corra_hub::github_auth::save_same_sign_in,corra_hub::github_auth::sign_in_count,corra_hub::github_auth::status,corra_hub::github_auth::stored,corra_hub::github_auth::token,corra_hub::github_auth::token_after_rejected,corra_hub::github_auth::web,corra_hub::hub::Hub,corra_hub::hub::HubRef,corra_hub::lifecycle::delete_machine,corra_hub::lifecycle::lost,corra_hub::lifecycle::provider_gone,corra_hub::lifecycle::reset_project,corra_hub::lifecycle::rest,corra_hub::lifecycle::retire,corra_hub::lifecycle::retire_replaced,corra_hub::lifecycle::retire_thread_ephemeral,corra_hub::lifecycle::settle_threads,corra_hub::lifecycle::sleep_now,corra_hub::lifecycle::sleep_project,corra_hub::lifecycle::stop_sessions,corra_hub::lifecycle::unused_old,corra_hub::manage::defs,corra_hub::notify::deliver,corra_hub::notify::enabled,corra_hub::notify::on_event,corra_hub::notify::send,corra_hub::notify::someone_looking,corra_hub::notify::subscriptions,corra_hub::notify::unsubscribe,corra_hub::notify::vapid_key,corra_hub::phone::defs,corra_hub::phone::frame,corra_hub::phone::holder_state,corra_hub::phone::publish_status,corra_hub::phone::release_holder,corra_hub::phone::settings_changed,corra_hub::phone::status,corra_hub::phone::turn_ended,corra_hub::phone::video,corra_hub::providers::ProjectStageGuard,corra_hub::providers::Provider,corra_hub::providers::Providers,corra_hub::providers::agent37::Agent37,corra_hub::providers::await_runner,corra_hub::providers::daytona::Daytona,corra_hub::providers::e2b::E2b,corra_hub::providers::http::optional_secret,corra_hub::providers::http::secret,corra_hub::providers::hub_id,corra_hub::providers::hub_tag,corra_hub::providers::modal::Modal,corra_hub::providers::runner_label,corra_hub::providers::sprites::Sprites,corra_hub::reminders::clear_thread,corra_hub::reminders::list,corra_hub::reminders::publish,corra_hub::schedule::auto_resume,corra_hub::schedule::cancel_continue,corra_hub::schedule::is_quiet_turn,corra_hub::schedule::note_cache_use,corra_hub::schedule::plan_continue,corra_hub::schedule::planned_continue,corra_hub::schedule::resume_off,corra_hub::schedule::save_cache_use,corra_hub::schedule::take_quiet_turn,corra_hub::schedule::tries,corra_hub::tools::defs_for,corra_hub::tools::defs_for_async,corra_hub::tools::resume,corra_hub::tools::store_secret,corra_hub::tunnels::close,corra_hub::tunnels::data,corra_hub::tunnels::open,corra_hub::tunnels::send,corra_hub::usage::ingest_rate_limit,corra_hub::usage::load,corra_hub::usage::load_stored,corra_hub::usage::note_turn_completed,corra_hub::usage::publish_current,corra_hub::usage::record_limit_hit": 1,
     "rust wide-directory crates/corra-hub/src/": 1,
     "rust wide-directory crates/corra-hub/tests/all/": 1,
     "rust wide-directory crates/corra-runner/src/": 1,
@@ -237,7 +231,7 @@
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 2,
     "crates/corra-runner/tests/all/deliveries.rs": 1,
-    "crates/corra-runner/tests/all/local_daemon.rs": 2
+    "crates/corra-runner/tests/all/local_daemon.rs": 1
   },
   "unsafe-cast": {
     "web/src/lib/markdown.ts": 1,

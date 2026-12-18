@@ -988,15 +988,16 @@ mod tests {
         let (open, open_rx) = std::sync::mpsc::channel();
         let gate = fetch::testing::Gate {
             inner: Disk::new(&t.path().join("bucket")),
-            at: "releases/c/corra-runner".into(),
+            at: format!("releases/{}/corra-runner", "v0.13.0"),
             reached: Mutex::new(Some(reached_tx)),
             open: Mutex::new(Some(open_rx)),
         };
         let mut l = launcher(t.path(), Some(Arc::new(gate)), releases.clone());
-        for v in ["z", "a", "b", "c"] {
+        let (vz, va, vb, vc) = ("v0.10.0", "v0.11.0", "v0.12.0", "v0.13.0");
+        for v in [vz, va, vb, vc] {
             releases.publish(v, None);
         }
-        for v in ["z", "a", "b"] {
+        for v in [vz, va, vb] {
             fetch::ensure(
                 v,
                 &l.cfg.local,
@@ -1007,35 +1008,48 @@ mod tests {
             .unwrap();
         }
         set(&mut l, |s| {
-            s.start_with("a");
-            s.confirm("a");
-            s.switch("b");
+            s.start_with(va);
+            s.confirm(va);
+            s.switch(vb);
         });
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("c".into(), "b", reply);
+        l.ask_switch(vc.into(), vb, reply);
         reached.recv_timeout(Duration::from_secs(20)).unwrap();
-        l.confirm("b").unwrap();
+        l.confirm(vb).unwrap();
         open.send(()).unwrap();
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
             Answer::Done { ok: true }
         );
-        assert_eq!(l.st.current.as_deref(), Some("c"));
+        assert_eq!(l.st.current.as_deref(), Some(vc));
         let bucket = Disk::new(&t.path().join("bucket"));
         for name in fetch::FILES
             .iter()
             .chain([corra_sign::release::SUMS].iter())
         {
             assert!(
-                bucket.get(&format!("releases/c/{name}")).unwrap().is_some(),
+                bucket
+                    .get(&format!("releases/{vc}/{name}"))
+                    .unwrap()
+                    .is_some(),
                 "{name}"
             );
         }
-        assert!(bucket.get("releases/z/corra-hub").unwrap().is_none());
-        assert!(bucket.get("releases/a/corra-hub").unwrap().is_some());
+        assert!(
+            bucket
+                .get(&format!("releases/{vz}/corra-hub"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bucket
+                .get(&format!("releases/{va}/corra-hub"))
+                .unwrap()
+                .is_some()
+        );
         let got = fetch::ensure(
-            "c",
+            vc,
             &l.cfg.local,
             None,
             &*releases,
@@ -1046,26 +1060,49 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_downgrade() {
+    fn a_date_version_updates_to_the_first_semver_release() {
+        let t = tempfile::tempdir().unwrap();
+        let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
+        let date = "2026.12.18-120000-655892c";
+        releases.publish(date, None);
+        releases.publish("v0.13.0", None);
+        let mut l = launcher(t.path(), None, releases);
+        set(&mut l, |s| {
+            s.start_with(date);
+            s.confirm(date);
+        });
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v0.13.0".into(), date, reply);
+        assert!(fetched(&mut l));
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Answer::Done { ok: true }
+        );
+        assert_eq!(l.st.current.as_deref(), Some("v0.13.0"));
+    }
+
+    #[test]
+    fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_releases_after() {
         let t = tempfile::tempdir().unwrap();
         let keys = corra_sign::generate().unwrap();
         let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
-        releases.publish("v1", None);
+        releases.publish("v0.12.0", None);
         releases.publish_signed(
-            "v2",
+            "v0.13.0",
             None,
             Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
         );
+        releases.publish("v0.14.0", None);
         let mut l = launcher(t.path(), None, releases);
         l.policy = Policy::new(keys.public.clone(), false);
         set(&mut l, |s| {
-            s.start_with("v1");
-            s.confirm("v1");
+            s.start_with("v0.12.0");
+            s.confirm("v0.12.0");
         });
         assert!(!l.st.signed_only);
 
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v2".into(), "v1", reply);
+        l.ask_switch("v0.13.0".into(), "v0.12.0", reply);
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1075,7 +1112,13 @@ mod tests {
         assert!(store::load(&*l.state).unwrap().0.signed_only);
 
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v1".into(), "v2", reply);
+        l.ask_switch("v0.12.0".into(), "v0.13.0", reply);
+        assert!(!fetched(&mut l));
+        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(refusal(&told).contains("isn't signed"), "{told:?}");
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v0.14.0".into(), "v0.13.0", reply);
         assert!(!fetched(&mut l));
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(refusal(&told).contains("isn't signed"), "{told:?}");

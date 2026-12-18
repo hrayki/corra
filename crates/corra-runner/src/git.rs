@@ -260,6 +260,20 @@ pub fn session_env_pairs(
     env
 }
 
+pub(crate) fn thread_header_key(hub_url: &str, git_proxy: Option<&str>) -> Option<String> {
+    let hub = hub_url.trim_end_matches('/');
+    if hub.is_empty() {
+        return None;
+    }
+    let proxy = git_proxy
+        .map(|p| p.trim_end_matches('/'))
+        .filter(|p| !p.is_empty());
+    Some(match proxy {
+        Some(proxy) => format!("http.{proxy}/.extraHeader"),
+        None => format!("http.{hub}/.extraHeader"),
+    })
+}
+
 fn proxy_entries(
     hub_url: &str,
     git_proxy: Option<&str>,

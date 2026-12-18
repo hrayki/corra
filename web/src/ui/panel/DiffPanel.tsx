@@ -45,7 +45,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
     }),
   )
   return (
-    <div>
+    <div data-ui="changes-panel">
       <WakeNotice thread={props.thread} compact />
       <Show when={c()?.error && c()!.at}>
         <p class="border-b border-line px-3 py-2 text-[12px] text-mute">
@@ -111,6 +111,7 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
   return (
     <div ref={el} class="border-b border-line">
       <button
+        data-ui="button"
         class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}
@@ -147,10 +148,10 @@ function TurnDiff(props: { thread: string; turn: string; file?: string }) {
     return (t?.checkpoint ?? []).filter((r) => r.before && r.files.length).map((r) => ({ repo: r.repo, from: r.before!, to: r.after }))
   })
   return (
-    <div>
+    <div data-ui="changes-panel">
       <div class="flex items-center gap-2 border-b border-line px-3 py-2 text-[12px] text-mute">
         <span class="min-w-0 flex-1">{state.views[props.thread]?.partial ? 'What this turn changed' : `What turn ${n()} changed`}</span>
-        <button class="rounded-md px-1.5 py-0.5 text-ink hover:bg-ink/5" onClick={() => setPanel({ kind: 'diff' })}>
+        <button data-ui="button" class="rounded-md px-1.5 py-0.5 text-ink hover:bg-ink/5" onClick={() => setPanel({ kind: 'diff' })}>
           Show uncommitted changes
         </button>
       </div>
@@ -203,6 +204,7 @@ function FileDiffView(props: { f: FileDiff; focus: boolean }) {
   return (
     <div ref={el} class="border-b border-line">
       <button
+        data-ui="button"
         class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}

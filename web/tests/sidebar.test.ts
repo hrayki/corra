@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -49,6 +49,145 @@ test('opening a thread low in a scrolled sidebar keeps the sidebar where it was 
     await nav.locator(`a[href="${id}"][aria-current="page"]`).waitFor()
     assert.equal(await nav.evaluate((n) => n.scrollTop), before)
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('href')), id)
+  } finally {
+    await context.close()
+  }
+})
+
+const holdCtrl = (page: Page) =>
+  page.evaluate(() =>
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true })),
+  )
+
+const loadProject = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('add-project')))
+
+const fire = (page: Page, event: string, id: string) =>
+  page.evaluate(([name, thread]) => window.dispatchEvent(new CustomEvent(name, { detail: thread })), [event, id])
+
+const nestedUnder = (page: Page, href: string) => page.locator(`aside a[href="${href}"]`).evaluate((a) => a.classList.contains('pl-7'))
+
+const numbered = (page: Page) =>
+  page.locator('nav a[href^="#/t/"]').evaluateAll((links) =>
+    links.flatMap((a) => {
+      const num = a.querySelector('kbd')?.textContent?.trim()
+      return num ? [{ href: a.getAttribute('href'), num }] : []
+    }),
+  )
+
+async function sidebarWithLoadedProject(page: Page) {
+  await page.goto(`${base}tests/sidebar/index.html`)
+  await page.locator('a[href="#/t/603"]').waitFor()
+  await loadProject(page)
+  await holdCtrl(page)
+  await page.locator('a[href="#/t/703"] kbd').waitFor()
+}
+
+test('holding Ctrl numbers the threads 1 to 9 across the whole sidebar after another project loads', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await sidebarWithLoadedProject(page)
+    const rows = await numbered(page)
+    assert.deepEqual(
+      rows.map((r) => r.href),
+      ['#/t/703', '#/t/702', '#/t/701', '#/t/603', '#/t/602', '#/t/601', '#/t/503', '#/t/502', '#/t/501'],
+    )
+    assert.deepEqual(
+      rows.map((r) => r.num),
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
+    )
+  } finally {
+    await context.close()
+  }
+})
+
+test('a settled child of an open parent shows in Settled and an open child of a settled parent shows among open threads', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    await page.locator('nav a[href="#/t/open-parent"]').waitFor()
+    assert.deepEqual(await page.locator('nav a[href^="#/t/"]').evaluateAll((links) => links.map((a) => a.getAttribute('href'))), [
+      '#/t/plain-open',
+      '#/t/open-under-settled',
+      '#/t/open-parent',
+    ])
+    assert.equal(await nestedUnder(page, '#/t/open-under-settled'), false)
+    const openToggle = page.locator('nav button[title="1 thread under this one: 1 failed"]')
+    await openToggle.waitFor()
+    assert.equal(await openToggle.getAttribute('aria-label'), 'Show 1 thread under this one')
+    assert.equal(await openToggle.locator('.bg-bad').count(), 1)
+    assert.equal(await openToggle.locator('.bg-warn').count(), 0)
+    await holdCtrl(page)
+    await page.locator('nav a[href="#/t/open-parent"] kbd').waitFor()
+    assert.deepEqual(
+      (await numbered(page)).map((r) => r.num),
+      ['1', '2', '3'],
+    )
+    const settled = page.locator('aside button', { hasText: 'Settled' })
+    await settled.waitFor()
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '2')
+    await settled.click()
+    await page.locator('aside a[href="#/t/settled-child"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/settled-child'), false)
+    await page.locator('aside a[href="#/t/settled-parent"]').waitFor()
+    const settledToggle = page.locator('aside button[title="1 thread under this one: 1 finished"]')
+    await settledToggle.waitFor()
+    assert.equal(await settledToggle.locator('.bg-warn').count(), 0)
+    assert.equal(await settledToggle.locator('[class*="bg-faint"]').count(), 1)
+    assert.equal(await page.locator('aside a[href="#/t/settled-under-settled"]').count(), 0)
+    await settledToggle.click()
+    await page.locator('aside a[href="#/t/settled-under-settled"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/settled-under-settled'), true)
+    assert.equal(await page.locator('nav a[href="#/t/settled-child"]').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('settling a nested child moves it to Settled and reopening it nests it under its open parent again', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    const openToggle = page.locator('nav button[title="1 thread under this one: 1 failed"]')
+    await openToggle.waitFor()
+    await fire(page, 'settle-thread', 'open-child')
+    await openToggle.waitFor({ state: 'detached' })
+    const settled = page.locator('aside button', { hasText: 'Settled' })
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '3')
+    await settled.click()
+    const childRow = page.locator('aside a[href="#/t/open-child"]')
+    await childRow.waitFor()
+    assert.equal(await nestedUnder(page, '#/t/open-child'), false)
+    await fire(page, 'reopen-thread', 'open-child')
+    await childRow.waitFor({ state: 'detached' })
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '2')
+    await openToggle.waitFor()
+    assert.equal(await page.locator('aside a[href="#/t/open-child"]').count(), 0)
+    await openToggle.click()
+    await page.locator('nav a[href="#/t/open-child"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/open-child'), true)
+  } finally {
+    await context.close()
+  }
+})
+
+test('the Ctrl+N shortcut opens the thread whose row shows N after another project loads', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await sidebarWithLoadedProject(page)
+    const byNum = new Map((await numbered(page)).map((r) => [r.num, r.href]))
+    for (let n = 1; n <= 9; n++) {
+      const href = byNum.get(String(n))
+      assert.ok(href, `no row shows ${n}`)
+      const got = await page.evaluate((code) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: code.slice(-1), code, ctrlKey: true, shiftKey: true, bubbles: true }))
+        return location.hash
+      }, `Digit${n}`)
+      assert.equal(got, href, `Ctrl+N for ${n}`)
+    }
   } finally {
     await context.close()
   }

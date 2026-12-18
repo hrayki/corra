@@ -27,6 +27,7 @@ async fn connect_runner(
         waiting: vec![],
         unsaved: vec![],
         fresh: false,
+        copy: false,
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await
@@ -60,7 +61,7 @@ async fn next_ack(
             .unwrap();
         if let Message::Text(t) = msg {
             let parsed: HubMsg = serde_json::from_str(&t).unwrap();
-            if let HubMsg::Ack { thread, seq } = parsed {
+            if let HubMsg::Ack { thread, seq, .. } = parsed {
                 return (thread, seq);
             }
         }

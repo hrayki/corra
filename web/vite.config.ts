@@ -18,5 +18,5 @@ export default defineConfig({
       '/blob': hub,
     },
   },
-  build: { target: 'es2023', sourcemap: false },
+  build: { target: 'es2023', sourcemap: false, assetsInlineLimit: 0 },
 })

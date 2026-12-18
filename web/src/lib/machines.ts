@@ -114,15 +114,19 @@ export function recentFolders(project: Project): string[] {
   const home = projectFolder(project)
   const seen = new Set<string>([home])
   const out: string[] = []
-  const list = Object.values(state.threads)
-    .filter((t) => !t.hidden_at && !t.worktree && t.project === project.id && t.cwd.trim())
-    .sort((a, b) => b.updated_at - a.updated_at)
-  for (const t of list) {
-    const c = t.cwd.trim()
-    if (!seen.has(c)) {
+  const add = (raw: string) => {
+    const c = raw.trim()
+    if (c && !seen.has(c)) {
       seen.add(c)
       out.push(c)
     }
   }
+  if (state.local.machine && projectMachine(project)?.id === state.local.machine) {
+    for (const c of state.local.recentFolders) add(c)
+  }
+  const list = Object.values(state.threads)
+    .filter((t) => !t.hidden_at && !t.worktree && t.project === project.id && t.cwd.trim())
+    .sort((a, b) => b.updated_at - a.updated_at)
+  for (const t of list) add(t.cwd)
   return out
 }

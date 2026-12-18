@@ -929,6 +929,23 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
 }
 
 #[tokio::test]
+async fn stream_file_refuses_non_regular_files() {
+    let err = corra_runner::files::handle(
+        RunnerRequest::StreamFile {
+            transfer: "t-device".into(),
+            path: "/dev/null".into(),
+        },
+        "http://127.0.0.1:1",
+        "tok",
+        "tok",
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("regular file"), "{err}");
+}
+
+#[tokio::test]
 async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
     let _env = crate::EnvGuard::lock().await;
     let payload: Vec<u8> = (0..131_072).map(|i| (i % 197) as u8).collect();

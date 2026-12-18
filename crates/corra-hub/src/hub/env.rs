@@ -3,7 +3,7 @@ use corra_proto::*;
 use rusqlite::OptionalExtension;
 
 use super::Hub;
-use crate::db::Readable;
+use corra_core::Readable;
 
 struct Meta {
     label: String,
@@ -103,13 +103,37 @@ impl Hub {
         }
     }
 
-    pub async fn exa_call(
+    async fn exa_call(
         &self,
         tool: &str,
         input: serde_json::Value,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<(serde_json::Value, f64)> {
         let key = self.exa_key().await?;
-        self.exa.call(&self.http, key, tool, input).await
+        self.exa.call_priced(&self.http, key, tool, input).await
+    }
+
+    pub async fn exa_call_for(
+        &self,
+        thread: ThreadId,
+        project: ProjectId,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let (out, usd) = self.exa_call(tool, input).await?;
+        if let Err(e) = self
+            .db
+            .record_exa_call(
+                thread,
+                project,
+                corra_proto::now_ms(),
+                tool.to_string(),
+                usd,
+            )
+            .await
+        {
+            tracing::warn!("couldn't record an Exa call's price: {e:#}");
+        }
+        Ok(out)
     }
 
     pub fn set_exa_url(&self, url: String) {

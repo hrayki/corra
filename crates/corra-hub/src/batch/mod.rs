@@ -3,7 +3,7 @@ pub mod wake;
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::db::{opt_uuid, uuid};
+use corra_core::{opt_uuid, uuid};
 use wake::{Change, Member, Outcome, Step, WakeUp};
 
 const BRIEF_CHARS: usize = 600;

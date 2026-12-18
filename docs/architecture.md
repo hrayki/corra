@@ -10,17 +10,22 @@
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
   proxies local git traffic and file transfers, and serves the thread's panel (changes, files, streaming downloads,
   terminal). When started with `--local-socket PATH`, or `--local` for `~/.corra/local.sock` (mode `0600`), it also
-  speaks native `AppCall`/`HubToApp` directly to Desktop and stores local thread state in
-  `$XDG_DATA_HOME/corra/local.db` (default `~/.local/share/corra/local.db`) so threads keep working offline and replay
-  idempotently on reconnect. It updates itself from the hub once nothing has needed it for two minutes and nothing runs
-  in the background, or on demand from Settings or the project page. On Linux it starts as a small parent that reaps
-  orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
+  speaks native `AppCall`/`HubToApp` directly to Desktop and keeps the laptop's threads in
+  `$XDG_DATA_HOME/corra/copy.db` (default `~/.local/share/corra/copy.db`; `--data-dir` names another folder) so they
+  keep working offline and replay idempotently on reconnect. It updates itself from the hub once nothing has needed it
+  for two minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts
+  as a small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
 - **Desktop** (`desktop`, Electron, Linux x64): loads the bundled `web/dist` locally over `corra-app://local/` and
   proxies `/auth/`, `/download/`, `/upload/`, `/media/` and `/blob/` requests to the active hub from the main process.
-  Its web store merges the hub and local runner snapshots so local computer threads keep working in the same interface
-  when the hub is offline. The runner owns its paths, flags and service: Desktop asks `corra-runner paths` where the
+  Each window talks to one server: the local runner, over its own pipe through the main process, when the runner is
+  paired with the active hub; otherwise the hub, or the runner alone when no hub is set up. The main process tells
+  windows when the runner comes or goes, and a window switches between the runner and the hub to follow it. Through the
+  runner, a window sends `use_hub` with its sign-in, which the runner keeps in memory only. The runner passes its calls
+  to the hub, and when the hub doesn't answer within two seconds or drops, serves it from the copy: the laptop's own
+  threads keep working, and messages to cloud threads wait until the hub is back.
+  The runner owns its paths, flags and service: Desktop asks `corra-runner paths` where the
   local socket, uploads and image copies are, and starts, pairs and restarts it with `corra-runner up`, `pair --service`
   and `service restart`. Pairing stops the offline runner and starts the hub-connected runner as a user service on the
   same socket and data, so threads started offline sync to the hub. At launch Desktop checks the runner first
@@ -32,7 +37,11 @@
   paired with or found paired, so a computer removed in Settings › Machines stays unpaired; a failed attempt is tried
   again at the next launch. Everything Desktop offers the app is one typed contract, `desktop/src/shared/bridge.ts`,
   which its main process, preload and the app all check against. It also handles multi-hub switching, the system tray,
-  pop-out thread windows and signed self-updates.
+  pop-out thread windows and signed self-updates. On Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`):
+  the palette from `colors.toml` in `~/.local/state/omarchy/current/theme/` (Omarchy 3's
+  `~/.config/omarchy/current/theme/` when that's missing), the monospace font from `fc-match monospace` and the corner
+  radius from `hyprctl`. It watches those folders and fontconfig's and Hyprland's, and sends a changed theme to every
+  window; `web/src/lib/omarchy.ts` turns the palette into the app's colours.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), including the launcher's
   contract with the hub: its socket requests and answers, exit code, health headers and bucket settings.
   `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys (its `corra-sign` binary makes keys, signs
@@ -46,7 +55,7 @@ The harnesses and sandboxes Corra supports, and what's particular to each, are i
 ## Inside the hub
 
 `ws.rs` carries messages over the app's and the runners' WebSockets, and answers the app calls that belong to one
-connection: subscribing to threads, presence, Web Push subscriptions, sign-in sessions and the Claude sign-in.
+connection: subscribing to threads, presence, Web Push subscriptions and sign-in sessions.
 `calls.rs` routes every other app call, and each tool call a runner makes, to a method of the hub, which keeps its state
 private behind those methods; nothing inside the hub calls back into `calls.rs`. What each app call answers is a type in
 `crates/corra-proto/src/reply.rs`, one field of `AppReplies` per call: `calls.rs` names that field for every call, so a
@@ -70,18 +79,31 @@ OpenCode share the ACP driver in `agents/acp/` and add what's particular to each
 folder. Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's
 tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
 socket; a message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a
-project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event goes
-into one log, the local store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its
-threads from it; a runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside
-`local.db`.
+project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event waits
+in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A runner Desktop
+uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is the laptop's only thread store: its own
+threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
+log. An acked event moves from the queue into the copy in one step, and Desktop reads the copy with the queued events
+after it. Any other runner keeps the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db`
+moved into `copy.db` once, and the old file is kept as `local.db.old`. OpenCode keeps every session in one SQLite
+database per computer, so the runner starts one `opencode acp` per project and gives each of that project's OpenCode
+threads its own session on it, with its own folder, MCP servers, model, effort and mode; Codex and Antigravity keep one
+process per thread. The process exits when its last thread is done with it, and if it dies, each of its threads fails as
+it would alone and starts a fresh one at its next turn. A git helper on that process's `PATH` adds each thread's
+`X-Corra-Thread` header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives every shell command. The
+runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is in WAL mode with a
+five-second busy timeout, and a command that still meets "database is locked" is tried again a few times. A runner that
+has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects again, which a machine
+frozen asleep or a laptop waking from suspend needs.
 
 ## Inside the app
 
-`web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the hub and Desktop's
-local runner send lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
+`web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the app's one
+connection sends lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
 `model.ts`, and a thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
-timeline with `timeline.ts`. `transport.ts` sends each call to the hub or to the local runner (`pickTransport` in
-`dual.ts`), and `connect.ts` opens both and follows the hub's sign-in. Which screen shows at start (loading, hub setup,
+timeline with `timeline.ts`. `connect.ts` opens one connection, the hub's WebSocket or, on Desktop, the runner's pipe
+(`chooseConnection` in `runner.ts`), and follows the hub's sign-in; `transport.ts` sends every call over it. Which screen
+shows at start (loading, hub setup,
 sign-in, can't reach the hub, or the app) follows from that state alone, `screenOf` in `screen.ts`. A thread's status
 words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
 and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
@@ -108,12 +130,14 @@ repos through it and applies the project's setup, streaming each stage to open a
 (`CORRA_IDLE_MINUTES`), an hour while an app shows the thread or a question waits, or 2 minutes when it woke only to
 compact, the hub puts it to sleep; on a provider with a time limit it also sleeps once it's idle within 30 minutes of
 the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
-aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back with the next
-message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits
-for it; after ten minutes, or once its provider says it's gone, it counts as dead. Delete machine on the project page or
-in Settings deletes the machine and its disk. The sidebar shows a project only while it has threads; New thread starts
-one in any of them, in the project's folder or any other folder on its machine. Once a day the runner updates the
-harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
+aren't kept, except on E2B and Agent37, which keep a machine's memory. When the hub puts a machine to sleep, it drops
+that machine's runner connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A
+machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
+to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
+dead. Delete machine on the project page or in Settings deletes the machine and its disk. The sidebar shows a project
+only while it has threads; New thread starts one in any of them, in the project's folder or any other folder on its
+machine. Once a day the runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine
+on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -142,6 +166,21 @@ while the hub is away join its own project. Agents use that computer's own insta
 agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
 nor the shared skills, unless "Apply Corra's setup on this computer" is on for it; the shared rules and the settings an
 agent takes per session reach Corra's threads either way.
+
+### The phone
+
+The hub can run one Android phone for all its threads: an Agent37 VM from the `agent37-android` template (Android 14
+with `adb`), turned on and sized in Settings → General. It's an ordinary machine with no project, running Corra's
+runner, which drives the phone with `adb`; turning it off deletes it. While it's on, every thread gets the `phone.*`
+tools: start, screenshot, the screen's elements, tap, swipe, type, key, install an app, forward a port, and stop. A
+thread holds the phone from its `phone.start` until its turn ends, and another thread's call is refused with the
+holder's name; a holder whose thread has gone is let go. An app to install is an `.apk` of at most 500 MB on the
+calling thread's machine, sent through the file transfer machines already use. A forwarded port reaches the calling
+thread's machine through the hub's tunnels, belongs to that thread, and closes when it lets go of the phone. The phone
+wakes on `phone.start` or when someone opens the Phone panel, and waits for Android to finish booting and draw its
+screen. It sleeps after 15 minutes without a thread's phone call or a tap or keystroke from the panel, and never while a
+thread holds it. The Phone panel, beside Changes, Files and Terminal, shows the live screen, takes taps and typing,
+names the holder and lets you take it over.
 
 ## A project's setup
 
@@ -206,16 +245,8 @@ agent's, in order of preference, with the variable it sets), a cloud key (each p
 check value, machine tokens and env var values). Settings sets and lists only the first three, and changing an agent
 login rechecks that agent's usage. The hub keeps no key outside the registry.
 
-Claude Code's subscription token can come from Settings → Agents without a terminal. The hub picks a machine with
-Claude Code whose runner is on the hub's version, an awake one first (a cloud machine before a paired computer), else
-wakes the cloud machine seen last; a runner still on an older build is never sent the sign-in. Its runner runs
-`claude setup-token` in a pty with a fresh temporary `HOME` (`crates/corra-runner/src/claude_setup.rs`), and the hub
-keeps that machine awake until the sign-in ends. The runner hands back the sign-in link, types the code the user
-pastes, and returns the token once it's printed whole, which the hub saves as `claude.token`
-(`crates/corra-hub/src/claude_sign_in.rs`); the token never enters an event, a log or the app. The sign-in belongs to
-the app that started it, not to its connection, since a phone drops its socket while the user signs in elsewhere: it
-ends on Cancel, when another sign-in starts, when no window of that app has been back for five minutes, or after 15
-minutes, and the last two say it timed out.
+Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
+pastes it in Settings → Agents, and the hub saves it as `claude.token`.
 
 Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex use
 the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a `urn:uuid:` host
@@ -341,18 +372,19 @@ the event keeps only a reference (name, media type, size, dimensions and each co
 `/blob/<sha256>`, cached as immutable. The runner gives up on an image only when the hub refuses it (a 4xx other than
 408, 409, 429 or a bucket's RequestTimeout; a 409 means another upload of it overlapped) or its own copy no longer
 matches its name, and retries anything else; an image that never reached the hub shows as a notice in its place. A
-thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
+project's icon is a PNG of at most 2 MB, kept as one blob the project names by its sha256. A thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
 in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
 only the chunks the hub lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in
 order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
 through links the hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes
 don't match the sha256 it is sent with (it checks once by sending one that doesn't), and every upload carries that
 sha256, so an object always holds the bytes its name says; an object the hub didn't write itself counts only once the
-bucket reports that sha256 for it. A blob nothing names (no event, session file, or message queued or on its way) is
+bucket reports that sha256 for it. A blob nothing names (no event, session file, project icon, or message queued or on its way) is
 deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded through a link but never
 saved in a manifest is found by listing the store, a page at a time, and deleted after the same seven days, unless the
 hub is storing or adopting that blob right then: those hold a claim on it from before they look at its row until they
-have recorded it, and the sweeper backs off from a claimed blob. Tool calls that old runners stored under the names they
+have recorded it, and the sweeper backs off from a claimed blob. An icon a project stops using, because it was
+replaced or removed or the project was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the names they
 used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies: the
 background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
 thread at a time. A rename changes an event only if it still holds what was read, so an event written in its place since
@@ -420,6 +452,11 @@ key (or `CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a rel
 version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
 the signature.
 
+A release may instead be named by SemVer, like `v0.13.0`. The hub, Desktop and the app order versions alike: any SemVer
+version is newer than any dated one, dated ones compare by their time, and SemVer ones by SemVer precedence, so a
+pre-release like `v0.13.0-rc.1` is older than `v0.13.0`. The app shows a SemVer version as itself, and a compare link
+between two SemVer versions uses their tags.
+
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads the new version while the old hub
 runs, writing each file to disk and checking its SHA-256 as it arrives (a download fails only when no bytes arrive for a
@@ -483,20 +520,20 @@ carries only their paths. While the thread's machine is a paired computer that's
 up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer before
 the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub.
 Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside
-the message; the hub, the runner and its local store each take the bytes out where they read them, into a blob, the
-runner's shelf or an upload, and pass a reference on. The runner fits each image to what the thread's agent and model
-take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG or PNG, and no
-image is larger than the model's native size or over its byte limit; one that already fits goes as it is. It decodes as
-many images at once as fit in a quarter of the box's memory at 192 MiB each, up to one per core (one on a 1 GB box),
-each HEIF image on its share of the cores (up to four threads), scaling down while it decodes where the format allows.
-Images share the room a request has left: the hub counts the images each thread's agent holds (count, bytes and tokens),
-and after a compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each
-new image gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images
-past the agent's count or with too little room go as files, with a notice. The agent gets each image with its original's
-path. The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long
-as an event not yet sent to the hub names them, which is also where Desktop shows a local thread's images from without
-the hub. A message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread
-shows, and both hub sockets take frames up to that limit.
+the message; the hub and the runner each take the bytes out where they read them (the runner also when it moves an old
+`local.db` into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits each
+image to what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF,
+TIFF, BMP) becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one that
+already fits goes as it is. It decodes as many images at once as fit in a quarter of the box's memory at 192 MiB each,
+up to one per core (one on a 1 GB box), each HEIF image on its share of the cores (up to four threads), scaling down
+while it decodes where the format allows. Images share the room a request has left: the hub counts the images each
+thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
+agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
+and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
+The agent gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
+`~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
+Desktop shows a local thread's images from without the hub. A message to the hub over its 64 MiB limit goes without its
+largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. A message to a thread whose paired computer is offline goes into the same queue, marked as
@@ -564,6 +601,14 @@ named `provider/model`, as OpenCode names them, is priced from that provider, an
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
 
+The Usage page also shows what Corra spends beside the agents, as estimates from list prices. Each machine a provider
+makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size and project; a change
+of size or kind starts a new span, and spans survive a hub restart. A span is priced from the provider's list prices
+in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider bills it and
+the hub knows its size. Paired computers cost nothing and don't show, and a machine with no project, like the phone,
+shows under its own name. Each Exa search or fetch the hub makes is kept in `exa_calls` with its thread, project and
+list price.
+
 The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
 SQL, so the hub's memory doesn't grow with the history: totals, each agent's cost and tokens per hour, day, week or
@@ -623,8 +668,8 @@ new thread works in the caller's folder when it runs on the caller's machine in 
 its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
 folder, made from the last commit on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so
 the caller's working copy stays as it was, or run on a fresh temporary machine. By default a new thread is an ordinary
-thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and the sidebar
-shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
+thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
+open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
 hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
 default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
 default for several); or not at all. A thread started with others that starts a new turn after they all reported is

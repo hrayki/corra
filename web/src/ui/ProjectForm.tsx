@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
+import { cpuLabel, fitSize, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -78,12 +78,19 @@ export function PlaceAndKindPicker(props: {
 
 export function LimitPicker(props: { limits: SizeLimits; size: string; onChange: (size: string) => void; pill?: string }) {
   const [open, setOpen] = createSignal(false)
-  const cur = () => parseSize(props.size)
+  const current = () => fitSize(props.limits, props.size)
+  const cur = () => parseSize(current())
   const pill = () => props.pill ?? placePill
+  const sizes = () => props.limits.sizes ?? []
+  const sizeLabel = (size: string) => {
+    const s = parseSize(size)
+    return `${cpuLabel(s.cpu)}, ${s.memory_gb} GB`
+  }
   return (
     <>
       <span class="inline-flex flex-wrap items-center gap-1.5">
         <button
+          data-ui="button"
           type="button"
           data-tip={LIMIT_TIP}
           aria-expanded={open()}
@@ -92,30 +99,50 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
         >
           Limit:
         </button>
-        <Menu
-          label="CPUs up to"
-          class={pill()}
-          items={props.limits.cpus.map((n) => ({
-            label: cpuLabel(n),
-            checked: n === cur().cpu,
-            onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
-          }))}
+        <Show
+          when={sizes().length}
+          fallback={
+            <>
+              <Menu
+                label="CPUs up to"
+                class={pill()}
+                items={props.limits.cpus.map((n) => ({
+                  label: cpuLabel(n),
+                  checked: n === cur().cpu,
+                  onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
+                }))}
+              >
+                <span class="num">{cpuLabel(cur().cpu)}</span>
+                <ChevronDown size={13} class="text-faint" />
+              </Menu>
+              <Menu
+                label="Memory up to"
+                class={pill()}
+                items={props.limits.memory_gb.map((n) => ({
+                  label: `${n} GB`,
+                  checked: n === cur().memory_gb,
+                  onSelect: () => props.onChange(`${cur().cpu}x${n}`),
+                }))}
+              >
+                <span class="num">{cur().memory_gb} GB</span>
+                <ChevronDown size={13} class="text-faint" />
+              </Menu>
+            </>
+          }
         >
-          <span class="num">{cpuLabel(cur().cpu)}</span>
-          <ChevronDown size={13} class="text-faint" />
-        </Menu>
-        <Menu
-          label="Memory up to"
-          class={pill()}
-          items={props.limits.memory_gb.map((n) => ({
-            label: `${n} GB`,
-            checked: n === cur().memory_gb,
-            onSelect: () => props.onChange(`${cur().cpu}x${n}`),
-          }))}
-        >
-          <span class="num">{cur().memory_gb} GB</span>
-          <ChevronDown size={13} class="text-faint" />
-        </Menu>
+          <Menu
+            label="Size"
+            class={pill()}
+            items={sizes().map((size) => ({
+              label: sizeLabel(size),
+              checked: size === current(),
+              onSelect: () => props.onChange(size),
+            }))}
+          >
+            <span class="num">{sizeLabel(current())}</span>
+            <ChevronDown size={13} class="text-faint" />
+          </Menu>
+        </Show>
       </span>
       <Show when={open()}>
         <p class="basis-full text-[12.5px] text-mute">{LIMIT_TIP}</p>

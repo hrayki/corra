@@ -16,25 +16,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use axum::http::HeaderMap;
+use corra_core::ChangeKind;
+use corra_core::clock::Hlc;
 use corra_proto::app::HubToApp;
-use corra_proto::runner::RunnerRequest;
+use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, HubMsg};
 use corra_proto::*;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
+pub use corra_core::ThreadChange;
+pub use projects::MAX_PROJECT_ICON_BYTES;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use threads::Landing;
 pub use threads::{Approved, Cwd, Fresh, NewThread};
 
-use crate::db::{Db, MachineAuth, Readable};
+use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
+use corra_core::Readable;
 
 pub enum Outbound {
     All(HubToApp),
@@ -103,12 +108,15 @@ pub struct Hub {
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
+    changes_lock: tokio::sync::Mutex<()>,
+    changes_seen: Mutex<Option<i64>>,
     github_out: tokio::sync::Mutex<()>,
     github_due: std::sync::atomic::AtomicBool,
     apps: broadcast::Sender<Arc<Outbound>>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
     http: reqwest::Client,
+    provider_http: reqwest::Client,
     live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     working: Mutex<HashMap<ThreadId, Background>>,
     requests: requests::Requests,
@@ -119,6 +127,7 @@ pub struct Hub {
     compact_woke: Mutex<HashSet<MachineId>>,
     sleeping: Mutex<HashSet<MachineId>>,
     slept: tokio::sync::Notify,
+    phone_generation: watch::Sender<u64>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -133,9 +142,9 @@ pub struct Hub {
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     project_stages: Mutex<HashMap<ProjectId, String>>,
+    project_icons: tokio::sync::Mutex<()>,
     machine_log: machine_log::MachineLogs,
     downloads: crate::downloads::Downloads,
-    claude_sign_in: crate::claude_sign_in::ClaudeSignIns,
     uploads: crate::uploads::Uploads,
     machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
     shutdown: watch::Sender<bool>,
@@ -164,15 +173,6 @@ pub struct NewProject {
     pub permission_mode: Option<String>,
     pub allow_main: bool,
     pub trusted: bool,
-}
-
-#[derive(Default)]
-pub struct ThreadChange {
-    pub title: Option<String>,
-    pub pinned: Option<bool>,
-    pub settled: Option<bool>,
-    pub hidden: Option<bool>,
-    pub settings: Option<AgentSettings>,
 }
 
 #[derive(Default)]
@@ -226,6 +226,8 @@ impl Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
             connecting: tokio::sync::Mutex::new(()),
+            changes_lock: tokio::sync::Mutex::new(()),
+            changes_seen: Mutex::new(None),
             github_out: tokio::sync::Mutex::new(()),
             github_due: std::sync::atomic::AtomicBool::new(false),
             delivering: Mutex::new(HashMap::new()),
@@ -249,9 +251,9 @@ impl Hub {
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             project_stages: Mutex::new(HashMap::new()),
+            project_icons: tokio::sync::Mutex::new(()),
             machine_log: machine_log::MachineLogs::default(),
             downloads: crate::downloads::Downloads::default(),
-            claude_sign_in: crate::claude_sign_in::ClaudeSignIns::default(),
             uploads: crate::uploads::Uploads::default(),
             machine_pairing: Mutex::new(HashMap::new()),
             shutdown,
@@ -278,6 +280,26 @@ impl Hub {
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("http client"),
+            provider_http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(600))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 10 {
+                        return attempt.stop();
+                    }
+                    let Some(prev) = attempt.previous().last() else {
+                        return attempt.follow();
+                    };
+                    let same = prev.scheme() == attempt.url().scheme()
+                        && prev.host_str() == attempt.url().host_str()
+                        && prev.port_or_known_default() == attempt.url().port_or_known_default();
+                    if same {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .build()
+                .expect("provider http client"),
             live_status: Mutex::new(HashMap::new()),
             working: Mutex::new(HashMap::new()),
             requests: requests::Requests::default(),
@@ -288,6 +310,7 @@ impl Hub {
             compact_woke: Mutex::new(HashSet::new()),
             sleeping: Mutex::new(HashSet::new()),
             slept: tokio::sync::Notify::new(),
+            phone_generation: watch::channel(0).0,
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -319,6 +342,20 @@ impl Hub {
             Ok(None) => true,
             Err(e) => {
                 tracing::warn!(%machine, "couldn't check whether a machine was removed: {e:#}");
+                false
+            }
+        }
+    }
+
+    pub async fn runner_closed(&self, machine: MachineId) -> bool {
+        match self.db.machine(machine).await {
+            Ok(Some(m)) => matches!(
+                m.status,
+                MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Asleep
+            ),
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't check whether a machine is awake: {e:#}");
                 false
             }
         }
@@ -520,6 +557,10 @@ impl Hub {
         &self.http
     }
 
+    pub(crate) fn provider_http(&self) -> &reqwest::Client {
+        &self.provider_http
+    }
+
     pub(crate) fn downloads(&self) -> &crate::downloads::Downloads {
         &self.downloads
     }
@@ -668,6 +709,18 @@ impl Hub {
         self.sleeping.lock().unwrap().contains(&machine)
     }
 
+    pub(crate) fn phone_generation(&self) -> u64 {
+        *self.phone_generation.borrow()
+    }
+
+    pub(crate) fn bump_phone_generation(&self) {
+        self.phone_generation.send_modify(|n| *n += 1);
+    }
+
+    pub(crate) fn subscribe_phone_generation(&self) -> watch::Receiver<u64> {
+        self.phone_generation.subscribe()
+    }
+
     pub async fn wait_for_sleep(&self, machine: MachineId) {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(45 * 60);
         loop {
@@ -738,7 +791,7 @@ impl Hub {
                     .query_map([], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
-                            crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                            corra_core::from_json::<AgentSettings>(1, r.get(1)?)?,
                         ))
                     })?
                     .readable("the agents' last picks")
@@ -781,7 +834,7 @@ impl Hub {
             settings.merge(&change);
             c.execute(
                 "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
-                rusqlite::params![agent.as_str(), crate::db::json(&settings)],
+                rusqlite::params![agent.as_str(), corra_core::json(&settings)],
             )
         }).await?;
         let picks = self.picks().await;
@@ -796,11 +849,13 @@ impl Hub {
     }
 
     pub async fn change_setting(
-        &self,
+        self: &Arc<Self>,
         change: corra_proto::app::SettingChange,
     ) -> Result<corra_proto::app::HubSettings> {
+        let before = self.settings();
         let settings = self.db.change_setting(change).await?;
         self.publish_settings(&settings);
+        crate::phone::settings_changed(self, &before, &settings).await?;
         Ok(settings)
     }
 
@@ -830,19 +885,19 @@ impl Hub {
                 c,
                 "status = 'destroyed' AND id IN (SELECT machine FROM threads)",
             )?;
-            let threads = crate::db::select_threads(c)?;
+            let threads = corra_core::threads::select_threads(c)?;
             let picks = c
                 .prepare_cached("SELECT agent, settings FROM agent_picks ORDER BY agent")?
                 .query_map([], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                        corra_core::from_json::<AgentSettings>(1, r.get(1)?)?,
                     ))
                 })?
                 .readable("the agents' last picks")?;
             let sent = c
                 .prepare_cached("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
-                .query_map([], |r| Ok((crate::db::uuid(r.get(0)?), r.get(1)?)))?
+                .query_map([], |r| Ok((corra_core::uuid(r.get(0)?), r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((projects, machines, removed, threads, picks, sent))
         });
@@ -878,6 +933,7 @@ impl Hub {
             providers,
             picks,
             harnesses: HarnessInfo::all(),
+            phone: Some(crate::phone::status(self).await),
         };
         Ok((snap, sent))
     }
@@ -888,6 +944,75 @@ impl Hub {
 
     pub fn touch_machine(&self, machine: MachineId) {
         self.touch_machine_at(machine, now_ms());
+    }
+
+    pub(crate) async fn touch_welcomed_machine(&self, machine: MachineId) {
+        if !self
+            .db()
+            .phone_machine()
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|phone| phone.id == machine)
+        {
+            self.touch_machine(machine);
+        }
+    }
+
+    pub(crate) fn close_tunnels(&self, pairs: Vec<(String, MachineId, MachineId)>) {
+        for (id, a, b) in pairs {
+            let msg = HubMsg::TunnelClose { id };
+            crate::tunnels::send(self, a, msg.clone());
+            crate::tunnels::send(self, b, msg);
+        }
+    }
+
+    pub(crate) async fn mark_asleep(&self, m: &Machine) {
+        let why = match self.db.move_machine(m.id, MachineStatus::Asleep).await {
+            Ok(true) => {
+                self.close_tunnels(crate::tunnels::tunnels().forget_machine(m.id));
+                self.detach_runner(m.id);
+                self.kick_removed();
+                return;
+            }
+            Ok(false) => "it was removed meanwhile".to_string(),
+            Err(e) => format!("{e:#}"),
+        };
+        tracing::warn!(machine = %m.name, "couldn't record that the machine is asleep: {why}");
+    }
+
+    pub(crate) fn runner_is_current(&self, machine: MachineId, conn_id: u64) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.conn_id == conn_id && c.open())
+    }
+
+    fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
+        let mut runners = self.runners.lock().unwrap();
+        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
+            runners.remove(&machine);
+            return true;
+        }
+        false
+    }
+
+    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
+        {
+            let _connecting = self.connecting.lock().await;
+            if !self.runner_is_current(machine, conn_id) {
+                return;
+            }
+            self.machine_log.dropped(machine, error);
+            self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
+            self.release_runner(machine, conn_id);
+        }
+        match self.offline_if_gone(machine).await {
+            Ok(true) => self.publish_machine(machine).await,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
+        }
     }
 
     pub fn touch_machine_at(&self, machine: MachineId, at: i64) {
@@ -1146,179 +1271,6 @@ impl Hub {
         self.chatgpt.point_at(issuer, api);
     }
 
-    pub fn claude_sign_in_status(&self) -> ClaudeSignIn {
-        self.claude_sign_in.view()
-    }
-
-    fn show_claude_sign_in(&self, view: ClaudeSignIn) -> ClaudeSignIn {
-        self.publish(Outbound::All(HubToApp::ClaudeAuth { auth: view.clone() }));
-        view
-    }
-
-    fn advance_claude_sign_in(&self, id: &str, view: ClaudeSignIn) {
-        if self.claude_sign_in.advance(id, &view) {
-            self.show_claude_sign_in(view);
-        }
-    }
-
-    pub async fn start_claude_sign_in(
-        self: &Arc<Self>,
-        owner: Option<String>,
-    ) -> Result<ClaudeSignIn> {
-        use crate::claude_sign_in::{Candidate, Pick, Unavailable, can_run, choose};
-        self.end_claude_sign_in(None, None);
-        let mut found = Vec::new();
-        for machine in self.db.machines().await?.into_iter().filter(can_run) {
-            let awake = self.runner_connected(machine.id) && !self.going_to_sleep(machine.id);
-            found.push(Candidate {
-                awake,
-                current: if awake {
-                    !self.runner_behind(machine.id)
-                } else {
-                    machine.info.as_ref().is_some_and(|i| i.api() == RUNNER_API)
-                },
-                cloud: self.makes_machine(machine.id).await,
-                machine,
-            });
-        }
-        let (machine, asleep) = match choose(found) {
-            Ok(Pick::Ready(m)) => (m, false),
-            Ok(Pick::Wake(m)) => (m, true),
-            Err(why) => {
-                if let Unavailable::Updating { machine, .. } = &why {
-                    self.nudge_update(*machine);
-                }
-                let view = self.claude_sign_in.failed(why.to_string());
-                return Ok(self.show_claude_sign_in(view));
-            }
-        };
-        let id = new_id().to_string();
-        let (view, replaced) = self.claude_sign_in.begin(&id, machine.id, asleep, owner);
-        if let Some(old) = replaced {
-            self.stop_claude_sign_in(old);
-        }
-        tokio::spawn(self.clone().watch_claude_sign_in(id.clone(), machine.id));
-        let task = tokio::spawn(
-            self.clone()
-                .open_claude_sign_in(id.clone(), machine, asleep),
-        );
-        self.claude_sign_in.runs_in(&id, task.abort_handle());
-        Ok(self.show_claude_sign_in(view))
-    }
-
-    async fn watch_claude_sign_in(self: Arc<Self>, id: String, machine: MachineId) {
-        use crate::claude_sign_in::{KEEP_AWAKE, LIFETIME, TIMED_OUT};
-        let started = tokio::time::Instant::now();
-        while self.claude_sign_in.current(&id) {
-            if started.elapsed() >= LIFETIME || self.claude_sign_in.abandoned(&id) {
-                self.end_claude_sign_in(Some(&id), Some(TIMED_OUT));
-                return;
-            }
-            self.touch_machine(machine);
-            tokio::time::sleep(KEEP_AWAKE).await;
-        }
-    }
-
-    async fn open_claude_sign_in(self: Arc<Self>, id: String, m: Machine, asleep: bool) {
-        let got = async {
-            let project = m.project;
-            if asleep {
-                let project =
-                    project.ok_or_else(|| anyhow::anyhow!("{} belongs to no project", m.name))?;
-                let p = self
-                    .db
-                    .project(project)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("{}'s project is gone", m.name))?;
-                self.providers.wake_own(&self, &p, &m).await?;
-                self.advance_claude_sign_in(&id, ClaudeSignIn::Starting { machine: m.id });
-            }
-            if let Some(project) = project.filter(|_| self.runner_behind(m.id)) {
-                let wait = crate::claude_sign_in::UPDATE_WAIT;
-                tokio::time::timeout(wait, self.current_runner(m.id, project))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("its runner didn't update in time"))??;
-            }
-            let v = self
-                .runner_request_timeout(
-                    m.id,
-                    RunnerRequest::ClaudeSetupToken { id: id.clone() },
-                    crate::claude_sign_in::URL_WAIT,
-                )
-                .await?;
-            v["url"]
-                .as_str()
-                .map(String::from)
-                .ok_or_else(|| anyhow::anyhow!("Claude Code didn't give a sign-in link"))
-        }
-        .await;
-        let view = match got {
-            Ok(url) => ClaudeSignIn::Waiting { machine: m.id, url },
-            Err(e) => ClaudeSignIn::Idle {
-                error: Some(format!("Couldn't start the sign-in on {}: {e:#}", m.name)),
-            },
-        };
-        self.advance_claude_sign_in(&id, view);
-    }
-
-    pub async fn finish_claude_sign_in(self: &Arc<Self>, code: &str) -> Result<ClaudeSignIn> {
-        let Some((id, machine)) = self.claude_sign_in.waiting() else {
-            anyhow::bail!("No Claude sign-in is waiting for a code. Start it again.");
-        };
-        if code.trim().is_empty() {
-            anyhow::bail!("Paste the code Claude shows after you sign in.");
-        }
-        self.advance_claude_sign_in(&id, ClaudeSignIn::Finishing { machine });
-        let saved = async {
-            let v = self
-                .runner_request_timeout(
-                    machine,
-                    RunnerRequest::ClaudeSetupTokenCode {
-                        id: id.clone(),
-                        code: code.trim().to_string(),
-                    },
-                    crate::claude_sign_in::TOKEN_WAIT,
-                )
-                .await?;
-            let token = v["token"]
-                .as_str()
-                .filter(|t| t.starts_with("sk-ant-"))
-                .ok_or_else(|| anyhow::anyhow!("Claude Code didn't give a token"))?;
-            if !self.claude_sign_in.current(&id) {
-                return Ok(());
-            }
-            self.set_credential(crate::claude_sign_in::TOKEN, token)
-                .await
-        }
-        .await;
-        let error = saved.err().map(|e| format!("{e:#}"));
-        self.advance_claude_sign_in(&id, ClaudeSignIn::Idle { error });
-        Ok(self.claude_sign_in.view())
-    }
-
-    pub fn cancel_claude_sign_in(self: &Arc<Self>) -> ClaudeSignIn {
-        self.end_claude_sign_in(None, None);
-        self.claude_sign_in.view()
-    }
-
-    fn end_claude_sign_in(self: &Arc<Self>, id: Option<&str>, error: Option<&str>) {
-        if let Some(ended) = self.claude_sign_in.end(id, error) {
-            self.show_claude_sign_in(self.claude_sign_in.view());
-            self.stop_claude_sign_in(ended);
-        }
-    }
-
-    fn stop_claude_sign_in(self: &Arc<Self>, ended: crate::claude_sign_in::Ended) {
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let stop = RunnerRequest::ClaudeSetupTokenStop { id: ended.id };
-            let wait = crate::claude_sign_in::STOP_WAIT;
-            if let Err(e) = hub.runner_request_timeout(ended.machine, stop, wait).await {
-                tracing::debug!("couldn't stop the Claude sign-in on its machine: {e:#}");
-            }
-        });
-    }
-
     pub fn app_used(&self) {
         self.app_used
             .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
@@ -1328,23 +1280,19 @@ impl Hub {
         now_ms() - self.app_used.load(std::sync::atomic::Ordering::Relaxed) < APP_IN_USE_MS
     }
 
-    pub fn app_joined(&self, app: &str) {
-        self.claude_sign_in.joined(app);
-    }
-
-    pub fn app_left(&self, app: &str) {
-        self.claude_sign_in.left(app);
-    }
-
     pub async fn note_sent(&self, thread: ThreadId) {
         let at = now_ms();
         if let Err(e) = self
             .db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET sent_at = ?2 WHERE id = ?1",
                     rusqlite::params![thread.to_string(), at],
-                )
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
         {
@@ -1360,7 +1308,7 @@ impl Hub {
                 c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
                     .query_map([], |r| {
                         Ok(HubToApp::Sent {
-                            thread: crate::db::uuid(r.get(0)?),
+                            thread: corra_core::uuid(r.get(0)?),
                             at: r.get(1)?,
                         })
                     })?
@@ -1379,6 +1327,354 @@ impl Hub {
 
     pub fn auto_settle_days(&self) -> Option<i64> {
         self.settings().auto_settle_days.map(i64::from)
+    }
+}
+
+fn in_scope(t: &Thread, machine: MachineId) -> bool {
+    t.machine == Some(machine) || (t.settled_at.is_none() && t.hidden_at.is_none())
+}
+
+fn empty_fetch(thread: ThreadId, after: i64) -> HubMsg {
+    HubMsg::Fetched {
+        thread,
+        start: after.saturating_add(1),
+        events: vec![],
+        last_seq: 0,
+        more: false,
+    }
+}
+
+impl Hub {
+    pub(crate) fn runner_copy(&self, machine: MachineId) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.ready && c.copy)
+    }
+
+    fn has_copy_runners(&self) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .values()
+            .any(|c| c.ready && c.copy)
+    }
+
+    fn notify_copies(&self, n: i64) {
+        let runners = self.runners.lock().unwrap();
+        for c in runners.values().filter(|c| c.ready && c.copy) {
+            tell(&c.tx, HubMsg::Changed { n });
+        }
+    }
+
+    fn set_runner_copy(&self, machine: MachineId, conn_id: u64, copy: bool) {
+        if let Some(c) = self
+            .runners
+            .lock()
+            .unwrap()
+            .get_mut(&machine)
+            .filter(|c| c.conn_id == conn_id)
+        {
+            c.copy = copy;
+        }
+    }
+
+    pub(crate) async fn copy_runner_connected(
+        &self,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) {
+        let _guard = self.changes_lock.lock().await;
+        match self.db.latest_change().await {
+            Ok(n) => {
+                let grown = {
+                    let mut seen = self.changes_seen.lock().unwrap();
+                    let grown = seen.is_none_or(|prev| n > prev);
+                    if grown {
+                        *seen = Some(n);
+                    }
+                    grown
+                };
+                if grown {
+                    self.notify_copies(n);
+                }
+                tell(tx, HubMsg::Changed { n });
+            }
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't read the change log for a copy runner: {e:#}");
+            }
+        }
+        self.set_runner_copy(machine, conn_id, true);
+    }
+
+    pub(crate) async fn poll_changes(&self) -> Result<()> {
+        if !self.has_copy_runners() {
+            return Ok(());
+        }
+        let _guard = self.changes_lock.lock().await;
+        if !self.has_copy_runners() {
+            return Ok(());
+        }
+        let n = self.db.latest_change().await?;
+        let grown = {
+            let mut seen = self.changes_seen.lock().unwrap();
+            let grown = seen.is_none_or(|prev| n > prev);
+            if grown {
+                *seen = Some(n);
+            }
+            grown
+        };
+        if grown {
+            self.notify_copies(n);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn copy_pull(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        after: i64,
+    ) {
+        let (items, last, more) = if self.runner_copy(machine) {
+            match self.pull(machine, after).await {
+                Ok(page) => page,
+                Err(e) => {
+                    tracing::warn!(%machine, "couldn't read a copy page: {e:#}");
+                    (vec![], after, false)
+                }
+            }
+        } else {
+            (vec![], after, false)
+        };
+        tell(tx, HubMsg::Pulled { items, last, more });
+    }
+
+    async fn pull(&self, machine: MachineId, after: i64) -> Result<(Vec<CopyItem>, i64, bool)> {
+        let (mut items, last, more) = self
+            .db
+            .read(move |c| -> rusqlite::Result<_> {
+                let rows = corra_core::changes::after(c, after, 500)?;
+                let mut items = Vec::with_capacity(rows.len());
+                let mut last = after;
+                let mut count = 0;
+                for (kind, raw_id, n) in rows {
+                    count += 1;
+                    last = n;
+                    match kind {
+                        ChangeKind::Thread => {
+                            let id = corra_core::uuid(raw_id);
+                            if let Some(t) = corra_core::threads::thread(c, id)? {
+                                if in_scope(&t, machine) {
+                                    let clocks = corra_core::threads::clocks(c, id)?;
+                                    let resume_at = corra_core::threads::resume_at(c, id)?;
+                                    items.push(CopyItem::Thread {
+                                        n,
+                                        thread: t,
+                                        clocks,
+                                        resume_at,
+                                    });
+                                } else {
+                                    items.push(CopyItem::ThreadOut { n, thread: id });
+                                }
+                            } else {
+                                let gone: bool = c.query_row(
+                                    "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                                    [id.to_string()],
+                                    |r| r.get(0),
+                                )?;
+                                if gone {
+                                    items.push(CopyItem::ThreadGone { n, thread: id });
+                                }
+                            }
+                        }
+                        ChangeKind::Project => {
+                            let id = corra_core::uuid(raw_id);
+                            match crate::db::project_by_id(c, id)? {
+                                Some(project) => items.push(CopyItem::Project { n, project }),
+                                None => items.push(CopyItem::ProjectGone { n, project: id }),
+                            }
+                        }
+                        ChangeKind::Machine => {
+                            let id = corra_core::uuid(raw_id);
+                            match crate::db::machine_by_id(c, id)? {
+                                Some(machine) => items.push(CopyItem::Machine { n, machine }),
+                                None => items.push(CopyItem::MachineGone { n, machine: id }),
+                            }
+                        }
+                    }
+                }
+                Ok((items, last, count == 500))
+            })
+            .await?;
+        for item in &mut items {
+            if let CopyItem::Machine { machine, .. } = item {
+                self.decorate_machine(machine);
+            }
+        }
+        Ok((items, last, more))
+    }
+
+    pub(crate) async fn copy_fetch(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        thread: ThreadId,
+        after: i64,
+    ) {
+        let msg = if self.runner_copy(machine) {
+            match self.fetch(machine, thread, after).await {
+                Ok(msg) => msg,
+                Err(e) => {
+                    tracing::warn!(%machine, %thread, "couldn't fetch copied events: {e:#}");
+                    empty_fetch(thread, after)
+                }
+            }
+        } else {
+            empty_fetch(thread, after)
+        };
+        tell(tx, msg);
+    }
+
+    async fn fetch(&self, machine: MachineId, thread: ThreadId, after: i64) -> Result<HubMsg> {
+        self.db
+            .read(move |c| -> rusqlite::Result<HubMsg> {
+                let Some(t) = corra_core::threads::thread(c, thread)? else {
+                    return Ok(empty_fetch(thread, after));
+                };
+                let last_seq = t.last_seq;
+                if !in_scope(&t, machine) {
+                    return Ok(HubMsg::Fetched {
+                        thread,
+                        start: after.saturating_add(1),
+                        events: vec![],
+                        last_seq,
+                        more: false,
+                    });
+                }
+                let start = if t.machine == Some(machine) {
+                    after.saturating_add(1)
+                } else {
+                    let turns = corra_core::events::last_turns_started(c, thread, 3)?;
+                    let cutoff = if turns.len() == 3 { turns[2].seq } else { 0 };
+                    after.saturating_add(1).max(cutoff)
+                };
+                let mut rows = corra_core::events::events_with_runner_seq(c, thread, start, 501)?;
+                let more = rows.len() > 500;
+                rows.truncate(500);
+                let events = rows
+                    .into_iter()
+                    .map(|(e, runner_seq)| CopiedEvent {
+                        seq: e.seq,
+                        ts: e.ts,
+                        event: e.event,
+                        runner_seq,
+                    })
+                    .collect();
+                Ok(HubMsg::Fetched {
+                    thread,
+                    start,
+                    events,
+                    last_seq,
+                    more,
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn copy_change(
+        self: &Arc<Self>,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        id: String,
+        at: String,
+        change: CopyChange,
+    ) {
+        if !self.runner_copy(machine) {
+            let error = Some("this runner doesn't keep a copy".to_string());
+            tell(tx, HubMsg::ChangeDone { id, error });
+            return;
+        }
+        let thread = match &change {
+            CopyChange::Update { thread, .. } | CopyChange::Delete { thread } => *thread,
+        };
+        let error = match self.apply_copy_change(machine, &at, change).await {
+            Ok(()) => None,
+            Err(e) => {
+                if let Err(e) = self.resend_thread(thread).await {
+                    tracing::warn!(%thread, "couldn't resend a thread after a refused change: {e:#}");
+                }
+                Some(format!("{e:#}"))
+            }
+        };
+        tell(tx, HubMsg::ChangeDone { id, error });
+    }
+
+    async fn resend_thread(&self, thread: ThreadId) -> Result<()> {
+        self.db
+            .write(move |tx| -> rusqlite::Result<()> {
+                if corra_core::threads::thread(tx, thread)?.is_some() {
+                    corra_core::changes::note(tx, ChangeKind::Thread, thread)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn apply_copy_change(
+        self: &Arc<Self>,
+        machine: MachineId,
+        raw_at: &str,
+        change: CopyChange,
+    ) -> Result<()> {
+        let parsed = raw_at
+            .parse::<Hlc>()
+            .map_err(|e| anyhow!("bad change time: {e}"))?;
+        let thread = match &change {
+            CopyChange::Update { thread, .. } | CopyChange::Delete { thread } => *thread,
+        };
+        let Some(t) = self.db.thread(thread).await? else {
+            let gone: bool = self
+                .db
+                .read(move |c| {
+                    c.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                        [thread.to_string()],
+                        |r| r.get(0),
+                    )
+                })
+                .await?;
+            if gone {
+                return Ok(());
+            }
+            bail!("no such thread");
+        };
+        if t.machine != Some(machine) {
+            bail!("thread belongs to another machine");
+        }
+        let at = self.db.admit(&parsed, now_ms(), 60_000);
+        match change {
+            CopyChange::Update {
+                thread,
+                title,
+                pinned,
+                settled,
+                hidden,
+                settings,
+            } => {
+                let c = corra_core::ThreadChange {
+                    title,
+                    pinned,
+                    settled,
+                    hidden,
+                    settings,
+                };
+                self.change_thread_at(thread, c, Some(at)).await
+            }
+            CopyChange::Delete { thread } => self.delete_thread_at(thread, Some(at)).await,
+        }
     }
 }
 

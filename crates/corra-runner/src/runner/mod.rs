@@ -2,8 +2,11 @@ mod commands;
 mod desktop;
 mod fit;
 mod hub;
+mod link;
+mod linked;
 mod log;
 mod machine;
+mod offline;
 mod outgoing;
 mod sessions;
 mod upgrade;
@@ -18,11 +21,11 @@ use anyhow::Result;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
-use crate::{agent_token, calls, git_proxy, local, sync, term};
+use crate::{agent_token, calls, git_proxy, local, phone, sync, term, tunnel};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
 
@@ -32,7 +35,7 @@ pub struct Options {
     pub sync: bool,
     pub update: bool,
     pub local_socket: Option<PathBuf>,
-    pub local_db: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -86,8 +89,10 @@ struct Channels {
     hub: mpsc::UnboundedReceiver<HubCall>,
     tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
     bg: mpsc::UnboundedReceiver<term::OutItem>,
+    phone: mpsc::UnboundedReceiver<RunnerMsg>,
     local: mpsc::UnboundedReceiver<LocalCommand>,
     sent: mpsc::UnboundedReceiver<outgoing::Done>,
+    links: mpsc::UnboundedReceiver<link::LinkEvent>,
 }
 
 enum Input {
@@ -96,7 +101,9 @@ enum Input {
     Call(HubCall),
     Token(agent_token::Ask),
     Term(term::OutItem),
+    Phone(RunnerMsg),
     Sent(outgoing::Done),
+    Link(link::LinkEvent),
 }
 
 impl Channels {
@@ -107,7 +114,9 @@ impl Channels {
             Some(call) = self.hub.recv() => Input::Call(call),
             Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
+            Some(msg) = self.phone.recv() => Input::Phone(msg),
             Some(done) = self.sent.recv() => Input::Sent(done),
+            Some(event) = self.links.recv() => Input::Link(event),
             else => std::future::pending().await,
         }
     }
@@ -134,33 +143,53 @@ struct Runner {
     git_cred: git_proxy::Token,
     agents: AgentWatch,
     terms: term::Terms,
+    phone: phone::Phone,
+    tunnels: tunnel::Tunnels,
     bg_tx: mpsc::UnboundedSender<term::OutItem>,
     parked: HashMap<ThreadId, StartSpec>,
     upgrade: Upgrade,
     took: VecDeque<String>,
     hub_up: bool,
     log: EventLog,
-    local_push: broadcast::Sender<HubToApp>,
+    copy: Option<crate::copy::Sync>,
     local_terms: HashMap<String, ThreadId>,
+    linked: HashMap<u64, linked::Linked>,
+    link_tx: mpsc::UnboundedSender<link::LinkEvent>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
 }
 
-pub async fn run(cli: Options) -> Result<()> {
+fn phone_parts() -> (
+    phone::Phone,
+    tunnel::Tunnels,
+    mpsc::UnboundedReceiver<RunnerMsg>,
+) {
+    let (phone_tx, phone_rx) = mpsc::unbounded_channel::<RunnerMsg>();
+    let tunnels = tunnel::Tunnels::new(phone_tx.clone());
+    let phone = phone::Phone::new(phone_tx, tunnels.clone());
+    (phone, tunnels, phone_rx)
+}
+
+fn install_tls_provider() {
     if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {
         tracing::debug!("a TLS provider was already installed");
     }
+}
+
+pub async fn run(cli: Options) -> Result<()> {
+    install_tls_provider();
     let has_hub = !cli.hub.trim().is_empty();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
     let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
+    let (link_tx, link_rx) = mpsc::unbounded_channel::<link::LinkEvent>();
     let _token_server = if has_hub {
         agent_token::serve(&crate::paths::agent_token_socket(), token_tx)
             .inspect_err(|e| tracing::warn!("couldn't hand agents their hub sign-ins: {e:#}"))
@@ -168,8 +197,8 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-    let (local_push, _) = broadcast::channel::<HubToApp>(4096);
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
+    let (phone, tunnels, phone_rx) = phone_parts();
     let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
     let blob_sender = has_hub.then(|| {
         crate::images::upload::Sender::new(
@@ -185,13 +214,14 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-    let log = EventLog::open(cli.local_db.as_deref(), cli.local_socket.is_some())?;
+    let log = EventLog::open(cli.data_dir.as_deref(), cli.local_socket.is_some())?;
+    let copy = open_copy(&log)?;
     #[cfg(unix)]
     if has_hub {
         crate::sprite::keep_awake();
     }
     #[cfg(unix)]
-    let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx, &local_push)?;
+    let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx)?;
     let mut runner = Runner {
         sessions: HashMap::new(),
         ended_while_offline: ended_before_start(&log),
@@ -208,14 +238,18 @@ pub async fn run(cli: Options) -> Result<()> {
         git_cred,
         agents: AgentWatch::new(cli.update),
         terms: term::Terms::default(),
+        phone,
+        tunnels,
+        bg_tx,
         parked: HashMap::new(),
         upgrade: Upgrade::new(cli.update),
         took: Default::default(),
         hub_up: false,
         log,
-        local_push,
+        copy,
         local_terms: HashMap::new(),
-        bg_tx,
+        linked: HashMap::new(),
+        link_tx,
         unsaved: Arc::default(),
         hub_counts_saves: Arc::default(),
         fresh: true,
@@ -227,8 +261,10 @@ pub async fn run(cli: Options) -> Result<()> {
             hub: hub_rx,
             tokens: token_rx,
             bg: bg_rx,
+            phone: phone_rx,
             local: local_rx,
             sent: sent_rx,
+            links: link_rx,
         },
         sync_tick: tokio::time::interval(Duration::from_secs(120)),
     };
@@ -243,6 +279,28 @@ pub async fn run(cli: Options) -> Result<()> {
             )
             .await;
         Ok(())
+    }
+}
+
+fn open_copy(log: &EventLog) -> Result<Option<crate::copy::Sync>> {
+    Ok(log
+        .copy()
+        .map(|copy| crate::copy::Sync::with_copy(copy.clone())))
+}
+
+pub(super) fn sync_local_thread_msg(thread: &Thread) -> RunnerMsg {
+    RunnerMsg::SyncLocalThread {
+        thread: thread.id,
+        title: thread.title.clone(),
+        agent: thread.agent,
+        cwd: thread.cwd.clone(),
+        settings: thread.settings.clone(),
+        session_id: thread.session_id.clone(),
+        created_at: thread.created_at,
+        updated_at: thread.updated_at,
+        pinned_at: thread.pinned_at,
+        settled_at: thread.settled_at,
+        hidden_at: thread.hidden_at,
     }
 }
 
@@ -264,12 +322,11 @@ async fn start_git_proxy(hub: &str, cred: &git_proxy::Token) -> Option<git_proxy
 fn serve_app(
     path: Option<&std::path::Path>,
     cmds: mpsc::UnboundedSender<LocalCommand>,
-    push: &broadcast::Sender<HubToApp>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let handle = local::socket::spawn(path.to_path_buf(), cmds, push.clone())?;
+    let handle = local::socket::spawn(path.to_path_buf(), cmds)?;
     tracing::info!("local daemon socket listening on {}", path.display());
     Ok(Some(handle))
 }
@@ -306,8 +363,14 @@ impl Runner {
                     out.send_item(item);
                 }
             }
+            Input::Phone(msg) => {
+                if let Some(out) = live {
+                    out.send(msg);
+                }
+            }
             Input::Call(call) => return Some(call),
             Input::Sent((thread, sent)) => self.on_sent(thread, sent, live),
+            Input::Link(event) => self.on_link_event(event, live),
             Input::Token(ask) => match live {
                 Some(out) => {
                     let id = self.tokens.add(ask.reply);
@@ -327,15 +390,18 @@ impl Runner {
     }
 
     fn push(&self, msg: HubToApp) {
-        if self.local_push.send(msg).is_err() {
-            tracing::trace!("no app is listening on the local socket");
+        if !self.linked.is_empty() {
+            self.push_linked(&msg);
         }
     }
 
     fn publish_local_thread(&self, thread: ThreadId) {
-        let store = self.log.store();
-        if let Ok(Some(lt)) = store.get_thread(thread) {
-            let t = lt.to_thread(store.project_id(), store.machine_id());
+        if let Some(t) = self
+            .log
+            .copy()
+            .and_then(|copy| copy.thread(thread).ok().flatten())
+        {
+            let t = self.offline_thread(t);
             self.push(HubToApp::Thread { thread: t });
         }
     }

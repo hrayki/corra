@@ -1,6 +1,6 @@
 import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { harnessOf, state } from '../lib/state'
+import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './usage/parts'
@@ -13,7 +13,7 @@ export function ThreadUsage(props: { thread: string }) {
   })
   const ask = createMemo(() => {
     const turns = finished()
-    if (state.conn !== 'open' || turns === null) return null
+    if (!hubConnected() || turns === null) return null
     if (turns === 0 && state.earlier[props.thread] == null) return null
     return { thread: props.thread, turns }
   })
@@ -54,9 +54,10 @@ export function ThreadUsage(props: { thread: string }) {
     <Show when={totals() && totals()!.turns > 0}>
       <span class="text-faint">·</span>
       <button
+        data-ui="button"
         ref={btn}
         type="button"
-        class="num -mx-1 shrink-0 rounded px-1 hover:bg-ink/5 hover:text-ink"
+        class="num -mx-1 shrink-0 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
         classList={{ 'bg-ink/5 text-ink': open() }}
         aria-haspopup="dialog"
         aria-expanded={open()}
@@ -73,8 +74,9 @@ export function ThreadUsage(props: { thread: string }) {
             <div
               role="dialog"
               aria-label="Usage of this thread"
+              data-ui="dialog"
               style={style()}
-              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
+              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
               <UsageFigures totals={r().totals} by={by()} compact />
               <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">

@@ -10,6 +10,7 @@ test('every app link opens the page it was built for', () => {
     { kind: 'project', id },
     { kind: 'settings' },
     { kind: 'settings', page: 'machines' },
+    { kind: 'settings', page: 'agents', skill: 'code-review', file: 'scripts/check.sh' },
     { kind: 'new' },
     { kind: 'new', project: 'my app/v2 #1' },
     { kind: 'new-project' },

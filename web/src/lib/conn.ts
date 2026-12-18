@@ -54,8 +54,47 @@ type Pending = {
 }
 export type ConnState = 'connecting' | 'open' | 'closed'
 
+const OPEN = 1
+
+export interface ConnSocket {
+  readonly readyState: number
+  send(data: string): void
+  close(): void
+  onopen: ((ev?: unknown) => void) | null
+  onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null
+  onclose: ((ev?: { code?: number }) => void) | null
+}
+
+class BrowserSocket implements ConnSocket {
+  onopen: ((ev?: unknown) => void) | null = null
+  onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null = null
+  onclose: ((ev?: { code?: number }) => void) | null = null
+  private raw: WebSocket
+
+  constructor(raw: WebSocket) {
+    this.raw = raw
+    raw.onopen = () => this.onopen?.()
+    raw.onmessage = (ev) => {
+      if (typeof ev.data === 'string' || ev.data instanceof ArrayBuffer) this.onmessage?.({ data: ev.data })
+    }
+    raw.onclose = (ev) => this.onclose?.({ code: ev.code })
+  }
+
+  get readyState() {
+    return this.raw.readyState
+  }
+
+  send(data: string) {
+    this.raw.send(data)
+  }
+
+  close() {
+    this.raw.close()
+  }
+}
+
 export class Conn {
-  private ws?: WebSocket
+  private ws?: ConnSocket
   private nextId = 1
   private pending = new Map<number, Pending>()
   private backoff = 400
@@ -87,6 +126,7 @@ export class Conn {
   private onRefused?: () => void
   private onState?: (s: ConnState) => void
   private onSignedOut?: () => void
+  private factory: () => ConnSocket
 
   constructor(
     url: () => string,
@@ -95,6 +135,7 @@ export class Conn {
     onRefused?: () => void,
     onState?: (s: ConnState) => void,
     onSignedOut?: () => void,
+    factory?: () => ConnSocket,
   ) {
     const [s, set] = createSignal<ConnState>('connecting')
     const [unsent, setUnsent] = createSignal(0)
@@ -112,8 +153,19 @@ export class Conn {
     this.onRefused = onRefused
     this.onState = onState
     this.onSignedOut = onSignedOut
+    this.factory = factory ?? (() => this.hubSocket())
     this.listen()
     this.open()
+  }
+
+  private hubSocket(): ConnSocket {
+    const u = new URL(this.url(), location.href)
+    const token = u.searchParams.get('token')
+    u.searchParams.delete('token')
+    if (supportsDeflate() && !u.searchParams.has('enc')) u.searchParams.set('enc', 'deflate')
+    const raw = token ? new WebSocket(u.toString(), ['corra.v1', token]) : new WebSocket(u.toString())
+    raw.binaryType = 'arraybuffer'
+    return new BrowserSocket(raw)
   }
 
   private listen() {
@@ -144,12 +196,7 @@ export class Conn {
     this.retry = undefined
     this.setState('connecting')
     this.connectingSince = Date.now()
-    const u = new URL(this.url(), location.href)
-    const token = u.searchParams.get('token')
-    u.searchParams.delete('token')
-    if (supportsDeflate() && !u.searchParams.has('enc')) u.searchParams.set('enc', 'deflate')
-    const ws = token ? new WebSocket(u.toString(), ['corra.v1', token]) : new WebSocket(u.toString())
-    ws.binaryType = 'arraybuffer'
+    const ws = this.factory()
     this.ws = ws
     this.rxQueue = []
     this.rxDraining = false
@@ -184,7 +231,7 @@ export class Conn {
     ws.onclose = (ev) => this.lost(ws, opened, ev?.code)
   }
 
-  private enqueueRx(ws: WebSocket, item: string | ArrayBuffer) {
+  private enqueueRx(ws: ConnSocket, item: string | ArrayBuffer) {
     if (!this.rxDraining && typeof item === 'string') {
       this.deliver(item)
       return
@@ -193,7 +240,7 @@ export class Conn {
     if (!this.rxDraining) void this.drainRx(ws)
   }
 
-  private async drainRx(ws: WebSocket) {
+  private async drainRx(ws: ConnSocket) {
     this.rxDraining = true
     try {
       while (this.rxQueue.length && this.ws === ws) {
@@ -223,8 +270,31 @@ export class Conn {
     this.beat()
   }
 
+  private signOutFromMessage() {
+    const ws = this.ws
+    if (!ws) {
+      this.stopped = true
+      this.setState('closed')
+      this.onSignedOut?.()
+      return
+    }
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onclose = null
+    try {
+      ws.close()
+    } catch (e) {
+      console.warn("couldn't close the signed-out socket", e)
+    }
+    this.lost(ws, true, SIGNED_OUT)
+  }
+
   private deliver(text: string) {
     const msg = JSON.parse(text) as HubToApp
+    if (msg.t === 'signed_out') {
+      this.signOutFromMessage()
+      return
+    }
     if (msg.t === 'reply') {
       const p = this.pending.get(msg.id)
       if (!p) return
@@ -238,7 +308,7 @@ export class Conn {
     this.onMessage(msg)
   }
 
-  private lost(ws: WebSocket, opened: boolean, code?: number, now = false) {
+  private lost(ws: ConnSocket, opened: boolean, code?: number, now = false) {
     if (this.ws !== ws) return
     this.ws = undefined
     clearTimeout(this.connectTimer)
@@ -281,9 +351,9 @@ export class Conn {
     this.backoff = Math.min(this.backoff * 2, 8000)
   }
 
-  private drop(ws: WebSocket) {
+  private drop(ws: ConnSocket) {
     if (this.ws !== ws) return
-    const opened = ws.readyState === WebSocket.OPEN
+    const opened = ws.readyState === OPEN
     ws.onopen = null
     ws.onmessage = null
     ws.onclose = null
@@ -320,7 +390,7 @@ export class Conn {
 
   probe(timeoutMs = this.probeTimeout(PROBE_TIMEOUT_MS)) {
     const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN || this.probing) return
+    if (!ws || ws.readyState !== OPEN || this.probing) return
     const sentAt = Date.now()
     this.probing = setTimeout(() => this.drop(ws), timeoutMs)
     const id = this.nextId++
@@ -340,7 +410,7 @@ export class Conn {
   wake(fast = false) {
     if (this.stopped) return
     if (!this.ws) this.open()
-    else if (this.ws.readyState === WebSocket.OPEN) this.probe(this.probeTimeout(fast ? WAKE_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS))
+    else if (this.ws.readyState === OPEN) this.probe(this.probeTimeout(fast ? WAKE_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS))
     else if (Date.now() - this.connectingSince > this.probeTimeout(STALE_CONNECT_MS)) this.drop(this.ws)
   }
 
@@ -380,7 +450,7 @@ export class Conn {
     const again = (body.op === 'send' || body.op === 'create_thread') && !!body.client_id
     return new Promise<Reply<C>>((resolve, reject) => {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
-      if (this.ws?.readyState === WebSocket.OPEN) {
+      if (this.ws?.readyState === OPEN) {
         this.pending.set(id, p)
         if (again) this.setUnsent((n) => n + 1)
         this.transmit(id, p)

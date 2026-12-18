@@ -1,6 +1,6 @@
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
 import { call } from '../lib/transport'
-import { state } from '../lib/state'
+import { hubConnected } from '../lib/state'
 import { Btn } from './controls'
 import { errorText } from '../lib/action'
 
@@ -12,9 +12,9 @@ export { going }
 createRoot(() =>
   createEffect(
     on(
-      () => state.conn,
-      (c) => {
-        if (c === 'open' && going()?.restarting) setGoing(null)
+      () => hubConnected(),
+      (up) => {
+        if (up && going()?.restarting) setGoing(null)
       },
       { defer: true },
     ),

@@ -2,8 +2,8 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
-import { state } from '../lib/state'
-import { paired, providerLabel, providerOf } from '../lib/catalog'
+import { hubConnected, state } from '../lib/state'
+import { fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
@@ -12,7 +12,7 @@ import { toneText } from '../lib/status'
 import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, formPill, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { RepoPicker } from './RepoPicker'
-import { ProviderIcon } from './icons'
+import { ProjectIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { useAction } from '../lib/action'
@@ -30,7 +30,9 @@ function ProjectCard(props: { p: Project }) {
       href={href({ kind: 'project', id: props.p.id })}
       class="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-raised px-3 py-2.5 hover:border-faint max-md:py-3"
     >
-      <ProviderIcon provider={props.p.provider} size={16} class="shrink-0 text-mute" />
+      <Show when={props.p.icon} fallback={<ProviderIcon provider={props.p.provider} size={16} class="shrink-0 text-mute" />}>
+        <ProjectIcon project={props.p} size={24} />
+      </Show>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[13.5px] font-medium">{props.p.name}</span>
         <span class="block text-[12px] text-mute">
@@ -50,7 +52,7 @@ function ProjectCard(props: { p: Project }) {
 }
 
 export function NewProject() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const [repos, setRepos] = createSignal<string[]>([])
   const [where, setWhere] = createSignal<string>('')
@@ -68,7 +70,11 @@ export function NewProject() {
   const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
-  const [size, setSize] = createSignal('4x8')
+  const [chosenSize, setChosenSize] = createSignal('4x8')
+  const size = () => {
+    const limits = kind()?.limits
+    return limits ? fitSize(limits, chosenSize()) : chosenSize()
+  }
   const onComputer = () => !!place()?.key.startsWith('machine:')
 
   const projectName = () => (name() ?? repos()[0]?.split('/').pop() ?? '').trim()
@@ -126,6 +132,7 @@ export function NewProject() {
             <div class={row}>
               <span class={label}>Name</span>
               <input
+                data-ui="input"
                 aria-label="Name"
                 class={`${inputClass} w-full sm:max-w-xs max-md:h-10`}
                 placeholder="my-app"
@@ -152,7 +159,7 @@ export function NewProject() {
                       selectedKind={kind()}
                       onSelectKind={(k) => setKindName(k)}
                     />
-                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setSize} />}</Show>
+                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setChosenSize} />}</Show>
                   </div>
                   <Show when={kind()?.about}>
                     <p class={help}>{kind()!.about}</p>
@@ -171,8 +178,9 @@ export function NewProject() {
                         <span class="inline-flex h-7 max-w-full items-center gap-1 rounded-md bg-ink/[0.05] pr-1 pl-2 font-mono text-[12px]">
                           <span class="min-w-0 truncate">{r}</span>
                           <button
+                            data-ui="button"
                             aria-label={`Remove ${r}`}
-                            class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                            class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                             onClick={() => setRepos(repos().filter((x) => x !== r))}
                           >
                             <X size={12} />
@@ -241,8 +249,9 @@ export function NewProject() {
                           <span class="font-mono text-[11.5px] text-faint">{savedEnv(k)!.var}</span>
                         </Show>
                         <button
+                          data-ui="button"
                           aria-label={`Remove ${savedEnv(k)?.label ?? k}`}
-                          class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                          class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                           onClick={() => setEnv(env().filter((x) => x !== k))}
                         >
                           <X size={12} />

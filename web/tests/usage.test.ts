@@ -88,6 +88,30 @@ test('the pace says where a window is heading in plain words', () => {
   assert.equal(limited?.text, undefined)
 })
 
+test('a monthly window paces against the month before its reset', () => {
+  const resets = Date.UTC(2027, 0, 17, 22, 9)
+  const mid = windowPace(
+    { key: 'monthly', label: 'Go · Monthly', used_pct: 40, resets_at: resets, blocked: false },
+    resets - 10 * 86_400_000,
+  )
+  assert.equal(mid?.elapsedPct, 68)
+  assert.equal(mid?.text, 'On pace for 59% by the reset')
+
+  const fresh = windowPace(
+    { key: 'monthly', label: 'Go · Monthly', used_pct: 15, resets_at: resets, blocked: false },
+    resets - (30 * 24 + 13) * 3600_000,
+  )
+  assert.equal(fresh?.elapsedPct, 1)
+  assert.equal(fresh?.status, 'over')
+
+  const monthEnd = Date.UTC(2027, 2, 31)
+  const march = windowPace(
+    { key: 'monthly', label: 'Go · Monthly', used_pct: 50, resets_at: monthEnd, blocked: false },
+    monthEnd - 15.5 * 86_400_000,
+  )
+  assert.equal(march?.elapsedPct, 50, 'the month before March 31 starts on February 28')
+})
+
 test('formatUpdatedAgo handles never checked and recent timestamps', () => {
   assert.equal(formatUpdatedAgo(0, now), 'Not checked yet')
   assert.equal(formatUpdatedAgo(now - 10_000, now), 'Updated just now')

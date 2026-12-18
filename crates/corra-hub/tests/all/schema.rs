@@ -282,6 +282,30 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
 }
 
 #[tokio::test]
+async fn a_database_made_before_corra_spend_opens_and_keeps_its_usage() {
+    let dir = fixture_of("corra-v51.db");
+    let hub = migrate(dir.path()).await;
+    assert_eq!(
+        schema_of(&dir.path().join("corra.db")).unwrap(),
+        Some(SCHEMA_VERSION)
+    );
+    let report = hub
+        .db()
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            corra_proto::app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    assert!(report.machines.is_empty());
+    assert!(report.exa.is_empty());
+    assert!(report.totals.turns > 0);
+}
+
+#[tokio::test]
 async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     let dir = fixture_of("corra-v18.db");
     let hub = migrate(dir.path()).await;
@@ -1137,6 +1161,8 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
                 failed: true,
             },
             agents: corra_proto::app::SharedAgentSettings::default(),
+            phone: false,
+            phone_size: "4x8".into(),
         }
     );
     assert_eq!(
@@ -1745,7 +1771,72 @@ async fn deleting_a_thread_leaves_no_row_that_names_it() {
     .await
     .unwrap();
     hub.delete_thread(lead.id).await.unwrap();
-    assert_eq!(naming(&crate::db_file(dir.path())), BTreeMap::new());
+    let mut left = naming(&crate::db_file(dir.path()));
+    assert_eq!(left.remove("thread_gone.thread"), Some(1));
+    assert_eq!(left, BTreeMap::new());
+}
+
+#[tokio::test]
+async fn an_older_database_gets_empty_field_clocks_and_delete_markers_work() {
+    let dir = fixture_of("corra-v48.db");
+    let hub = migrate(dir.path()).await;
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let changed: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE clocks <> '{}'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(changed, 0);
+    let total: i64 = c
+        .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
+        .unwrap();
+    assert!(total > 0);
+    let t = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            title: Some("changed after the migration".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let clocks: String = c
+        .query_row(
+            "SELECT clocks FROM threads WHERE id = ?1",
+            [t.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(clocks.contains("\"title\""), "{clocks}");
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            hidden: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.delete_thread(t.id).await.unwrap();
+    let markers: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM thread_gone WHERE thread = ?1",
+            [t.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(markers, 1);
 }
 
 fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
@@ -1860,4 +1951,36 @@ fn start_up_progress_counts_finished_migrations_not_database_work() {
     .unwrap();
     drop(db);
     assert_eq!(steps, SCHEMA_VERSION - 18);
+}
+
+#[tokio::test]
+async fn a_hub_from_before_the_change_log_lists_everything_it_had_for_laptop_copies() {
+    let dir = fixture_of("corra-v48.db");
+    let _hub = migrate(dir.path()).await;
+    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    for (table, kind) in [
+        ("machines", "machine"),
+        ("projects", "project"),
+        ("threads", "thread"),
+    ] {
+        let (had, missing): (i64, i64) = c
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(NOT EXISTS (
+                         SELECT 1 FROM changes c WHERE c.kind = '{kind}' AND c.id = t.id)), 0)
+                     FROM {table} t"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(had > 0, "the fixture has {table}");
+        assert_eq!(missing, 0, "{missing} of {had} {table} never reach a copy");
+    }
+    let (rows, numbers): (i64, i64) = c
+        .query_row("SELECT COUNT(*), COUNT(DISTINCT n) FROM changes", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rows, numbers, "each change has its own number");
 }

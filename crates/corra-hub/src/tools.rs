@@ -321,6 +321,7 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
     }
+    defs.extend(crate::phone::defs(hub));
     defs
 }
 
@@ -385,6 +386,9 @@ pub async fn call_routed(
         .project(t.project)
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
+    if crate::phone::is_tool(action) {
+        return crate::phone::run(hub, machine, thread, action, input).await;
+    }
     if !(TOOL_ACTIONS.contains(&action)
         || action.starts_with("exa.")
         || p.trusted && crate::manage::is_manage(action))
@@ -413,7 +417,7 @@ pub async fn call_routed(
         return usage_limits(hub, &t, &input).await;
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
-        return hub.exa_call(exa_tool, input).await;
+        return hub.exa_call_for(thread, t.project, exa_tool, input).await;
     }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;

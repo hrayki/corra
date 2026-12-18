@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::Hub;
 use super::requests::{Answerer, CallRef, CallRoute, PushAnswer, RequestId, Waiter};
-use crate::db::{Readable, from_json, json, opt_uuid, uuid};
+use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 const RESTARTED: &str = "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.";
 const DROPPED: &str = "The agent stopped waiting for this when its machine lost the connection to the hub, so the request was cancelled. Ask the agent to try again.";

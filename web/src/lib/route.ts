@@ -5,15 +5,25 @@ export type Route =
   | { kind: 'import'; machine?: string }
   | { kind: 'project'; id: string }
   | { kind: 'thread'; id: string }
-  | { kind: 'settings'; page?: string }
+  | { kind: 'settings'; page?: string; skill?: string; file?: string }
   | { kind: 'usage' }
   | { kind: 'pair'; code: string }
 
 export function parse(h: string): Route {
   let m = h.match(/^#\/t\/([0-9a-f-]+)/)
   if (m) return { kind: 'thread', id: m[1] }
-  m = h.match(/^#\/settings(?:\/([a-z-]+))?/)
-  if (m) return { kind: 'settings', page: m[1] }
+  m = h.match(/^#\/settings(?:\/([a-z-]+))?(?:\?([^#]*))?/)
+  if (m) {
+    const params = new URLSearchParams(m[2] ?? '')
+    const skill = params.get('skill') || undefined
+    const file = params.get('file') || undefined
+    return {
+      kind: 'settings',
+      ...(m[1] ? { page: m[1] } : {}),
+      ...(skill ? { skill } : {}),
+      ...(file ? { file } : {}),
+    }
+  }
   if (h.startsWith('#/new-project')) return { kind: 'new-project' }
   if (h === '#/usage') return { kind: 'usage' }
   m = h.match(/^#\/import(?:\/([0-9a-f-]+))?/)
@@ -33,8 +43,14 @@ export function href(r: Route): string {
       return '#/'
     case 'thread':
       return `#/t/${r.id}`
-    case 'settings':
-      return r.page ? `#/settings/${r.page}` : '#/settings'
+    case 'settings': {
+      const base = r.page ? `#/settings/${r.page}` : '#/settings'
+      const params = new URLSearchParams()
+      if (r.skill) params.set('skill', r.skill)
+      if (r.file) params.set('file', r.file)
+      const query = params.toString()
+      return query ? `${base}?${query}` : base
+    }
     case 'new-project':
       return '#/new-project'
     case 'usage':

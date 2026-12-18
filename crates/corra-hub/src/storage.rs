@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const CHILD: &str = "CORRA_STORAGE_CHILD";
 const HOLDER: &str = "CORRA_STORAGE_HOLDER";
 const SOCKET: &str = "/tmp/corra-litestream.sock";
+const WAL_TRUNCATE_PAGES: u32 = 4096;
 
 static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -471,7 +472,7 @@ impl Storage {
 
     fn litestream_config(&self, db: &Path) -> String {
         format!(
-            "socket:\n  enabled: true\n  path: {SOCKET}\ndbs:\n  - path: {}\n    replica:\n      type: s3\n      bucket: {}\n      path: {}/db\n      endpoint: {}\n      region: {}\n      force-path-style: true\n      access-key-id: ${{CORRA_STORAGE_ACCESS_KEY}}\n      secret-access-key: ${{CORRA_STORAGE_SECRET_KEY}}\n",
+            "socket:\n  enabled: true\n  path: {SOCKET}\ndbs:\n  - path: {}\n    truncate-page-n: {WAL_TRUNCATE_PAGES}\n    replica:\n      type: s3\n      bucket: {}\n      path: {}/db\n      endpoint: {}\n      region: {}\n      force-path-style: true\n      access-key-id: ${{CORRA_STORAGE_ACCESS_KEY}}\n      secret-access-key: ${{CORRA_STORAGE_SECRET_KEY}}\n",
             db.display(),
             self.bucket_name,
             self.prefix,

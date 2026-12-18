@@ -51,28 +51,8 @@ fn releases() -> String {
         .unwrap_or_else(|| RELEASES.into())
 }
 
-fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
-    let mut parts = version.splitn(3, '-');
-    let (date, time, hash) = (parts.next()?, parts.next()?, parts.next()?);
-    let number = |s: &str, width: usize| {
-        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
-    };
-    let mut ymd = date.split('.');
-    let built = (
-        number(ymd.next()?, 4)?,
-        number(ymd.next()?, 2)?,
-        number(ymd.next()?, 2)?,
-        number(time, 6)?,
-    );
-    let named =
-        ymd.next().is_none() && hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-    named.then_some(built)
-}
-
 pub fn newer(latest: &str, current: &str) -> bool {
-    built_at(latest).is_some_and(|latest| {
-        current == "dev" || built_at(current).is_some_and(|current| latest > current)
-    })
+    corra_sign::release::newer(latest, current)
 }
 
 pub fn spawn(hub: HubRef) {
@@ -195,6 +175,12 @@ fn commit(version: &str) -> Option<&str> {
         .then_some(sha)
 }
 
+fn version_ref(version: &str) -> Option<&str> {
+    corra_sign::release::is_semver(version)
+        .then_some(version)
+        .or_else(|| commit(version))
+}
+
 pub fn changes(releases: &str, from: &str, to: &str) -> Option<String> {
     let repo = releases.strip_suffix("/releases")?;
     if !repo.starts_with("https://github.com/") {
@@ -202,8 +188,8 @@ pub fn changes(releases: &str, from: &str, to: &str) -> Option<String> {
     }
     Some(format!(
         "{repo}/compare/{}...{}",
-        commit(from)?,
-        commit(to)?
+        version_ref(from)?,
+        version_ref(to)?
     ))
 }
 
@@ -336,12 +322,64 @@ mod tests {
     }
 
     #[test]
-    fn what_changed_links_to_the_two_commits() {
+    fn semver_versions_are_newer_than_date_versions_and_order_by_precedence() {
+        let date = "2026.12.18-120000-655892c";
+        assert!(newer("v0.13.0", date));
+        assert!(!newer(date, "v0.13.0"));
+        assert!(newer("v0.13.0", "dev"));
+        assert!(!newer("v0.13.0", "v0.13.0"));
+        assert!(newer("v0.10.0", "v0.9.0"));
+        assert!(!newer("v0.9.0", "v0.10.0"));
+        assert!(!newer("v0.13.0-rc.1", "v0.13.0"));
+        assert!(newer("v0.13.0", "v0.13.0-rc.1"));
+        assert!(newer("v0.13.0-rc.2", "v0.13.0-rc.1"));
+        assert!(!newer("v0.13.0+build.2", "v0.13.0+build.1"));
+        assert!(!newer("v0.13.0+build.1", "v0.13.0"));
+        let chain = [
+            "v1.0.0-alpha",
+            "v1.0.0-alpha.1",
+            "v1.0.0-alpha.beta",
+            "v1.0.0-beta",
+            "v1.0.0-beta.2",
+            "v1.0.0-beta.11",
+            "v1.0.0-rc.1",
+            "v1.0.0",
+        ];
+        for (i, older) in chain.iter().enumerate() {
+            for later in &chain[i + 1..] {
+                assert!(newer(later, older), "{later} > {older}");
+                assert!(!newer(older, later), "{older} < {later}");
+            }
+        }
+        for bad in [
+            "v1.0",
+            "v01.0.0",
+            "v1.0.0-01",
+            "v1.0.0-",
+            "v1.0.0+",
+            "v1.0.0-rc..1",
+            "1.0.0",
+        ] {
+            assert!(!newer(bad, date), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_changed_links_to_the_two_commits_or_tags() {
         let gh = "https://github.com/hrayki/corra/releases";
         assert_eq!(
             changes(gh, "2026.11.26-143205-6793d3e", "2026.11.27-090000-abc1234").as_deref(),
             Some("https://github.com/hrayki/corra/compare/6793d3e...abc1234")
         );
+        assert_eq!(
+            changes(gh, "v0.12.0", "v0.13.0").as_deref(),
+            Some("https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0")
+        );
+        assert_eq!(
+            changes(gh, "2026.11.27-090000-abc1234", "v0.13.0").as_deref(),
+            Some("https://github.com/hrayki/corra/compare/abc1234...v0.13.0")
+        );
+        assert_eq!(changes(gh, "dev", "v0.13.0"), None);
         assert_eq!(changes(gh, "dev", "2026.11.27-090000-abc1234"), None);
         assert_eq!(
             changes("http://127.0.0.1:7862/releases", "a-6793d3e", "b-abc1234"),

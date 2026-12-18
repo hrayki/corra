@@ -1,59 +1,37 @@
-import { For, Match, Show, Switch, createResource, createSignal } from 'solid-js'
-import Laptop from 'lucide-solid/icons/laptop'
-import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
-import Server from 'lucide-solid/icons/server'
-import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
+import { For, Show, createResource, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
-import { localConnected, state, thisComputer } from '../../lib/state'
-import { openHubSetup } from '../../lib/connect'
+import { hubConnected, state } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
-import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
-import { desktop } from '../../lib/bridge'
-import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
-import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
-import { versionName } from '../../lib/hubversion'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Smartphone from 'lucide-solid/icons/smartphone'
+import { ThemePicker } from './ThemePicker'
+import { Menu } from '../menus'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, inputClass } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { DaysField } from './shared'
-import { Dot } from '../status'
-import { InlineConfirm, Segmented, Toggle } from '../controls'
-import type { Tone } from '../../lib/status'
+import { Segmented, Toggle } from '../controls'
 import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
+import type { SettingChange } from '../../proto/SettingChange'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
 import type { Compaction } from '../../proto/Compaction'
-import { useAction, type Action } from '../../lib/action'
+import { useAction } from '../../lib/action'
 
 export function GeneralPage() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   return (
     <Page title="General">
       <Section title="Appearance">
         <Card>
-          <Theme />
+          <ThemePicker />
         </Card>
       </Section>
       <Show when={hubUp()}>
         <Notifications />
         <Threads />
-      </Show>
-      <Show when={desktop()}>
-        <DesktopApp />
+        <Phone />
       </Show>
     </Page>
-  )
-}
-
-function Theme() {
-  const options: { value: ThemeChoice; label: string }[] = [
-    { value: 'auto', label: 'Auto' },
-    { value: 'light', label: 'Light' },
-    { value: 'dark', label: 'Dark' },
-  ]
-  return (
-    <Row title="Theme">
-      <Segmented label="Theme" value={choice()} options={options} onChange={setChoice} />
-    </Row>
   )
 }
 
@@ -109,6 +87,7 @@ function Notifications() {
             {(k) => (
               <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
                 <input
+                  data-ui="input"
                   type="checkbox"
                   class="size-3.5 accent-[var(--accent)]"
                   checked={kinds()[k.key]}
@@ -245,6 +224,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
             <For each={AUTO_COMPACT_PRESETS}>
               {(p) => (
                 <button
+                  data-ui="button"
                   type="button"
                   class="h-7 rounded-lg border px-2.5 text-[12.5px] tabular-nums"
                   classList={{
@@ -261,6 +241,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
           </div>
           <div class="ml-auto flex items-center gap-2">
             <input
+              data-ui="input"
               aria-label="Auto-compact window in tokens"
               class={`${inputClass} w-32 text-right tabular-nums`}
               inputmode="numeric"
@@ -311,6 +292,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
         over
       </span>
       <input
+        data-ui="input"
         aria-label="Compact idle threads over this many tokens"
         class={`${inputClass} w-28 text-right tabular-nums disabled:opacity-40`}
         inputmode="numeric"
@@ -343,218 +325,47 @@ function AutoResume(props: { onError: (e: string) => void }) {
   )
 }
 
-type RunnerRow =
-  | { kind: 'stopped'; installed: boolean }
-  | { kind: 'pairing' }
-  | { kind: 'running' }
-  | { kind: 'paired' }
-  | { kind: 'unpaired' }
-  | { kind: 'elsewhere'; hub: string }
-
-function runnerStatus(r: RunnerRow): { tone: Tone; text: string } {
-  switch (r.kind) {
-    case 'stopped':
-      return { tone: 'off', text: r.installed ? 'Stopped' : 'Not running' }
-    case 'pairing':
-      return { tone: 'off', text: 'Pairing with this hub…' }
-    case 'running':
-      return { tone: 'ok', text: 'Running on this computer' }
-    case 'paired':
-      return { tone: 'ok', text: 'Running · paired with this hub' }
-    case 'unpaired':
-      return { tone: 'warn', text: 'Running offline · not paired with this hub' }
-    case 'elsewhere':
-      return { tone: 'warn', text: `Running · paired with ${r.hub}` }
-  }
+const PHONE_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64']
+const phoneSizeLabel = (size: string) => {
+  const [cpu, memory] = size.split('x')
+  return `${cpu} CPUs, ${memory} GB`
 }
 
-function DesktopApp() {
-  const d = desktop()!
-  const [activeHub] = createResource(() => d.hubs.active().catch(() => null))
-  const [info] = createResource(() => d.info().catch(() => null))
-  const [runner, { refetch: refetchRunner }] = createResource(() => d.runner.status().catch(() => null))
-  const [error, setError] = createSignal('')
-  const runnerAct = useAction(setError)
-  const pairing = useAction(setError)
-  const checking = useAction(setError)
-  const installing = useAction(setError)
-  const runnerBusy = runnerAct.busy
-
-  const runnerAction = (f: () => Promise<unknown>) =>
-    runnerAct.run(async () => {
-      await f()
-      await refetchRunner()
-    })
-
-  const row = (): RunnerRow => {
-    if (pairing.busy() || autoPairing()) return { kind: 'pairing' }
-    if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
-    const link = thisComputer()
-    if (link.kind === 'paired') return { kind: 'paired' }
-    if (!activeHub() || state.conn !== 'open') return { kind: 'running' }
-    if (link.kind === 'unpaired') return { kind: 'unpaired' }
-    if (link.kind === 'elsewhere') return { kind: 'elsewhere', hub: link.hub }
-    return { kind: 'running' }
-  }
-
-  const pair = async () => {
-    const hub = activeHub()
-    if (!hub || pairing.busy()) return
-    await pairing.run(async () => {
-      try {
-        await pairThisComputer(d, hub.url)
-      } finally {
-        await refetchRunner()
-      }
-    })
-  }
-
-  const runnerProblems = () => [runner()?.problem, autoPairError()].filter((p): p is string => !!p)
-
-  const updateAction = (act: Action, f: () => Promise<{ status: string; error?: string | null }>) =>
-    act.run(async () => {
-      const next = await f()
-      if (next.status === 'error' && next.error) throw new Error(next.error)
-    })
-
-  const updateState = () => desktopUpdate()
-  const versionRaw = () => info()?.version ?? updateState()?.currentVersion ?? ''
-  const versionParts = () => versionName(versionRaw())
-  const updateStatus = (): { tone: Tone; text: string } => {
-    const u = updateState()
-    switch (u?.status) {
-      case 'checking':
-        return { tone: 'off', text: 'Checking for updates…' }
-      case 'available':
-        return { tone: 'accent', text: `Update available · ${versionName(u.availableVersion ?? '').when ?? u.availableVersion ?? ''}` }
-      case 'downloading':
-        return { tone: 'accent', text: `Downloading the update… ${u.progressPct ?? 0}%` }
-      case 'verifying':
-        return { tone: 'accent', text: 'Checking the release signature…' }
-      case 'restarting':
-        return { tone: 'accent', text: 'Restarting Corra…' }
-      case 'up_to_date':
-        return { tone: 'ok', text: 'Up to date' }
-      case 'error':
-        return { tone: 'bad', text: u.error || "Couldn't check for updates" }
-      default:
-        return { tone: 'off', text: "Hasn't checked for updates yet" }
-    }
-  }
-  const updateBusy = () => {
-    const s = updateState()?.status
-    return installing.busy() || s === 'downloading' || s === 'verifying' || s === 'restarting'
-  }
-
+function Phone() {
+  const { run, busy, error } = useAction()
+  const on = () => state.settings?.phone ?? false
+  const size = () => state.settings?.phone_size ?? '4x8'
+  const set = (change: SettingChange) => run(() => updateSettings(change))
   return (
-    <Section title="Desktop app">
+    <Section title="Android phone" hint="One Android 14 phone for the whole hub. Threads get the phone tools while it is on.">
       <Card>
         <Row
           icon={
             <IconBox>
-              <Server size={16} />
+              <Smartphone size={16} />
             </IconBox>
           }
-          title="Hub"
-          detail={
-            <Show when={activeHub()} fallback="Not connected to a hub">
-              {(h) => <span class="font-mono text-[12px]">{h().url}</span>}
-            </Show>
-          }
+          title="Android phone"
+          detail="Turning it off deletes the phone machine and its apps."
         >
-          <Btn small onClick={() => openHubSetup()}>
-            Change hub
-          </Btn>
+          <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v })} />
         </Row>
-        <Row
-          icon={
-            <IconBox>
-              <Laptop size={16} />
-            </IconBox>
-          }
-          title="Local runner"
-          detail={
-            <div class="flex min-w-0 flex-col gap-0.5">
-              <Dot {...runnerStatus(row())} />
-              <For each={runnerProblems()}>{(p) => <span class="break-words text-bad">{p}</span>}</For>
-            </div>
-          }
-        >
-          <Switch>
-            <Match when={row().kind === 'stopped'}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
-                {runnerBusy() ? 'Starting…' : 'Start'}
-              </Btn>
-            </Match>
-            <Match when={row().kind === 'unpaired' || row().kind === 'pairing'}>
-              <Btn
-                small
-                kind="primary"
-                disabled={row().kind === 'pairing'}
-                title="Connect this computer to the hub so its threads show on your other devices"
-                onClick={() => void pair()}
-              >
-                {row().kind === 'pairing' ? 'Pairing…' : 'Pair this computer'}
-              </Btn>
-            </Match>
-            <Match when={row().kind === 'elsewhere'}>
-              <InlineConfirm label="Pair with this hub" kind="plain" confirmLabel="Move it here" onConfirm={pair} />
-            </Match>
-            <Match when={runner()?.installed}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.restart())}>
-                {runnerBusy() ? 'Restarting…' : 'Restart'}
-              </Btn>
-            </Match>
-          </Switch>
-        </Row>
-        <Row
-          icon={
-            <Show
-              when={desktopUpdateReady(updateState())}
-              fallback={
-                <IconBox>
-                  <MonitorSmartphone size={16} />
-                </IconBox>
-              }
+        <Show when={on()}>
+          <Row title="Size" detail="An Android emulator needs at least 8 GB of memory. 4 CPUs and 8 GB is the default.">
+            <Menu
+              label="The phone's size"
+              class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint"
+              items={PHONE_SIZES.map((s) => ({
+                label: phoneSizeLabel(s),
+                checked: s === size(),
+                onSelect: () => void set({ phone_size: s }),
+              }))}
             >
-              <IconBox tone="accent">
-                <CircleArrowUp size={16} />
-              </IconBox>
-            </Show>
-          }
-          title={
-            <>
-              App version
-              <Show
-                when={versionParts().when}
-                fallback={<span class="font-mono text-[12px] font-normal text-mute">{versionRaw() || '…'}</span>}
-              >
-                {(w) => (
-                  <span class="inline-flex min-w-0 items-baseline gap-1.5 font-normal" title={versionRaw()}>
-                    <span class="truncate text-[13px] text-mute">{w()}</span>
-                    <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionParts().id}</span>
-                  </span>
-                )}
-              </Show>
-            </>
-          }
-          detail={<Dot {...updateStatus()} />}
-        >
-          <Show
-            when={updateState()?.status === 'available'}
-            fallback={
-              <Show when={!updateBusy()}>
-                <Btn small kind="ghost" disabled={checking.busy()} onClick={() => void updateAction(checking, () => d.updates.check())}>
-                  {checking.busy() ? 'Checking…' : 'Check now'}
-                </Btn>
-              </Show>
-            }
-          >
-            <Btn small kind="primary" disabled={installing.busy()} onClick={() => void updateAction(installing, () => d.updates.install())}>
-              Update
-            </Btn>
-          </Show>
-        </Row>
+              <span>{phoneSizeLabel(size())}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </Row>
+        </Show>
       </Card>
       <Problem text={error()} />
     </Section>

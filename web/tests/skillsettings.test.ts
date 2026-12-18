@@ -1,0 +1,135 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { chromium } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type { Browser } from 'playwright'
+import { decodeBytes } from '../src/lib/skills.ts'
+
+const web = path.resolve(import.meta.dirname, '..')
+const src = path.join(web, 'src')
+const fakeHub = path.join(web, 'tests', 'skillsettings', 'transport.ts')
+let server: ViteDevServer
+let browser: Browser
+let base: string
+
+before(async () => {
+  server = await createServer({
+    root: web,
+    configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'skillsettings'),
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+    plugins: [
+      {
+        name: 'fake-hub',
+        enforce: 'pre',
+        resolveId: (source, importer) => (/(^|\/)transport$/.test(source) && importer?.startsWith(src) ? fakeHub : null),
+      },
+    ],
+  })
+  await server.listen()
+  base = server.resolvedUrls!.local[0]
+  try {
+    browser = await chromium.launch()
+  } catch (e) {
+    throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
+  }
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+const savedCall = async (page: import('playwright').Page, name: string) => {
+  await page.waitForFunction((skill) => window.calls.some((c) => c.op === 'set_skill' && c.name === skill), name)
+  const call = await page.evaluate((skill) => window.calls.filter((c) => c.op === 'set_skill' && c.name === skill).at(-1), name)
+  assert.ok(call)
+  return call
+}
+
+test('a skill shows its description and files, with binary files marked uneditable', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByText('Review changes carefully').waitFor()
+    await page.getByTitle('Open review').click()
+    await page.getByTitle('Open SKILL.md').waitFor()
+    await page.getByText('notes.md', { exact: true }).waitFor()
+    await page.getByText('data.bin', { exact: true }).waitFor()
+    await page.getByText(/Binary file, can't be edited/).waitFor()
+    assert.equal(await page.getByTitle('Open data.bin').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('a skill file can be edited and saved', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByTitle('Open review').click()
+    await page.getByTitle('Open SKILL.md').click()
+    const editor = page.getByLabel('SKILL.md')
+    await editor.waitFor()
+    const next = '---\nname: review\ndescription: Review changes carefully\n---\nCheck every line.\n'
+    await editor.fill(next)
+    await editor.locator('..').getByRole('button', { name: 'Save' }).click()
+    const call = await savedCall(page, 'review')
+    const files = call.files ?? []
+    const saved = files.find((f) => f.path === 'SKILL.md')
+    assert.ok(saved)
+    assert.equal(new TextDecoder().decode(decodeBytes(saved.data)), next)
+    assert.ok(files.some((f) => f.path === 'data.bin'))
+    assert.ok(files.some((f) => f.path === 'notes.md'))
+    await editor.locator('..').getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
+  } finally {
+    await context.close()
+  }
+})
+
+test('a new skill can be added with its starting SKILL.md', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByRole('button', { name: 'New skill' }).click()
+    await page.getByLabel('Skill name').fill('deploy')
+    const body = '---\nname: deploy\ndescription: Ship a release\n---\nPush the tag.\n'
+    await page.getByLabel('SKILL.md').fill(body)
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    const call = await savedCall(page, 'deploy')
+    assert.deepEqual(
+      (call.files ?? []).map((f) => f.path),
+      ['SKILL.md'],
+    )
+    assert.equal(new TextDecoder().decode(decodeBytes(call.files![0].data)), body)
+    await page.getByText('Ship a release').waitFor()
+    await page.getByText('deploy', { exact: true }).waitFor()
+  } finally {
+    await context.close()
+  }
+})
+
+test('a file inside a skill can be deleted', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByTitle('Open review').click()
+    await page.getByText('notes.md', { exact: true }).waitFor()
+    await page.getByTitle('Remove notes.md').click()
+    await page.getByRole('button', { name: 'Remove file' }).click()
+    const call = await savedCall(page, 'review')
+    const paths = (call.files ?? []).map((f) => f.path)
+    assert.ok(!paths.includes('notes.md'))
+    assert.ok(paths.includes('SKILL.md'))
+    await page.getByText('notes.md', { exact: true }).waitFor({ state: 'hidden' })
+  } finally {
+    await context.close()
+  }
+})

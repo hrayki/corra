@@ -82,7 +82,7 @@ impl Daytona {
     ) -> Result<Value> {
         let key = secret(hub, "daytona.api_key").await?;
         self.http
-            .call(hub.http(), |c| {
+            .call(hub.provider_http(), |c| {
                 with_body(
                     c.request(method.clone(), url)
                         .bearer_auth(&key)
@@ -303,6 +303,7 @@ impl Provider for Daytona {
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
+                        sizes: &[],
                     }),
                     sleeps: "It's stopped, keeping its disk.",
                     max_hours: Some(24),

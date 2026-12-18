@@ -25,7 +25,7 @@ pub fn paths() -> Paths {
         .unwrap_or_else(crate::local::default_socket_path);
     Paths {
         socket,
-        db: crate::local::default_db_path(),
+        db: crate::local::default_data_dir().join("copy.db"),
         token: default_token_file(),
         unit: crate::files::home().join(".config/systemd/user").join(UNIT),
         uploads: crate::paths::corra_dir().join("uploads"),

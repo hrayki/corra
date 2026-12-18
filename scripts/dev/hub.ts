@@ -91,6 +91,8 @@ function open() {
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
+const PHONE_TOKEN = "cm-seed-phone-token";
+const PHONE_THREAD = 1;
 const id = (kind, n) =>
   `5eed${kind}000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -150,6 +152,14 @@ const MACHINES = [
     provider: "existing",
     status: "offline",
     seen: 2 * HOUR,
+  },
+  {
+    n: 8,
+    name: "corra-phone-7a1c",
+    provider: "agent37",
+    kind: "android",
+    status: "connected",
+    seen: 0,
   },
 ];
 
@@ -897,6 +907,7 @@ const THREADS = [
     project: 7,
     title: "Try a local model for code search",
     agent: "opencode",
+    settings: { model: "opencode-go/deepseek-v4.1-flash", effort: "max" },
     status: "idle",
     ago: 3 * DAY,
     settled: 2 * DAY,
@@ -928,6 +939,7 @@ function runnerBuild() {
 
 function machineRow(m, now, build) {
   const project = PROJECTS.find((p) => p.machine === m.n);
+  const phone = m.provider === "agent37" && m.kind === "android";
   const info =
     m.status === "creating" || m.status === "failed"
       ? null
@@ -956,11 +968,14 @@ function machineRow(m, now, build) {
       m.provider === "existing" ? null : project ? id("b", project.n) : null,
     size: m.provider === "existing" ? "existing" : "4x8",
     info: info && JSON.stringify(info),
-    token_hash: `seed-${id("a", m.n)}`,
-    provider_ref: m.provider === "existing" ? null : `sb-seed-${m.n}`,
+    token_hash: phone
+      ? createHash("sha256").update(PHONE_TOKEN).digest("hex")
+      : `seed-${id("a", m.n)}`,
+    provider_ref: phone || m.provider === "existing" ? null : `sb-seed-${m.n}`,
     sleep_ref: m.sleep ? `im-seed-${m.n}` : null,
-    created_at:
-      m.status === "creating" || m.status === "failed"
+    created_at: phone
+      ? now - 1 * MIN
+      : m.status === "creating" || m.status === "failed"
         ? now - 2 * MIN
         : now - 3 * DAY,
     last_seen: m.seen === null ? null : now - m.seen,
@@ -1158,6 +1173,60 @@ function putPrices(db) {
   );
   for (const [model, [provider, name, ...price]] of Object.entries(PRICES))
     put.run(provider, model.replace(`${provider}/`, ""), name, ...price);
+}
+
+function putCorraSpend(db, now) {
+  for (const m of MACHINES) {
+    if (m.provider === "existing") continue;
+    const mid = id("a", m.n);
+    db.prepare("DELETE FROM machine_usage WHERE machine = ?").run(mid);
+    const project = PROJECTS.find((p) => p.machine === m.n);
+    const pid = project ? id("b", project.n) : null;
+    const shapes: Record<string, [string, string, number]> = {
+      modal: ["vm", "4x8", 5],
+      sprites: ["sprite", "4x8", 4],
+      daytona: ["sandbox", "4x8", 6],
+      e2b: ["sandbox", "4x8", 3],
+      agent37: ["android", "4x8", 2],
+    };
+    const shape = shapes[m.provider];
+    if (!shape) continue;
+    const [kind, size, hours] = shape;
+    const span = db.prepare(
+      "INSERT INTO machine_usage (machine, project, provider, kind, size, state, start_at, end_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (let d = 1; d < 8; d++) {
+      if ((d + m.n) % 4 === 0) continue;
+      const end = now - d * DAY - ((m.n * 37) % 6) * HOUR - 5 * MIN;
+      const start = end - (hours - (d % 2)) * HOUR;
+      span.run(mid, pid, m.provider, kind, size, "awake", start, end);
+    }
+    if (m.status === "connected") {
+      const start = now - 20 * MIN;
+      span.run(mid, pid, m.provider, kind, size, "awake", start, null);
+    }
+    if (m.provider === "sprites") {
+      span.run(mid, pid, m.provider, kind, size, "asleep", now - 2 * DAY, now - 12 * HOUR);
+    }
+  }
+  for (const project of PROJECTS) {
+    db.prepare("DELETE FROM exa_calls WHERE project = ?").run(id("b", project.n));
+  }
+  const exa = db.prepare(
+    "INSERT INTO exa_calls (ts, tool, thread, project, usd) VALUES (?, ?, ?, ?, ?)",
+  );
+  const threads = [1, 4, 9, 11, 22, 23];
+  for (const n of threads) {
+    const t = THREADS.find((x) => x.n === n);
+    if (!t) continue;
+    const count = 3 + (n % 7);
+    for (let i = 0; i < count; i++) {
+      const ts = now - ((i * 11 + n * 3) % (6 * 24)) * HOUR - (i + 1) * MIN;
+      const tool = ["web_search_exa", "web_fetch_exa", "web_search_advanced_exa"][(i + n) % 3];
+      const usd = tool === "web_fetch_exa" ? 0.001 : 0.007;
+      exa.run(ts, tool, id("c", n), id("b", t.project), usd);
+    }
+  }
 }
 
 const REPORTS_COST = { claude: true, opencode: true };
@@ -1425,7 +1494,7 @@ function putThread(db, t, now) {
     p.machine && w?.workspace !== "fresh" ? id("a", p.machine) : null,
     t.agent && t.agent !== "claude" ? null : id("d", t.n),
     worktree ?? t.cwd ?? p.path ?? `~/projects/${p.name}`,
-    JSON.stringify(t.agent && t.agent !== "claude" ? {} : (p.settings ?? {})),
+    JSON.stringify(t.settings ?? (t.agent && t.agent !== "claude" ? {} : (p.settings ?? {}))),
     t.status,
     events.length,
     w ? now - DAY + t.n * 1000 : now - t.ago - DAY,
@@ -1480,9 +1549,11 @@ function putThread(db, t, now) {
   return { id: tid, last_seq: events.length, status: t.status };
 }
 
-function seed() {
+async function seed() {
   const db = open();
   const now = Date.now();
+  const build = runnerBuild();
+  let threads: ReturnType<typeof putThread>[] = [];
   db.exec("BEGIN IMMEDIATE");
   db.exec("PRAGMA defer_foreign_keys = ON");
   try {
@@ -1518,20 +1589,26 @@ function seed() {
         p.path ?? null,
       );
     }
-    const build = runnerBuild();
     for (const m of MACHINES) putMachine(db, m, now, build);
-    const threads = THREADS.map((t) => putThread(db, t, now));
+    threads = THREADS.map((t) => putThread(db, t, now));
     const gone = { n: 99, project: 2, ago: 2 * DAY };
     db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(id("c", gone.n));
     putHistory(db, gone, id("c", gone.n), now);
     putLimits(db, now);
     putPrices(db);
+    putCorraSpend(db, now);
     db.exec("COMMIT");
-    fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
   }
+  db.prepare("UPDATE settings SET phone_holder = ? WHERE id = 1").run(
+    id("c", PHONE_THREAD),
+  );
+  fs.writeFileSync(path.join(stateDir, "phone-token"), PHONE_TOKEN);
+  await call({ op: "set_settings", settings: { phone: true } });
+  await call({ op: "set_settings", settings: { phone_size: "4x8" } });
+  fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   printSeeded();
 }
 
@@ -1546,6 +1623,9 @@ function resetMachines() {
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const m of MACHINES) putMachine(db, m, now, seeded.build);
+    db.prepare(
+      "UPDATE settings SET phone_holder = ?, phone_user = 0 WHERE id = 1",
+    ).run(id("c", PHONE_THREAD));
     for (const t of seeded.threads) {
       const spec = THREADS.find((x) => id("c", x.n) === t.id);
       db.prepare("DELETE FROM events WHERE thread = ? AND seq > ?").run(
@@ -1657,7 +1737,7 @@ try {
       break;
     }
     case "seed":
-      seed();
+      await seed();
       break;
     case "reset-machines":
       resetMachines();

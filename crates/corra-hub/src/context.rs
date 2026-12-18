@@ -14,12 +14,19 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
     } else {
         "It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one."
     };
-    let main = match (p.trusted, p.allow_main) {
-        (true, _) => "allowed without asking, in any repo",
-        (false, true) => "allowed without asking, in this project's repos",
-        (false, false) => {
-            "each waits for the user's yes in this thread; other branches push without asking"
-        }
+    let (allow, main) = match (p.trusted, p.allow_main) {
+        (true, _) => (
+            "on",
+            "Corra doesn't block it, in any repo; whether to ask first is up to the rules below",
+        ),
+        (false, true) => (
+            "on",
+            "Corra doesn't block it, in this project's repos; whether to ask first is up to the rules below",
+        ),
+        (false, false) => (
+            "off",
+            "each waits for the user's yes in this thread; other branches push without asking",
+        ),
     };
     let env = if names.is_empty() {
         "none".to_string()
@@ -32,7 +39,6 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is {allow}): {main}.\n\
          - Env vars Corra sets for you, by name only; read their values from the environment: {env}.\n",
         name = p.name,
-        allow = if p.allow_main { "on" } else { "off" },
     );
     if p.repos.len() > 1 {
         let repos: Vec<String> = p

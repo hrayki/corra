@@ -106,6 +106,13 @@ pub enum AppCall {
     SleepProject {
         project: ProjectId,
     },
+    SetProjectIcon {
+        project: ProjectId,
+        png: String,
+    },
+    RemoveProjectIcon {
+        project: ProjectId,
+    },
     RerunSetup {
         project: ProjectId,
     },
@@ -179,6 +186,9 @@ pub enum AppCall {
     SetSkill {
         name: String,
         files: Vec<SkillFile>,
+    },
+    GetSkill {
+        name: String,
     },
     DeleteSkill {
         name: String,
@@ -314,13 +324,17 @@ pub enum AppCall {
     },
     ChatgptCancelSignIn,
     ChatgptSignOut,
-    ClaudeAuth,
-    ClaudeSignIn,
-    ClaudeFinishSignIn {
-        code: String,
-    },
-    ClaudeCancelSignIn,
     ListProviders,
+    PhoneStatus,
+    PhoneOpen,
+    PhoneClose,
+    PhoneInput {
+        input: crate::PhoneInput,
+    },
+    Phone {
+        action: crate::PhoneOp,
+    },
+    PhoneTakeOver,
     Presence {
         focused: bool,
     },
@@ -333,6 +347,9 @@ pub enum AppCall {
     PushUnsubscribe,
     PushTest,
     Ping,
+    UseHub {
+        token: String,
+    },
     DestroyMachine {
         machine: MachineId,
     },
@@ -477,6 +494,10 @@ pub struct HubSettings {
     pub auto_compact_window: AutoCompact,
     pub notify: NotifyKinds,
     pub agents: SharedAgentSettings,
+    #[serde(default)]
+    pub phone: bool,
+    #[serde(default = "default_phone_size")]
+    pub phone_size: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,6 +518,7 @@ pub struct SharedAgentSettings {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct SkillInfo {
     pub name: String,
+    pub description: Option<String>,
     pub files: u32,
     pub bytes: u64,
 }
@@ -509,6 +531,24 @@ pub struct SkillFile {
     pub data: String,
     #[serde(default)]
     pub executable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillDetails {
+    pub name: String,
+    pub files: Vec<SkillFileDetails>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillFileDetails {
+    pub path: String,
+    pub size: u64,
+    pub executable: bool,
+    pub data: String,
 }
 
 impl Default for HubSettings {
@@ -526,6 +566,8 @@ impl Default for HubSettings {
                 failed: true,
             },
             agents: SharedAgentSettings::default(),
+            phone: false,
+            phone_size: default_phone_size(),
         }
     }
 }
@@ -566,6 +608,24 @@ pub enum SettingChange {
     AgentMemory(bool),
     AiAttribution(bool),
     AgentTelemetry(bool),
+    Phone(bool),
+    PhoneSize(String),
+}
+
+pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+
+pub fn phone_size_ok(size: &str) -> bool {
+    let Some((cpu, memory)) = size.split_once('x') else {
+        return false;
+    };
+    match (cpu.trim().parse::<u32>(), memory.trim().parse::<u32>()) {
+        (Ok(c), Ok(m)) => PHONE_SIZES.contains(&(c, m)),
+        _ => false,
+    }
+}
+
+fn default_phone_size() -> String {
+    "4x8".into()
 }
 
 pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
@@ -622,6 +682,16 @@ impl HubSettings {
             SettingChange::AgentMemory(on) => self.agents.memory = on,
             SettingChange::AiAttribution(on) => self.agents.attribution = on,
             SettingChange::AgentTelemetry(on) => self.agents.telemetry = on,
+            SettingChange::Phone(on) => self.phone = on,
+            SettingChange::PhoneSize(size) => {
+                let size = size.trim();
+                if !phone_size_ok(size) {
+                    return Err(format!(
+                        "{size} isn't a phone size: give CPUs x GB, like 4x8"
+                    ));
+                }
+                self.phone_size = size.to_string();
+            }
         }
         Ok(())
     }
@@ -718,6 +788,40 @@ pub struct ThreadUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
+pub struct MachineSpend {
+    pub machine: MachineId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
+    pub provider: String,
+    pub provider_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub kind: Option<String>,
+    pub size: String,
+    pub awake_ms: u64,
+    pub asleep_ms: u64,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ExaSpend {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+    pub project: ProjectId,
+    pub calls: u64,
+    pub searches: u64,
+    pub fetches: u64,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageReport {
     pub range: UsageRange,
     pub filter: UsageFilter,
@@ -735,6 +839,10 @@ pub struct UsageReport {
     pub more_threads: u64,
     pub limits: Vec<LimitReading>,
     pub limits_thinned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineSpend>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exa: Vec<ExaSpend>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -849,6 +957,9 @@ pub enum HubToApp {
         picks: Vec<AgentPick>,
         #[serde(default)]
         harnesses: Vec<crate::HarnessInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        phone: Option<crate::PhoneStatus>,
     },
     Settings {
         settings: HubSettings,
@@ -935,6 +1046,7 @@ pub enum HubToApp {
     Notify {
         notice: Value,
     },
+    SignedOut,
     TermOutput {
         thread: ThreadId,
         term: String,
@@ -947,11 +1059,22 @@ pub enum HubToApp {
     ChatgptAuth {
         auth: crate::ChatgptSignIn,
     },
-    ClaudeAuth {
-        auth: crate::ClaudeSignIn,
-    },
     GithubAuth {
         auth: crate::GithubSignIn,
+    },
+    PhoneStatus {
+        status: crate::PhoneStatus,
+    },
+    PhoneVideo {
+        machine: MachineId,
+        width: u32,
+        height: u32,
+    },
+    PhoneFrame {
+        machine: MachineId,
+        data: String,
+        config: bool,
+        key: bool,
     },
 }
 

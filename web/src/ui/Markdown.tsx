@@ -29,6 +29,7 @@ function decorate(el: HTMLElement, base?: string, skipHighlight = false) {
     ol.style.setProperty('--digits', String(Math.max(String(start).length, String(last).length)))
   }
   for (const pre of el.querySelectorAll('pre')) {
+    pre.dataset.ui = 'code-block'
     if (pre.parentElement?.classList.contains('codewrap')) continue
     const wrap = document.createElement('div')
     wrap.className = 'codewrap'

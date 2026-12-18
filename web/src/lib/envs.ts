@@ -1,13 +1,13 @@
 import { createResource, createRoot, createSignal, untrack } from 'solid-js'
 import { call } from './transport'
-import { state } from './state'
+import { hubConnected, state } from './state'
 import type { EnvSecret } from '../proto/EnvSecret'
 import type { Project } from '../proto/Project'
 
 const [wanted, setWanted] = createSignal(false)
 const [envSecretsRaw, res] = createRoot(() =>
   createResource(
-    () => wanted() && state.conn === 'open',
+    () => wanted() && hubConnected(),
     (up) => (up ? call({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
   ),
 )

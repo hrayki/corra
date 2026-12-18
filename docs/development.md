@@ -1,7 +1,7 @@
 # Working on Corra
 
-`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Node, pnpm, shellcheck and actionlint,
-at the versions CI uses. You also need Go for the Modal helper and Python 3.11 or newer for `scripts/guard`. Turn on the
+`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Go, Node, pnpm, shellcheck and
+actionlint, at the versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the
 git hooks once per clone with `git config core.hooksPath .githooks`. pre-commit checks what's staged without changing
 files: Rust and Go formatting; for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard;
 and `scripts/check scripts` when `scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push runs
@@ -53,7 +53,8 @@ against `web/src/proto` and checked with the app's build.
 routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the seeded ones), and `--app URL` with
 `--key-file FILE` for another hub. Since the page itself never scrolls, `--full` makes the window as tall as the longest
 pane, so one shot holds every pane whole. `--wait MS` sets how long each page settles first (default 2000), and
-`--no-reset` leaves the seeded machines as they are; otherwise they're put back before each page. `scripts/dev-hub
+`--no-reset` leaves the seeded machines as they are; otherwise they're put back before each page. `--theme ID` shows
+the pages in the theme whose folder in `web/src/themes/` is named ID. `scripts/dev-hub
 status` shows what runs, and `reset-machines` puts the seeded machines back.
 
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
@@ -96,9 +97,11 @@ reached it yet; work that needs the hub's own code, like pricing old turns, runs
 is safe to repeat. A migration runs while the launcher waits for the hub to answer, on a database that can be gigabytes
 on a one-CPU box, so it reaches rows through an index and never reads every event's body; one that must look at every
 event marks the threads instead, and the hub rewrites each thread after it starts, with that migration's own code,
-before anything reads the thread (`Hub::thread_ready`). Each migration logs how long it took. The runner's local store
-follows the same rule in `crates/corra-runner/src/local/schema.rs`. A
-schema bump needs `crates/corra-hub/tests/old/corra-v{N}.db` and its `corra-v{N}.blobs` folder: make them with
+before anything reads the thread (`Hub::thread_ready`). Each migration logs how long it took. The runner's stores follow
+the same rule: the copy in `crates/corra-runner/src/copy/schema.rs`, and the queue in `events.db` in
+`crates/corra-runner/src/local/queue.rs`. The copy's thread and event tables come from `corra_core::schema`, which
+must match the hub's newest tables; `copy_schema.rs` fails until it does. A schema bump needs
+`crates/corra-hub/tests/old/corra-v{N}.db` and its `corra-v{N}.blobs` folder: make them with
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.
 

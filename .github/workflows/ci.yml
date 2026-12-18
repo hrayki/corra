@@ -88,9 +88,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: tools
+        run: scripts/ci-tools --pins
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: stable
+          go-version: ${{ steps.tools.outputs.go }}
           cache-dependency-path: helpers/modal/go.sum
       - run: scripts/check modal
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'

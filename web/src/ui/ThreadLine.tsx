@@ -15,7 +15,8 @@ export function ThreadLine(props: { t: Thread; project?: boolean }) {
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}
-      class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 hover:bg-ink/[0.03] max-md:py-3"
+      data-ui="thread-row"
+      class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 max-md:py-3"
     >
       <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>
         <StatusMark status={shown()} />

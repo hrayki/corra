@@ -4,6 +4,7 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
 import FolderTree from 'lucide-solid/icons/folder-tree'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
+import Smartphone from 'lucide-solid/icons/smartphone'
 import Bot from 'lucide-solid/icons/bot'
 import Network from 'lucide-solid/icons/network'
 import { state } from '../lib/state'
@@ -18,6 +19,7 @@ import { LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
+const PhonePanel = lazy(lazyPart(() => import('./Phone').then((m) => ({ default: m.PhonePanel }))))
 
 export function SidePanel(props: { thread: string }) {
   const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
@@ -35,6 +37,7 @@ export function SidePanel(props: { thread: string }) {
   }
   return (
     <aside
+      data-ui="side-panel"
       class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
       classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
       style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
@@ -65,12 +68,14 @@ export function SidePanel(props: { thread: string }) {
             icon={<SquareTerminal size={14} />}
             label="Terminal"
           />
+          <Tab active={tab() === 'phone'} onClick={() => setPanel({ kind: 'phone' })} icon={<Smartphone size={14} />} label="Phone" />
           <Show when={tab() === 'agent'}>
             <Tab active onClick={() => {}} icon={<Bot size={14} />} label="Agent" />
           </Show>
         </div>
         <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
           <button
+            data-ui="button"
             aria-label="Check for changes again"
             title="Check again"
             class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
@@ -80,6 +85,7 @@ export function SidePanel(props: { thread: string }) {
           </button>
         </Show>
         <button
+          data-ui="button"
           aria-label="Close panel"
           title="Close"
           class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
@@ -103,6 +109,11 @@ export function SidePanel(props: { thread: string }) {
             <TerminalPanel thread={props.thread} />
           </LazyPane>
         </Show>
+        <Show when={tab() === 'phone'}>
+          <LazyPane what="the phone">
+            <PhonePanel />
+          </LazyPane>
+        </Show>
         <Show when={panel()?.kind === 'agent' && (panel() as { tool: string }).tool} keyed>
           {(tool) => <AgentPanel thread={props.thread} tool={tool} />}
         </Show>
@@ -114,6 +125,7 @@ export function SidePanel(props: { thread: string }) {
 function Tab(props: { active: boolean; onClick: () => void; icon: JSX.Element; label: string; count?: number }) {
   return (
     <button
+      data-ui="button"
       ref={(el) => props.active && queueMicrotask(() => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))}
       aria-label={props.label}
       class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap"
