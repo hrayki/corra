@@ -1033,6 +1033,14 @@ impl Hub {
             .is_some_and(RunnerConn::open)
     }
 
+    pub(crate) fn runner_is_current(&self, machine: MachineId, conn_id: u64) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.conn_id == conn_id && c.open())
+    }
+
     pub async fn attach_runner(
         &self,
         machine: MachineId,
@@ -1364,9 +1372,15 @@ impl Hub {
     }
 
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
-        self.machine_log.dropped(machine, error);
-        self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
-        self.release_runner(machine, conn_id);
+        {
+            let _connecting = self.connecting.lock().await;
+            if !self.runner_is_current(machine, conn_id) {
+                return;
+            }
+            self.machine_log.dropped(machine, error);
+            self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
+            self.release_runner(machine, conn_id);
+        }
         match self.offline_if_gone(machine).await {
             Ok(true) => self.publish_machine(machine).await,
             Ok(false) => {}

@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 struct Fake {
     status: Mutex<ProviderStatus>,
+    status_script: Mutex<std::collections::VecDeque<ProviderStatus>>,
     release: tokio::sync::Notify,
     token: Mutex<Option<String>>,
     gone: Mutex<Vec<String>>,
@@ -23,6 +24,10 @@ struct Fake {
     nap: tokio::sync::Notify,
     asked: std::sync::atomic::AtomicUsize,
     fail_wake: Mutex<bool>,
+    keeps_machine: Mutex<bool>,
+    require_wake: Mutex<bool>,
+    wake_calls: std::sync::atomic::AtomicUsize,
+    create_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 fn machine_token(req: CreateRequest) -> Option<String> {
@@ -52,30 +57,51 @@ impl Provider for Fake {
     fn sleeps(&self) -> bool {
         true
     }
+    fn sleep_keeps_machine(&self) -> bool {
+        *self.keeps_machine.lock().unwrap()
+    }
     async fn create(&self, _hub: &Hub, req: CreateRequest) -> Result<String> {
+        let gate = self.create_gate.lock().unwrap().take();
+        if let Some((started, release)) = gate {
+            started.notify_one();
+            release.notified().await;
+        }
         self.calls.lock().unwrap().push("create".into());
         *self.token.lock().unwrap() = machine_token(req);
         Ok("box-1".into())
     }
     async fn wake(&self, _hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
         self.calls.lock().unwrap().push(format!("wake {sleep_ref}"));
+        self.wake_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if *self.fail_wake.lock().unwrap() {
             anyhow::bail!("wake refused");
         }
         self.release.notified().await;
         *self.token.lock().unwrap() = machine_token(req);
-        Ok("box-2".into())
+        if self.sleep_keeps_machine() {
+            Ok(sleep_ref.into())
+        } else {
+            Ok("box-2".into())
+        }
     }
     async fn sleep(&self, _hub: &Hub, provider_ref: &str) -> Result<String> {
-        if !*self.naps.lock().unwrap() {
+        let keeps = self.sleep_keeps_machine();
+        if !keeps && !*self.naps.lock().unwrap() {
             anyhow::bail!("fake machines don't sleep here");
         }
         self.calls
             .lock()
             .unwrap()
             .push(format!("sleep {provider_ref}"));
-        self.nap.notified().await;
-        Ok("snap-1".into())
+        if *self.naps.lock().unwrap() {
+            self.nap.notified().await;
+        }
+        if keeps {
+            Ok(provider_ref.into())
+        } else {
+            Ok("snap-1".into())
+        }
     }
     async fn destroy(&self, _hub: &Hub, provider_ref: &str) -> Result<()> {
         self.calls
@@ -87,6 +113,14 @@ impl Provider for Fake {
     async fn status(&self, _hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.gone.lock().unwrap().iter().any(|r| r == provider_ref) {
+            return Ok(ProviderStatus::Gone);
+        }
+        if let Some(s) = self.status_script.lock().unwrap().pop_front() {
+            return Ok(s);
+        }
+        if *self.require_wake.lock().unwrap()
+            && self.wake_calls.load(std::sync::atomic::Ordering::SeqCst) == 0
+        {
             return Ok(ProviderStatus::Gone);
         }
         Ok(*self.status.lock().unwrap())
@@ -113,6 +147,7 @@ async fn build(
     let hub = built.state.hub.clone();
     let fake = Arc::new(Fake {
         status: Mutex::new(status),
+        status_script: Mutex::new(std::collections::VecDeque::new()),
         release: tokio::sync::Notify::new(),
         token: Mutex::new(None),
         gone: Mutex::new(vec![]),
@@ -121,6 +156,10 @@ async fn build(
         nap: tokio::sync::Notify::new(),
         asked: Default::default(),
         fail_wake: Mutex::new(false),
+        keeps_machine: Mutex::new(false),
+        require_wake: Mutex::new(false),
+        wake_calls: Default::default(),
+        create_gate: Mutex::new(None),
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
@@ -200,7 +239,7 @@ async fn the_sweep_leaves_a_machine_alone_while_it_wakes() {
     );
 
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
-    assert_eq!(status(&hub, m.id).await, MachineStatus::Failed);
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]
@@ -230,29 +269,18 @@ async fn a_wake_whose_runner_never_connects_goes_back_to_its_last_sleep() {
         .start_for_project(&hub, &p)
         .await
         .unwrap_err();
-    assert_eq!(status(&hub, m.id).await, MachineStatus::Failed);
-    rusqlite::Connection::open(dir.path().join("corra.db"))
-        .unwrap()
-        .execute(
-            "UPDATE machines SET starting_since = ?1 WHERE id = ?2",
-            rusqlite::params![now_ms() - 16 * 60 * 1000, m.id.to_string()],
-        )
-        .unwrap();
-
-    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
+    assert_eq!(*fake.calls.lock().unwrap(), ["wake snap", "destroy box-2"]);
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
-    assert_eq!(
-        *fake.calls.lock().unwrap(),
-        ["wake snap", "destroy box-2", "destroy box-2"]
-    );
+    assert_eq!(*fake.calls.lock().unwrap(), ["wake snap", "destroy box-2"]);
 
     fake.release.notify_one();
     hub.providers()
         .start_for_project(&hub, &p)
         .await
         .unwrap_err();
-    assert_eq!(fake.calls.lock().unwrap()[3], "wake snap");
+    assert_eq!(fake.calls.lock().unwrap()[2], "wake snap");
     assert_eq!(hub.db().machines().await.unwrap().len(), 1);
 }
 
@@ -1214,4 +1242,286 @@ async fn ready_refuses_a_runner_attached_to_an_asleep_machine() {
         fake.calls.lock().unwrap()
     );
     responder.abort();
+}
+
+#[tokio::test]
+async fn a_restart_while_waking_still_wakes_the_persistent_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.keeps_machine.lock().unwrap() = true;
+    *fake.require_wake.lock().unwrap() = true;
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Creating,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("box-1"))
+        .await
+        .unwrap();
+    fake.release.notify_one();
+    let waking = {
+        let hub = hub.clone();
+        let p = p.clone();
+        tokio::spawn(async move { hub.providers().start_for_project(&hub, &p).await })
+    };
+    crate::until(&hub, "the resumed wake", || async {
+        waking.is_finished() || !fake.calls.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["wake box-1".to_string()],
+        "the restart skipped the wake"
+    );
+    crate::until(&hub, "the woken machine's token", || async {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::Prepare { .. },
+        } = heard(&mut ws).await
+        {
+            set_up(&mut ws, id).await;
+            break;
+        }
+    }
+    let id = waking.await.unwrap().unwrap();
+    assert_eq!(id, m.id);
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Connected);
+    assert_eq!(
+        hub.db().machine_sleep_ref(m.id).await.unwrap().as_deref(),
+        Some("box-1")
+    );
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("destroy")),
+        "{:?}",
+        fake.calls.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_wake_without_a_runner_returns_the_persistent_machine_to_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
+    *fake.keeps_machine.lock().unwrap() = true;
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Asleep,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("box-1"))
+        .await
+        .unwrap();
+    fake.status_script
+        .lock()
+        .unwrap()
+        .extend([ProviderStatus::Gone, ProviderStatus::Running]);
+    fake.release.notify_one();
+    hub.providers()
+        .start_for_project(&hub, &p)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["wake box-1".to_string(), "sleep box-1".to_string()]
+    );
+    assert_eq!(
+        hub.db().machine_sleep_ref(m.id).await.unwrap().as_deref(),
+        Some("box-1")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_persistent_machine_is_put_to_sleep_before_it_is_marked_asleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
+    *fake.keeps_machine.lock().unwrap() = true;
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("box-1"))
+        .await
+        .unwrap();
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute(
+            "UPDATE machines SET last_seen = ?1 WHERE id = ?2",
+            rusqlite::params![now_ms() - 11 * 60 * 1000, m.id.to_string()],
+        )
+        .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    crate::until(&hub, "the lost machine to sleep", || async {
+        status(&hub, m.id).await == MachineStatus::Asleep
+    })
+    .await;
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["sleep box-1".to_string()],
+        "the machine was marked asleep without sleeping its instance"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_machine_while_its_create_is_in_flight_leaves_no_instance_or_usage_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Gone).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *fake.create_gate.lock().unwrap() = Some((started.clone(), release.clone()));
+    let starting = {
+        let hub = hub.clone();
+        let p = p.clone();
+        tokio::spawn(async move { hub.providers().start_for_project(&hub, &p).await })
+    };
+    started.notified().await;
+    let m = hub.db().machines().await.unwrap()[0].id;
+    corra_hub::lifecycle::delete_machine(&hub, m).await.unwrap();
+    assert_eq!(status(&hub, m).await, MachineStatus::Destroyed);
+    release.notify_one();
+    starting.await.unwrap().unwrap_err();
+    assert_eq!(status(&hub, m).await, MachineStatus::Destroyed);
+    assert_eq!(hub.db().machine_provider_ref(m).await.unwrap(), None);
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "destroy box-1"),
+        "the in-flight instance was never deleted: {:?}",
+        fake.calls.lock().unwrap()
+    );
+    let open: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM machine_usage WHERE machine = ?1 AND end_at IS NULL",
+            [m.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 0, "the deleted machine kept an open usage span");
+}
+
+#[tokio::test]
+async fn waking_a_machine_that_is_going_to_sleep_waits_and_then_wakes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let _ws = fresh_runner(&url, &token).await;
+    until("the runner", async || hub.runner_connected(m)).await;
+    fake.release.notify_one();
+    hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
+    let sweeping = {
+        let hub = hub.clone();
+        tokio::spawn(async move { corra_hub::lifecycle::sweep(&hub).await })
+    };
+    until("the sleep to start", async || {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "sleep box-0")
+    })
+    .await;
+    let waking = {
+        let hub = hub.clone();
+        tokio::spawn(async move { hub.wake_project(p.id).await })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    fake.nap.notify_one();
+    sweeping.await.unwrap().unwrap();
+    crate::until(&hub, "the wake or its finish", || async {
+        waking.is_finished() || fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let mut woken_runner = None;
+    if !waking.is_finished() {
+        let token = fake.token.lock().unwrap().clone().unwrap();
+        let mut ws = fresh_runner(&url, &token).await;
+        loop {
+            if let HubMsg::Request {
+                id,
+                body: RunnerRequest::Prepare { .. },
+            } = heard(&mut ws).await
+            {
+                set_up(&mut ws, id).await;
+                break;
+            }
+        }
+        woken_runner = Some(ws);
+    }
+    let woke = waking.await.unwrap().unwrap();
+    assert_eq!(woke, m);
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
+    drop(woken_runner);
+}
+
+#[tokio::test]
+async fn a_detached_runner_socket_closes_before_the_machine_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let mut ws = fresh_runner(&url, &token).await;
+    until("the runner connected", async || hub.runner_connected(m)).await;
+    hub.detach_runner(m);
+    hub.db()
+        .move_machine(m, MachineStatus::Offline)
+        .await
+        .unwrap();
+    hub.kick_removed();
+    loop {
+        match ws.next().await {
+            None | Some(Ok(Message::Close(_))) | Some(Err(_)) => break,
+            Some(Ok(_)) => {}
+        }
+    }
 }

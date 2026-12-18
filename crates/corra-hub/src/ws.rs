@@ -99,7 +99,9 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             let msg = tokio::select! {
                 _ = shutdown.changed() => break,
                 _ = removed.changed() => {
-                    if hub.runner_closed(machine).await {
+                    if !hub.runner_is_current(machine, conn_id)
+                        || hub.runner_closed(machine).await
+                    {
                         break;
                     }
                     continue;

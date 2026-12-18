@@ -1020,6 +1020,36 @@ impl Db {
         .await
     }
 
+    pub async fn clear_machine_provider_ref(&self, id: MachineId) -> Result<()> {
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
+                "UPDATE machines SET provider_ref = NULL WHERE id = ?1",
+                [id.to_string()],
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn activate_machine(&self, id: MachineId, r: &str, at: i64) -> Result<bool> {
+        let r = r.to_string();
+        self.write(move |c| -> rusqlite::Result<bool> {
+            let n = c.execute(
+                "UPDATE machines SET provider_ref = ?2, awake_since = ?3 WHERE id = ?1 AND status NOT IN ('destroying', 'destroyed')",
+                params![id.to_string(), r, at],
+            )?;
+            if n == 1 {
+                crate::machine_usage::begin_awake(c, id, at)?;
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(n == 1)
+        })
+        .await
+    }
+
     pub async fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
         self.write(move |c| -> rusqlite::Result<()> {
             let n = c.execute(

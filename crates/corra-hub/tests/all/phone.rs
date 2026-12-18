@@ -1426,6 +1426,34 @@ async fn a_disconnected_runner_closes_its_tunnels() {
 }
 
 #[tokio::test]
+async fn a_stale_runner_gone_does_not_close_the_new_connections_tunnels() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let tunnel = forwarded(&f, 38476).await;
+    let old_conn = tunnel.caller_conn;
+    let (new_tx, mut new_rx) = mpsc::unbounded_channel();
+    f.hub
+        .attach_runner(f.machine_a, new_tx, Default::default())
+        .await;
+    f.hub.runner_gone(f.machine_a, old_conn, None).await;
+    f.hub
+        .from_runner(
+            tunnel.phone_id,
+            &tunnel.phone_tx,
+            RunnerMsg::TunnelData {
+                id: tunnel.id.clone(),
+                data: "aGk=".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let HubMsg::TunnelData { id, data } = caller_msg(&mut new_rx, "the tunnel data").await else {
+        panic!("expected TunnelData");
+    };
+    assert_eq!((id.as_str(), data.as_str()), (tunnel.id.as_str(), "aGk="));
+}
+
+#[tokio::test]
 async fn the_phone_is_priced_and_shown_under_its_own_name_in_usage_spend() {
     let f = fixture().await;
     let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
