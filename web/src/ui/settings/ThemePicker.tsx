@@ -10,12 +10,27 @@ const MODES: { value: ThemeChoice; label: string }[] = [
 ]
 
 export function ThemePicker() {
+  const buttons = new Map<string, HTMLButtonElement>()
+  const move = (step: number) => {
+    const list = themes()
+    if (!list.length) return
+    const at = list.findIndex((t) => t.id === theme().id)
+    const next = list[(at + step + list.length) % list.length]
+    pickTheme(next.id)
+    buttons.get(next.id)?.focus()
+  }
+  const onKeyDown = (e: KeyboardEvent) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+    if (!step) return
+    e.preventDefault()
+    move(step)
+  }
   return (
     <>
       <div class="px-4 py-3">
         <div class="mb-3 text-[13.5px] font-medium">Theme</div>
-        <div role="radiogroup" aria-label="Theme" class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3">
-          <For each={themes()}>{(t) => <Swatch theme={t} />}</For>
+        <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3">
+          <For each={themes()}>{(t) => <Swatch theme={t} buttonRef={(el) => buttons.set(t.id, el)} />}</For>
         </div>
       </div>
       <Show when={theme().modes.length > 1}>
@@ -27,16 +42,18 @@ export function ThemePicker() {
   )
 }
 
-function Swatch(props: { theme: Theme }) {
+function Swatch(props: { theme: Theme; buttonRef: (el: HTMLButtonElement) => void }) {
   const on = () => theme().id === props.theme.id
   const shown = () => (props.theme.modes.includes(mode()) ? mode() : props.theme.modes[0])
   const colours = () => themeSwatch(props.theme, shown())
   return (
     <button
       data-ui="button"
+      ref={props.buttonRef}
       type="button"
       role="radio"
       aria-checked={on()}
+      tabindex={on() ? 0 : -1}
       class="group min-w-0 text-left"
       onClick={() => pickTheme(props.theme.id)}
     >

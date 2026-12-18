@@ -383,3 +383,42 @@ test('the proof theme keeps its text readable over its dimmed wallpapers', async
     await context.close()
   }
 })
+
+test('theme swatches are one radio group with roving focus and arrow keys', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/themes/index.html`)
+    const radios = page.getByRole('radio')
+    await radios.first().waitFor()
+    const ids = await radios.evaluateAll((els) => els.map((el) => el.querySelector('[data-swatch]')?.getAttribute('data-swatch') ?? ''))
+    assert.ok(ids.length > 1)
+    const activeId = () => page.evaluate(() => document.activeElement?.querySelector('[data-swatch]')?.getAttribute('data-swatch') ?? null)
+    const checkedId = () =>
+      page.evaluate(() => document.querySelector('[role="radio"][aria-checked="true"] [data-swatch]')?.getAttribute('data-swatch') ?? null)
+    assert.equal(await page.getByRole('radio', { name: 'Corra', exact: true }).getAttribute('tabindex'), '0')
+    for (let i = 1; i < ids.length; i++) {
+      const tab = await radios.nth(i).getAttribute('tabindex')
+      assert.equal(tab, '-1')
+    }
+    await page.getByRole('radio', { name: 'Corra', exact: true }).focus()
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await checkedId(), ids[1])
+    assert.equal(await activeId(), ids[1])
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await checkedId(), ids[2])
+    assert.equal(await activeId(), ids[2])
+    await page.keyboard.press('ArrowLeft')
+    assert.equal(await checkedId(), ids[1])
+    assert.equal(await activeId(), ids[1])
+    await page.keyboard.press('ArrowUp')
+    assert.equal(await checkedId(), ids[0])
+    assert.equal(await activeId(), ids[0])
+    await page.keyboard.press('ArrowLeft')
+    assert.equal(await checkedId(), ids.at(-1))
+    assert.equal(await activeId(), ids.at(-1))
+    assert.equal(await page.getByRole('radio', { name: /Corra/ }).getAttribute('tabindex'), '-1')
+  } finally {
+    await context.close()
+  }
+})
