@@ -1055,6 +1055,20 @@ impl Hub {
     }
 
     async fn deliver_tracked(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
+        let check_id = id.clone();
+        let still_waiting = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM deliveries WHERE id = ?1)",
+                    [check_id],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .await?;
+        if !still_waiting {
+            return Ok(());
+        }
         self.claim_delivery(d.thread, false);
         self.deliver_tracked_claimed(id, d).await
     }
@@ -1264,6 +1278,9 @@ impl Hub {
         if changed("hidden") && c.hidden == Some(true) {
             crate::reminders::clear_thread(self, thread).await;
         }
+        if changed("settled") && c.settled == Some(true) {
+            self.drop_waiting(thread).await;
+        }
         self.publish_thread(t);
         if changed("settled") || changed("hidden") {
             self.github_recheck().await;
@@ -1275,6 +1292,28 @@ impl Hub {
             tokio::spawn(async move {
                 crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
             });
+        }
+    }
+
+    async fn drop_waiting(&self, thread: ThreadId) {
+        let dropped = self
+            .db
+            .write(move |tx| -> rusqlite::Result<usize> {
+                let queued =
+                    tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
+                tx.execute(
+                    "DELETE FROM deliveries WHERE thread = ?1",
+                    [thread.to_string()],
+                )?;
+                Ok(queued)
+            })
+            .await;
+        match dropped {
+            Ok(queued) if queued > 0 => self.publish_queue(thread, vec![]),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't drop the thread's waiting messages: {e:#}");
+            }
         }
     }
 

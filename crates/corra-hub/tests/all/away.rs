@@ -1,5 +1,5 @@
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{hash_token, new_token};
+use corra_hub::hub::{Outbound, ThreadChange, hash_token, new_token};
 use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
@@ -330,4 +330,103 @@ async fn a_removed_computer_still_shows_to_the_threads_that_ran_on_it() {
     let shown: Vec<(String, MachineStatus)> =
         machines.into_iter().map(|m| (m.name, m.status)).collect();
     assert_eq!(shown, [("laptop".to_string(), MachineStatus::Destroyed)]);
+}
+
+async fn settled_at(o: &Offline) -> Option<i64> {
+    o.hub
+        .db()
+        .thread(o.thread)
+        .await
+        .unwrap()
+        .unwrap()
+        .settled_at
+}
+
+async fn settle(o: &Offline) {
+    o.hub
+        .change_thread(
+            o.thread,
+            ThreadChange {
+                settled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn welcomed(
+    o: &Offline,
+    events: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<Outbound>>,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(outbound) = events.recv().await
+                && let Outbound::All(HubToApp::Machine { machine }) = outbound.as_ref()
+                && machine.id == o.machine
+                && machine.status == MachineStatus::Connected
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the computer was welcomed back");
+}
+
+#[tokio::test]
+async fn settling_a_thread_drops_messages_waiting_for_its_offline_computer() {
+    let o = computer(ThreadStatus::Idle).await;
+    let mut ws = back(&o).await;
+    connected(&o, true).await;
+    o.hub.send(o.thread, text("A"), None, true).await.unwrap();
+    let (first, _) = prompt(&mut ws).await;
+    assert_eq!(first, "A");
+    drop(ws);
+    connected(&o, false).await;
+    o.hub.send(o.thread, text("B"), None, true).await.unwrap();
+    assert_eq!(o.hub.deliveries().await.len(), 1);
+    assert_eq!(queued(&o).await, [("B".to_string(), Some(o.machine))]);
+
+    let mut events = o.hub.subscribe();
+    settle(&o).await;
+    assert!(settled_at(&o).await.is_some());
+    assert!(
+        o.hub.deliveries().await.is_empty(),
+        "settling left an undelivered message waiting"
+    );
+    assert!(
+        queued(&o).await.is_empty(),
+        "settling left a queued message waiting for the offline computer"
+    );
+
+    let mut ws = back(&o).await;
+    welcomed(&o, &mut events).await;
+    assert!(
+        settled_at(&o).await.is_some(),
+        "reconnecting reopened a settled thread"
+    );
+
+    o.hub.send(o.thread, text("C"), None, true).await.unwrap();
+    assert_eq!(prompt(&mut ws).await.0, "C");
+    assert!(settled_at(&o).await.is_none());
+}
+
+#[tokio::test]
+async fn a_message_sent_after_settling_on_an_offline_computer_still_delivers() {
+    let o = computer(ThreadStatus::Idle).await;
+    settle(&o).await;
+    o.hub
+        .send(o.thread, text("after settle"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("after settle".to_string(), Some(o.machine))]
+    );
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "after settle");
+    assert!(queued(&o).await.is_empty());
+    assert!(settled_at(&o).await.is_none());
 }
