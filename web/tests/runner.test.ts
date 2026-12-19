@@ -231,3 +231,32 @@ test('Desktop boot picks the linked runner, the local-only runner, or the hub', 
   })
   assert.deepEqual(chooseConnection(null, null), { kind: 'none' })
 })
+
+test('Desktop links the runner across loopback aliases of the same hub', () => {
+  const runner = (hub_url: string) => ({ hub_url })
+  for (const [active, reported] of [
+    ['http://127.0.0.1:7830', 'http://localhost:7830'],
+    ['http://localhost:7830', 'http://127.0.0.1:7830/'],
+    ['http://[::1]:7830', 'http://localhost:7830'],
+    ['http://localhost:7830', 'http://[::1]:7830'],
+    ['http://127.0.0.1:80', 'http://localhost'],
+  ]) {
+    assert.deepEqual(chooseConnection(active, runner(reported)), {
+      kind: 'runner',
+      linked: true,
+      hubUrl: active,
+    })
+  }
+  assert.deepEqual(chooseConnection('https://127.0.0.1:7830', runner('http://localhost:7830')), {
+    kind: 'hub',
+    hubUrl: 'https://127.0.0.1:7830',
+  })
+  assert.deepEqual(chooseConnection('http://localhost:7830', runner('https://localhost:7830')), {
+    kind: 'hub',
+    hubUrl: 'http://localhost:7830',
+  })
+  assert.deepEqual(chooseConnection('http://127.0.0.1:7830', runner('http://localhost:7831')), {
+    kind: 'hub',
+    hubUrl: 'http://127.0.0.1:7830',
+  })
+})
