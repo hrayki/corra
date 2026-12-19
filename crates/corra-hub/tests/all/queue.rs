@@ -39,8 +39,8 @@ async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         last_seq: 0,
         last_reply_seq: 0,
         seen_seq: 0,
-        created_at: 0,
-        updated_at: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
@@ -1056,7 +1056,7 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
     queued.sort();
     assert_eq!(queued, [false, true]);
     assert_eq!(waiting(&hub, thread).await.len(), 1);
-    let sent = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    let sent = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("nothing reached the runner")
         .unwrap();

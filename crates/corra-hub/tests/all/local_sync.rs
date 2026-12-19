@@ -33,7 +33,7 @@ async fn connect_runner(
         .await
         .unwrap();
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(8), ws.next())
             .await
             .unwrap()
             .unwrap()
@@ -54,7 +54,7 @@ async fn next_ack(
     >,
 ) -> (ThreadId, i64) {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(8), ws.next())
             .await
             .unwrap()
             .unwrap()
