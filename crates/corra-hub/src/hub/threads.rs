@@ -362,11 +362,14 @@ impl Hub {
         let hub = self.clone();
         tokio::spawn(async move {
             let thread = d.thread;
-            if let Err(e) = hub.deliver_tracked(id, d).await {
+            hub.claim_delivery(thread, false);
+            let delivered = hub.deliver_tracked_claimed(id, d).await;
+            if let Err(e) = &delivered {
                 hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
                     .await;
                 let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
             }
+            hub.release_delivery(thread);
         });
     }
 
@@ -979,12 +982,17 @@ impl Hub {
                 if let Some(first) = &first {
                     hub.title_from_first(thread, first).await;
                 }
-                let delivered = hub.deliver_claimed(thread, input, settings, approved).await;
-                if let (Ok(()), Some(first)) = (&delivered, &first) {
-                    hub.name_thread(thread, first).await;
-                }
-                if let Err(e) = delivered {
-                    hub.not_delivered(thread, client_id, &e).await;
+                match hub.deliver_claimed(thread, input, settings, approved).await {
+                    Ok(()) => {
+                        hub.release_delivery(thread);
+                        if let Some(first) = &first {
+                            hub.name_thread(thread, first).await;
+                        }
+                    }
+                    Err(e) => {
+                        hub.not_delivered(thread, client_id, &e).await;
+                        hub.release_delivery(thread);
+                    }
                 }
             });
             Ok(false)
@@ -1033,8 +1041,11 @@ impl Hub {
         approved: Option<Approved>,
     ) -> Result<()> {
         self.claim_delivery(thread, false);
-        self.deliver_claimed(thread, input, settings, approved)
-            .await
+        let delivered = self
+            .deliver_claimed(thread, input, settings, approved)
+            .await;
+        self.release_delivery(thread);
+        delivered
     }
 
     async fn deliver_claimed(
@@ -1059,21 +1070,14 @@ impl Hub {
             d.at,
             d.approved.as_ref().map(json),
         );
-        let saved = self.db.write(move |c| {
-            c.execute(
-                "INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![row.0, thread.to_string(), row.1, row.2, row.3, row.4],
-            )
-        }).await;
-        if let Err(e) = saved {
-            self.release_delivery(thread);
-            return Err(e);
-        }
-        self.deliver_tracked_claimed(id, d).await
-    }
-
-    async fn deliver_tracked(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
-        self.claim_delivery(d.thread, false);
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![row.0, thread.to_string(), row.1, row.2, row.3, row.4],
+                )
+            })
+            .await?;
         self.deliver_tracked_claimed(id, d).await
     }
 
@@ -1090,7 +1094,6 @@ impl Hub {
         {
             tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
-        self.release_delivery(thread);
         r
     }
 

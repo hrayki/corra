@@ -84,17 +84,26 @@ async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
         .collect()
 }
 
-async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    hub.db()
-        .events_after(thread, 0, 1000)
-        .await
-        .unwrap()
-        .iter()
-        .filter(
-            |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
-        )
-        .count()
+async fn tried_to_send(hub: &HubRef, thread: ThreadId, wanted: usize) -> usize {
+    let mut news = hub.subscribe();
+    loop {
+        let count = hub
+            .db()
+            .events_after(thread, 0, 1000)
+            .await
+            .unwrap()
+            .iter()
+            .filter(
+                |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
+            )
+            .count();
+        if count >= wanted && !hub.delivering(thread).await {
+            return count;
+        }
+        if news.recv().await.is_err() {
+            return count;
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -106,14 +115,14 @@ async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
         .await
         .unwrap();
     assert!(waiting(&hub, thread).await.is_empty(), "queued while idle");
-    assert_eq!(tried_to_send(&hub, thread).await, 1);
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1);
 
     turn(&hub, thread, "a", None).await;
     hub.send(thread, text("first"), None, true).await.unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
     hub.send(thread, text("third"), None, true).await.unwrap();
     assert_eq!(waiting(&hub, thread).await, ["first", "second", "third"]);
-    assert_eq!(tried_to_send(&hub, thread).await, 1, "sent mid-turn");
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1, "sent mid-turn");
 
     let second = hub.queued(thread).await[1].id.clone();
     assert!(hub.unqueue(thread, &second).await.unwrap().is_some());
@@ -121,12 +130,12 @@ async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
 
     turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
     assert_eq!(waiting(&hub, thread).await, ["third"]);
-    assert_eq!(tried_to_send(&hub, thread).await, 2);
+    assert_eq!(tried_to_send(&hub, thread, 2).await, 2);
 
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Interrupted)).await;
     assert!(waiting(&hub, thread).await.is_empty(), "kept after a stop");
-    assert_eq!(tried_to_send(&hub, thread).await, 3);
+    assert_eq!(tried_to_send(&hub, thread, 3).await, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -139,12 +148,16 @@ async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
     hub.send(thread, text("second"), None, true).await.unwrap();
     turn(&hub, thread, "a", Some(TurnOutcome::Failed)).await;
     assert_eq!(waiting(&hub, thread).await, ["first", "second"]);
-    assert_eq!(tried_to_send(&hub, thread).await, 0, "sent after a failure");
+    assert_eq!(
+        tried_to_send(&hub, thread, 0).await,
+        0,
+        "sent after a failure"
+    );
 
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert_eq!(waiting(&hub, thread).await, ["second"]);
-    assert_eq!(tried_to_send(&hub, thread).await, 1);
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -258,7 +271,7 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
         waiting(&hub, thread).await.is_empty(),
         "a lost turn kept the queue"
     );
-    assert_eq!(tried_to_send(&hub, thread).await, 1);
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1);
 }
 
 async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
@@ -316,14 +329,14 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
 
     continue_limited(&hub, reset).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "continued before the reset"
     );
     continue_limited(&hub, reset + 61_000).await.unwrap();
     continue_limited(&hub, reset + 120_000).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "continued other than once"
     );
@@ -355,7 +368,7 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 2).await,
         2,
         "the queue didn't drain"
     );
@@ -398,7 +411,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
         .unwrap();
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "continued a thread waiting on me"
     );
@@ -410,7 +423,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
     set_row(&hub, thread, |t| t.hidden_at = Some(now_ms())).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "continued a trashed thread"
     );
@@ -420,7 +433,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
     set_row(&hub, thread, |t| t.settled_at = Some(now_ms())).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "continued a settled thread"
     );
@@ -432,7 +445,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
     continue_limited(&hub, later).await.unwrap();
     limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 2);
+    assert_eq!(tried_to_send(&hub, thread, 2).await, 2);
     limited(&hub, thread, "g", reset).await;
     assert_eq!(
         planned_continue(&hub, thread).await,
@@ -463,7 +476,7 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     note_cache_use(&hub, small, 90_000, now_ms()).await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "compacted when disabled"
     );
@@ -476,19 +489,19 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         .unwrap();
     compact_idle(&hub, minutes(30)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "compacted while the cache was fresh"
     );
     compact_idle(&hub, minutes(52)).await.unwrap();
     compact_idle(&hub, minutes(53)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "compacted other than once"
     );
     assert_eq!(
-        tried_to_send(&hub, small).await,
+        tried_to_send(&hub, small, 0).await,
         0,
         "compacted a small thread"
     );
@@ -499,7 +512,7 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     note_cache_use(&hub, thread, 150_000, now_ms()).await;
     compact_idle(&hub, minutes(65)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "compacted after the cache expired"
     );
@@ -523,10 +536,14 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     let t0 = now_ms();
     note_cache_use(&hub, thread, 150_000, t0).await;
     compact_idle(&hub, t0 + 180_000).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 1, "compacted at 3m00s");
+    assert_eq!(
+        tried_to_send(&hub, thread, 1).await,
+        1,
+        "compacted at 3m00s"
+    );
     compact_idle(&hub, t0 + 225_000).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 2).await,
         2,
         "didn't compact inside 5m TTL 3m30s..4m45s window"
     );
@@ -552,7 +569,7 @@ async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
     let t0 = now_ms();
     note_cache_use(&hub, thread, 400_000, t0).await;
     compact_idle(&hub, t0 + 52 * 60 * 1000).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 0);
+    assert_eq!(tried_to_send(&hub, thread, 0).await, 0);
     assert!(!hub.awake_only_to_compact(asleep));
     let t = hub.db().thread(thread).await.unwrap().unwrap();
     assert!(t.settled_at.is_some(), "reopened a settled thread");
@@ -560,7 +577,7 @@ async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
     set_row(&hub, thread, |t| t.settled_at = None).await;
     compact_idle(&hub, t0 + 52 * 60 * 1000).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "the same thread open compacts"
     );
@@ -661,7 +678,7 @@ async fn no_thread_compacts_while_claude_is_limited() {
     compact_idle(&hub, minutes(52)).await.unwrap();
     compact_idle(&hub, minutes(58)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "compacted while the limit outlasts the cache"
     );
@@ -678,13 +695,13 @@ async fn no_thread_compacts_while_claude_is_limited() {
     record_limit_hit(&hub, AgentKind::Claude, thread, Some(minutes(53)), None).await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "compacted before the limit reset"
     );
     compact_idle(&hub, minutes(55)).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "didn't compact once the limit reset in time"
     );
@@ -741,7 +758,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
                 .await
                 .unwrap()
         );
-        assert_eq!(tried_to_send(&hub, thread).await, 1, "sent while idle");
+        assert_eq!(tried_to_send(&hub, thread, 1).await, 1, "sent while idle");
         turn(&hub, thread, "a", None).await;
         assert!(
             hub.send_once(thread, text("later"), None, true, Some("busy-id".into()))
@@ -771,7 +788,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
             .unwrap()
     );
     assert_eq!(waiting(&hub, thread).await, ["later"]);
-    assert_eq!(tried_to_send(&hub, thread).await, 1, "sent twice");
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1, "sent twice");
 }
 
 #[tokio::test]
@@ -882,7 +899,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
     assert_eq!(hub.live_status(thread).await.unwrap()["continue_off"], true);
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 0).await,
         0,
         "a resume switched off still sent"
     );
@@ -903,7 +920,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
     set_resume(&hub, thread, true).await.unwrap();
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "a resume switched back on didn't send"
     );
@@ -929,7 +946,7 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
     );
     assert_eq!(hub.live_status(thread).await.unwrap()["continue_at"], 0);
     continue_limited(&hub, reset + 61_000).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 0);
+    assert_eq!(tried_to_send(&hub, thread, 0).await, 0);
 
     limited(&hub, thread, "b", reset).await;
     assert_eq!(
@@ -943,7 +960,7 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
         .unwrap();
     limited(&hub, thread, "c", reset).await;
     continue_limited(&hub, reset + 61_000).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 1);
+    assert_eq!(tried_to_send(&hub, thread, 1).await, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -966,7 +983,7 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());
-    assert_eq!(tried_to_send(&hub, thread).await, 2);
+    assert_eq!(tried_to_send(&hub, thread, 2).await, 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -999,16 +1016,16 @@ async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_
     }
     let minutes = |m: i64| t0 + m * 60 * 1000;
     compact_idle(&hub, minutes(20)).await.unwrap();
-    let sent = |t: ThreadId| tried_to_send(&hub, t);
+    let sent = |t: ThreadId, wanted: usize| tried_to_send(&hub, t, wanted);
     assert_eq!(
-        (sent(claude).await, sent(codex).await),
+        (sent(claude, 0).await, sent(codex, 1).await),
         (0, 1),
         "Codex's 30-minute cache is due, Claude's hour isn't"
     );
     compact_idle(&hub, minutes(52)).await.unwrap();
-    assert_eq!(sent(claude).await, 1);
+    assert_eq!(sent(claude, 1).await, 1);
     assert_eq!(
-        (sent(opencode).await, sent(antigravity).await),
+        (sent(opencode, 0).await, sent(antigravity, 0).await),
         (0, 0),
         "compacted an agent whose cache lifetime isn't known"
     );
