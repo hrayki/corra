@@ -1,5 +1,7 @@
 use anyhow::{Result, anyhow, bail};
+use base64::Engine;
 use corra_proto::app::SettingChange;
+use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -97,6 +99,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "tools": { "type": "array", "items": { "type": "string" }, "description": "mise names, like node@22 or npm:prettier. A repo's own mise.toml is installed anyway." },
                 "packages": { "type": "array", "items": { "type": "string" }, "description": "apt packages, like ffmpeg." },
                 "script": { "type": "string", "description": "Bash for what tools and packages can't do, run in the project folder after them and again when it changes." },
+                "icon": { "type": "string", "description": "" },
                 "env": { "type": "array", "items": env_ref },
                 "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." }
             }),
@@ -508,15 +511,15 @@ pub async fn run_thread_tool(
     }
 }
 
-pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
+pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> Result<Value> {
     match action {
         "projects.list" => list_projects(hub).await,
         "projects.save" if input["create"].as_bool().unwrap_or(false) => {
-            create_project(hub, &input).await
+            create_project(hub, caller, &input).await
         }
         "projects.save" => {
             let p = find_project(hub, &text(&input, "project")?).await?;
-            update_project(hub, p, &input).await
+            update_project(hub, caller, p, &input).await
         }
         "projects.setup" => project_setup(hub, &input).await,
         "agents.get" => Ok(shared_agents(hub)),
@@ -543,7 +546,7 @@ pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
     }
 }
 
-async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
+async fn create_project(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
     let name = text(input, "project")?;
     if hub.db().project_by_name(name.trim()).await?.is_some() {
         bail!("a project is named {name} already; leave out create to change it");
@@ -570,6 +573,7 @@ async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
             makers.join(", ")
         );
     }
+    let icon = icon_change(hub, caller, input).await?;
     let p = hub
         .create_project(crate::hub::NewProject {
             name,
@@ -577,8 +581,7 @@ async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
             ..Default::default()
         })
         .await?;
-    let v = update_project(hub, p, input).await?;
-    Ok(v)
+    update_project_with(hub, p, input, icon).await
 }
 
 async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
@@ -700,6 +703,7 @@ async fn list_projects(hub: &HubRef) -> Result<Value> {
         let env = env_of(hub, &p).await;
         list.push(json!({
                 "name": p.name,
+                "icon": p.icon,
                 "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
                     p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
                 } else {
@@ -752,7 +756,6 @@ async fn update_agents(hub: &HubRef, input: &Value) -> Result<Value> {
 }
 
 async fn set_skill(hub: &HubRef, input: &Value) -> Result<Value> {
-    use base64::Engine;
     let files = input["files"]
         .as_array()
         .ok_or_else(|| anyhow!("files is required"))?
@@ -872,7 +875,80 @@ async fn env_of(hub: &HubRef, p: &Project) -> Value {
     )
 }
 
-async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
+enum IconChange {
+    Set(Vec<u8>),
+    Remove,
+}
+
+fn icon_read_error(path: &str, e: &anyhow::Error) -> anyhow::Error {
+    let detail = format!("{e:#}");
+    let lower = detail.to_ascii_lowercase();
+    if ["no such file", "not found", "enoent", "there's no"]
+        .iter()
+        .any(|hint| lower.contains(hint))
+    {
+        anyhow!("project icon {path} was not found: {detail}")
+    } else {
+        anyhow!("couldn't read project icon {path}: {detail}")
+    }
+}
+
+async fn icon_change(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Option<IconChange>> {
+    let Some(raw) = input["icon"].as_str() else {
+        return Ok(None);
+    };
+    let path = raw.trim();
+    if path.is_empty() {
+        return Ok(Some(IconChange::Remove));
+    }
+    let (full, machine) = hub.file_source(caller.id, path).await?;
+    let value = hub
+        .runner_request(
+            machine,
+            RunnerRequest::ReadFile {
+                path: full,
+                max_bytes: crate::hub::MAX_PROJECT_ICON_BYTES as u64,
+            },
+        )
+        .await
+        .map_err(|e| icon_read_error(path, &e))?;
+    let truncated = value["truncated"].as_bool().unwrap_or(false);
+    let size = value["size"].as_u64().unwrap_or(0);
+    if truncated || size > crate::hub::MAX_PROJECT_ICON_BYTES as u64 {
+        bail!("a project icon is at most 2 MB");
+    }
+    let bytes = if let Some(text) = value["text"].as_str() {
+        text.as_bytes().to_vec()
+    } else if let Some(b64) = value["base64"].as_str() {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|_| anyhow!("the project icon didn't arrive whole"))?
+    } else {
+        bail!("the project icon didn't arrive whole");
+    };
+    crate::hub::check_project_icon(&bytes)?;
+    Ok(Some(IconChange::Set(bytes)))
+}
+
+async fn apply_icon(hub: &HubRef, p: Project, icon: Option<IconChange>) -> Result<Project> {
+    match icon {
+        Some(IconChange::Set(bytes)) => hub.set_project_icon(p.id, bytes).await,
+        Some(IconChange::Remove) => hub.remove_project_icon(p.id).await,
+        None => Ok(p),
+    }
+}
+
+async fn update_project(hub: &HubRef, caller: &Thread, p: Project, input: &Value) -> Result<Value> {
+    let icon = icon_change(hub, caller, input).await?;
+    update_project_with(hub, p, input, icon).await
+}
+
+async fn update_project_with(
+    hub: &HubRef,
+    p: Project,
+    input: &Value,
+    icon: Option<IconChange>,
+) -> Result<Value> {
     let opt = |k: &str| input[k].as_str().map(String::from);
     let list = |k: &str| {
         input[k].as_array().map(|a| {
@@ -900,9 +976,11 @@ async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value
             },
         )
         .await?;
+    let p = apply_icon(hub, p, icon).await?;
     let env = env_of(hub, &p).await;
     Ok(json!({
         "name": p.name,
+        "icon": p.icon,
         "provider": p.provider,
         "kind": p.kind,
         "size": p.size,
