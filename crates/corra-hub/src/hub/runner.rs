@@ -309,8 +309,12 @@ impl Hub {
     }
 
     async fn pass_on(&self, thread: ThreadId, event: &Event, drain: bool) -> Result<()> {
-        if matches!(event, Event::TurnStarted { .. }) {
+        if let Event::TurnStarted { turn, .. } = event {
+            self.adopt_stopping(thread, turn);
             self.drop_held_finish(thread).await;
+        }
+        if let Event::TurnCompleted { turn, .. } = event {
+            self.clear_stopping(thread, turn);
         }
         let held = matches!(
             event,
@@ -843,17 +847,6 @@ impl Hub {
             )
             .await;
         }
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        self.send_runner(m, HubMsg::Interrupt { thread })?;
-        self.take_queue(thread).await
     }
 
     pub async fn respond(

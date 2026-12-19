@@ -1062,3 +1062,202 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
         .unwrap();
     assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
 }
+
+async fn setup_runner(
+    dir: &std::path::Path,
+) -> (
+    HubRef,
+    ThreadId,
+    tokio::sync::mpsc::UnboundedReceiver<corra_proto::runner::HubMsg>,
+) {
+    let (hub, thread) = setup(dir).await;
+    let machine = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "box-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
+    t.machine = Some(machine);
+    let project = t.project;
+    hub.db()
+        .modify_thread(thread, move |row| {
+            *row = t;
+            true
+        })
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    hub.mark_prepared(machine, project);
+    (hub, thread, rx)
+}
+
+async fn next_prompt(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<corra_proto::runner::HubMsg>,
+) -> (Vec<InputPart>, Option<String>) {
+    use corra_proto::runner::HubMsg;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("nothing reached the runner")
+            .unwrap();
+        if let HubMsg::Prompt {
+            input, delivery, ..
+        } = msg
+        {
+            return (input, delivery);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_waits_for_the_turn_to_end_however_it_was_sent() {
+    use corra_proto::runner::HubMsg;
+    for queue in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, mut rx) = setup_runner(dir.path()).await;
+        turn(&hub, thread, "a", None).await;
+        hub.interrupt(thread).await.unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(HubMsg::Interrupt { .. })),
+            "queue={queue}: the runner wasn't told to stop"
+        );
+        let queued = hub
+            .send_once(thread, text("after stop"), None, queue, None)
+            .await
+            .unwrap();
+        assert!(
+            queued,
+            "queue={queue}: sent to a turn that is stopping instead of queued"
+        );
+        assert_eq!(
+            waiting(&hub, thread).await,
+            ["after stop"],
+            "queue={queue}: not shown as queued"
+        );
+        turn(&hub, thread, "a", Some(TurnOutcome::Interrupted)).await;
+        let (input, _) = next_prompt(&mut rx).await;
+        assert_eq!(input, text("after stop"), "queue={queue}");
+        assert!(
+            waiting(&hub, thread).await.is_empty(),
+            "queue={queue}: still queued after it was sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_turn_is_starting_waits_for_it_to_end_however_it_was_sent() {
+    for queue in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, mut rx) = setup_runner(dir.path()).await;
+        hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap();
+        let (_, delivery) = next_prompt(&mut rx).await;
+        hub.runner_status(thread, ThreadStatus::Starting)
+            .await
+            .unwrap();
+        hub.took(&delivery.unwrap()).await;
+        let queued = hub
+            .send_once(thread, text("second"), None, queue, None)
+            .await
+            .unwrap();
+        assert!(
+            queued,
+            "queue={queue}: sent to a turn that is starting instead of queued"
+        );
+        assert_eq!(
+            waiting(&hub, thread).await,
+            ["second"],
+            "queue={queue}: not shown as queued"
+        );
+        turn(&hub, thread, "b", None).await;
+        assert_eq!(
+            waiting(&hub, thread).await,
+            ["second"],
+            "queue={queue}: sent before the starting turn ended"
+        );
+        turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
+        let (input, _) = next_prompt(&mut rx).await;
+        assert_eq!(input, text("second"), "queue={queue}");
+        assert!(
+            waiting(&hub, thread).await.is_empty(),
+            "queue={queue}: still queued after it was sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stop_asked_while_a_turn_is_starting_holds_what_is_sent_until_it_ends() {
+    use corra_proto::runner::HubMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, mut rx) = setup_runner(dir.path()).await;
+    hub.send_once(thread, text("first"), None, false, None)
+        .await
+        .unwrap();
+    let (_, delivery) = next_prompt(&mut rx).await;
+    hub.runner_status(thread, ThreadStatus::Starting)
+        .await
+        .unwrap();
+    hub.took(&delivery.unwrap()).await;
+    hub.interrupt(thread).await.unwrap();
+    assert!(matches!(rx.try_recv(), Ok(HubMsg::Interrupt { .. })));
+    assert!(
+        hub.send_once(thread, text("after stop"), None, false, None)
+            .await
+            .unwrap(),
+        "sent into a starting turn that was stopping"
+    );
+    turn(&hub, thread, "b", None).await;
+    assert!(
+        hub.send_once(thread, text("also after stop"), None, false, None)
+            .await
+            .unwrap(),
+        "sent into a turn that was stopping"
+    );
+    assert_eq!(
+        waiting(&hub, thread).await,
+        ["after stop", "also after stop"]
+    );
+    turn(&hub, thread, "b", Some(TurnOutcome::Interrupted)).await;
+    let (input, _) = next_prompt(&mut rx).await;
+    assert_eq!(input, text("after stop"));
+    turn(&hub, thread, "c", None).await;
+    turn(&hub, thread, "c", Some(TurnOutcome::Completed)).await;
+    let (input, _) = next_prompt(&mut rx).await;
+    assert_eq!(input, text("also after stop"));
+    assert!(waiting(&hub, thread).await.is_empty());
+    turn(&hub, thread, "d", None).await;
+    assert!(
+        !hub.send_once(thread, text("steer"), None, false, None)
+            .await
+            .unwrap(),
+        "a steer into a later turn was held by the old stop"
+    );
+    let (input, _) = next_prompt(&mut rx).await;
+    assert_eq!(input, text("steer"));
+}
+
+#[tokio::test]
+async fn a_message_sent_now_mid_turn_still_reaches_the_runner_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, mut rx) = setup_runner(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
+    let queued = hub
+        .send_once(thread, text("steer"), None, false, None)
+        .await
+        .unwrap();
+    assert!(!queued, "a steer mid-turn was queued instead of sent");
+    let (input, _) = next_prompt(&mut rx).await;
+    assert_eq!(input, text("steer"));
+}

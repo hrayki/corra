@@ -131,6 +131,7 @@ pub struct Hub {
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
+    stopping: Mutex<HashMap<ThreadId, Option<String>>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
     taken: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
     presence: Mutex<HashMap<u64, Instant>>,
@@ -225,6 +226,7 @@ impl Hub {
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
+            stopping: Mutex::new(HashMap::new()),
             connecting: tokio::sync::Mutex::new(()),
             changes_lock: tokio::sync::Mutex::new(()),
             changes_seen: Mutex::new(None),

@@ -232,6 +232,62 @@ impl Hub {
         self.taken.lock().unwrap().remove(&thread);
     }
 
+    pub(crate) fn mark_stopping(&self, thread: ThreadId, turn: Option<String>) {
+        self.stopping.lock().unwrap().insert(thread, turn);
+    }
+
+    pub(crate) fn unmark_stopping(&self, thread: ThreadId) {
+        self.stopping.lock().unwrap().remove(&thread);
+    }
+
+    pub(crate) fn clear_stopping(&self, thread: ThreadId, turn: &str) {
+        let mut stopping = self.stopping.lock().unwrap();
+        if stopping
+            .get(&thread)
+            .is_some_and(|t| t.as_deref() == Some(turn))
+        {
+            stopping.remove(&thread);
+        }
+    }
+
+    pub(crate) fn adopt_stopping(&self, thread: ThreadId, turn: &str) {
+        let mut stopping = self.stopping.lock().unwrap();
+        if stopping.get(&thread).is_some_and(|t| t.is_none()) {
+            stopping.insert(thread, Some(turn.to_string()));
+        }
+    }
+
+    pub(crate) fn clear_starting_stop(&self, thread: ThreadId) {
+        let mut stopping = self.stopping.lock().unwrap();
+        if stopping.get(&thread).is_some_and(|t| t.is_none()) {
+            stopping.remove(&thread);
+        }
+    }
+
+    async fn at_turn_boundary(&self, thread: ThreadId) -> bool {
+        let status = self
+            .db
+            .thread(thread)
+            .await
+            .ok()
+            .flatten()
+            .map(|t| t.status);
+        if status == Some(ThreadStatus::Starting) {
+            return true;
+        }
+        let stopping = self.stopping.lock().unwrap().get(&thread).cloned();
+        let open = self.db.open_turn(thread).await.ok().flatten();
+        if let Some(turn) = &stopping
+            && match turn {
+                Some(turn) => open.as_deref() == Some(turn.as_str()),
+                None => open.is_some(),
+            }
+        {
+            return true;
+        }
+        false
+    }
+
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
         Ok(t.status == ThreadStatus::Starting
             && self.delivering.lock().unwrap().contains_key(&t.id)
@@ -440,6 +496,9 @@ impl Hub {
             .await?;
         if let Some(t) = changed {
             self.status_moved(thread);
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_starting_stop(thread);
+            }
             self.publish_thread(&t);
         }
         Ok(())
@@ -459,6 +518,9 @@ impl Hub {
             .await?;
         if let Some(t) = changed {
             self.status_moved(thread);
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_starting_stop(thread);
+            }
             self.publish_thread(&t);
         }
         Ok(())
@@ -858,6 +920,25 @@ impl Hub {
         Ok(self.take_queued(thread, Some(id)).await?.map(|(q, _)| q))
     }
 
+    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let t = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+        let open = self.db.open_turn(thread).await?;
+        let starting = t.status == ThreadStatus::Starting;
+        if open.is_some() || starting {
+            self.mark_stopping(thread, open);
+        }
+        if let Err(e) = self.send_runner(m, HubMsg::Interrupt { thread }) {
+            self.unmark_stopping(thread);
+            return Err(e);
+        }
+        self.take_queue(thread).await
+    }
+
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
         if matches!(self.offline_computer(thread).await, Ok(Some(_)))
             || matches!(self.removed_computer(thread).await, Ok(Some(_)))
@@ -948,7 +1029,8 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
-            if (queue && (self.busy(thread).await || self.delivering(thread).await))
+            if self.at_turn_boundary(thread).await
+                || (queue && (self.busy(thread).await || self.delivering(thread).await))
                 || !self.claim_delivery(thread, queue)
             {
                 self.enqueue_checked(thread, input, client_id, approved, None)
