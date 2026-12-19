@@ -581,6 +581,10 @@ pub struct MachinePairFinish {
     code: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    computer_id: Option<String>,
+    #[serde(default)]
+    previous_token_hash: Option<String>,
 }
 
 pub async fn pair_machine_finish(
@@ -595,7 +599,12 @@ pub async fn pair_machine_finish(
     }
     match s
         .hub
-        .consume_machine_pairing_code(&body.code, body.name)
+        .consume_machine_pairing_code(
+            &body.code,
+            body.name,
+            body.computer_id,
+            body.previous_token_hash,
+        )
         .await
     {
         Ok(Some((m, token))) => Json(json!({

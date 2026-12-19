@@ -664,6 +664,8 @@ impl Hub {
         &self,
         code: &str,
         name_override: Option<String>,
+        computer_id: Option<String>,
+        previous_token_hash: Option<String>,
     ) -> Result<Option<(Machine, String)>> {
         let normalized = code.trim().to_uppercase().replace(['-', ' '], "");
         let entry = {
@@ -686,19 +688,27 @@ impl Hub {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "computer".into());
         let token = new_token("cm");
-        let mut m = self
+        let (mut m, reused) = self
             .db
-            .insert_machine(crate::db::NewMachine {
-                name: pick_name,
-                provider: "existing".into(),
-                kind: None,
-                project: None,
-                size: String::new(),
-                token_hash: hash_token(&token),
-                provider_ref: None,
-                status: MachineStatus::Offline,
-            })
+            .pair_machine(
+                pick_name,
+                hash_token(&token),
+                valid_hash(computer_id),
+                valid_hash(previous_token_hash),
+            )
             .await?;
+        if reused {
+            self.close_tunnels(crate::tunnels::tunnels().forget_machine(m.id));
+            self.detach_runner(m.id);
+            self.kick_removed();
+            if let Err(e) = self
+                .secrets()
+                .delete(&crate::keys::machine_token(m.id))
+                .await
+            {
+                tracing::warn!(machine = %m.id, "couldn't delete the machine's old token: {e:#}");
+            }
+        }
         self.computer_project(m.id).await?;
         self.decorate_machine(&mut m);
         self.publish_machine(m.id).await;
@@ -1707,6 +1717,18 @@ pub fn title_from(input: &[InputPart]) -> String {
         out.push('…');
     }
     out
+}
+
+fn valid_hash(value: Option<String>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    if value.len() == 64
+        && value.bytes().all(|b| b.is_ascii_hexdigit())
+        && value.bytes().any(|b| b != b'0')
+    {
+        Some(value)
+    } else {
+        None
+    }
 }
 
 pub fn hash_token(token: &str) -> String {

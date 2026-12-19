@@ -239,6 +239,10 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
     )
     .await
     .unwrap();
+    hub.db()
+        .set_machine_computer_id(laptop.id, Some(&"0123456789abcdef".repeat(4)))
+        .await
+        .unwrap();
     hub.computer_project(laptop.id).await.unwrap();
     hub.save_project_setup_log(
         p.id,
