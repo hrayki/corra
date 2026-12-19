@@ -35,6 +35,7 @@ async fn computer(status: ThreadStatus) -> Offline {
         .db()
         .modify_thread(o.thread, move |t| {
             t.status = status;
+            t.updated_at = now_ms();
             true
         })
         .await

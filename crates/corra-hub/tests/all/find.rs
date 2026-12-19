@@ -20,6 +20,7 @@ struct Log<'a> {
     hub: &'a HubRef,
     thread: ThreadId,
     n: u32,
+    seq: i64,
 }
 
 impl<'a> Log<'a> {
@@ -54,25 +55,41 @@ impl<'a> Log<'a> {
             worktree: None,
         };
         hub.db().insert_thread(&t).await.unwrap();
-        let log = Log {
+        let mut log = Log {
             hub,
             thread: t.id,
             n: 0,
+            seq: 0,
         };
         log.add(json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] })).await;
         log
     }
 
-    async fn add(&self, e: Value) -> i64 {
+    async fn add(&mut self, e: Value) -> i64 {
         let e: Event = serde_json::from_value(e).unwrap();
         self.hub.append(self.thread, None, 1, e).await.unwrap();
+        self.seq += 1;
+        self.seq
+    }
+
+    async fn notices(&mut self, n: usize) {
+        let event: Event = serde_json::from_value(
+            json!({ "kind": "notice", "level": "info", "text": "okapi notice" }),
+        )
+        .unwrap();
+        let events = (1..=n as i64)
+            .map(|i| StoredEvent {
+                seq: self.seq + i,
+                ts: 1,
+                event: event.clone(),
+            })
+            .collect();
         self.hub
             .db()
-            .thread(self.thread)
+            .insert_imported_events(self.thread, events)
             .await
-            .unwrap()
-            .unwrap()
-            .last_seq
+            .unwrap();
+        self.seq += n as i64;
     }
 
     fn id(&mut self, prefix: &str) -> String {
@@ -474,11 +491,10 @@ async fn find_reads_a_long_log_in_chunks_without_losing_or_repeating_a_match() {
     let mut log = Log::new(&hub).await;
     let turn = new_id().to_string();
     let mut said = vec![log.ask(&turn, "watch the okapi").await];
-    let notice = json!({ "kind": "notice", "level": "info", "text": "okapi notice" });
     for edge in [2000, 2001, 4000, 4001] {
-        let mut at = hub.db().thread(log.thread).await.unwrap().unwrap().last_seq;
-        while at < edge - 1 {
-            at = log.add(notice.clone()).await;
+        let at = log.seq;
+        if at < edge - 1 {
+            log.notices((edge - 1 - at) as usize).await;
         }
         said.push(log.say(&turn, "the okapi moved").await);
     }

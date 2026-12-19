@@ -47,11 +47,12 @@ pub async fn migrate(dir: &Path) -> HubRef {
 }
 
 pub async fn migrate_with(dir: &Path, store: corra_hub::blobs::Store) -> HubRef {
-    let db = Db::open(
-        &dir.join("corra.db"),
-        corra_hub::db::Checkpoints::Sqlite,
-        || {},
-    )
+    let path = dir.join("corra.db");
+    let db = tokio::task::spawn_blocking(move || {
+        Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {})
+    })
+    .await
+    .unwrap()
     .unwrap();
     let secrets = Secrets::open(db.clone(), dir).await.unwrap();
     Hub::new(
@@ -80,7 +81,7 @@ fn old_databases() -> Vec<(i64, String)> {
     out
 }
 
-fn row_counts(path: &Path) -> BTreeMap<String, i64> {
+pub(super) fn row_counts(path: &Path) -> BTreeMap<String, i64> {
     let c = rusqlite::Connection::open(path).unwrap();
     let tables: Vec<String> = c
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'kv'")
@@ -100,9 +101,9 @@ fn row_counts(path: &Path) -> BTreeMap<String, i64> {
         .collect()
 }
 
-async fn computers_without_a_project(path: &Path) -> i64 {
+pub(super) fn computers_without_a_project(path: &Path) -> i64 {
     let c = rusqlite::Connection::open(path).unwrap();
-    let has = async |column: &str| -> bool {
+    let has = |column: &str| -> bool {
         c.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = ?1",
             [column],
@@ -110,9 +111,9 @@ async fn computers_without_a_project(path: &Path) -> i64 {
         )
         .unwrap()
     };
-    let linked = if has("computer").await {
+    let linked = if has("computer") {
         return 0;
-    } else if has("personal_machine").await {
+    } else if has("personal_machine") {
         "SELECT personal_machine FROM projects WHERE personal_machine IS NOT NULL"
     } else {
         "SELECT value FROM kv WHERE key LIKE 'personal_project_owner:%'"
@@ -127,7 +128,7 @@ async fn computers_without_a_project(path: &Path) -> i64 {
     .unwrap()
 }
 
-fn seeded_prices(path: &Path) -> i64 {
+pub(super) fn seeded_prices(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
@@ -138,7 +139,7 @@ fn seeded_prices(path: &Path) -> i64 {
         .unwrap()
 }
 
-fn secret_names(path: &Path) -> Vec<String> {
+pub(super) fn secret_names(path: &Path) -> Vec<String> {
     let c = rusqlite::Connection::open(path).unwrap();
     let sql = if table_exists(&c, "secrets") {
         "SELECT name FROM secrets"
@@ -170,7 +171,7 @@ fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
         > 0
 }
 
-fn machine_ids(path: &Path) -> Vec<MachineId> {
+pub(super) fn machine_ids(path: &Path) -> Vec<MachineId> {
     let c = rusqlite::Connection::open(path).unwrap();
     c.prepare("SELECT id FROM machines")
         .unwrap()
@@ -196,88 +197,15 @@ fn the_current_schema_version_has_a_database_made_at_it() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() {
     let olds = old_databases();
     assert!(!olds.is_empty(), "{olds:?}");
-    for (version, name) in olds {
-        let dir = fixture_of(&name);
-        let path = dir.path().join("corra.db");
-        assert_eq!(schema_of(&path).unwrap(), Some(version), "{name}");
-        let mut before = row_counts(&path);
-        let computers_alone = computers_without_a_project(&path).await;
-        let cloud_keys = Providers::new("http://127.0.0.1:1".into()).key_names();
-        let known = |n: &str| corra_hub::keys::kind_of(n, &cloud_keys).is_some();
-        let kept: Vec<String> = secret_names(&path)
-            .into_iter()
-            .filter(|n| known(n) && !(version < 31 && n == corra_hub::keys::GITHUB_SIGN_IN))
-            .filter(|n| !n.starts_with("machine_token.") && n != corra_hub::keys::KEY_CHECK)
-            .collect();
-        before.remove("secrets");
-        before.remove("swarms");
-        let workers = before.remove("swarm_workers");
-        let hub = migrate(dir.path()).await;
-        assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
-        let after = row_counts(&path);
-        *before.get_mut("projects").unwrap() += computers_alone;
-        if version < 42
-            && let Some(prices) = before.get_mut("model_prices")
-        {
-            *prices += seeded_prices(&path);
-        }
-        if let Some(moving) = before.get_mut("moving").filter(|_| version < 44) {
-            *moving = after["threads"];
-        }
-        for (table, n) in &before {
-            assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
-        }
-        assert_eq!(
-            hub.db().projects().await.unwrap().len() as i64,
-            after["projects"],
-            "{name}"
-        );
-        let threads = hub.db().threads().await.unwrap();
-        assert_eq!(threads.len() as i64, after["threads"], "{name}");
-        if let Some(workers) = workers {
-            let nested = threads.iter().filter(|t| t.nested).count() as i64;
-            assert_eq!(
-                nested, workers,
-                "{name}: swarm workers nested under their lead"
-            );
-        }
-        let mut events = 0;
-        for t in &threads {
-            for e in hub.db().events_after(t.id, 0, i64::MAX).await.unwrap() {
-                for image in e.event.images() {
-                    for (sha, size) in image.blobs() {
-                        assert_eq!(hub.blob(&sha).await.unwrap().len() as u64, size, "{name}");
-                    }
-                }
-                events += 1;
-            }
-            for f in hub.session_files(t.id).await.unwrap() {
-                let bytes = super::session_files::read_file(&hub, t.id, &f.path).await;
-                assert_eq!(bytes.map(|b| b.len() as u64), Some(f.size), "{name}");
-            }
-        }
-        assert_eq!(events as i64, after["events"], "{name}");
-        for id in machine_ids(&path) {
-            assert!(
-                hub.db().machine(id).await.unwrap().is_some(),
-                "{name}: machine {id}"
-            );
-        }
-        let names = hub.secrets().names().await.unwrap();
-        for secret in &kept {
-            assert!(names.contains(secret), "{name}: kept {secret}");
-        }
-        for secret in names {
-            assert!(known(&secret), "{name}: dropped {secret}");
-            assert!(
-                hub.secrets().get(&secret).await.unwrap().is_some(),
-                "{name}: secret {secret}"
-            );
-        }
+    let checks = olds.into_iter().map(|(version, name)| {
+        tokio::spawn(super::schema_check::check_old_database(version, name))
+    });
+    for checked in futures_util::future::join_all(checks).await {
+        checked.unwrap();
     }
 }
 

@@ -1213,6 +1213,22 @@ async fn a_wake_right_after_sleep_replaces_the_still_open_runner_socket() {
 }
 
 #[tokio::test]
+async fn a_runner_gone_after_its_writer_closed_is_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _fake, p) = setup(dir.path(), ProviderStatus::Running).await;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = hub.attach_runner(m, tx, Default::default()).await;
+    assert!(hub.runner_connected(m));
+    drop(rx);
+    hub.runner_gone(m, conn, None).await;
+    assert!(!hub.runner_connected(m), "the machine stayed connected");
+    assert!(!hub.runner_attached(m));
+    assert_eq!(status(&hub, m).await, MachineStatus::Offline);
+}
+
+#[tokio::test]
 async fn ready_refuses_a_runner_attached_to_an_asleep_machine() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;

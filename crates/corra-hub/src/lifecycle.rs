@@ -430,6 +430,15 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) ->
     if !hub.begin_sleep(m.id) {
         return Ok(());
     }
+    if hub.db().machine(m.id).await?.is_none_or(|cur| {
+        matches!(
+            cur.status,
+            MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
+        )
+    }) {
+        hub.end_sleep(m.id).await;
+        return Ok(());
+    }
     if !force && hub.busy_machine(m.id).await {
         tracing::info!(machine = %m.name, "a message came in, so the machine stays awake");
         hub.end_sleep(m.id).await;
@@ -586,6 +595,19 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
     if !hub.begin_sleep(m.id) {
         return;
     }
+    let still = matches!(
+        hub.db()
+            .machine(m.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.status),
+        Some(MachineStatus::Offline | MachineStatus::Creating | MachineStatus::Failed)
+    );
+    if !still {
+        hub.end_sleep(m.id).await;
+        return;
+    }
     'done: {
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
         if let Some(s) = &sleep_ref {
@@ -594,13 +616,8 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
                 hub.publish_machine(m.id).await;
                 break 'done;
             };
-            let runtime = hub
-                .db()
-                .machine_provider_ref(m.id)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| s.clone());
+            let stored = hub.db().machine_provider_ref(m.id).await;
+            let runtime = stored.ok().flatten().unwrap_or_else(|| s.clone());
             if provider.sleep_keeps_machine() {
                 match provider.status(hub, &runtime).await {
                     Ok(crate::providers::ProviderStatus::Gone) => {

@@ -1253,6 +1253,7 @@ impl Hub {
             bail!("the machine was removed");
         }
         self.db.set_machine_info(machine, &info).await?;
+        self.touch_welcomed_machine(machine).await;
         let api = info.api();
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
@@ -1294,7 +1295,6 @@ impl Hub {
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
-        self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
             && let Err(e) = self.computer_project(machine).await

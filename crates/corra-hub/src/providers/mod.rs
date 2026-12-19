@@ -1194,6 +1194,7 @@ impl Providers {
                         {
                             tracing::warn!(machine = %cur.name, "a machine a message waited for was lost");
                             crate::lifecycle::lost(hub, &cur).await;
+                            hub.wait_for_sleep(m).await;
                             return Ok(false);
                         }
                     }

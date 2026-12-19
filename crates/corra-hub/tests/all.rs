@@ -165,6 +165,7 @@ mod all {
     mod runtime_context;
     mod sandboxes;
     mod schema;
+    mod schema_check;
     mod schema_fixture;
     mod secret;
     mod security;

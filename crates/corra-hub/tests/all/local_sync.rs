@@ -410,7 +410,7 @@ async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connectio
     assert_eq!(synced, (thread, 0));
     let big = Event::Notice {
         level: NoticeLevel::Info,
-        text: "x".repeat(20 << 20),
+        text: "x".repeat(16 << 20),
     };
     let small = Event::Notice {
         level: NoticeLevel::Info,

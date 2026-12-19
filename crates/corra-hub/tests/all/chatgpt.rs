@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aws_lc_rs::rsa::{KeyPair, KeySize};
@@ -25,8 +25,8 @@ const API: &str = "https://api.stand-in.test/v1";
 
 struct StandIn {
     base: String,
-    key: KeyPair,
-    other_key: KeyPair,
+    key: Arc<KeyPair>,
+    other_key: Arc<KeyPair>,
     sign_with_other: bool,
     email: String,
     subject: String,
@@ -64,9 +64,9 @@ fn id_token(s: &StandIn, client: &str, nonce: &str) -> String {
     .unwrap());
     let input = format!("{head}.{body}");
     let key = if s.sign_with_other {
-        &s.other_key
+        s.other_key.clone()
     } else {
-        &s.key
+        s.key.clone()
     };
     let mut sig = vec![0; key.public_modulus_len()];
     key.sign(
@@ -202,13 +202,24 @@ async fn revoke(State(s): State<Shared>, Form(f): Form<HashMap<String, String>>)
     s.lock().unwrap().revoked.push(f);
 }
 
+fn keys() -> (Arc<KeyPair>, Arc<KeyPair>) {
+    static KEYS: OnceLock<(Arc<KeyPair>, Arc<KeyPair>)> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        (
+            Arc::new(KeyPair::generate(KeySize::Rsa2048).unwrap()),
+            Arc::new(KeyPair::generate(KeySize::Rsa2048).unwrap()),
+        )
+    })
+    .clone()
+}
+
 async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let fake: Shared = Arc::new(Mutex::new(StandIn {
         base: base.clone(),
-        key: KeyPair::generate(KeySize::Rsa2048).unwrap(),
-        other_key: KeyPair::generate(KeySize::Rsa2048).unwrap(),
+        key: keys().0,
+        other_key: keys().1,
         sign_with_other: false,
         email: "me@example.com".into(),
         subject: "user-1".into(),

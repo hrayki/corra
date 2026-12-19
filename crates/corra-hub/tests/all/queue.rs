@@ -26,6 +26,7 @@ async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         })
         .await
         .unwrap();
+    let now = now_ms();
     let t = Thread {
         id: new_id(),
         project: p.id,
@@ -39,8 +40,8 @@ async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         last_seq: 0,
         last_reply_seq: 0,
         seen_seq: 0,
-        created_at: 0,
-        updated_at: 0,
+        created_at: now,
+        updated_at: now,
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
@@ -86,6 +87,10 @@ async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
 
 async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
     tokio::time::sleep(Duration::from_millis(100)).await;
+    tried_to_send_now(hub, thread).await
+}
+
+async fn tried_to_send_now(hub: &HubRef, thread: ThreadId) -> usize {
     hub.db()
         .events_after(thread, 0, 1000)
         .await
@@ -430,8 +435,17 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
 
     limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
+    crate::until(&hub, "the first continue failing to send", || async {
+        tried_to_send_now(&hub, thread).await == 1
+            && hub.db().thread(thread).await.unwrap().unwrap().status == ThreadStatus::Error
+    })
+    .await;
     limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
+    crate::until(&hub, "the second continue failing to send", || async {
+        tried_to_send_now(&hub, thread).await == 2
+    })
+    .await;
     assert_eq!(tried_to_send(&hub, thread).await, 2);
     limited(&hub, thread, "g", reset).await;
     assert_eq!(
@@ -820,23 +834,25 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
     let Event::Request { id, .. } = &ask[0].event else {
         panic!()
     };
-    for i in 0..2100 {
-        hub.append(
-            thread,
-            None,
-            now_ms(),
-            Event::ItemCompleted {
+    let at = hub.db().thread(thread).await.unwrap().unwrap().last_seq;
+    let events = (at + 1..=at + 2100)
+        .map(|seq| StoredEvent {
+            seq,
+            ts: now_ms(),
+            event: Event::ItemCompleted {
                 turn: "a".into(),
                 item: Item {
-                    id: format!("i{i}"),
+                    id: format!("i{seq}"),
                     parent: None,
                     body: ItemBody::AgentMessage { text: ".".into() },
                 },
             },
-        )
+        })
+        .collect();
+    hub.db()
+        .insert_imported_events(thread, events)
         .await
         .unwrap();
-    }
     hub.respond(thread, id.clone(), RequestResponse::Allow { always: false })
         .await
         .unwrap();
@@ -1061,4 +1077,57 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
         .expect("nothing reached the runner")
         .unwrap();
     assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_sends_to_idle_threads_never_deliver_more_than_one_now() {
+    use corra_proto::runner::HubMsg;
+    use futures_util::stream::{FuturesOrdered, StreamExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, original) = setup(dir.path()).await;
+    let machine = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "box-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let template = hub.db().thread(original).await.unwrap().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    hub.mark_prepared(machine, template.project);
+    for round in 0..32 {
+        let mut fresh = template.clone();
+        fresh.id = new_id();
+        fresh.machine = Some(machine);
+        let thread = fresh.id;
+        hub.db().insert_thread(&fresh).await.unwrap();
+        let sent: Vec<bool> = (0..8)
+            .map(|i| {
+                let input = text(&format!("m{i}"));
+                hub.send_once(thread, input, None, true, None)
+            })
+            .collect::<FuturesOrdered<_>>()
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|sent| sent.unwrap())
+            .collect();
+        let now = sent.iter().filter(|queued| !**queued).count();
+        assert_eq!(now, 1, "round {round}: {sent:?}");
+        assert_eq!(waiting(&hub, thread).await.len(), 7);
+        let prompt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("nothing reached the runner")
+            .unwrap();
+        assert!(matches!(prompt, HubMsg::Prompt { .. }), "{prompt:?}");
+    }
 }

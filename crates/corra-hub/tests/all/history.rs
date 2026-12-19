@@ -37,33 +37,53 @@ async fn long_thread(hub: &HubRef) -> Thread {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    let add = async |e: Event| hub.append(t.id, None, 1, e).await.unwrap();
+    let mut events = vec![];
     for i in 1..=4 {
         let turn = format!("t{i}");
-        add(ev(json!({
+        events.push(ev(json!({
             "kind": "turn_started", "turn": turn, "settings": {},
             "input": [{ "type": "text", "text": format!("ask {i}") }],
-        })))
-        .await;
+        })));
         for n in 0..400 {
-            add(ev(json!({
+            events.push(ev(json!({
                 "kind": "item_completed", "turn": turn,
                 "item": { "id": format!("{turn}-{n}"), "type": "agent_message", "text": "working" },
-            })))
-            .await;
+            })));
         }
         if i < 4 {
-            add(ev(json!({
+            events.push(ev(json!({
                 "kind": "turn_completed", "turn": turn, "outcome": "completed", "anchor": format!("a{i}"),
-            }))).await;
+            })));
             for _ in 0..50 {
-                add(ev(
+                events.push(ev(
                     json!({ "kind": "notice", "level": "info", "text": "between" }),
-                ))
-                .await;
+                ));
             }
         }
     }
+    let last_reply = events
+        .iter()
+        .rposition(|e| matches!(e, Event::TurnCompleted { .. }))
+        .map_or(0, |i| i as i64 + 1);
+    let stored = events
+        .into_iter()
+        .enumerate()
+        .map(|(i, event)| StoredEvent {
+            seq: i as i64 + 1,
+            ts: 1,
+            event,
+        })
+        .collect();
+    hub.db().insert_imported_events(t.id, stored).await.unwrap();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            t.status = ThreadStatus::Running;
+            t.last_reply_seq = last_reply;
+            t.updated_at = now_ms();
+            true
+        })
+        .await
+        .unwrap();
     hub.db().thread(t.id).await.unwrap().unwrap()
 }
 

@@ -204,7 +204,7 @@ mod tests {
     use super::*;
     use crate::db::Checkpoints;
 
-    const BALLAST: &str = "INSERT INTO ballast SELECT randomblob(1 << 20)
+    const BALLAST: &str = "INSERT INTO ballast SELECT zeroblob(1 << 20)
          FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80) SELECT i FROM n);
          PRAGMA wal_checkpoint(TRUNCATE);";
 

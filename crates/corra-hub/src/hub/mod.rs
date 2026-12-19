@@ -1001,7 +1001,13 @@ impl Hub {
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
         {
             let _connecting = self.connecting.lock().await;
-            if !self.runner_is_current(machine, conn_id) {
+            if !self
+                .runners
+                .lock()
+                .unwrap()
+                .get(&machine)
+                .is_some_and(|c| c.conn_id == conn_id)
+            {
                 return;
             }
             self.machine_log.dropped(machine, error);

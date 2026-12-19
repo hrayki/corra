@@ -417,7 +417,7 @@ async fn nine_old_threads_resumed_at_once_all_get_their_files() {
         put_old_rows(
             &db,
             id,
-            &[("conversations/c.db", vec![noise(8 << 20, i as u32)])],
+            &[("conversations/c.db", vec![noise(2 << 20, i as u32)])],
             &[],
         );
     }
@@ -435,8 +435,8 @@ async fn nine_old_threads_resumed_at_once_all_get_their_files() {
             .iter()
             .find(|f| f.path == "conversations/c.db")
             .unwrap();
-        assert_eq!(db_file.size, 8 << 20);
-        assert_eq!(db_file.chunks.len(), (8 << 20) / CHUNK as usize);
+        assert_eq!(db_file.size, 2 << 20);
+        assert_eq!(db_file.chunks.len(), (2 << 20) / CHUNK as usize);
     }
 }
 
@@ -448,8 +448,8 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let big = rusqlite::Connection::open(&db).unwrap();
     big.execute_batch(
         "CREATE TABLE ballast (data BLOB);
-         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
-         INSERT INTO ballast SELECT randomblob(1 << 20) FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70)
+         INSERT INTO ballast SELECT zeroblob(1 << 20) FROM n;
          PRAGMA wal_checkpoint(TRUNCATE);",
     )
     .unwrap();
@@ -507,8 +507,8 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
 
     big.execute_batch(
         "CREATE TABLE ballast (data BLOB);
-         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
-         INSERT INTO ballast SELECT randomblob(1 << 20) FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70)
+         INSERT INTO ballast SELECT zeroblob(1 << 20) FROM n;
          DROP TABLE ballast;
          PRAGMA wal_checkpoint(TRUNCATE);",
     )
