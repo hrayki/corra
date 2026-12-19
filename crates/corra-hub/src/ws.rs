@@ -567,6 +567,7 @@ async fn handle_subscribe(
             events: h.events,
             from_seq: h.from_seq,
             earlier: h.earlier,
+            folds: h.folds,
         })
         .await;
     }

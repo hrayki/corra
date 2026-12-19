@@ -3,6 +3,7 @@ import type { AgentUsage } from '../proto/AgentUsage'
 import type { HubToApp } from '../proto/HubToApp'
 import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
+import type { FoldBlock } from '../proto/FoldBlock'
 
 const DB_NAME = 'corra-cache'
 const DB_VERSION = 1
@@ -10,7 +11,7 @@ const CACHE_SCHEMA = 1
 const SNAPSHOTS = 'snapshots'
 const THREADS = 'threads'
 const MAX_THREADS = 30
-const MAX_THREAD_EVENTS = 600
+const MAX_THREAD_EVENTS = 2000
 
 export type SnapshotMessage = Extract<HubToApp, { t: 'snapshot' }>
 
@@ -32,6 +33,7 @@ export type CachedThread = {
   events: StoredEvent[]
   earlier: number | null
   lastSeq: number
+  folds?: FoldBlock[]
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
@@ -124,12 +126,26 @@ export async function loadCachedThread(scope: string, thread: string): Promise<C
   }
 }
 
-export async function saveCachedThread(scope: string, thread: string, events: StoredEvent[], earlier: number | null): Promise<void> {
+export async function saveCachedThread(
+  scope: string,
+  thread: string,
+  events: StoredEvent[],
+  earlier: number | null,
+  folds: FoldBlock[] = [],
+): Promise<void> {
   const db = await openDb()
   if (!db) return
-  const kept = events.length > MAX_THREAD_EVENTS ? events.slice(-MAX_THREAD_EVENTS) : events
+  let start = events.length > MAX_THREAD_EVENTS ? events.length - MAX_THREAD_EVENTS : 0
+  while (start > 0 && events[start].kind !== 'turn_started') start--
+  let kept = start > 0 ? events.slice(start) : events
+  const firstSeq = kept[0]?.seq ?? 0
+  if (start > 0) {
+    const session = events.slice(0, start).findLast((e) => e.kind === 'session')
+    if (session) kept = [session, ...kept]
+  }
   const lastSeq = kept.length ? kept[kept.length - 1].seq : 0
-  const adjustedEarlier = events.length > MAX_THREAD_EVENTS && kept.length ? kept[0].seq : earlier
+  const adjustedEarlier = start > 0 && kept.length ? firstSeq : earlier
+  const keptFolds = folds.filter((f) => f.ranges.length === 0 || f.ranges[f.ranges.length - 1].to_seq >= firstSeq)
   try {
     const entry: CachedThread = {
       v: CACHE_SCHEMA,
@@ -140,6 +156,7 @@ export async function saveCachedThread(scope: string, thread: string, events: St
       events: kept,
       earlier: adjustedEarlier,
       lastSeq,
+      folds: keptFolds,
     }
     const tx = db.transaction(THREADS, 'readwrite')
     const store = tx.objectStore(THREADS)

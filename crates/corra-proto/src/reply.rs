@@ -4,8 +4,9 @@ use ts_rs::TS;
 
 use crate::app::{Found, HubSettings, SkillDetails, UsageReport};
 use crate::{
-    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, GithubSignIn, HubVersion,
-    MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
+    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock, GithubSignIn,
+    HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
+    ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -15,6 +16,9 @@ pub struct History {
     pub events: Vec<StoredEvent>,
     pub from_seq: i64,
     pub earlier: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub folds: Option<Vec<FoldBlock>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +333,7 @@ pub struct AppReplies {
     pub earlier: History,
     pub find: Found,
     pub event_detail: StoredEvent,
+    pub fold_events: Vec<StoredEvent>,
     pub unsubscribe: (),
     pub create_project: Project,
     pub add_repo: (),

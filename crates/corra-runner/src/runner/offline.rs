@@ -118,6 +118,13 @@ impl Runner {
                 Err(e) => client.err(format!("{e:#}")),
             };
         }
+        if let AppCall::FoldEvents { thread, ranges } = call {
+            return client.answer(self.offline_source(thread).and_then(|s| {
+                let mut events = corra_core::window::fold_events(&s, thread, &ranges)?;
+                slim_events(&mut events);
+                Ok(events)
+            }));
+        }
         if let AppCall::Find { thread, query } = call {
             return client.answer(
                 self.offline_source(thread)
@@ -169,6 +176,7 @@ impl Runner {
                         events: h.events,
                         from_seq: h.from_seq,
                         earlier: h.earlier,
+                        folds: h.folds,
                     });
                 }
                 Ok(None) => {}
@@ -217,6 +225,7 @@ impl Runner {
                 | AppCall::Unsubscribe { .. }
                 | AppCall::Earlier { .. }
                 | AppCall::EventDetail { .. }
+                | AppCall::FoldEvents { .. }
                 | AppCall::Find { .. }
         ) {
             return self.offline_read_call(client, subs, call);

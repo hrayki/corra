@@ -6,6 +6,7 @@ import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser } from 'playwright'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
+import type { FoldBlock } from '../src/proto/FoldBlock.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -245,5 +246,193 @@ test('a deferred build update reloads once unsent calls and pending messages set
 
   assert.ok(afterReload.stamped > 0)
   assert.equal(afterReload.stillSame, true)
+  await page.close()
+})
+
+test('a folded window loads its folded steps only when something needs them', async () => {
+  const page = await browser.newPage()
+  const turn = 't-fold'
+  const visible: StoredEvent[] = [
+    turnStart(1, turn),
+    {
+      seq: 2,
+      ts: 1002,
+      kind: 'item_completed',
+      turn,
+      item: { id: `${turn}:input`, type: 'user_message', content: [{ type: 'text', text: 'fold' }] },
+    },
+    msgEv(6, turn, 'answer', 'Done.'),
+    { seq: 7, ts: 1007, kind: 'turn_completed', turn, outcome: 'completed' },
+  ]
+  const hidden: StoredEvent[] = [
+    {
+      seq: 3,
+      ts: 1003,
+      kind: 'item_completed',
+      turn,
+      item: {
+        id: 'a',
+        type: 'tool_call',
+        name: 'Bash',
+        input: { command: 'ls' },
+        output: { text: 'x', is_error: false },
+        status: 'completed',
+      },
+    },
+    {
+      seq: 4,
+      ts: 1004,
+      kind: 'item_completed',
+      turn,
+      item: {
+        id: 'b',
+        type: 'tool_call',
+        name: 'Read',
+        input: { file_path: 'x' },
+        output: { text: 'y', is_error: false },
+        status: 'completed',
+      },
+    },
+  ]
+  const folds: FoldBlock[] = [{ turn, at: 0, steps: 2, ranges: [{ from_seq: 3, to_seq: 4 }] }]
+  const fetched: Array<Array<{ from_seq: number; to_seq: number }>> = []
+
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id?: number; op: string; ranges?: Array<{ from_seq: number; to_seq: number }> }
+      if (msg.op === 'subscribe') {
+        ws.send(JSON.stringify({ t: 'window', thread: 'th-fold', events: visible, from_seq: 1, earlier: false, folds }))
+        ws.send(JSON.stringify({ t: 'events', thread: 'th-fold', events: [] }))
+        ws.send(JSON.stringify({ t: 'queue', thread: 'th-fold', items: [] }))
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: 7 } }))
+      } else if (msg.op === 'fold_events') {
+        fetched.push(msg.ranges ?? [])
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: hidden }))
+      }
+    })
+  })
+
+  await page.goto(`${base}tests/feed/index.html`)
+  const wsUrl = base.replace(/^http/, 'ws') + 'app'
+  const result = await page.evaluate(async (url: string) => {
+    const api = window.feedApi
+    const scope = api.cacheScope('')
+    await api.clearCache(scope)
+    await api.connect(url)
+    api.openThread('th-fold')
+    for (let i = 0; i < 120; i++) {
+      if (api.eventsOf('th-fold').length === 4 && api.hasView('th-fold')) break
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    }
+    const before = {
+      seqs: api.eventsOf('th-fold').map((e) => e.seq),
+      entries: api.entriesOf('th-fold'),
+      fold: api.foldAt('th-fold', 3)?.steps ?? null,
+    }
+    await api.ensureEvent('th-fold', 3)
+    const after = {
+      seqs: api.eventsOf('th-fold').map((e) => e.seq),
+      entries: api.entriesOf('th-fold'),
+      fold: api.foldAt('th-fold', 3)?.steps ?? null,
+    }
+    api.closeThread('th-fold')
+    api.disconnect()
+    return { before, after }
+  }, wsUrl)
+
+  assert.deepEqual(result.before.seqs, [1, 2, 6, 7])
+  assert.deepEqual(result.before.entries, [
+    ['fold', 2],
+    ['item', 'answer'],
+  ])
+  assert.equal(result.before.fold, 2)
+  assert.deepEqual(result.after.seqs, [1, 2, 3, 4, 6, 7])
+  assert.deepEqual(result.after.entries, [
+    ['item', 'a'],
+    ['item', 'b'],
+    ['item', 'answer'],
+  ])
+  assert.equal(result.after.fold, null)
+  assert.deepEqual(fetched, [[{ from_seq: 3, to_seq: 4 }]])
+  await page.close()
+})
+
+test('a cached folded window paints its fold and loads it again', async () => {
+  const page = await browser.newPage()
+  const turn = 't-cache-fold'
+  const visible: StoredEvent[] = [
+    turnStart(1, turn),
+    {
+      seq: 2,
+      ts: 1002,
+      kind: 'item_completed',
+      turn,
+      item: { id: `${turn}:input`, type: 'user_message', content: [{ type: 'text', text: 'fold' }] },
+    },
+    msgEv(5, turn, 'answer', 'Done.'),
+    { seq: 6, ts: 1006, kind: 'turn_completed', turn, outcome: 'completed' },
+  ]
+  const hidden: StoredEvent[] = [
+    {
+      seq: 3,
+      ts: 1003,
+      kind: 'item_completed',
+      turn,
+      item: {
+        id: 'a',
+        type: 'tool_call',
+        name: 'Bash',
+        input: { command: 'ls' },
+        output: { text: 'x', is_error: false },
+        status: 'completed',
+      },
+    },
+  ]
+  const folds: FoldBlock[] = [{ turn, at: 0, steps: 1, ranges: [{ from_seq: 3, to_seq: 3 }] }]
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id?: number; op: string; thread?: string; after_seq?: number; tail?: number }
+      if (msg.op === 'subscribe') {
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: 6 } }))
+      } else if (msg.op === 'fold_events') {
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: hidden }))
+      }
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const wsUrl = base.replace(/^http/, 'ws') + 'app'
+  const result = await page.evaluate(
+    async (payload: string) => {
+      const { url, visible, folds } = JSON.parse(payload) as {
+        url: string
+        visible: StoredEvent[]
+        folds: FoldBlock[]
+      }
+      const api = window.feedApi
+      const scope = api.cacheScope('')
+      await api.clearCache(scope)
+      await api.saveCachedThread(scope, 'th-cache-fold', visible, null, folds)
+      const cached = await api.loadCachedThread(scope, 'th-cache-fold')
+      await api.connect(url)
+      api.openThread('th-cache-fold')
+      for (let i = 0; i < 120; i++) {
+        if (api.hasView('th-cache-fold')) break
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      }
+      const before = api.entriesOf('th-cache-fold')
+      await api.ensureEvent('th-cache-fold', 3)
+      const after = api.eventsOf('th-cache-fold').map((e) => e.seq)
+      api.closeThread('th-cache-fold')
+      api.disconnect()
+      return { folds: cached?.folds?.length ?? 0, before, after }
+    },
+    JSON.stringify({ url: wsUrl, visible, folds }),
+  )
+  assert.equal(result.folds, 1)
+  assert.deepEqual(result.before, [
+    ['fold', 1],
+    ['item', 'answer'],
+  ])
+  assert.deepEqual(result.after, [1, 2, 3, 5, 6])
   await page.close()
 })

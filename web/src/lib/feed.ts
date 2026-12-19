@@ -4,12 +4,13 @@ import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
 import type { ItemBody } from '../proto/ItemBody'
 import type { StoredEvent } from '../proto/StoredEvent'
+import type { FoldBlock } from '../proto/FoldBlock'
 import { hubOrigin } from './auth'
 import { cacheScope, deleteCachedThread, loadCachedThread, saveCachedThread } from './cache'
 import * as model from './model'
 import type { DraftRestore } from './model'
 import { setState, state } from './state'
-import { buildView, emptyView, patchItemDetail } from './timeline'
+import { buildView, emptyView, foldHasSeq, foldKey, patchItemDetail, type FoldView } from './timeline'
 import { call } from './transport'
 
 const TAIL = 4
@@ -18,6 +19,8 @@ const CACHE_SAVE_MS = 250
 const CACHE_INITIAL_SAVE_MS = 80
 
 const raw = new Map<string, StoredEvent[]>()
+const foldBlocks = new Map<string, FoldBlock[]>()
+const folding = new Map<string, Promise<void>>()
 const subscribed = new Set<string>()
 const subSent = new Set<string>()
 const subInFlight = new Set<string>()
@@ -39,7 +42,7 @@ function scheduleSave(thread: string, immediate = false) {
         persistTimers.delete(thread)
         const list = raw.get(thread)
         if (!list) return
-        void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null)
+        void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null, foldBlocks.get(thread) ?? [])
       },
       immediate ? CACHE_INITIAL_SAVE_MS : CACHE_SAVE_MS,
     ),
@@ -53,6 +56,7 @@ export function dropThreadCache(thread: string) {
     persistTimers.delete(thread)
   }
   raw.delete(thread)
+  foldBlocks.delete(thread)
   void deleteCachedThread(cacheScope(hubOrigin()), thread)
 }
 
@@ -65,7 +69,7 @@ function hydrateThread(id: string) {
   const p = loadCachedThread(cacheScope(hubOrigin()), id)
     .then((cached) => {
       if (!cached || raw.has(id) || !subscribed.has(id)) return
-      showHistory(id, cached.events, cached.earlier, false)
+      showHistory(id, cached.events, cached.earlier, false, cached.folds ?? [])
     })
     .finally(() => hydrating.delete(id))
   hydrating.set(id, p)
@@ -148,11 +152,12 @@ function addEvents(thread: string, events: StoredEvent[]) {
   scheduleSave(thread)
 }
 
-function showHistory(thread: string, events: StoredEvent[], from: number | null, persist = true) {
+function showHistory(thread: string, events: StoredEvent[], from: number | null, persist = true, blocks: FoldBlock[] = []) {
   raw.set(thread, events)
+  foldBlocks.set(thread, blocks)
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
-    setState('views', thread, reconcile(buildView(events, from !== null), { key: 'id', merge: true }))
+    setState('views', thread, reconcile(buildView(events, from !== null, blocks), { key: 'id', merge: true }))
     setState('earlier', thread, from)
     setState('loading', thread, false)
     if (hadTurn && state.pending[thread]?.length) setState('pending', thread, (l) => (l ?? []).filter((p) => p.queued))
@@ -223,6 +228,7 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
     case 'reset':
       dropThreadCache(m.thread)
       raw.set(m.thread, [])
+      foldBlocks.delete(m.thread)
       if (catching.has(m.thread)) catching.set(m.thread, [])
       setState('views', m.thread, emptyView())
       setState('earlier', m.thread, null)
@@ -240,7 +246,7 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
     case 'window': {
       const winLast = m.events.at(-1)?.seq ?? 0
       const newer = (raw.get(m.thread) ?? []).filter((e) => e.seq > winLast)
-      showHistory(m.thread, newer.length ? [...m.events, ...newer] : [...m.events], m.earlier ? m.from_seq : null)
+      showHistory(m.thread, newer.length ? [...m.events, ...newer] : [...m.events], m.earlier ? m.from_seq : null, true, m.folds ?? [])
       return
     }
   }
@@ -325,13 +331,97 @@ export function loadEarlier(id: string, toSeq?: number): Promise<void> {
     const have = raw.get(id) ?? []
     const seen = new Set(have.map((e) => e.seq))
     const merged = [...r.events.filter((e) => !seen.has(e.seq)), ...have].sort((a, b) => a.seq - b.seq)
-    showHistory(id, merged, r.earlier ? r.from_seq : null)
+    const kept = foldBlocks.get(id) ?? []
+    const keys = new Set(kept.map(foldKey))
+    const blocks = [...(r.folds ?? []).filter((f) => !keys.has(foldKey(f))), ...kept]
+    showHistory(id, merged, r.earlier ? r.from_seq : null, true, blocks)
   })().finally(() => fetching.delete(id))
   fetching.set(id, load)
   return load
 }
 
 export const loadingEarlier = (id: string) => fetching.get(id)
+
+export function foldAt(thread: string, seq: number): FoldBlock | undefined {
+  return (foldBlocks.get(thread) ?? []).find((f) => foldHasSeq(f, seq))
+}
+
+function restoredTopEntries(events: StoredEvent[]) {
+  const items = new Set<string>()
+  let notices = 0
+  for (const e of events) {
+    if (e.kind === 'item_started' || e.kind === 'item_completed') {
+      if (!e.item.parent) items.add(`${e.turn}:${e.item.id}`)
+    } else if (e.kind === 'notice') notices++
+  }
+  return items.size + notices
+}
+
+export function loadFold(thread: string, fold: FoldView | FoldBlock): Promise<void> {
+  const key = foldKey(fold)
+  const tag = `${thread}:${key}`
+  const running = folding.get(tag)
+  if (running) return running
+  const p = (async () => {
+    const events = await call({ op: 'fold_events', thread, ranges: fold.ranges })
+    const blocks = foldBlocks.get(thread)
+    const loaded = blocks?.find((f) => foldKey(f) === key)
+    const list = raw.get(thread)
+    if (!blocks || !loaded || !list) return
+    const bySeq = new Map<number, StoredEvent>()
+    for (const e of list) bySeq.set(e.seq, e)
+    for (const e of events) bySeq.set(e.seq, e)
+    const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+    const added = restoredTopEntries(events)
+    const firstSeq = (f: FoldBlock) => f.ranges[0]?.from_seq ?? 0
+    const remaining = blocks
+      .filter((f) => foldKey(f) !== key)
+      .map((f) =>
+        f.turn === loaded.turn && (f.at > loaded.at || (f.at === loaded.at && firstSeq(f) > firstSeq(loaded)))
+          ? { ...f, at: f.at + added }
+          : f,
+      )
+    raw.set(thread, merged)
+    foldBlocks.set(thread, remaining)
+    const partial = (state.earlier[thread] ?? null) !== null
+    batch(() => {
+      setState('views', thread, reconcile(buildView(merged, partial, remaining), { key: 'id', merge: true }))
+    })
+    scheduleSave(thread)
+  })().finally(() => folding.delete(tag))
+  folding.set(tag, p)
+  return p
+}
+
+function hasSeq(thread: string, seq: number) {
+  const list = raw.get(thread)
+  if (!list?.length) return false
+  let lo = 0
+  let hi = list.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (list[mid].seq < seq) lo = mid + 1
+    else if (list[mid].seq > seq) hi = mid - 1
+    else return true
+  }
+  return false
+}
+
+export async function ensureEvent(thread: string, seq: number): Promise<void> {
+  if (hasSeq(thread, seq)) return
+  const loadHere = async () => {
+    const fold = foldAt(thread, seq)
+    if (!fold) return false
+    await loadFold(thread, fold)
+    return hasSeq(thread, seq)
+  }
+  if (await loadHere()) return
+  if (state.earlier[thread] != null) {
+    await loadEarlier(thread, seq).catch(() => {})
+    if (hasSeq(thread, seq)) return
+    await loadHere()
+  }
+}
 
 export function findIn(id: string, query: string) {
   return call({ op: 'find', thread: id, query })

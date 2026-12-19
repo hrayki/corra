@@ -189,6 +189,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
+        c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
@@ -378,6 +379,19 @@ async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
         .event_at(thread, seq)
         .await?
         .ok_or_else(|| anyhow!("no such event"))
+}
+
+async fn fold_events(hub: &HubRef, call: AppCall) -> Result<Vec<StoredEvent>> {
+    let AppCall::FoldEvents { thread, ranges } = call else {
+        return Err(misrouted());
+    };
+    hub.thread_ready(thread).await?;
+    let mut events = hub
+        .db()
+        .read(move |c| corra_core::window::fold_events(c, thread, &ranges))
+        .await?;
+    corra_core::window::slim_events(&mut events);
+    Ok(events)
 }
 
 async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {

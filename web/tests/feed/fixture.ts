@@ -1,6 +1,6 @@
 import { cacheScope, clearCache, loadCachedThread, pruneCachedThreads, saveCachedThread } from '../../src/lib/cache'
-import { addPending, closeThread, dropPending, eventsOf, openThread, receiveFeed } from '../../src/lib/feed'
-import { setState } from '../../src/lib/state'
+import { addPending, closeThread, dropPending, ensureEvent, eventsOf, foldAt, loadFold, openThread, receiveFeed } from '../../src/lib/feed'
+import { setState, state } from '../../src/lib/state'
 import { call, useConn } from '../../src/lib/transport'
 import { Conn } from '../../src/lib/conn'
 import { prefs } from '../../src/lib/prefs'
@@ -18,6 +18,11 @@ declare global {
       openThread: typeof openThread
       closeThread: typeof closeThread
       eventsOf: typeof eventsOf
+      ensureEvent: typeof ensureEvent
+      foldAt: typeof foldAt
+      loadFold: typeof loadFold
+      entriesOf: (id: string) => Array<[string, number | string]>
+      hasView: (id: string) => boolean
       receiveFeed: typeof receiveFeed
       addPending: typeof addPending
       dropPending: typeof dropPending
@@ -41,6 +46,14 @@ window.feedApi = {
   openThread,
   closeThread,
   eventsOf,
+  ensureEvent,
+  foldAt,
+  loadFold,
+  entriesOf: (id: string) =>
+    (state.views[id]?.turns[0]?.entries ?? []).map<[string, number | string]>((e) =>
+      e.type === 'fold' ? ['fold', e.fold.steps] : e.type === 'item' ? ['item', e.item.id] : [e.type, ''],
+    ),
+  hasView: (id: string) => typeof state.views[id] !== 'undefined',
   receiveFeed,
   addPending,
   dropPending,

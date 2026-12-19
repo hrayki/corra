@@ -517,6 +517,397 @@ pub fn last_outcome(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option
     )
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventHeader {
+    pub seq: i64,
+    pub kind: String,
+    pub turn: Option<String>,
+    pub item_id: Option<String>,
+    pub parent: Option<String>,
+    pub item_type: Option<String>,
+    pub name: Option<String>,
+    pub request_id: Option<String>,
+    pub input_nonempty: bool,
+}
+
+fn item_type_name(body: &ItemBody) -> &'static str {
+    match body {
+        ItemBody::UserMessage { .. } => "user_message",
+        ItemBody::AgentMessage { .. } => "agent_message",
+        ItemBody::Reasoning { .. } => "reasoning",
+        ItemBody::ToolCall { .. } => "tool_call",
+        ItemBody::Todos { .. } => "todos",
+        ItemBody::TaskResult { .. } => "task_result",
+        ItemBody::AgentInfo { .. } => "agent_info",
+        ItemBody::Compaction { .. } => "compaction",
+        ItemBody::Download { .. } => "download",
+    }
+}
+
+fn header_of_stored(e: &StoredEvent) -> EventHeader {
+    let mut h = EventHeader {
+        seq: e.seq,
+        ..Default::default()
+    };
+    match &e.event {
+        Event::Session { .. } => h.kind = "session".into(),
+        Event::TurnStarted { turn, input, .. } => {
+            h.kind = "turn_started".into();
+            h.turn = Some(turn.clone());
+            h.input_nonempty = !input.is_empty();
+        }
+        Event::ItemStarted { turn, item } | Event::ItemCompleted { turn, item } => {
+            h.kind = if matches!(&e.event, Event::ItemStarted { .. }) {
+                "item_started".into()
+            } else {
+                "item_completed".into()
+            };
+            h.turn = Some(turn.clone());
+            h.item_id = Some(item.id.clone());
+            h.parent = item.parent.clone();
+            h.item_type = Some(item_type_name(&item.body).into());
+            if let ItemBody::ToolCall { name, .. } = &item.body {
+                h.name = Some(name.clone());
+            }
+        }
+        Event::Request { id, turn, .. } => {
+            h.kind = "request".into();
+            h.turn = Some(turn.clone());
+            h.request_id = Some(id.clone());
+        }
+        Event::RequestResolved { id, .. } => {
+            h.kind = "request_resolved".into();
+            h.request_id = Some(id.clone());
+        }
+        Event::TurnCompleted { turn, .. } => {
+            h.kind = "turn_completed".into();
+            h.turn = Some(turn.clone());
+        }
+        Event::SettingsChanged { .. } => h.kind = "settings_changed".into(),
+        Event::Checkpoint { turn, .. } => {
+            h.kind = "checkpoint".into();
+            h.turn = Some(turn.clone());
+        }
+        Event::Status { .. } => h.kind = "status".into(),
+        Event::Compacted { .. } => h.kind = "compacted".into(),
+        Event::Notice { .. } => h.kind = "notice".into(),
+        Event::Unread { .. } => h.kind = "unread".into(),
+    }
+    h
+}
+
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\n' | b'\r' | b'\t') {
+        i += 1;
+    }
+    i
+}
+
+fn parse_json_string(s: &str, i: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    let start = i;
+    let mut j = i + 1;
+    let mut escaped = false;
+    while j < b.len() {
+        let c = b[j];
+        if escaped {
+            escaped = false;
+            j += 1;
+            continue;
+        }
+        if c == b'\\' {
+            escaped = true;
+            j += 1;
+            continue;
+        }
+        if c == b'"' {
+            let raw = &s[start..=j];
+            let text = if raw.contains('\\') {
+                serde_json::from_str::<String>(raw).ok()?
+            } else {
+                raw[1..raw.len() - 1].to_string()
+            };
+            return Some((text, j + 1));
+        }
+        j += 1;
+    }
+    None
+}
+
+fn skip_json_value(s: &str, i: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let i = skip_ws(b, i);
+    match b.get(i)? {
+        b'"' => parse_json_string(s, i).map(|(_, n)| n),
+        b'{' | b'[' => {
+            let mut depth = 0_usize;
+            let mut in_str = false;
+            let mut escaped = false;
+            let mut j = i;
+            while j < b.len() {
+                let c = b[j];
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if c == b'\\' {
+                        escaped = true;
+                    } else if c == b'"' {
+                        in_str = false;
+                    }
+                } else {
+                    match c {
+                        b'"' => in_str = true,
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                return Some(j + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t')
+            {
+                j += 1;
+            }
+            (j > i).then_some(j)
+        }
+    }
+}
+
+fn parse_item_header(data: &str, at: usize, h: &mut EventHeader) -> Option<()> {
+    let b = data.as_bytes();
+    let mut i = skip_ws(b, at);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        i = skip_ws(b, i);
+        match b.get(i)? {
+            b'}' => {
+                return if h.item_type.as_deref() == Some("tool_call") && h.name.is_none() {
+                    None
+                } else {
+                    Some(())
+                };
+            }
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {}
+            _ => return None,
+        }
+        let (key, mut j) = parse_json_string(data, i)?;
+        j = skip_ws(b, j);
+        if b.get(j) != Some(&b':') {
+            return None;
+        }
+        j = skip_ws(b, j + 1);
+        match key.as_str() {
+            "id" => {
+                let (v, next) = parse_json_string(data, j)?;
+                h.item_id = Some(v);
+                i = next;
+            }
+            "parent" => {
+                let (v, next) = parse_json_string(data, j)?;
+                h.parent = Some(v);
+                i = next;
+            }
+            "type" => {
+                let (v, next) = parse_json_string(data, j)?;
+                h.item_type = Some(v.clone());
+                i = next;
+                if v != "tool_call" {
+                    return Some(());
+                }
+            }
+            "name" if h.item_type.as_deref() == Some("tool_call") => {
+                let (v, _) = parse_json_string(data, j)?;
+                h.name = Some(v);
+                return Some(());
+            }
+            _ => {
+                if h.item_type.as_deref() == Some("tool_call") {
+                    return None;
+                }
+                let next = skip_json_value(data, j)?;
+                i = next;
+            }
+        }
+    }
+}
+
+fn parse_header_prefix(seq: i64, kind: &str, data: &str) -> Option<EventHeader> {
+    let mut h = EventHeader {
+        seq,
+        kind: kind.to_string(),
+        ..Default::default()
+    };
+    if !matches!(
+        kind,
+        "turn_started"
+            | "item_started"
+            | "item_completed"
+            | "request"
+            | "request_resolved"
+            | "turn_completed"
+            | "checkpoint"
+    ) {
+        return Some(h);
+    }
+    let b = data.as_bytes();
+    let mut i = skip_ws(b, 0);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        i = skip_ws(b, i);
+        match b.get(i)? {
+            b'}' => {
+                return match kind {
+                    "item_started" | "item_completed" => h.item_type.is_some().then_some(h),
+                    "request" => (h.turn.is_some() && h.request_id.is_some()).then_some(h),
+                    _ => Some(h),
+                };
+            }
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {}
+            _ => return None,
+        }
+        let (key, mut j) = parse_json_string(data, i)?;
+        j = skip_ws(b, j);
+        if b.get(j) != Some(&b':') {
+            return None;
+        }
+        j = skip_ws(b, j + 1);
+        match key.as_str() {
+            "turn" => {
+                let (v, next) = parse_json_string(data, j)?;
+                h.turn = Some(v);
+                i = next;
+                if matches!(kind, "turn_completed" | "checkpoint") {
+                    return Some(h);
+                }
+                if kind == "request" && h.request_id.is_some() {
+                    return Some(h);
+                }
+            }
+            "id" => {
+                let (v, next) = parse_json_string(data, j)?;
+                h.request_id = Some(v);
+                i = next;
+                if kind == "request_resolved" {
+                    return Some(h);
+                }
+                if kind == "request" && h.turn.is_some() {
+                    return Some(h);
+                }
+            }
+            "input" if kind == "turn_started" => {
+                if b.get(j) == Some(&b'[') {
+                    let k = skip_ws(b, j + 1);
+                    h.input_nonempty = b.get(k).is_some_and(|c| *c != b']');
+                }
+                return Some(h);
+            }
+            "item" if matches!(kind, "item_started" | "item_completed") => {
+                parse_item_header(data, j, &mut h)?;
+                return Some(h);
+            }
+            "request" if kind == "request" => {
+                return (h.turn.is_some() && h.request_id.is_some()).then_some(h);
+            }
+            _ => {
+                let next = skip_json_value(data, j)?;
+                i = next;
+            }
+        }
+    }
+}
+
+pub fn event_headers_between(
+    c: &Connection,
+    thread: ThreadId,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<EventHeader>> {
+    let mut st = c.prepare(
+        "SELECT seq, kind, substr(data, 1, 2048) FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+    )?;
+    let rows = st.query_map(params![thread.to_string(), from, to], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (seq, kind, data) = row?;
+        let header = parse_header_prefix(seq, &kind, &data).ok_or(rusqlite::Error::InvalidQuery)?;
+        out.push(header);
+    }
+    Ok(out)
+}
+
+fn events_by_seqs(
+    c: &Connection,
+    thread: ThreadId,
+    seqs: &[i64],
+) -> rusqlite::Result<Vec<StoredEvent>> {
+    if seqs.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut ids = seqs.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut out = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(900) {
+        let marks = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq IN ({marks}) ORDER BY seq"
+        );
+        let mut values: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(thread.to_string())];
+        values.extend(chunk.iter().copied().map(rusqlite::types::Value::Integer));
+        let mut st = c.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(values), |r| {
+            let agent = AgentKind::parse(&r.get::<_, String>(3)?);
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                agent,
+            ))
+        })?;
+        for row in rows {
+            let (seq, ts, data, agent) = row?;
+            out.push(stored_event(seq, ts, data, agent));
+        }
+    }
+    out.sort_by_key(|e| e.seq);
+    Ok(out)
+}
+
 pub trait EventSource {
     fn events_after(
         &self,
@@ -530,6 +921,13 @@ pub trait EventSource {
         from: i64,
         to: i64,
     ) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn events_at_seqs(&self, thread: ThreadId, seqs: &[i64]) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn event_headers_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<EventHeader>>;
     fn event_at(&self, thread: ThreadId, seq: i64) -> rusqlite::Result<Option<StoredEvent>>;
     fn turn_starts_before(
         &self,
@@ -576,6 +974,19 @@ impl EventSource for Connection {
         to: i64,
     ) -> rusqlite::Result<Vec<StoredEvent>> {
         events_between(self, thread, from, to)
+    }
+
+    fn events_at_seqs(&self, thread: ThreadId, seqs: &[i64]) -> rusqlite::Result<Vec<StoredEvent>> {
+        events_by_seqs(self, thread, seqs)
+    }
+
+    fn event_headers_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<EventHeader>> {
+        event_headers_between(self, thread, from, to)
     }
 
     fn event_at(&self, thread: ThreadId, seq: i64) -> rusqlite::Result<Option<StoredEvent>> {
@@ -678,6 +1089,34 @@ impl EventSource for MemorySource {
             .iter()
             .filter(|e| e.seq >= from && e.seq < to)
             .cloned()
+            .collect())
+    }
+
+    fn events_at_seqs(
+        &self,
+        _thread: ThreadId,
+        seqs: &[i64],
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        let wanted: std::collections::HashSet<i64> = seqs.iter().copied().collect();
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| wanted.contains(&e.seq))
+            .cloned()
+            .collect())
+    }
+
+    fn event_headers_between(
+        &self,
+        _thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<EventHeader>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| e.seq >= from && e.seq < to)
+            .map(header_of_stored)
             .collect())
     }
 
@@ -814,4 +1253,112 @@ fn stored_event(seq: i64, ts: i64, data: String, agent: Option<AgentKind>) -> St
     });
     event.explain(agent.unwrap_or(AgentKind::Claude));
     StoredEvent { seq, ts, event }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(event: serde_json::Value) -> EventHeader {
+        let e: Event = serde_json::from_value(event).unwrap();
+        let kind = serde_json::to_value(&e).unwrap()["kind"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let text = serde_json::to_string(&e).unwrap();
+        let prefix = &text[..text.len().min(2048)];
+        parse_header_prefix(7, &kind, prefix).unwrap()
+    }
+
+    #[test]
+    fn an_event_prefix_gives_the_fields_planning_needs() {
+        let started = parse(json!({
+            "kind": "turn_started",
+            "turn": "t1",
+            "settings": { "model": "opus" },
+            "input": [{ "type": "text", "text": "go" }]
+        }));
+        assert_eq!(
+            (
+                started.kind.as_str(),
+                started.turn.as_deref(),
+                started.input_nonempty
+            ),
+            ("turn_started", Some("t1"), true)
+        );
+        let empty = parse(json!({
+            "kind": "turn_started",
+            "turn": "t1",
+            "settings": {},
+            "input": []
+        }));
+        assert!(!empty.input_nonempty);
+
+        let huge = "x".repeat(9000);
+        let tool = parse(json!({
+            "kind": "item_completed",
+            "turn": "t1",
+            "item": {
+                "id": "i1",
+                "parent": "p1",
+                "type": "tool_call",
+                "name": "Bash",
+                "input": { "command": huge },
+                "output": { "text": huge, "is_error": false },
+                "status": "completed"
+            }
+        }));
+        assert_eq!(
+            (
+                tool.turn.as_deref(),
+                tool.item_id.as_deref(),
+                tool.parent.as_deref(),
+                tool.item_type.as_deref(),
+                tool.name.as_deref(),
+            ),
+            (
+                Some("t1"),
+                Some("i1"),
+                Some("p1"),
+                Some("tool_call"),
+                Some("Bash"),
+            )
+        );
+
+        let download = parse(json!({
+            "kind": "item_completed",
+            "turn": "t1",
+            "item": { "id": "d1", "type": "download", "path": "/x", "name": "x", "dir": false }
+        }));
+        assert_eq!(download.item_type.as_deref(), Some("download"));
+
+        let request = parse(json!({
+            "kind": "request",
+            "id": "r1",
+            "turn": "t1",
+            "request": { "type": "plan_approval", "plan": huge }
+        }));
+        assert_eq!(
+            (request.request_id.as_deref(), request.turn.as_deref()),
+            (Some("r1"), Some("t1"))
+        );
+        let resolved = parse(json!({
+            "kind": "request_resolved",
+            "id": "r1",
+            "response": { "type": "cancelled" }
+        }));
+        assert_eq!(resolved.request_id.as_deref(), Some("r1"));
+
+        let done = parse(json!({
+            "kind": "turn_completed",
+            "turn": "t1",
+            "outcome": "completed",
+            "usage": { "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 0, "cache_write_tokens": 0 }
+        }));
+        assert_eq!(done.turn.as_deref(), Some("t1"));
+
+        let notice = parse(json!({ "kind": "notice", "level": "info", "text": "hi" }));
+        assert_eq!(notice.kind, "notice");
+    }
 }

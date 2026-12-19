@@ -14,7 +14,7 @@ import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
 import { call } from '../lib/transport'
-import { loadItemDetail, restoreDraft } from '../lib/feed'
+import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
 import { state, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
@@ -86,7 +86,13 @@ export function TurnBlock(props: {
         walk(children().get(it.id) ?? [])
       }
     }
-    walk(es.flatMap((e) => (e.type === 'item' ? [e.item] : [])))
+    for (const e of es) {
+      if (e.type === 'fold') n += e.fold.steps
+      else if (e.type === 'item') {
+        if (e.item.body.type === 'tool_call') n++
+        walk(children().get(e.item.id) ?? [])
+      }
+    }
     return n
   }
   const foldLabel = (i: number, lead?: Entry) => {
@@ -157,13 +163,13 @@ export function TurnBlock(props: {
             when={done()}
             fallback={
               <>
-                <For each={segments().heads}>
+                <Index each={segments().heads}>
                   {(head, i) => (
-                    <Show when={segments().runs.get(head)} fallback={render(head)}>
-                      {(run) => <Steps entries={run()} current={i() === segments().heads.length - 1} render={render} />}
+                    <Show when={segments().runs.get(head())} fallback={render(head())}>
+                      {(run) => <Steps thread={props.thread} entries={run()} current={i === segments().heads.length - 1} render={render} />}
                     </Show>
                   )}
-                </For>
+                </Index>
                 <Show when={props.last && segments().heads.length === 0 && state.threads[props.thread]?.status !== 'starting'}>
                   <Show when={compactOnly()} fallback={<Working />}>
                     <CompactionLine running since={props.turn.started} />
@@ -291,10 +297,25 @@ const liftedIn = (es: Entry[], live: boolean) =>
 
 function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  const [failure, setFailure] = createSignal('')
+  const pending = () => props.entries.find((e): e is Extract<Entry, { type: 'fold' }> => e.type === 'fold')
   const lifted = createMemo(() => liftedIn(props.entries, false))
+  const fetch = () => {
+    const p = pending()
+    if (!p || loading()) return
+    setLoading(true)
+    setFailure('')
+    void loadFold(props.thread, p.fold)
+      .catch((e) => setFailure(errorText(e)))
+      .finally(() => setLoading(false))
+  }
   createEffect(() => {
     const t = findTarget()
     if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
+  })
+  createEffect(() => {
+    if (open() && pending() && !loading() && !failure()) fetch()
   })
   return (
     <div>
@@ -316,9 +337,23 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
         <ChevronRight size={14} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
       </button>
       <Show when={open()}>
-        <div class="mt-3 space-y-2.5 border-l border-line pl-4">
-          <For each={props.entries}>{props.render}</For>
-        </div>
+        <Show
+          when={pending()}
+          fallback={
+            <div class="mt-3 space-y-2.5 border-l border-line pl-4">
+              <For each={props.entries}>{props.render}</For>
+            </div>
+          }
+        >
+          <div class="mt-3 border-l border-line pl-4 text-[12.5px] text-mute">
+            <Show when={failure()} fallback={<span class="pulse">Loading steps…</span>}>
+              <span class="text-bad">{failure()}</span>
+              <button data-ui="button" type="button" class="ml-2 underline hover:text-ink" onClick={() => setFailure('')}>
+                Retry
+              </button>
+            </Show>
+          </div>
+        </Show>
       </Show>
       <Show when={!open() && lifted().length > 0}>
         <div class="mt-3 space-y-3">
@@ -329,10 +364,26 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
   )
 }
 
-function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) => JSX.Element }) {
+function Steps(props: { thread: string; entries: Entry[]; current: boolean; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  const [failure, setFailure] = createSignal('')
   const folded = () => (props.current ? props.entries.slice(0, -1) : props.entries)
-  const count = () => folded().filter((e) => e.type === 'item' && e.item.body.type === 'tool_call').length
+  const pending = () => folded().find((e): e is Extract<Entry, { type: 'fold' }> => e.type === 'fold')
+  const count = () =>
+    folded().reduce((n, e) => n + (e.type === 'fold' ? e.fold.steps : e.type === 'item' && e.item.body.type === 'tool_call' ? 1 : 0), 0)
+  const fetch = () => {
+    const p = pending()
+    if (!p || loading()) return
+    setLoading(true)
+    setFailure('')
+    void loadFold(props.thread, p.fold)
+      .catch((e) => setFailure(errorText(e)))
+      .finally(() => setLoading(false))
+  }
+  createEffect(() => {
+    if (open() && pending() && !loading() && !failure()) fetch()
+  })
   return (
     <div class="space-y-2.5">
       <Show when={folded().length > 0}>
@@ -347,9 +398,23 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
             <ChevronRight size={14} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
           </button>
           <Show when={open()}>
-            <div class="mt-3 space-y-2.5 border-l border-line pl-4">
-              <For each={folded()}>{props.render}</For>
-            </div>
+            <Show
+              when={pending()}
+              fallback={
+                <div class="mt-3 space-y-2.5 border-l border-line pl-4">
+                  <For each={folded()}>{props.render}</For>
+                </div>
+              }
+            >
+              <div class="mt-3 border-l border-line pl-4 text-[12.5px] text-mute">
+                <Show when={failure()} fallback={<span class="pulse">Loading steps…</span>}>
+                  <span class="text-bad">{failure()}</span>
+                  <button data-ui="button" type="button" class="ml-2 underline hover:text-ink" onClick={() => setFailure('')}>
+                    Retry
+                  </button>
+                </Show>
+              </div>
+            </Show>
           </Show>
           <Show when={!open() && liftedIn(folded(), true).length > 0}>
             <div class="mt-3 space-y-3">
