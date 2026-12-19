@@ -498,6 +498,23 @@ pub struct HubSettings {
     pub phone: bool,
     #[serde(default = "default_phone_size")]
     pub phone_size: String,
+    #[serde(default = "default_temporary_machines_per_project")]
+    pub temporary_machines_per_project: u32,
+    #[serde(default = "default_temporary_machines_total")]
+    pub temporary_machines_total: u32,
+}
+
+pub const DEFAULT_TEMPORARY_MACHINES_PER_PROJECT: u32 = 3;
+pub const DEFAULT_TEMPORARY_MACHINES_TOTAL: u32 = 6;
+pub const MAX_TEMPORARY_MACHINES_PER_PROJECT: u32 = 100;
+pub const MAX_TEMPORARY_MACHINES_TOTAL: u32 = 1000;
+
+fn default_temporary_machines_per_project() -> u32 {
+    DEFAULT_TEMPORARY_MACHINES_PER_PROJECT
+}
+
+fn default_temporary_machines_total() -> u32 {
+    DEFAULT_TEMPORARY_MACHINES_TOTAL
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +585,8 @@ impl Default for HubSettings {
             agents: SharedAgentSettings::default(),
             phone: false,
             phone_size: default_phone_size(),
+            temporary_machines_per_project: DEFAULT_TEMPORARY_MACHINES_PER_PROJECT,
+            temporary_machines_total: DEFAULT_TEMPORARY_MACHINES_TOTAL,
         }
     }
 }
@@ -610,6 +629,8 @@ pub enum SettingChange {
     AgentTelemetry(bool),
     Phone(bool),
     PhoneSize(String),
+    TemporaryMachinesPerProject(u32),
+    TemporaryMachinesTotal(u32),
 }
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
@@ -654,6 +675,13 @@ impl HubSettings {
             Some(0) => Err("a number of days is at least 1, or nothing to turn it off".to_string()),
             d => Ok(d),
         };
+        let machines = |n: u32, max: u32, what: &str| {
+            if (1..=max).contains(&n) {
+                Ok(n)
+            } else {
+                Err(format!("{what} is from 1 to {max}"))
+            }
+        };
         match change {
             SettingChange::RetentionDays(d) => self.retention_days = days(d)?,
             SettingChange::AutoSettleDays(d) => self.auto_settle_days = days(d)?,
@@ -691,6 +719,17 @@ impl HubSettings {
                     ));
                 }
                 self.phone_size = size.to_string();
+            }
+            SettingChange::TemporaryMachinesPerProject(n) => {
+                self.temporary_machines_per_project = machines(
+                    n,
+                    MAX_TEMPORARY_MACHINES_PER_PROJECT,
+                    "temporary machines per project",
+                )?
+            }
+            SettingChange::TemporaryMachinesTotal(n) => {
+                self.temporary_machines_total =
+                    machines(n, MAX_TEMPORARY_MACHINES_TOTAL, "temporary machines in all")?
             }
         }
         Ok(())

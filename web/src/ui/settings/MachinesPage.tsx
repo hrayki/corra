@@ -10,7 +10,8 @@ import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo } from
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, AddRow, InlineConfirm, Toggle } from '../controls'
+import { Btn, AddRow, InlineConfirm, Toggle, inputClass } from '../controls'
+import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
@@ -23,6 +24,10 @@ const byState = (a: Machine, b: Machine) =>
   Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at
 
 const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
+
+const countsTemporary = (m: Machine) => m.ephemeral && m.status !== 'destroyed' && m.status !== 'destroying' && m.status !== 'failed'
+
+const temporaryIn = (projectId: string) => Object.values(state.machines).filter((m) => countsTemporary(m) && m.project === projectId).length
 
 function machineDetails(m: Machine): string[] {
   const parts: string[] = []
@@ -55,12 +60,127 @@ export function MachinesPage() {
   const awake = () => machines().filter(isAwake).length
   return (
     <Page title="Machines" subtitle={machines().length ? `${awake()} awake · ${machines().length} in all` : undefined}>
+      <TemporaryMachines projects={projects()} machines={machines()} />
       <Projects list={projects()} />
       <PairedComputers list={pairedList()} />
       <Show when={others().length}>
         <OtherMachines list={others()} />
       </Show>
     </Page>
+  )
+}
+
+function TemporaryMachines(props: { projects: Project[]; machines: Machine[] }) {
+  const [error, setError] = createSignal('')
+  const active = createMemo(() => props.machines.filter(countsTemporary))
+  const byProject = createMemo(() => {
+    const counts = new Map<string, number>()
+    for (const m of active()) {
+      if (m.project) counts.set(m.project, (counts.get(m.project) ?? 0) + 1)
+    }
+    return counts
+  })
+  const inUse = () => {
+    const named = props.projects.filter((p) => byProject().has(p.id)).map((p) => `${p.name} ${byProject().get(p.id)}`)
+    return named.length ? named.join(' · ') : 'None in use'
+  }
+  const editable = () => hubConnected() && !!state.settings
+  return (
+    <Section
+      title="Temporary machines"
+      hint="A fresh thread runs on its own temporary cloud machine, deleted when the thread settles or its time limit ends."
+    >
+      <Card>
+        <Row title="Per project" detail={inUse()}>
+          <LimitField
+            label="Temporary machines per project"
+            saved={state.settings?.temporary_machines_per_project ?? 3}
+            max={100}
+            invalid="Temporary machines per project is from 1 to 100."
+            disabled={!editable()}
+            save={(v) => updateSettings({ temporary_machines_per_project: v })}
+            onError={setError}
+          />
+          <span class="text-mute">machines</span>
+        </Row>
+        <Row title="In all projects" detail={`${active().length} in use`}>
+          <LimitField
+            label="Temporary machines in all projects"
+            saved={state.settings?.temporary_machines_total ?? 6}
+            max={1000}
+            invalid="Temporary machines in all projects is from 1 to 1000."
+            disabled={!editable()}
+            save={(v) => updateSettings({ temporary_machines_total: v })}
+            onError={setError}
+          />
+          <span class="text-mute">machines</span>
+        </Row>
+      </Card>
+      <Problem text={error()} />
+    </Section>
+  )
+}
+
+function LimitField(props: {
+  label: string
+  saved: number
+  max: number
+  invalid: string
+  disabled?: boolean
+  save: (v: number) => Promise<unknown>
+  onError: (e: string) => void
+}) {
+  const { run, busy } = useAction(props.onError)
+  const [draft, setDraft] = createSignal<string | null>(null)
+  let seq = 0
+  const shown = () => draft() ?? String(props.saved)
+  const commit = async (v: string) => {
+    const trimmed = v.trim()
+    if (!/^[0-9]+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > props.max) {
+      props.onError(props.invalid)
+      return
+    }
+    if (Number(trimmed) === props.saved) {
+      setDraft(null)
+      return
+    }
+    const mine = ++seq
+    setDraft(trimmed)
+    return run(async () => {
+      await props.save(Number(trimmed))
+      if (mine === seq) setDraft(null)
+    })
+  }
+  const typed = () => {
+    const v = draft()?.trim()
+    if (v === undefined) return
+    if (v === String(props.saved)) setDraft(null)
+    else void commit(v)
+  }
+  const step = (by: number) => {
+    const v = shown().trim()
+    const base = /^[0-9]+$/.test(v) ? Number(v) : props.saved
+    const next = Math.min(props.max, Math.max(1, base + by))
+    void commit(String(next))
+  }
+  return (
+    <input
+      data-ui="input"
+      aria-label={props.label}
+      class={`${inputClass} w-16 text-right tabular-nums disabled:opacity-40 max-md:h-10`}
+      inputmode="numeric"
+      disabled={props.disabled || busy()}
+      value={shown()}
+      onInput={(e) => setDraft(e.currentTarget.value)}
+      onBlur={typed}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') typed()
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          step(e.key === 'ArrowUp' ? 1 : -1)
+        }
+      }}
+    />
   )
 }
 
@@ -105,10 +225,14 @@ function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
   const destroy = () => run(() => call({ op: 'destroy_machine', machine: m()!.id }))
   const detail = () => {
     const mm = m()
-    if (!mm) return [personal() ? 'Personal computer' : providerLabel(p().provider), openText()]
-    if (goneMachine(mm)) return [`From ${mm.provider}, no longer in Corra`, openText()]
+    const temporary = () => {
+      const n = temporaryIn(p().id)
+      return n ? [`${n} temporary ${n === 1 ? 'machine' : 'machines'}`] : []
+    }
+    if (!mm) return [personal() ? 'Personal computer' : providerLabel(p().provider), ...temporary(), openText()]
+    if (goneMachine(mm)) return [`From ${mm.provider}, no longer in Corra`, ...temporary(), openText()]
     const provider = personal() ? 'Personal computer' : providerLabel(p().provider)
-    return [`${provider} · ${mm.name}`, ...machineDetails(mm), openText()]
+    return [`${provider} · ${mm.name}`, ...machineDetails(mm), ...temporary(), openText()]
   }
   return (
     <Row

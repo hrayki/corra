@@ -846,3 +846,405 @@ async fn a_message_checked_for_a_fresh_machine_that_expires_before_it_goes_is_re
         Some(fleeting)
     );
 }
+
+#[tokio::test]
+async fn a_batch_of_fresh_threads_that_wont_all_fit_starts_none_of_them() {
+    let r = reach_setup().await;
+    let before_threads = r.hub.db().threads().await.unwrap().len();
+    let before_machines = r.hub.db().machines().await.unwrap().len();
+    let refused = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.start",
+        serde_json::json!({
+            "workspace": "fresh",
+            "wake": "never",
+            "threads": [
+                { "prompt": "one" },
+                { "prompt": "two" },
+                { "prompt": "three" },
+                { "prompt": "four" }
+            ]
+        }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("limit 3"), "{refused}");
+    assert!(refused.contains("limit 6"), "{refused}");
+    assert!(
+        refused.contains("has 0 temporary machines in use"),
+        "{refused}"
+    );
+    assert!(refused.contains("Corra has 0 in all"), "{refused}");
+    assert_eq!(r.hub.db().threads().await.unwrap().len(), before_threads);
+    assert_eq!(r.hub.db().machines().await.unwrap().len(), before_machines);
+
+    let started = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.start",
+        serde_json::json!({
+            "workspace": "fresh",
+            "wake": "never",
+            "threads": [{ "prompt": "one" }, { "prompt": "two" }]
+        }),
+    )
+    .await
+    .unwrap();
+    let made = started["threads"].as_array().unwrap();
+    assert_eq!(made.len(), 2, "{started}");
+    assert!(made.iter().all(|t| t.get("error").is_none()), "{started}");
+    assert_eq!(
+        r.hub.db().threads().await.unwrap().len(),
+        before_threads + 2
+    );
+}
+
+async fn fresh_thread(hub: &Arc<Hub>, project: ProjectId, prompt: &str) -> anyhow::Result<Thread> {
+    hub.add_thread(
+        corra_hub::hub::NewThread {
+            fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+            ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
+        },
+        &[InputPart::Text {
+            text: prompt.into(),
+        }],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_batch_over_the_total_that_fits_its_project_starts_none_of_them() {
+    let r = reach_setup().await;
+    let beta = r
+        .hub
+        .create_project(NewProject {
+            name: "beta".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesTotal(1))
+        .await
+        .unwrap();
+    fresh_thread(&r.hub, beta.id, "in beta").await.unwrap();
+    let before_threads = r.hub.db().threads().await.unwrap().len();
+    let refused = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.start",
+        serde_json::json!({
+            "workspace": "fresh",
+            "wake": "never",
+            "threads": [{ "prompt": "one" }, { "prompt": "two" }]
+        }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("has 0 temporary machines in use (limit 3)"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Corra has 1 in all (limit 1)"),
+        "{refused}"
+    );
+    assert_eq!(r.hub.db().threads().await.unwrap().len(), before_threads);
+}
+
+#[tokio::test]
+async fn a_changed_temporary_machine_limit_applies_at_once_and_bounds_are_validated() {
+    let r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    assert_eq!(r.hub.settings().temporary_machines_per_project, 3);
+    assert_eq!(r.hub.settings().temporary_machines_total, 6);
+    for n in 0..3 {
+        fresh_thread(&r.hub, alpha.id, &format!("fresh {n}"))
+            .await
+            .unwrap();
+    }
+    let refused = fresh_thread(&r.hub, alpha.id, "one too many")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("has 3 temporary machines in use (limit 3)"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Corra has 3 in all (limit 6)"),
+        "{refused}"
+    );
+
+    for (change, why) in [
+        (
+            corra_proto::app::SettingChange::TemporaryMachinesPerProject(0),
+            "temporary machines per project is from 1 to 100",
+        ),
+        (
+            corra_proto::app::SettingChange::TemporaryMachinesPerProject(101),
+            "temporary machines per project is from 1 to 100",
+        ),
+        (
+            corra_proto::app::SettingChange::TemporaryMachinesTotal(0),
+            "temporary machines in all is from 1 to 1000",
+        ),
+        (
+            corra_proto::app::SettingChange::TemporaryMachinesTotal(1001),
+            "temporary machines in all is from 1 to 1000",
+        ),
+    ] {
+        let refused = r.hub.change_setting(change).await.unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(r.hub.settings().temporary_machines_per_project, 3);
+        assert_eq!(r.hub.settings().temporary_machines_total, 6);
+    }
+
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesPerProject(4))
+        .await
+        .unwrap();
+    assert_eq!(r.hub.settings().temporary_machines_per_project, 4);
+    fresh_thread(&r.hub, alpha.id, "the fourth").await.unwrap();
+
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesPerProject(3))
+        .await
+        .unwrap();
+    let refused = fresh_thread(&r.hub, alpha.id, "over again")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("has 4 temporary machines in use (limit 3)"),
+        "{refused}"
+    );
+
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesPerProject(10))
+        .await
+        .unwrap();
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesTotal(4))
+        .await
+        .unwrap();
+    let refused = fresh_thread(&r.hub, alpha.id, "over the total")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("Corra has 4 in all (limit 4)"),
+        "{refused}"
+    );
+
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesTotal(6))
+        .await
+        .unwrap();
+    fresh_thread(&r.hub, alpha.id, "fits again").await.unwrap();
+
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesPerProject(100))
+        .await
+        .unwrap();
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesTotal(
+            1000,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.hub.settings().temporary_machines_per_project, 100);
+    assert_eq!(r.hub.settings().temporary_machines_total, 1000);
+}
+
+async fn refused_fresh(hub: &Arc<Hub>, project: ProjectId, prompt: &str) -> String {
+    fresh_thread(hub, project, prompt)
+        .await
+        .unwrap_err()
+        .to_string()
+}
+
+fn assert_one_in_project(refused: &str) {
+    assert!(
+        refused.contains("has 1 temporary machines in use (limit 1)"),
+        "{refused}"
+    );
+}
+
+async fn move_ok(hub: &Arc<Hub>, machine: MachineId, to: MachineStatus) {
+    assert!(hub.db().move_machine(machine, to).await.unwrap());
+}
+
+async fn ephemeral_in(
+    hub: &Arc<Hub>,
+    project: ProjectId,
+    name: &str,
+    status: MachineStatus,
+) -> MachineId {
+    let machine = cloud_machine(hub, project, name, status).await;
+    let thread = owner(hub, project, machine).await;
+    hub.set_ephemeral(
+        machine,
+        &EphemeralMachine {
+            thread,
+            expires_at: now_ms() + 3_600_000,
+        },
+    )
+    .await
+    .unwrap();
+    machine
+}
+
+#[tokio::test]
+async fn what_counts_toward_the_temporary_machine_limits_stays_as_it_was() {
+    let r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    let beta = r
+        .hub
+        .create_project(NewProject {
+            name: "beta".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesPerProject(1))
+        .await
+        .unwrap();
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::TemporaryMachinesTotal(10))
+        .await
+        .unwrap();
+
+    ephemeral_in(&r.hub, alpha.id, "failed-counted", MachineStatus::Failed).await;
+    let made = fresh_thread(&r.hub, alpha.id, "failed does not count")
+        .await
+        .unwrap();
+    let made_machine = made.machine.unwrap();
+    let refused = refused_fresh(&r.hub, alpha.id, "creating counts").await;
+    assert_one_in_project(&refused);
+    assert!(
+        refused.contains("Corra has 1 in all (limit 10)"),
+        "{refused}"
+    );
+
+    move_ok(&r.hub, made_machine, MachineStatus::Connected).await;
+    assert_one_in_project(&refused_fresh(&r.hub, alpha.id, "connected counts").await);
+
+    move_ok(&r.hub, made_machine, MachineStatus::Asleep).await;
+    assert_one_in_project(&refused_fresh(&r.hub, alpha.id, "asleep counts").await);
+
+    fresh_thread(&r.hub, beta.id, "at home in beta")
+        .await
+        .unwrap();
+
+    move_ok(&r.hub, made_machine, MachineStatus::Destroying).await;
+    let again = fresh_thread(&r.hub, alpha.id, "destroying does not count")
+        .await
+        .unwrap();
+    let again_machine = again.machine.unwrap();
+    move_ok(&r.hub, again_machine, MachineStatus::Destroying).await;
+    move_ok(&r.hub, again_machine, MachineStatus::Destroyed).await;
+    fresh_thread(&r.hub, alpha.id, "destroyed does not count")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_manager_sees_the_temporary_machine_limits_and_counts_before_starting() {
+    let r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    let beta = r
+        .hub
+        .create_project(NewProject {
+            name: "beta".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ops = r
+        .hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("fakecloud".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let manager = owner(&r.hub, ops.id, r.caller_machine).await;
+    fresh_thread(&r.hub, alpha.id, "in alpha").await.unwrap();
+    fresh_thread(&r.hub, beta.id, "in beta").await.unwrap();
+
+    let listed = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        manager,
+        "t1",
+        "machines.list",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["temporary_machines"]["in_use_total"], 2, "{listed}");
+    assert_eq!(listed["temporary_machines"]["limit_total"], 6, "{listed}");
+    assert_eq!(
+        listed["temporary_machines"]["limit_per_project"], 3,
+        "{listed}"
+    );
+    assert_eq!(
+        listed["temporary_machines"]["in_use_by_project"]["alpha"], 1,
+        "{listed}"
+    );
+    assert_eq!(
+        listed["temporary_machines"]["in_use_by_project"]["beta"], 1,
+        "{listed}"
+    );
+    let machines = listed["machines"].as_array().unwrap();
+    assert_eq!(
+        machines.iter().filter(|m| m["fresh"] == true).count(),
+        2,
+        "{listed}"
+    );
+
+    let projects = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        manager,
+        "t1",
+        "projects.list",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    let rows = projects.as_array().unwrap();
+    let alpha_row = rows.iter().find(|p| p["name"] == "alpha").unwrap();
+    assert_eq!(alpha_row["temporary_machines_in_use"], 1, "{alpha_row}");
+    assert_eq!(
+        alpha_row["temporary_machines_limit_per_project"], 3,
+        "{alpha_row}"
+    );
+    assert_eq!(
+        alpha_row["temporary_machines_in_use_total"], 2,
+        "{alpha_row}"
+    );
+    assert_eq!(
+        alpha_row["temporary_machines_limit_total"], 6,
+        "{alpha_row}"
+    );
+    let beta_row = rows.iter().find(|p| p["name"] == "beta").unwrap();
+    assert_eq!(beta_row["temporary_machines_in_use"], 1, "{beta_row}");
+    assert_eq!(beta_row["temporary_machines_in_use_total"], 2, "{beta_row}");
+}

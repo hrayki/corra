@@ -58,6 +58,8 @@ function settings(): HubSettings {
     notify: { needs: true, done: true, failed: true },
     phone: false,
     phone_size: '4x8',
+    temporary_machines_per_project: 3,
+    temporary_machines_total: 6,
     agents: {
       rules: '',
       skills: [...store.entries()]

@@ -22,9 +22,16 @@ fn state(m: &Machine) -> &'static str {
 
 pub async fn list(hub: &HubRef) -> Result<Value> {
     let projects = hub.projects().await?;
+    let all = hub.db().machines().await?;
+    let (total, by_project) = hub.ephemeral_counts(&all);
+    let (cap_project, cap_total) = hub.ephemeral_caps();
+    let names: std::collections::HashMap<_, _> = projects
+        .iter()
+        .map(|p| (p.id.to_string(), p.name.clone()))
+        .collect();
     let mut out = vec![];
     let build = crate::files::runner_build();
-    for mut m in hub.db().machines().await? {
+    for mut m in all {
         if m.status == MachineStatus::Destroyed {
             continue;
         }
@@ -71,7 +78,23 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
         }
         out.push(v);
     }
-    Ok(json!(out))
+    let mut in_use_by_project = serde_json::Map::new();
+    for (id, count) in &by_project {
+        let key = names
+            .get(&id.to_string())
+            .cloned()
+            .unwrap_or_else(|| id.to_string());
+        in_use_by_project.insert(key, json!(count));
+    }
+    Ok(json!({
+        "machines": out,
+        "temporary_machines": {
+            "in_use_total": total,
+            "limit_total": cap_total,
+            "limit_per_project": cap_project,
+            "in_use_by_project": in_use_by_project,
+        },
+    }))
 }
 
 async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)> {

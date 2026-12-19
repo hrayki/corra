@@ -492,18 +492,32 @@ impl Hub {
             .await
     }
 
-    pub fn ephemeral_caps() -> (usize, usize) {
-        let per_project = std::env::var("CORRA_MAX_EXTRA_MACHINES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(3);
-        let total = std::env::var("CORRA_MAX_EXTRA_MACHINES_TOTAL")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(6);
-        (per_project, total)
+    pub fn ephemeral_caps(&self) -> (u32, u32) {
+        let s = self.settings();
+        (s.temporary_machines_per_project, s.temporary_machines_total)
+    }
+
+    pub fn ephemeral_counts(&self, machines: &[Machine]) -> (usize, HashMap<ProjectId, usize>) {
+        let mut total = 0;
+        let mut by_project: HashMap<ProjectId, usize> = HashMap::new();
+        for m in machines {
+            let counts = m.ephemeral
+                && !matches!(
+                    m.status,
+                    MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
+                );
+            if counts {
+                total += 1;
+                if let Some(p) = m.project {
+                    *by_project.entry(p).or_default() += 1;
+                }
+            }
+        }
+        (total, by_project)
+    }
+
+    pub async fn ephemeral_in_use(&self) -> Result<(usize, HashMap<ProjectId, usize>)> {
+        Ok(self.ephemeral_counts(&self.db().machines().await?))
     }
 
     fn prefs_of(m: &Machine) -> MachinePrefs {

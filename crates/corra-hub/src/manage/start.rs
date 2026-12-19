@@ -119,6 +119,11 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let req = args::start(input)?;
     let placed = place(hub, caller, from, &req).await?;
     let p = &placed.project;
+    if req.workspace == Workspace::Fresh {
+        hub.providers()
+            .ephemeral_room(hub, p, req.threads.len())
+            .await?;
+    }
     let mut out = vec![];
     let mut ready = vec![];
     for one in &req.threads {

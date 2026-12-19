@@ -210,6 +210,32 @@ test('machines without a project and temporary machines stay listed', async () =
   }
 })
 
+test('temporary machine limits show how many are in use and save', async () => {
+  const { context, page } = await machinesPage()
+  try {
+    const temp = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Temporary machines/ }) })
+    await temp.waitFor({ timeout: 2000 })
+    await temp.getByText('alpha 1', { exact: true }).waitFor({ timeout: 2000 })
+    await temp.getByText('1 in use', { exact: true }).waitFor({ timeout: 2000 })
+    const perProject = page.getByLabel('Temporary machines per project', { exact: true })
+    const total = page.getByLabel('Temporary machines in all projects', { exact: true })
+    assert.equal(await perProject.inputValue(), '3')
+    assert.equal(await total.inputValue(), '6')
+    await perProject.fill('5')
+    await perProject.press('Enter')
+    await page.waitForFunction(() =>
+      window.settingsCalls.some(
+        (c) => c.op === 'set_settings' && (c.settings as { temporary_machines_per_project?: number }).temporary_machines_per_project === 5,
+      ),
+    )
+    await perProject.fill('0')
+    await perProject.press('Enter')
+    await temp.getByText('Temporary machines per project is from 1 to 100.', { exact: true }).waitFor({ timeout: 2000 })
+  } finally {
+    await context.close()
+  }
+})
+
 test('the Android phone switch turns the hub phone on and offers its size', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()

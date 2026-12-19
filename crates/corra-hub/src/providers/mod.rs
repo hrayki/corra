@@ -982,6 +982,30 @@ impl Providers {
         hub.db().thread(thread).await
     }
 
+    fn refuse_ephemeral(
+        p: &Project,
+        wanted: usize,
+        in_project: usize,
+        total: usize,
+        caps: (u32, u32),
+    ) -> Result<()> {
+        let (cap_project, cap_total) = caps;
+        if in_project + wanted > cap_project as usize || total + wanted > cap_total as usize {
+            bail!(
+                "project {} has {in_project} temporary machines in use (limit {cap_project}), and Corra has {total} in all (limit {cap_total}); starting {wanted} more won't fit, so settle or delete one first",
+                p.name
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn ephemeral_room(&self, hub: &Hub, p: &Project, wanted: usize) -> Result<()> {
+        let _reserving = self.ephemeral_lock.lock().await;
+        let (total, by_project) = hub.ephemeral_in_use().await?;
+        let in_project = by_project.get(&p.id).copied().unwrap_or(0);
+        Self::refuse_ephemeral(p, wanted, in_project, total, hub.ephemeral_caps())
+    }
+
     pub async fn reserve_ephemeral(
         &self,
         hub: &Hub,
@@ -1000,36 +1024,10 @@ impl Providers {
             bail!("max_hours must be between 1 and 24");
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
-        let (cap_project, cap_total) = Hub::ephemeral_caps();
         let reserving = self.ephemeral_lock.lock().await;
-        let active: Vec<Machine> = hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .filter(|m| {
-                m.ephemeral
-                    && !matches!(
-                        m.status,
-                        MachineStatus::Destroyed
-                            | MachineStatus::Destroying
-                            | MachineStatus::Failed
-                    )
-            })
-            .collect();
-        let in_project = active.iter().filter(|m| m.project == Some(p.id)).count();
-        if in_project >= cap_project {
-            bail!(
-                "project {} already has {in_project} temporary machines (limit {cap_project}); settle or delete one first",
-                p.name
-            );
-        }
-        if active.len() >= cap_total {
-            bail!(
-                "Corra already has {} temporary machines running (limit {cap_total}); settle or delete one first",
-                active.len()
-            );
-        }
+        let (total, by_project) = hub.ephemeral_in_use().await?;
+        let in_project = by_project.get(&p.id).copied().unwrap_or(0);
+        Self::refuse_ephemeral(p, 1, in_project, total, hub.ephemeral_caps())?;
         let m = hub
             .db()
             .insert_machine(NewMachine {

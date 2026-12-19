@@ -695,6 +695,8 @@ pub(crate) async fn may_start(
 
 async fn list_projects(hub: &HubRef) -> Result<Value> {
     let machines = hub.db().machines().await?;
+    let (total, by_project) = hub.ephemeral_counts(&machines);
+    let (cap_project, cap_total) = hub.ephemeral_caps();
     let mut list = Vec::new();
     for p in hub.projects().await? {
         let env = env_of(hub, &p).await;
@@ -716,6 +718,10 @@ async fn list_projects(hub: &HubRef) -> Result<Value> {
                 "env": env,
                 "allow_main": p.allow_main,
                 "manager": p.trusted,
+                "temporary_machines_in_use": by_project.get(&p.id).copied().unwrap_or(0),
+                "temporary_machines_limit_per_project": cap_project,
+                "temporary_machines_in_use_total": total,
+                "temporary_machines_limit_total": cap_total,
             }));
     }
     Ok(json!(list))
