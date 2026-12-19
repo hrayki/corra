@@ -24,6 +24,7 @@ const settings: HubSettings = {
   notify: { needs: true, done: true, failed: true },
   phone: true,
   phone_size: '4x8',
+  idle_minutes: 15,
   agents: {
     rules: '',
     skills: [],

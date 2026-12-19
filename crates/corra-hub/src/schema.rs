@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    idle_minutes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1667,6 +1668,11 @@ fn phone_machines(tx: &Transaction) -> Result<()> {
          ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
          ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
     )?;
+    Ok(())
+}
+
+fn idle_minutes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE settings ADD COLUMN idle_minutes INTEGER NOT NULL DEFAULT 15;")?;
     Ok(())
 }
 

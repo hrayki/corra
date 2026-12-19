@@ -461,6 +461,37 @@ async fn the_phone_is_made_once_held_by_one_thread_and_released_at_turn_end() {
 }
 
 #[tokio::test]
+async fn the_phone_sleeps_after_the_configured_idle_time() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    end_turn(&f.hub, f.thread_a).await;
+    let idle: SettingChange = serde_json::from_value(json!({ "idle_minutes": 5 })).unwrap();
+    f.hub.change_setting(idle).await.unwrap();
+    f.hub.touch_machine_at(phone_id, now_ms() - 4 * 60 * 1000);
+    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Connected);
+    assert!(
+        !f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("sleep "))
+    );
+    f.hub.touch_machine_at(phone_id, now_ms() - 6 * 60 * 1000);
+    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
+    assert!(
+        f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("sleep "))
+    );
+}
+
+#[tokio::test]
 async fn the_phone_sleeps_when_idle_wakes_for_the_panel_and_is_deleted_when_off() {
     let _lock = TUNNELS.lock().await;
     let f = fixture().await;

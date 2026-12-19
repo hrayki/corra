@@ -4,7 +4,7 @@ use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::*;
 use serde_json::json;
 
-use super::schema::{copy_tree, migrate, old};
+use super::schema::{copy_tree, fixture_of, migrate, old};
 
 fn thread_row(
     project: ProjectId,
@@ -475,6 +475,7 @@ async fn make_the_schema_fixture() {
         }),
         corra_proto::app::SettingChange::Phone(true),
         corra_proto::app::SettingChange::PhoneSize("4x16".into()),
+        corra_proto::app::SettingChange::IdleMinutes(20),
     ] {
         hub.change_setting(change).await.unwrap();
     }
@@ -496,4 +497,18 @@ async fn make_the_schema_fixture() {
     .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
         .unwrap();
+}
+
+#[tokio::test]
+async fn an_older_database_gets_fifteen_idle_minutes() {
+    let dir = fixture_of("corra-v54.db");
+    let hub = migrate(dir.path()).await;
+    assert_eq!(hub.settings().idle_minutes, 15);
+}
+
+#[tokio::test]
+async fn the_latest_fixture_keeps_its_idle_minutes() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    assert_eq!(hub.settings().idle_minutes, 20);
 }

@@ -498,6 +498,8 @@ pub struct HubSettings {
     pub phone: bool,
     #[serde(default = "default_phone_size")]
     pub phone_size: String,
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +570,7 @@ impl Default for HubSettings {
             agents: SharedAgentSettings::default(),
             phone: false,
             phone_size: default_phone_size(),
+            idle_minutes: default_idle_minutes(),
         }
     }
 }
@@ -610,9 +613,16 @@ pub enum SettingChange {
     AgentTelemetry(bool),
     Phone(bool),
     PhoneSize(String),
+    IdleMinutes(u32),
 }
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+pub const MIN_IDLE_MINUTES: u32 = 1;
+pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
+
+fn default_idle_minutes() -> u32 {
+    15
+}
 
 pub fn phone_size_ok(size: &str) -> bool {
     let Some((cpu, memory)) = size.split_once('x') else {
@@ -691,6 +701,14 @@ impl HubSettings {
                     ));
                 }
                 self.phone_size = size.to_string();
+            }
+            SettingChange::IdleMinutes(minutes) => {
+                if !(MIN_IDLE_MINUTES..=MAX_IDLE_MINUTES).contains(&minutes) {
+                    return Err(format!(
+                        "idle machines sleep after between {MIN_IDLE_MINUTES} and {MAX_IDLE_MINUTES} minutes"
+                    ));
+                }
+                self.idle_minutes = minutes;
             }
         }
         Ok(())
@@ -1097,5 +1115,22 @@ mod tests {
         assert!(
             matches!(back.body, AppCall::Unqueue { item, send: true, .. } if item == "01a223da-7d75-7006-b96f-623a0f665dee")
         );
+    }
+
+    #[test]
+    fn idle_minutes_stays_between_one_minute_and_a_day() {
+        let mut settings = HubSettings::default();
+        assert_eq!(settings.idle_minutes, 15);
+        for bad in [0, MAX_IDLE_MINUTES + 1] {
+            let err = settings
+                .change(SettingChange::IdleMinutes(bad))
+                .unwrap_err();
+            assert!(err.contains("idle machines sleep after"), "{err}");
+            assert_eq!(settings.idle_minutes, 15);
+        }
+        for good in [MIN_IDLE_MINUTES, 60, MAX_IDLE_MINUTES] {
+            settings.change(SettingChange::IdleMinutes(good)).unwrap();
+            assert_eq!(settings.idle_minutes, good);
+        }
     }
 }

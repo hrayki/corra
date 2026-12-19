@@ -29,6 +29,7 @@ export function GeneralPage() {
       <Show when={hubUp()}>
         <Notifications />
         <Threads />
+        <Machines />
         <Phone />
       </Show>
     </Page>
@@ -322,6 +323,60 @@ function AutoResume(props: { onError: (e: string) => void }) {
     <Row title="Auto-resume after usage limit" detail="Continues a thread a minute after its usage limit resets.">
       <Toggle label="Auto-resume after usage limit" on={on()} onChange={(v) => void set(v)} />
     </Row>
+  )
+}
+
+const MIN_IDLE_MINUTES = 1
+const MAX_IDLE_MINUTES = 24 * 60
+
+function Machines() {
+  const [error, setError] = createSignal('')
+  const { run, clear } = useAction(setError)
+  const saved = () => state.settings?.idle_minutes ?? 15
+  const [draft, setDraft] = createSignal<string | null>(null)
+  const shown = () => draft() ?? String(saved())
+  const commit = async () => {
+    const raw = draft()
+    if (raw === null) return
+    const value = raw.trim()
+    const minutes = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN
+    if (!Number.isSafeInteger(minutes) || minutes < MIN_IDLE_MINUTES || minutes > MAX_IDLE_MINUTES) {
+      setError(`A whole number of minutes from ${MIN_IDLE_MINUTES} to ${MAX_IDLE_MINUTES}.`)
+      return
+    }
+    clear()
+    if (minutes === saved()) {
+      setDraft(null)
+      return
+    }
+    return run(async () => {
+      await updateSettings({ idle_minutes: minutes })
+      setDraft(null)
+    })
+  }
+  return (
+    <Section title="Machines">
+      <Card>
+        <Row
+          title="Sleep idle machines"
+          detail="Cloud machines and the Android phone stay awake this long when idle. An open thread or a waiting question keeps a machine an hour; one awake only to compact, 2 minutes."
+        >
+          <span class="text-mute">after</span>
+          <input
+            data-ui="input"
+            aria-label="Sleep idle machines after minutes"
+            class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+            inputmode="numeric"
+            value={shown()}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onBlur={() => void commit()}
+            onKeyDown={(e) => e.key === 'Enter' && void commit()}
+          />
+          <span class="text-mute">minutes</span>
+        </Row>
+      </Card>
+      <Problem text={error()} />
+    </Section>
   )
 }
 

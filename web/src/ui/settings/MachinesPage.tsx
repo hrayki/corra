@@ -24,6 +24,14 @@ const byState = (a: Machine, b: Machine) =>
 
 const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
 
+function idleLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  const h = `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  return rest ? `${h} ${rest} ${rest === 1 ? 'minute' : 'minutes'}` : h
+}
+
 function machineDetails(m: Machine): string[] {
   const parts: string[] = []
   const expires = m.expires_at
@@ -70,7 +78,7 @@ function Projects(props: { list: Project[] }) {
     <Section
       title="Projects"
       hint="The sidebar shows a project once it has open threads"
-      note="Cloud machines sleep after 15 idle minutes and keep their disk."
+      note={`Cloud machines sleep after ${idleLabel(state.settings?.idle_minutes ?? 15)} idle and keep their disk.`}
     >
       <Card>
         <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No projects yet.</p>}>

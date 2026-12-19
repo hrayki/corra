@@ -236,3 +236,32 @@ test('the Android phone switch turns the hub phone on and offers its size', asyn
     await context.close()
   }
 })
+
+test('the idle machine time saves whole minutes and rejects values out of range', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/general`)
+    const field = page.getByRole('textbox', { name: 'Sleep idle machines after minutes', exact: true })
+    await field.waitFor({ timeout: 5000 })
+    assert.equal(await field.inputValue(), '15')
+    await field.fill('45')
+    await field.press('Enter')
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { idle_minutes?: number }).idle_minutes === 45),
+    )
+    await field.fill('1441')
+    await field.press('Enter')
+    await page.getByText('A whole number of minutes from 1 to 1440.', { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.settingsCalls.filter((c) => c.op === 'set_settings' && (c.settings as { idle_minutes?: number }).idle_minutes === 1441)
+            .length,
+      ),
+      0,
+    )
+  } finally {
+    await context.close()
+  }
+})
