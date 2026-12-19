@@ -47,6 +47,10 @@ pub enum AppCall {
         thread: ThreadId,
         seq: i64,
     },
+    TurnDetail {
+        thread: ThreadId,
+        turn: String,
+    },
     Unsubscribe {
         thread: ThreadId,
     },

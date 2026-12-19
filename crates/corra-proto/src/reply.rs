@@ -329,6 +329,7 @@ pub struct AppReplies {
     pub earlier: History,
     pub find: Found,
     pub event_detail: StoredEvent,
+    pub turn_detail: Vec<StoredEvent>,
     pub unsubscribe: (),
     pub create_project: Project,
     pub add_repo: (),

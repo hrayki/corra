@@ -41,6 +41,13 @@ impl Hub {
             .await
     }
 
+    pub async fn turn_detail(&self, thread: ThreadId, turn: String) -> Result<Vec<StoredEvent>> {
+        self.thread_ready(thread).await?;
+        self.db
+            .read(move |c| corra_core::window::turn_events(c, thread, &turn))
+            .await
+    }
+
     pub(crate) async fn earlier(
         &self,
         thread: ThreadId,

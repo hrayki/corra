@@ -189,6 +189,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
+        c @ AppCall::TurnDetail { .. } => to(turn_detail(hub, c), |r| r.turn_detail),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
@@ -378,6 +379,13 @@ async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
         .event_at(thread, seq)
         .await?
         .ok_or_else(|| anyhow!("no such event"))
+}
+
+async fn turn_detail(hub: &HubRef, call: AppCall) -> Result<Vec<StoredEvent>> {
+    let AppCall::TurnDetail { thread, turn } = call else {
+        return Err(misrouted());
+    };
+    hub.turn_detail(thread, turn).await
 }
 
 async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {

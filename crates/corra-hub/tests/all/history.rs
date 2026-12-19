@@ -649,6 +649,181 @@ async fn tail_window_caps_a_giant_older_turn_and_earlier_pages_back_whole() {
     );
 }
 
+async fn skeleton_thread(hub: &HubRef) -> Thread {
+    let t = blank_thread(hub, "skeleton", ThreadStatus::Running).await;
+    let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
+    let big = "z".repeat(4000);
+    add(json!({ "kind": "turn_started", "turn": "t0", "settings": {}, "input": [{ "type": "text", "text": "first" }] })).await;
+    add(json!({ "kind": "item_completed", "turn": "t0", "item": { "id": "t0-msg", "type": "agent_message", "text": "first done" } })).await;
+    add(json!({ "kind": "turn_completed", "turn": "t0", "outcome": "completed" })).await;
+    add(json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "giant" }] })).await;
+    for i in 0..300 {
+        let id = format!("t1-tool-{i}");
+        add(json!({ "kind": "item_started", "turn": "t1", "item": { "id": id, "type": "tool_call", "name": "Bash", "input": { "command": big }, "status": "running" } })).await;
+        add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": id, "type": "tool_call", "name": "Bash", "input": { "command": big }, "output": { "text": big, "is_error": false, "images": [] }, "status": "completed" } })).await;
+    }
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "t1-think", "type": "reasoning", "text": "thinking" } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "t1-todos", "type": "todos", "todos": [{ "content": "step", "status": "pending" }] } })).await;
+    add(json!({ "kind": "item_started", "turn": "t1", "item": { "id": "t1-child", "type": "tool_call", "name": "corra.threads_start", "input": { "prompt": "child work" }, "status": "running" } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "t1-child", "type": "tool_call", "name": "corra.threads_start", "input": { "prompt": "child work" }, "output": { "text": "{\"thread\":\"child-1\"}", "is_error": false, "images": [] }, "status": "completed" } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "t1-msg", "type": "agent_message", "text": "giant done" } })).await;
+    add(json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" })).await;
+    add(json!({ "kind": "turn_started", "turn": "t2", "settings": {}, "input": [{ "type": "text", "text": "running" }] })).await;
+    add(json!({ "kind": "item_started", "turn": "t2", "item": { "id": "t2-tool", "type": "tool_call", "name": "Bash", "input": { "command": big }, "status": "running" } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t2", "item": { "id": "t2-msg", "type": "agent_message", "text": "still working" } })).await;
+    t
+}
+
+async fn earlier_page(hub: &HubRef, t: &Thread) -> corra_proto::reply::History {
+    let last = hub.db().thread(t.id).await.unwrap().unwrap().last_seq;
+    let w = hub
+        .tail_window_if_needed(t.id, 0, last, 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(w.earlier);
+    assert_eq!(w.events.len(), 3, "only the running turn opens whole");
+    assert!(matches!(
+        &w.events[1].event,
+        Event::ItemStarted { item, .. } if item.id == "t2-tool"
+    ));
+    let page_val = corra_hub::calls::exec_call(
+        hub,
+        corra_proto::app::AppCall::Earlier {
+            thread: t.id,
+            before_seq: w.from_seq,
+            to_seq: None,
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(page_val).unwrap()
+}
+
+#[tokio::test]
+async fn opening_windows_skeletonise_folded_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = skeleton_thread(&hub).await;
+    let page = earlier_page(&hub, &t).await;
+    assert!(page.earlier);
+    let stubs = page
+        .events
+        .iter()
+        .filter(|e| {
+            let Event::ItemCompleted { item, .. } = &e.event else {
+                return false;
+            };
+            let ItemBody::ToolCall {
+                name,
+                input,
+                output,
+                ..
+            } = &item.body
+            else {
+                return false;
+            };
+            name == "Bash"
+                && input.is_null()
+                && output.as_ref().is_some_and(|o| o.deferred == Some(true))
+        })
+        .count();
+    assert_eq!(stubs, 300);
+    assert!(
+        !page.events.iter().any(|e| matches!(
+            &e.event,
+            Event::ItemStarted { item, .. } if item.id.starts_with("t1-tool-")
+        )),
+        "superseded starts of folded steps should not be sent"
+    );
+    assert!(page.events.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-think"
+            && matches!(&item.body, ItemBody::Reasoning { text } if text.is_empty())
+    )));
+    assert!(page.events.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-todos"
+            && matches!(&item.body, ItemBody::Todos { todos } if todos.is_empty())
+    )));
+    assert!(page.events.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-child"
+            && matches!(&item.body, ItemBody::ToolCall { output: Some(out), .. } if out.text.contains("child-1") && out.deferred.is_none())
+    )));
+    assert!(page.events.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-msg"
+            && matches!(&item.body, ItemBody::AgentMessage { text } if text == "giant done")
+    )));
+    assert!(page.events.iter().any(|e| matches!(
+        &e.event,
+        Event::TurnCompleted { turn, .. } if turn == "t1"
+    )));
+    let first_val = corra_hub::calls::exec_call(
+        &hub,
+        corra_proto::app::AppCall::Earlier {
+            thread: t.id,
+            before_seq: page.from_seq,
+            to_seq: None,
+        },
+    )
+    .await
+    .unwrap();
+    let first: corra_proto::reply::History = serde_json::from_value(first_val).unwrap();
+    assert!(!first.earlier);
+    assert!(first.events.iter().any(|e| matches!(
+        &e.event,
+        Event::TurnStarted { turn, .. } if turn == "t0"
+    )));
+}
+
+#[tokio::test]
+async fn turn_detail_restores_a_skeletonised_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = skeleton_thread(&hub).await;
+    let detail_val = corra_hub::calls::exec_call(
+        &hub,
+        corra_proto::app::AppCall::TurnDetail {
+            thread: t.id,
+            turn: "t1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let detail: Vec<StoredEvent> = serde_json::from_value(detail_val).unwrap();
+    assert_eq!(detail.len(), 607);
+    assert_eq!(
+        detail
+            .iter()
+            .filter(|e| matches!(&e.event, Event::ItemStarted { item, .. } if item.id.starts_with("t1-tool-")))
+            .count(),
+        300
+    );
+    assert!(detail.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-think"
+            && matches!(&item.body, ItemBody::Reasoning { text } if text == "thinking")
+    )));
+    assert!(detail.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted { item, .. } if item.id == "t1-child"
+            && matches!(&item.body, ItemBody::ToolCall { output: Some(out), .. } if out.text.contains("child-1"))
+    )));
+    let last_val = corra_hub::calls::exec_call(
+        &hub,
+        corra_proto::app::AppCall::TurnDetail {
+            thread: t.id,
+            turn: "t2".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let last_detail: Vec<StoredEvent> = serde_json::from_value(last_val).unwrap();
+    assert_eq!(last_detail.len(), 3);
+}
+
 async fn blank_thread(hub: &HubRef, name: &str, status: ThreadStatus) -> Thread {
     let p = hub
         .create_project(NewProject {

@@ -118,6 +118,12 @@ impl Runner {
                 Err(e) => client.err(format!("{e:#}")),
             };
         }
+        if let AppCall::TurnDetail { thread, turn } = call {
+            return client.answer(
+                self.offline_source(thread)
+                    .and_then(|s| Ok(corra_core::window::turn_events(&s, thread, &turn)?)),
+            );
+        }
         if let AppCall::Find { thread, query } = call {
             return client.answer(
                 self.offline_source(thread)
@@ -217,6 +223,7 @@ impl Runner {
                 | AppCall::Unsubscribe { .. }
                 | AppCall::Earlier { .. }
                 | AppCall::EventDetail { .. }
+                | AppCall::TurnDetail { .. }
                 | AppCall::Find { .. }
         ) {
             return self.offline_read_call(client, subs, call);

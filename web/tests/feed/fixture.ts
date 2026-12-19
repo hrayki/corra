@@ -1,5 +1,5 @@
 import { cacheScope, clearCache, loadCachedThread, pruneCachedThreads, saveCachedThread } from '../../src/lib/cache'
-import { addPending, closeThread, dropPending, eventsOf, openThread, receiveFeed } from '../../src/lib/feed'
+import { addPending, closeThread, dropPending, eventsOf, loadTurnDetail, openThread, receiveFeed, turnIncomplete } from '../../src/lib/feed'
 import { setState } from '../../src/lib/state'
 import { call, useConn } from '../../src/lib/transport'
 import { Conn } from '../../src/lib/conn'
@@ -17,6 +17,8 @@ declare global {
       saveCachedThread: typeof saveCachedThread
       openThread: typeof openThread
       closeThread: typeof closeThread
+      loadTurnDetail: typeof loadTurnDetail
+      turnIncomplete: typeof turnIncomplete
       eventsOf: typeof eventsOf
       receiveFeed: typeof receiveFeed
       addPending: typeof addPending
@@ -40,6 +42,8 @@ window.feedApi = {
   saveCachedThread,
   openThread,
   closeThread,
+  loadTurnDetail,
+  turnIncomplete,
   eventsOf,
   receiveFeed,
   addPending,

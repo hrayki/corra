@@ -14,7 +14,7 @@ import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
 import { call } from '../lib/transport'
-import { loadItemDetail, restoreDraft } from '../lib/feed'
+import { loadItemDetail, loadTurnDetail, restoreDraft, turnIncomplete } from '../lib/feed'
 import { state, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
@@ -160,7 +160,16 @@ export function TurnBlock(props: {
                 <For each={segments().heads}>
                   {(head, i) => (
                     <Show when={segments().runs.get(head)} fallback={render(head)}>
-                      {(run) => <Steps entries={run()} current={i() === segments().heads.length - 1} render={render} />}
+                      {(run) => (
+                        <Steps
+                          thread={props.thread}
+                          turn={props.turn.id}
+                          incomplete={turnIncomplete(props.thread, props.turn.id)}
+                          entries={run()}
+                          current={i() === segments().heads.length - 1}
+                          render={render}
+                        />
+                      )}
                     </Show>
                   )}
                 </For>
@@ -179,6 +188,8 @@ export function TurnBlock(props: {
                   <Show when={p().work.length > 0}>
                     <Fold
                       thread={props.thread}
+                      turn={props.turn.id}
+                      incomplete={turnIncomplete(props.thread, props.turn.id)}
                       label={foldLabel(i, p().lead)}
                       steps={stepsIn(p().work)}
                       entries={p().work}
@@ -289,12 +300,38 @@ export function TurnBlock(props: {
 const liftedIn = (es: Entry[], live: boolean) =>
   es.filter((e) => e.type === 'item' && (e.item.body.type === 'download' || !!startedThread(e.item) || (live && runningHere(e.item))))
 
-function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
+function Fold(props: {
+  thread: string
+  turn: string
+  incomplete?: boolean
+  label: string
+  steps: number
+  entries: Entry[]
+  render: (e: Entry) => JSX.Element
+}) {
   const [open, setOpen] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  const [stepsError, setStepsError] = createSignal(false)
   const lifted = createMemo(() => liftedIn(props.entries, false))
+  const fetchSteps = () => {
+    if (!props.incomplete) return
+    setLoading(true)
+    setStepsError(false)
+    void loadTurnDetail(props.thread, props.turn)
+      .catch(() => setStepsError(true))
+      .finally(() => setLoading(false))
+  }
+  const toggle = () => {
+    const next = !open()
+    setOpen(next)
+    if (next) fetchSteps()
+  }
   createEffect(() => {
     const t = findTarget()
-    if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
+    if (t && t.thread === props.thread && holds(props.entries, t.item)) {
+      setOpen(true)
+      fetchSteps()
+    }
   })
   return (
     <div>
@@ -302,7 +339,7 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
         data-ui="button"
         class="group flex items-center gap-1 text-[13px] text-mute hover:text-ink"
         aria-expanded={open()}
-        onClick={() => setOpen(!open())}
+        onClick={toggle}
       >
         <span>
           {props.label}
@@ -317,6 +354,12 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
       </button>
       <Show when={open()}>
         <div class="mt-3 space-y-2.5 border-l border-line pl-4">
+          <Show when={loading()}>
+            <div class="text-[12px] text-mute">Loading steps…</div>
+          </Show>
+          <Show when={stepsError()}>
+            <div class="text-[12px] text-bad">Couldn't load the steps.</div>
+          </Show>
           <For each={props.entries}>{props.render}</For>
         </div>
       </Show>
@@ -329,10 +372,30 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
   )
 }
 
-function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) => JSX.Element }) {
+function Steps(props: {
+  thread: string
+  turn: string
+  incomplete?: boolean
+  entries: Entry[]
+  current: boolean
+  render: (e: Entry) => JSX.Element
+}) {
   const [open, setOpen] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  const [stepsError, setStepsError] = createSignal(false)
   const folded = () => (props.current ? props.entries.slice(0, -1) : props.entries)
   const count = () => folded().filter((e) => e.type === 'item' && e.item.body.type === 'tool_call').length
+  const toggle = () => {
+    const next = !open()
+    setOpen(next)
+    if (next && props.incomplete) {
+      setLoading(true)
+      setStepsError(false)
+      void loadTurnDetail(props.thread, props.turn)
+        .catch(() => setStepsError(true))
+        .finally(() => setLoading(false))
+    }
+  }
   return (
     <div class="space-y-2.5">
       <Show when={folded().length > 0}>
@@ -341,13 +404,19 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
             data-ui="button"
             class="flex items-center gap-1 text-[13px] text-mute hover:text-ink"
             aria-expanded={open()}
-            onClick={() => setOpen(!open())}
+            onClick={toggle}
           >
             <span>{count() === 0 ? 'Thought' : `${count()} ${count() === 1 ? 'step' : 'steps'}`}</span>
             <ChevronRight size={14} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
           </button>
           <Show when={open()}>
             <div class="mt-3 space-y-2.5 border-l border-line pl-4">
+              <Show when={loading()}>
+                <div class="text-[12px] text-mute">Loading steps…</div>
+              </Show>
+              <Show when={stepsError()}>
+                <div class="text-[12px] text-bad">Couldn't load the steps.</div>
+              </Show>
               <For each={folded()}>{props.render}</For>
             </div>
           </Show>

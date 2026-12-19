@@ -181,6 +181,27 @@ pub fn tail_bounds(
     }
 }
 
+fn window_range<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    before: i64,
+    turns: i64,
+    max_events: Option<i64>,
+) -> rusqlite::Result<(i64, bool)> {
+    let starts = source.turn_starts_before(thread, before, turns + 1)?;
+    let end_seq = if before == i64::MAX {
+        source.thread_last_seq(thread)?
+    } else {
+        before.saturating_sub(1)
+    };
+    Ok(tail_bounds(
+        &starts,
+        end_seq,
+        turns.max(0) as usize,
+        max_events,
+    ))
+}
+
 pub fn history_window<S: EventSource>(
     source: &S,
     thread: ThreadId,
@@ -188,13 +209,7 @@ pub fn history_window<S: EventSource>(
     turns: i64,
     max_events: Option<i64>,
 ) -> rusqlite::Result<History> {
-    let starts = source.turn_starts_before(thread, before, turns + 1)?;
-    let end_seq = if before == i64::MAX {
-        source.thread_last_seq(thread)?
-    } else {
-        before.saturating_sub(1)
-    };
-    let (from, earlier) = tail_bounds(&starts, end_seq, turns.max(0) as usize, max_events);
+    let (from, earlier) = window_range(source, thread, before, turns, max_events)?;
     load_window(source, thread, from, before, earlier)
 }
 
@@ -213,7 +228,23 @@ pub fn tail_window_if_needed<S: EventSource>(
     if after > 0 && (!earlier || after >= from - 1) {
         return Ok(None);
     }
-    Ok(Some(load_window(source, thread, from, i64::MAX, earlier)?))
+    Ok(Some(load_skeleton_window(
+        source,
+        thread,
+        from,
+        i64::MAX,
+        earlier,
+    )?))
+}
+
+pub fn turn_events<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    turn: &str,
+) -> rusqlite::Result<Vec<StoredEvent>> {
+    let mut events = source.events_for_turn(thread, turn)?;
+    slim_events(&mut events);
+    Ok(events)
 }
 
 fn load_window<S: EventSource>(
@@ -224,6 +255,27 @@ fn load_window<S: EventSource>(
     earlier: bool,
 ) -> rusqlite::Result<History> {
     let mut events = source.events_between(thread, from, before)?;
+    if earlier
+        && before == i64::MAX
+        && let Some(s) = source.last_of_kind_before(thread, "session", from)?
+    {
+        events.insert(0, s);
+    }
+    Ok(History {
+        events,
+        from_seq: from,
+        earlier,
+    })
+}
+
+fn load_skeleton_window<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    from: i64,
+    before: i64,
+    earlier: bool,
+) -> rusqlite::Result<History> {
+    let mut events = source.skeleton_between(thread, from, before)?;
     if earlier
         && before == i64::MAX
         && let Some(s) = source.last_of_kind_before(thread, "session", from)?
@@ -250,7 +302,8 @@ pub fn earlier<S: EventSource>(
         ),
         None => (EARLIER_TURNS, Some(TAIL_MAX_EVENTS)),
     };
-    let mut h = history_window(source, thread, before, turns, cap)?;
+    let (from, earlier) = window_range(source, thread, before, turns, cap)?;
+    let mut h = load_skeleton_window(source, thread, from, before, earlier)?;
     slim_events(&mut h.events);
     Ok(h)
 }

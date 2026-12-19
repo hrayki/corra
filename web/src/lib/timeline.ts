@@ -314,6 +314,20 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   }
 }
 
+export function stubTurns(events: StoredEvent[]): Set<string> {
+  const out = new Set<string>()
+  for (const e of events) {
+    if (e.kind !== 'item_completed') continue
+    const it = e.item
+    const stub =
+      (it.type === 'tool_call' && it.input === null && it.output?.deferred === true) ||
+      (it.type === 'reasoning' && it.text === '') ||
+      (it.type === 'todos' && it.todos.length === 0)
+    if (stub) out.add(e.turn)
+  }
+  return out
+}
+
 export function patchItemDetail(v: ThreadView, itemId: string, body: ItemBody): boolean {
   for (let i = v.turns.length - 1; i >= 0; i--) {
     const it = findItem(v.turns[i], itemId)

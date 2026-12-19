@@ -9,7 +9,7 @@ import { cacheScope, deleteCachedThread, loadCachedThread, saveCachedThread } fr
 import * as model from './model'
 import type { DraftRestore } from './model'
 import { setState, state } from './state'
-import { buildView, emptyView, patchItemDetail } from './timeline'
+import { buildView, emptyView, patchItemDetail, stubTurns } from './timeline'
 import { call } from './transport'
 
 const TAIL = 4
@@ -25,6 +25,8 @@ const resetInFlight = new Set<string>()
 const subGen = new Map<string, number>()
 const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const incompleteTurns = new Map<string, Set<string>>()
+const fetchedTurns = new Map<string, Set<string>>()
 const catching = new Map<string, StoredEvent[]>()
 const stoppedAt = new Map<string, number>()
 let pendingId = 0
@@ -53,6 +55,8 @@ export function dropThreadCache(thread: string) {
     persistTimers.delete(thread)
   }
   raw.delete(thread)
+  incompleteTurns.delete(thread)
+  fetchedTurns.delete(thread)
   void deleteCachedThread(cacheScope(hubOrigin()), thread)
 }
 
@@ -149,6 +153,10 @@ function addEvents(thread: string, events: StoredEvent[]) {
 }
 
 function showHistory(thread: string, events: StoredEvent[], from: number | null, persist = true) {
+  const incomplete = stubTurns(events)
+  fetchedTurns.get(thread)?.forEach((t) => incomplete.delete(t))
+  if (incomplete.size) incompleteTurns.set(thread, incomplete)
+  else incompleteTurns.delete(thread)
   raw.set(thread, events)
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
@@ -238,6 +246,7 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
       else addEvents(m.thread, m.events)
       return
     case 'window': {
+      fetchedTurns.delete(m.thread)
       const winLast = m.events.at(-1)?.seq ?? 0
       const newer = (raw.get(m.thread) ?? []).filter((e) => e.seq > winLast)
       showHistory(m.thread, newer.length ? [...m.events, ...newer] : [...m.events], m.earlier ? m.from_seq : null)
@@ -276,6 +285,29 @@ export function closeThread(id: string) {
   if (wasSent && transportReady()) {
     void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))
   }
+}
+
+export const turnIncomplete = (thread: string, turn: string) => incompleteTurns.get(thread)?.has(turn) ?? false
+
+const fetchingTurn = new Map<string, Promise<void>>()
+
+export function loadTurnDetail(thread: string, turn: string): Promise<void> {
+  if (!turnIncomplete(thread, turn)) return Promise.resolve()
+  const key = `${thread}:${turn}`
+  const busy = fetchingTurn.get(key)
+  if (busy) return busy
+  const p = (async () => {
+    const fresh = await call({ op: 'turn_detail', thread, turn })
+    const fetched = fetchedTurns.get(thread) ?? new Set<string>()
+    fetched.add(turn)
+    fetchedTurns.set(thread, fetched)
+    const bySeq = new Map((raw.get(thread) ?? []).map((e) => [e.seq, e]))
+    for (const e of fresh) bySeq.set(e.seq, e)
+    const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+    showHistory(thread, merged, state.earlier[thread] ?? null)
+  })().finally(() => fetchingTurn.delete(key))
+  fetchingTurn.set(key, p)
+  return p
 }
 
 const fetchingDetail = new Map<string, Promise<void>>()

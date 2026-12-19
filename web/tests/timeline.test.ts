@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, applyDelta, buildView, emptyView, folds, isCompactCommand, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
+import {
+  apply,
+  applyDelta,
+  buildView,
+  emptyView,
+  folds,
+  isCompactCommand,
+  patchItemDetail,
+  stubTurns,
+  type Entry,
+} from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 let seq = 0
@@ -241,6 +251,68 @@ test('deferred tool calls keep their completed seq and patch full detail cleanly
   assert.equal(updated.item.body.type, 'tool_call')
   assert.equal(updated.item.body.output?.text, 'full file body')
   assert.equal(updated.item.body.output?.deferred, undefined)
+})
+
+test('folded step stubs keep the fold shape and name the turns they stub', () => {
+  const start = ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'read' }], settings: {} })
+  const stubTool = ev(1200, {
+    kind: 'item_completed',
+    turn: 't1',
+    item: {
+      id: 'tool-1',
+      type: 'tool_call',
+      name: 'Read',
+      input: null,
+      output: { text: '', is_error: false, images: [], deferred: true },
+      status: 'completed',
+    },
+  })
+  const stubThought = ev(1300, {
+    kind: 'item_completed',
+    turn: 't1',
+    item: { id: 'reason-1', type: 'reasoning', text: '' },
+  })
+  const doneMsg = answer('t1', 'm', 1400, 'done')
+  const fin = ev(1500, { kind: 'turn_completed', turn: 't1', outcome: 'completed' })
+  const skeleton = [start, stubTool, stubThought, doneMsg, fin]
+  const v = buildView(skeleton, false)
+  const f = folds('t1', v.turns[0].entries)
+  assert.deepEqual([ids(f[0].work), ids(f[0].rest)], [['tool-1', 'reason-1'], ['m']])
+  assert.deepEqual([...stubTurns(skeleton)], ['t1'])
+
+  const full: StoredEvent[] = [
+    start,
+    ev(1100, {
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'tool-1', type: 'tool_call', name: 'Read', input: { file_path: 'a.rs' }, status: 'running' },
+    }),
+    ev(1200, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'tool-1',
+        type: 'tool_call',
+        name: 'Read',
+        input: { file_path: 'a.rs' },
+        output: { text: 'full body', is_error: false, images: [] },
+        status: 'completed',
+      },
+    }),
+    ev(1300, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: { id: 'reason-1', type: 'reasoning', text: 'because' },
+    }),
+    answer('t1', 'm', 1400, 'done'),
+    ev(1500, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+  ]
+  assert.deepEqual([...stubTurns(full)], [])
+  const whole = buildView(full, false)
+  assert.deepEqual(
+    folds('t1', whole.turns[0].entries).map((x) => [ids(x.work), ids(x.rest)]),
+    [[['tool-1', 'reason-1'], ['m']]],
+  )
 })
 
 test('a compaction in the middle of a turn stays out of the folded work, which splits around it', () => {

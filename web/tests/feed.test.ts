@@ -247,3 +247,114 @@ test('a deferred build update reloads once unsent calls and pending messages set
   assert.equal(afterReload.stillSame, true)
   await page.close()
 })
+
+test('unfolding a stubbed turn fetches its steps once and merges them in place', async () => {
+  const page = await browser.newPage()
+  const skeleton: StoredEvent[] = [
+    turnStart(1, 't1'),
+    {
+      seq: 3,
+      ts: 1003,
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'tool-1',
+        type: 'tool_call',
+        name: 'Read',
+        input: null,
+        output: { text: '', is_error: false, images: [], deferred: true },
+        status: 'completed',
+      },
+    },
+    {
+      seq: 4,
+      ts: 1004,
+      kind: 'item_completed',
+      turn: 't1',
+      item: { id: 'reason-1', type: 'reasoning', text: '' },
+    },
+    msgEv(5, 't1', 'm1', 'done'),
+    { seq: 6, ts: 1006, kind: 'turn_completed', turn: 't1', outcome: 'completed' },
+  ]
+  const full: StoredEvent[] = [
+    skeleton[0],
+    {
+      seq: 2,
+      ts: 1002,
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'tool-1', type: 'tool_call', name: 'Read', input: { file_path: 'a.rs' }, status: 'running' },
+    },
+    {
+      seq: 3,
+      ts: 1003,
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'tool-1',
+        type: 'tool_call',
+        name: 'Read',
+        input: { file_path: 'a.rs' },
+        output: { text: 'full body', is_error: false, images: [] },
+        status: 'completed',
+      },
+    },
+    {
+      seq: 4,
+      ts: 1004,
+      kind: 'item_completed',
+      turn: 't1',
+      item: { id: 'reason-1', type: 'reasoning', text: 'because' },
+    },
+    skeleton[3],
+    skeleton[4],
+  ]
+  let turnDetailCalls = 0
+
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      if (msg.op === 'subscribe') {
+        ws.send(JSON.stringify({ t: 'window', thread: 'th-turn', events: skeleton, from_seq: 1, earlier: false }))
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: 6 } }))
+      } else if (msg.op === 'turn_detail') {
+        turnDetailCalls++
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: full }))
+      }
+    })
+  })
+
+  await page.goto(`${base}tests/feed/index.html`)
+  const wsUrl = base.replace(/^http/, 'ws') + 'app'
+
+  const result = await page.evaluate(async (url: string) => {
+    const api = window.feedApi
+    await api.connect(url)
+    api.openThread('th-turn')
+    for (let i = 0; i < 120 && !api.turnIncomplete('th-turn', 't1'); i++) {
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    }
+    const wasIncomplete = api.turnIncomplete('th-turn', 't1')
+    await Promise.all([api.loadTurnDetail('th-turn', 't1'), api.loadTurnDetail('th-turn', 't1')])
+    await api.loadTurnDetail('th-turn', 't1')
+    const events = api.eventsOf('th-turn')
+    const tool = events.find((e) => e.seq === 3)
+    api.closeThread('th-turn')
+    api.disconnect()
+    return {
+      wasIncomplete,
+      seqs: events.map((e) => e.seq),
+      incompleteAfter: api.turnIncomplete('th-turn', 't1'),
+      toolText: tool?.kind === 'item_completed' && tool.item.type === 'tool_call' ? tool.item.output?.text : null,
+      toolInput: tool?.kind === 'item_completed' && tool.item.type === 'tool_call' ? tool.item.input : null,
+    }
+  }, wsUrl)
+
+  assert.equal(result.wasIncomplete, true)
+  assert.deepEqual(result.seqs, [1, 2, 3, 4, 5, 6])
+  assert.equal(result.incompleteAfter, false)
+  assert.equal(result.toolText, 'full body')
+  assert.deepEqual(result.toolInput, { file_path: 'a.rs' })
+  assert.equal(turnDetailCalls, 1)
+  await page.close()
+})

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use corra_proto::app::{FindHit, Found};
 use corra_proto::{Event, InputPart, ItemBody, StoredEvent, ThreadId};
 
-use crate::events::EventSource;
+use crate::events::{EventSource, turn_of};
 
 const LIMIT: u32 = 1000;
 const CHUNK: i64 = 2000;
@@ -24,20 +24,6 @@ fn typed(input: &[InputPart]) -> String {
             }
         })
         .collect()
-}
-
-pub fn turn_of(e: &Event) -> Option<&str> {
-    if let Event::TurnStarted { turn, .. }
-    | Event::ItemStarted { turn, .. }
-    | Event::ItemCompleted { turn, .. }
-    | Event::Request { turn, .. }
-    | Event::TurnCompleted { turn, .. }
-    | Event::Checkpoint { turn, .. } = e
-    {
-        Some(turn)
-    } else {
-        None
-    }
 }
 
 struct Shown {

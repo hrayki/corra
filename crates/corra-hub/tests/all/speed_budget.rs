@@ -320,12 +320,7 @@ async fn ws_deflate_and_tail_cap_keep_open_and_reopen_within_wire_budgets() {
     assert!(
         events.iter().all(|e| match &e.event {
             Event::ItemStarted { item, .. } => match &item.body {
-                ItemBody::ToolCall {
-                    input,
-                    output,
-                    subagent,
-                    ..
-                } => input.is_null() && output.is_none() && subagent.is_none(),
+                ItemBody::ToolCall { .. } => false,
                 ItemBody::UserMessage { .. }
                 | ItemBody::AgentMessage { .. }
                 | ItemBody::Reasoning { .. }
@@ -348,7 +343,7 @@ async fn ws_deflate_and_tail_cap_keep_open_and_reopen_within_wire_budgets() {
             | Event::Notice { .. }
             | Event::Unread { .. } => true,
         }),
-        "superseded tool_call item_started should be stubbed"
+        "folded steps should not send their tool_call starts"
     );
     assert!(last_seq > 1000);
     assert!(
@@ -658,10 +653,19 @@ async fn subscribe_catches_live_events_committed_during_window() {
         }
     }
     assert!(sub_last >= from_seq && from_seq > 0);
-    for seq in from_seq..=db_last {
+    let all = hub
+        .db()
+        .events_after(heavy, from_seq - 1, i64::MAX)
+        .await
+        .unwrap();
+    for e in &all {
+        if matches!(e.event, Event::ItemStarted { .. }) {
+            continue;
+        }
         assert!(
-            got.contains(&seq),
-            "lost seq {seq} in [{from_seq}..={db_last}]"
+            got.contains(&e.seq),
+            "lost seq {} in [{from_seq}..={db_last}]",
+            e.seq
         );
     }
 }

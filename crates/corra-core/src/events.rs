@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -517,6 +519,236 @@ pub fn last_outcome(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skeleton {
+    Keep,
+    Drop,
+    Stub,
+}
+
+pub(crate) fn skeleton_of(
+    completed_item: bool,
+    ty: Option<&str>,
+    name: Option<&str>,
+    done: bool,
+) -> Skeleton {
+    match ty {
+        Some("tool_call") if name == Some("corra.threads_start") => Skeleton::Keep,
+        Some("tool_call") => {
+            if completed_item {
+                Skeleton::Stub
+            } else if done {
+                Skeleton::Drop
+            } else {
+                Skeleton::Keep
+            }
+        }
+        Some("reasoning") | Some("todos") => {
+            if completed_item {
+                Skeleton::Stub
+            } else if done {
+                Skeleton::Drop
+            } else {
+                Skeleton::Keep
+            }
+        }
+        Some("agent_info") | Some("task_result") => {
+            if done {
+                Skeleton::Drop
+            } else {
+                Skeleton::Keep
+            }
+        }
+        _ => Skeleton::Keep,
+    }
+}
+
+pub(crate) struct Stub<'a> {
+    pub seq: i64,
+    pub ts: i64,
+    pub turn: &'a str,
+    pub id: &'a str,
+    pub parent: Option<&'a str>,
+    pub ty: &'a str,
+    pub name: Option<&'a str>,
+    pub status: Option<&'a str>,
+}
+
+pub(crate) fn stub_event(s: Stub) -> StoredEvent {
+    let body = match s.ty {
+        "reasoning" => ItemBody::Reasoning {
+            text: String::new(),
+        },
+        "todos" => ItemBody::Todos { todos: vec![] },
+        _ => ItemBody::ToolCall {
+            name: s.name.unwrap_or_default().to_string(),
+            input: serde_json::Value::Null,
+            output: Some(ToolOutput {
+                text: String::new(),
+                is_error: false,
+                images: vec![],
+                deferred: Some(true),
+            }),
+            status: match s.status {
+                Some("running") => ToolStatus::Running,
+                Some("failed") => ToolStatus::Failed,
+                Some("denied") => ToolStatus::Denied,
+                _ => ToolStatus::Completed,
+            },
+            subagent: None,
+        },
+    };
+    StoredEvent {
+        seq: s.seq,
+        ts: s.ts,
+        event: Event::ItemCompleted {
+            turn: s.turn.to_string(),
+            item: Item {
+                id: s.id.to_string(),
+                parent: s.parent.map(str::to_string),
+                body,
+            },
+        },
+    }
+}
+
+pub fn turn_of(e: &Event) -> Option<&str> {
+    if let Event::TurnStarted { turn, .. }
+    | Event::ItemStarted { turn, .. }
+    | Event::ItemCompleted { turn, .. }
+    | Event::Request { turn, .. }
+    | Event::TurnCompleted { turn, .. }
+    | Event::Checkpoint { turn, .. } = e
+    {
+        Some(turn)
+    } else {
+        None
+    }
+}
+
+fn body_kind(body: &ItemBody) -> (&'static str, Option<&str>, Option<&str>) {
+    match body {
+        ItemBody::UserMessage { .. } => ("user_message", None, None),
+        ItemBody::AgentMessage { .. } => ("agent_message", None, None),
+        ItemBody::Reasoning { .. } => ("reasoning", None, None),
+        ItemBody::ToolCall { name, status, .. } => {
+            let status = match status {
+                ToolStatus::Running => "running",
+                ToolStatus::Completed => "completed",
+                ToolStatus::Failed => "failed",
+                ToolStatus::Denied => "denied",
+            };
+            ("tool_call", Some(name.as_str()), Some(status))
+        }
+        ItemBody::Todos { .. } => ("todos", None, None),
+        ItemBody::TaskResult { .. } => ("task_result", None, None),
+        ItemBody::AgentInfo { .. } => ("agent_info", None, None),
+        ItemBody::Compaction { .. } => ("compaction", None, None),
+        ItemBody::Download { .. } => ("download", None, None),
+    }
+}
+
+pub fn events_for_turn(
+    c: &Connection,
+    thread: ThreadId,
+    turn: &str,
+) -> rusqlite::Result<Vec<StoredEvent>> {
+    let Some(start) = turn_start(c, thread, turn, i64::MAX)? else {
+        return Ok(vec![]);
+    };
+    let end: i64 = c.query_row(
+        "SELECT COALESCE(MIN(seq), ?3) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq > ?2",
+        params![thread.to_string(), start, i64::MAX],
+        |r| r.get(0),
+    )?;
+    events_between(c, thread, start, end)
+}
+
+pub fn skeleton_between(
+    c: &Connection,
+    thread: ThreadId,
+    from: i64,
+    before: i64,
+) -> rusqlite::Result<Vec<StoredEvent>> {
+    let mut st = c.prepare(
+        "SELECT seq, ts, kind, json_extract(data, '$.turn', '$.item.id', '$.item.parent', '$.item.type', '$.item.name', '$.item.status') FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+    )?;
+    let meta: Vec<(i64, i64, String, Vec<serde_json::Value>)> = st
+        .query_map(params![thread.to_string(), from, before], |r| {
+            let raw: String = r.get(3)?;
+            let arr: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, arr))
+        })?
+        .collect::<Result<_, _>>()?;
+    drop(st);
+    fn text(arr: &[serde_json::Value], i: usize) -> Option<&str> {
+        arr.get(i).and_then(|v| v.as_str())
+    }
+    let mut done: HashSet<String> = HashSet::new();
+    for (_, _, kind, arr) in &meta {
+        if kind == "item_completed"
+            && let Some(id) = text(arr, 1)
+        {
+            done.insert(id.to_string());
+        }
+    }
+    let mut keep: Vec<i64> = vec![];
+    let mut stubs: Vec<StoredEvent> = vec![];
+    for (seq, ts, kind, arr) in &meta {
+        let ty = text(arr, 3);
+        let id = text(arr, 1);
+        let action = skeleton_of(
+            kind == "item_completed",
+            ty,
+            text(arr, 4),
+            id.is_some_and(|id| done.contains(id)),
+        );
+        match action {
+            Skeleton::Keep => keep.push(*seq),
+            Skeleton::Drop => {}
+            Skeleton::Stub => stubs.push(stub_event(Stub {
+                seq: *seq,
+                ts: *ts,
+                turn: text(arr, 0).unwrap_or_default(),
+                id: id.unwrap_or_default(),
+                parent: text(arr, 2),
+                ty: ty.unwrap_or_default(),
+                name: text(arr, 4),
+                status: text(arr, 5),
+            })),
+        }
+    }
+    let mut out: Vec<StoredEvent> = vec![];
+    for chunk in keep.chunks(400) {
+        let marks = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq IN ({marks}) ORDER BY seq"
+        );
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(thread.to_string())];
+        for seq in chunk {
+            params.push(Box::new(*seq));
+        }
+        let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let mut q = c.prepare(&sql)?;
+        out.extend(
+            q.query_map(refs.as_slice(), |r| {
+                let agent = AgentKind::parse(&r.get::<_, String>(3)?);
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    agent,
+                ))
+            })?
+            .map(|row| row.map(|(seq, ts, data, agent)| stored_event(seq, ts, data, agent)))
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+    }
+    out.extend(stubs);
+    out.sort_by_key(|e| e.seq);
+    Ok(out)
+}
+
 pub trait EventSource {
     fn events_after(
         &self,
@@ -557,6 +789,13 @@ pub trait EventSource {
         upto: i64,
     ) -> rusqlite::Result<Vec<StoredEvent>>;
     fn thread_last_seq(&self, thread: ThreadId) -> rusqlite::Result<i64>;
+    fn skeleton_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        before: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn events_for_turn(&self, thread: ThreadId, turn: &str) -> rusqlite::Result<Vec<StoredEvent>>;
 }
 
 impl EventSource for Connection {
@@ -628,6 +867,19 @@ impl EventSource for Connection {
             [thread.to_string()],
             |r| r.get(0),
         )
+    }
+
+    fn skeleton_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        before: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        skeleton_between(self, thread, from, before)
+    }
+
+    fn events_for_turn(&self, thread: ThreadId, turn: &str) -> rusqlite::Result<Vec<StoredEvent>> {
+        events_for_turn(self, thread, turn)
     }
 }
 
@@ -786,6 +1038,72 @@ impl EventSource for MemorySource {
     fn thread_last_seq(&self, _thread: ThreadId) -> rusqlite::Result<i64> {
         Ok(self.last_seq)
     }
+
+    fn skeleton_between(
+        &self,
+        _thread: ThreadId,
+        from: i64,
+        before: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        let range: Vec<StoredEvent> = self
+            .events
+            .iter()
+            .filter(|e| e.seq >= from && e.seq < before)
+            .cloned()
+            .collect();
+        let mut done: HashSet<String> = HashSet::new();
+        for e in &range {
+            if let Event::ItemCompleted { item, .. } = &e.event {
+                done.insert(item.id.clone());
+            }
+        }
+        let mut out = vec![];
+        for e in range {
+            let (completed_item, turn, item) = match &e.event {
+                Event::ItemStarted { turn, item } => (false, turn, item),
+                Event::ItemCompleted { turn, item } => (true, turn, item),
+                Event::Session { .. }
+                | Event::TurnStarted { .. }
+                | Event::Request { .. }
+                | Event::RequestResolved { .. }
+                | Event::TurnCompleted { .. }
+                | Event::SettingsChanged { .. }
+                | Event::Checkpoint { .. }
+                | Event::Status { .. }
+                | Event::Compacted { .. }
+                | Event::Notice { .. }
+                | Event::Unread { .. } => {
+                    out.push(e);
+                    continue;
+                }
+            };
+            let (ty, name, status) = body_kind(&item.body);
+            match skeleton_of(completed_item, Some(ty), name, done.contains(&item.id)) {
+                Skeleton::Keep => out.push(e),
+                Skeleton::Drop => {}
+                Skeleton::Stub => out.push(stub_event(Stub {
+                    seq: e.seq,
+                    ts: e.ts,
+                    turn,
+                    id: &item.id,
+                    parent: item.parent.as_deref(),
+                    ty,
+                    name,
+                    status,
+                })),
+            }
+        }
+        Ok(out)
+    }
+
+    fn events_for_turn(&self, _thread: ThreadId, turn: &str) -> rusqlite::Result<Vec<StoredEvent>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| turn_of(&e.event) == Some(turn))
+            .cloned()
+            .collect())
+    }
 }
 
 fn stored_events(
@@ -814,4 +1132,107 @@ fn stored_event(seq: i64, ts: i64, data: String, agent: Option<AgentKind>) -> St
     });
     event.explain(agent.unwrap_or(AgentKind::Claude));
     StoredEvent { seq, ts, event }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(seq: i64, event: Event) -> StoredEvent {
+        StoredEvent {
+            seq,
+            ts: seq,
+            event,
+        }
+    }
+
+    fn tool(id: &str, name: &str, status: ToolStatus) -> Item {
+        Item {
+            id: id.into(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: name.into(),
+                input: serde_json::json!({ "command": "run" }),
+                output: Some(ToolOutput {
+                    text: "out".into(),
+                    is_error: false,
+                    images: vec![],
+                    deferred: None,
+                }),
+                status,
+                subagent: None,
+            },
+        }
+    }
+
+    #[test]
+    fn memory_skeleton_stubs_completed_steps_and_keeps_the_running_one() {
+        let events = vec![
+            stored(
+                1,
+                Event::TurnStarted {
+                    turn: "t1".into(),
+                    input: vec![InputPart::Text { text: "go".into() }],
+                    cause: None,
+                    settings: AgentSettings::default(),
+                },
+            ),
+            stored(
+                2,
+                Event::ItemStarted {
+                    turn: "t1".into(),
+                    item: tool("a", "Bash", ToolStatus::Running),
+                },
+            ),
+            stored(
+                3,
+                Event::ItemCompleted {
+                    turn: "t1".into(),
+                    item: tool("a", "Bash", ToolStatus::Completed),
+                },
+            ),
+            stored(
+                4,
+                Event::ItemStarted {
+                    turn: "t1".into(),
+                    item: tool("b", "Bash", ToolStatus::Running),
+                },
+            ),
+            stored(
+                5,
+                Event::ItemCompleted {
+                    turn: "t1".into(),
+                    item: Item {
+                        id: "m".into(),
+                        parent: None,
+                        body: ItemBody::AgentMessage {
+                            text: "done".into(),
+                        },
+                    },
+                },
+            ),
+        ];
+        let source = MemorySource::new(events, 5);
+        let skel = source
+            .skeleton_between(ThreadId::nil(), 0, i64::MAX)
+            .unwrap();
+        let seqs: Vec<i64> = skel.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 3, 4, 5]);
+        assert!(matches!(
+            &skel[1].event,
+            Event::ItemCompleted { item, .. } if matches!(&item.body, ItemBody::ToolCall { input, output: Some(out), .. } if input.is_null() && out.deferred == Some(true))
+        ));
+        assert!(matches!(
+            &skel[2].event,
+            Event::ItemStarted { item, .. } if item.id == "b"
+        ));
+        let turn = source.events_for_turn(ThreadId::nil(), "t1").unwrap();
+        assert_eq!(turn.len(), 5);
+        assert!(
+            source
+                .events_for_turn(ThreadId::nil(), "nope")
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
