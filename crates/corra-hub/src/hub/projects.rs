@@ -917,7 +917,7 @@ impl Hub {
 
 pub const MAX_PROJECT_ICON_BYTES: usize = 2 << 20;
 
-fn check_project_icon(png: &[u8]) -> Result<()> {
+pub(crate) fn check_project_icon(png: &[u8]) -> Result<()> {
     if png.len() > MAX_PROJECT_ICON_BYTES {
         bail!("a project icon is at most 2 MB");
     }
