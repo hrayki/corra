@@ -1,11 +1,16 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use corra_hub::blobs::{GRACE_MS, sha256_hex};
 use corra_hub::calls::exec_call;
+use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, MAX_PROJECT_ICON_BYTES, NewProject};
 use corra_proto::app::AppCall;
+use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
+use tokio::sync::mpsc;
 
 fn encoded(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -172,6 +177,301 @@ async fn an_icon_must_be_a_small_png() {
         );
     }
     assert_eq!(hub.db().project(p.id).await.unwrap().unwrap().icon, None);
+}
+
+enum IconFile {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+async fn manager_caller(hub: &HubRef) -> (Project, MachineId, Thread) {
+    let manager = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "caller-box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "caller-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let now = now_ms();
+    let thread = Thread {
+        id: new_id(),
+        project: manager.id,
+        title: "manager".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "/work".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now,
+        updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&thread).await.unwrap();
+    (manager, machine, thread)
+}
+
+async fn serve_icon_files(
+    hub: &HubRef,
+    machine: MachineId,
+    files: HashMap<String, IconFile>,
+) -> Arc<Mutex<Vec<String>>> {
+    let files = Arc::new(Mutex::new(files));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    let runner_seen = seen.clone();
+    let runner = hub.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let HubMsg::Request {
+                id,
+                body: RunnerRequest::ReadFile { path, max_bytes },
+            } = msg
+            else {
+                continue;
+            };
+            runner_seen.lock().unwrap().push(path.clone());
+            let reply = match files.lock().unwrap().get(&path) {
+                Some(IconFile::Bytes(bytes)) => {
+                    let truncated = bytes.len() as u64 > max_bytes;
+                    let shown = if truncated {
+                        &bytes[..max_bytes as usize]
+                    } else {
+                        bytes
+                    };
+                    Ok(serde_json::json!({
+                        "path": path,
+                        "size": bytes.len(),
+                        "truncated": truncated,
+                        "text": null,
+                        "base64": encoded(shown),
+                    }))
+                }
+                Some(IconFile::Text(text)) => Ok(serde_json::json!({
+                    "path": path,
+                    "size": text.len(),
+                    "truncated": false,
+                    "text": text,
+                    "base64": null,
+                })),
+                None => Err(format!(
+                    "reading {path}: No such file or directory (os error 2)"
+                )),
+            };
+            runner.resolve_pending(machine, id, reply);
+        }
+    });
+    seen
+}
+
+async fn save_icon(
+    hub: &HubRef,
+    machine: MachineId,
+    thread: ThreadId,
+    input: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    corra_hub::tools::call(hub, machine, thread, "t1", "projects.save", input).await
+}
+
+#[tokio::test]
+async fn a_manager_sets_a_project_icon_from_a_file_on_its_machine_and_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, hub) = serve(dir.path()).await;
+    let (manager, machine, caller) = manager_caller(&hub).await;
+    let first = crate::icon_png([0xd9, 0x48, 0x0f, 0xff]);
+    let first_sha = sha256_hex(&first);
+    let second = crate::icon_png([0x25, 0x7d, 0xe0, 0xff]);
+    let second_sha = sha256_hex(&second);
+    let mut files = HashMap::new();
+    files.insert("/work/icon.png".to_string(), IconFile::Bytes(first.clone()));
+    files.insert(
+        "/elsewhere/second.png".to_string(),
+        IconFile::Bytes(second.clone()),
+    );
+    let seen = serve_icon_files(&hub, machine, files).await;
+
+    let defs = corra_hub::tools::defs_for(&hub, &manager).await;
+    let save = defs.iter().find(|d| d.action == "projects.save").unwrap();
+    let icon = &save.input_schema["properties"]["icon"];
+    assert_eq!(icon["type"], "string", "{save:?}");
+    assert_eq!(icon["description"], "", "{save:?}");
+
+    let target = project(&hub, "branded").await;
+    let saved = save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({ "project": "branded", "icon": "icon.png" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["icon"], first_sha.as_str());
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["/work/icon.png".to_string()]
+    );
+    assert_eq!(
+        hub.db()
+            .project(target.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .icon
+            .as_deref(),
+        Some(first_sha.as_str())
+    );
+    assert_eq!(hub.blob(&first_sha).await.unwrap(), first);
+
+    let kept = save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({ "project": "branded", "rules": "read first" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept["icon"], first_sha.as_str());
+    assert_eq!(kept["rules"], "read first");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let replaced = save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({ "project": "branded", "icon": "/elsewhere/second.png" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replaced["icon"], second_sha.as_str());
+    assert!(hub.blob(&first_sha).await.is_err());
+    assert_eq!(hub.blob(&second_sha).await.unwrap(), second);
+
+    let removed = save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({ "project": "branded", "icon": "" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["icon"], serde_json::Value::Null);
+    assert_eq!(
+        hub.db().project(target.id).await.unwrap().unwrap().icon,
+        None
+    );
+    assert!(hub.blob(&second_sha).await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    let made = save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({
+            "project": "fresh",
+            "create": true,
+            "provider": "modal",
+            "icon": "icon.png",
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made["icon"], first_sha.as_str());
+    let fresh = hub.db().project_by_name("fresh").await.unwrap().unwrap();
+    assert_eq!(fresh.icon.as_deref(), Some(first_sha.as_str()));
+    assert_eq!(hub.blob(&first_sha).await.unwrap(), first);
+}
+
+#[tokio::test]
+async fn a_project_icon_file_must_exist_be_a_png_be_128_and_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, hub) = serve(dir.path()).await;
+    let (_, machine, caller) = manager_caller(&hub).await;
+    let target = project(&hub, "checked").await;
+    let good = crate::icon_png([0xd9, 0x48, 0x0f, 0xff]);
+    let good_sha = sha256_hex(&good);
+    let mut wrong_size = crate::icon_png([0xd9, 0x48, 0x0f, 0xff]);
+    wrong_size[16..20].copy_from_slice(&64u32.to_be_bytes());
+    let mut files = HashMap::new();
+    files.insert("/work/icon.png".to_string(), IconFile::Bytes(good.clone()));
+    files.insert(
+        "/work/markup.png".to_string(),
+        IconFile::Text("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into()),
+    );
+    files.insert(
+        "/work/wrong-size.png".to_string(),
+        IconFile::Bytes(wrong_size),
+    );
+    files.insert(
+        "/work/big.png".to_string(),
+        IconFile::Bytes(vec![0u8; MAX_PROJECT_ICON_BYTES + 1]),
+    );
+    serve_icon_files(&hub, machine, files).await;
+
+    save_icon(
+        &hub,
+        machine,
+        caller.id,
+        serde_json::json!({ "project": "checked", "icon": "icon.png" }),
+    )
+    .await
+    .unwrap();
+
+    for (icon, want) in [
+        ("nope.png", "not found"),
+        ("markup.png", "PNG"),
+        ("wrong-size.png", "128 by 128"),
+        ("big.png", "too big"),
+    ] {
+        let err = save_icon(
+            &hub,
+            machine,
+            caller.id,
+            serde_json::json!({ "project": "checked", "icon": icon }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(want), "{icon}: {err}");
+        assert!(err.contains(icon), "{icon}: {err}");
+        assert_eq!(
+            hub.db()
+                .project(target.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some(good_sha.as_str()),
+            "{icon}: {err}"
+        );
+    }
+    assert_eq!(hub.blob(&good_sha).await.unwrap(), good);
 }
 
 #[tokio::test]
