@@ -9,6 +9,7 @@ pub mod git;
 pub mod git_proxy;
 pub mod images;
 pub mod local;
+pub mod machine_key;
 pub mod mise;
 pub mod paths;
 pub mod phone;

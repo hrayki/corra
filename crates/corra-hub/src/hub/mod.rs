@@ -665,6 +665,16 @@ impl Hub {
         code: &str,
         name_override: Option<String>,
     ) -> Result<Option<(Machine, String)>> {
+        self.consume_machine_pairing_code_with_key(code, name_override, None)
+            .await
+    }
+
+    pub async fn consume_machine_pairing_code_with_key(
+        &self,
+        code: &str,
+        name_override: Option<String>,
+        machine_key: Option<String>,
+    ) -> Result<Option<(Machine, String)>> {
         let normalized = code.trim().to_uppercase().replace(['-', ' '], "");
         let entry = {
             let mut map = self.machine_pairing.lock().unwrap();
@@ -685,23 +695,34 @@ impl Hub {
             })
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "computer".into());
+        let machine_key = machine_key
+            .map(|key| {
+                key.trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(256)
+                    .collect::<String>()
+            })
+            .filter(|key| !key.is_empty());
         let token = new_token("cm");
+        let (machine, created) = self
+            .db
+            .claim_paired_machine(pick_name, machine_key, hash_token(&token))
+            .await?;
+        if !created {
+            self.detach_runner(machine);
+            self.db
+                .move_machine(machine, MachineStatus::Offline)
+                .await?;
+        }
+        self.computer_project(machine).await?;
         let mut m = self
             .db
-            .insert_machine(crate::db::NewMachine {
-                name: pick_name,
-                provider: "existing".into(),
-                kind: None,
-                project: None,
-                size: String::new(),
-                token_hash: hash_token(&token),
-                provider_ref: None,
-                status: MachineStatus::Offline,
-            })
-            .await?;
-        self.computer_project(m.id).await?;
+            .machine(machine)
+            .await?
+            .ok_or_else(|| anyhow!("no such machine"))?;
         self.decorate_machine(&mut m);
-        self.publish_machine(m.id).await;
+        self.publish_machine(machine).await;
         Ok(Some((m, token)))
     }
 

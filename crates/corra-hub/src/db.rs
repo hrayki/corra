@@ -680,6 +680,53 @@ impl Db {
         Ok(self.machine(id).await?.expect("just inserted"))
     }
 
+    pub async fn claim_paired_machine(
+        &self,
+        name: String,
+        machine_key: Option<String>,
+        token_hash: String,
+    ) -> Result<(MachineId, bool)> {
+        let id = new_id();
+        let now = now_ms();
+        let existing = self
+            .write(move |c| -> rusqlite::Result<Option<MachineId>> {
+                if let Some(key) = machine_key.as_deref()
+                    && let Some(raw) = c
+                        .query_row(
+                            "SELECT id FROM machines WHERE machine_key = ?1 AND provider = ?2 AND status NOT IN ('destroying', 'destroyed') ORDER BY created_at LIMIT 1",
+                            params![key, EXISTING_PROVIDER],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?
+                {
+                    let found = uuid(raw);
+                    let n = c.execute(
+                        "UPDATE machines SET token_hash = ?2 WHERE id = ?1",
+                        params![found.to_string(), token_hash],
+                    )?;
+                    if n > 0 {
+                        changes::note(c, ChangeKind::Machine, found)?;
+                    }
+                    return Ok(Some(found));
+                }
+                c.execute(
+                    "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind, machine_key) VALUES (?1, ?2, ?3, 'offline', NULL, '', ?4, NULL, ?5, NULL, ?6)",
+                    params![
+                        id.to_string(),
+                        name,
+                        EXISTING_PROVIDER,
+                        token_hash,
+                        now,
+                        machine_key
+                    ],
+                )?;
+                changes::note(c, ChangeKind::Machine, id)?;
+                Ok(None)
+            })
+            .await?;
+        Ok((existing.unwrap_or(id), existing.is_none()))
+    }
+
     pub async fn machine_by_token(&self, token_hash: &str) -> Result<Option<MachineAuth>> {
         let token_hash = token_hash.to_string();
         self.read(move |c| {
@@ -953,6 +1000,21 @@ impl Db {
             let n = c.execute(
                 "UPDATE machines SET name = ?2 WHERE id = ?1",
                 params![id.to_string(), name],
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_machine_key(&self, id: MachineId, machine_key: Option<&str>) -> Result<()> {
+        let machine_key = machine_key.map(str::to_string);
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
+                "UPDATE machines SET machine_key = ?2 WHERE id = ?1",
+                params![id.to_string(), machine_key],
             )?;
             if n > 0 {
                 changes::note(c, ChangeKind::Machine, id)?;

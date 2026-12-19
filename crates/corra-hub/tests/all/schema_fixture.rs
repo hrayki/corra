@@ -139,6 +139,10 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
         .set_machine_sleep_ref(sleeper.id, Some("im-fixture"))
         .await
         .unwrap();
+    hub.db()
+        .set_machine_key(laptop.id, Some("fixture-laptop-key"))
+        .await
+        .unwrap();
     (laptop, sleeper)
 }
 

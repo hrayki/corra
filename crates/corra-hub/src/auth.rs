@@ -581,6 +581,18 @@ pub struct MachinePairFinish {
     code: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(
+        default,
+        alias = "host_key",
+        alias = "host_id",
+        alias = "hardware_id",
+        alias = "device_id",
+        alias = "fingerprint",
+        alias = "machine_fingerprint",
+        alias = "machine_id",
+        alias = "install_id"
+    )]
+    machine_key: Option<String>,
 }
 
 pub async fn pair_machine_finish(
@@ -595,7 +607,7 @@ pub async fn pair_machine_finish(
     }
     match s
         .hub
-        .consume_machine_pairing_code(&body.code, body.name)
+        .consume_machine_pairing_code_with_key(&body.code, body.name, body.machine_key)
         .await
     {
         Ok(Some((m, token))) => Json(json!({

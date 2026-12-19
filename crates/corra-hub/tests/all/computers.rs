@@ -100,6 +100,39 @@ async fn pair(hub: &HubRef, base_url: &str, name: &str) -> MachineId {
     paired["machine_id"].as_str().unwrap().parse().unwrap()
 }
 
+async fn pair_with_key(
+    hub: &HubRef,
+    base_url: &str,
+    name: &str,
+    machine_key: Option<&str>,
+) -> (MachineId, String) {
+    let created = exec_call(
+        hub,
+        AppCall::CreatePairingCode {
+            name: Some(name.into()),
+        },
+    )
+    .await
+    .unwrap();
+    let code = created["code"].as_str().unwrap().to_string();
+    let mut body = serde_json::json!({ "code": code });
+    if let Some(key) = machine_key {
+        body["machine_key"] = serde_json::json!(key);
+    }
+    let paired: Value = reqwest::Client::new()
+        .post(format!("{base_url}/pair/machine"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = paired["machine_id"].as_str().unwrap().parse().unwrap();
+    let token = paired["token"].as_str().unwrap().to_string();
+    (id, token)
+}
+
 async fn own_project(hub: &HubRef, machine: MachineId) -> Project {
     hub.db()
         .projects()
@@ -150,6 +183,112 @@ async fn pairing_gives_a_computer_a_project_named_after_it_at_its_home() {
     let t = start(&hub, project.id, None).await;
     assert_eq!((t.cwd.as_str(), t.machine), ("~", Some(machine)));
     assert_eq!(prompt_on(&hub, machine, &mut rx).await.cwd, "~");
+}
+
+#[tokio::test]
+async fn pairing_the_same_computer_again_reuses_its_machine_and_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let (first, old_token) = pair_with_key(&hub, &base_url, "os", Some("host-key-one")).await;
+    let project = own_project(&hub, first).await;
+    hub.change_project(
+        project.id,
+        ProjectChange {
+            rules: Some("Run the checks.".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.change_machine(first, None, Some(true), Some(true))
+        .await
+        .unwrap();
+    let thread = start(&hub, project.id, None).await;
+    let _rx = connect_runner(&hub, first).await;
+    assert!(hub.runner_connected(first));
+
+    let (second, new_token) = pair_with_key(&hub, &base_url, "os", Some("host-key-one")).await;
+
+    assert!(!hub.runner_connected(second));
+
+    assert_eq!(second, first, "re-pairing keeps the machine's id");
+    assert_ne!(new_token, old_token);
+    assert!(
+        hub.auth_machine_token(&old_token).await.unwrap().is_none(),
+        "re-pairing revokes the old token"
+    );
+    assert_eq!(
+        hub.auth_machine_token(&new_token)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        first
+    );
+    let kept = own_project(&hub, second).await;
+    assert_eq!(
+        kept.id, project.id,
+        "re-pairing keeps the computer's project"
+    );
+    assert_eq!(kept.name, "os");
+    assert_eq!(kept.rules, "Run the checks.");
+    assert_eq!(
+        (
+            hub.machine_prefs(second).await.use_hub_logins,
+            hub.machine_prefs(second).await.apply_setup
+        ),
+        (true, true),
+        "re-pairing keeps the machine's settings"
+    );
+    assert_eq!(
+        hub.db().thread(thread.id).await.unwrap().unwrap().project,
+        project.id,
+        "re-pairing keeps the computer's threads"
+    );
+    assert_eq!(hub.db().machines().await.unwrap().len(), 1);
+    assert_eq!(hub.db().projects().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn two_computers_with_the_same_name_stay_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let (one, one_token) = pair_with_key(&hub, &base_url, "os", Some("host-key-one")).await;
+    let (two, two_token) = pair_with_key(&hub, &base_url, "os", Some("host-key-two")).await;
+    assert_ne!(one, two);
+    assert_ne!(
+        own_project(&hub, one).await.id,
+        own_project(&hub, two).await.id
+    );
+    assert_eq!(own_project(&hub, one).await.name, "os");
+    assert_eq!(own_project(&hub, two).await.name, "os-2");
+    assert_eq!(
+        hub.auth_machine_token(&one_token)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        one
+    );
+    assert_eq!(
+        hub.auth_machine_token(&two_token)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        two
+    );
+}
+
+#[tokio::test]
+async fn an_older_runner_without_a_machine_key_pairs_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let (one, _) = pair_with_key(&hub, &base_url, "os", None).await;
+    let (two, _) = pair_with_key(&hub, &base_url, "os", None).await;
+    assert_ne!(one, two);
+    assert_eq!(own_project(&hub, one).await.name, "os");
+    assert_eq!(own_project(&hub, two).await.name, "os-2");
 }
 
 #[tokio::test]

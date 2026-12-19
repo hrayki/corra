@@ -98,12 +98,16 @@ fn default_hostname() -> Option<String> {
 async fn pair(cli: PairArgs) -> Result<()> {
     let hub = cli.hub.trim().trim_end_matches('/').to_string();
     let name = cli.name.or_else(default_hostname);
+    let mut body = serde_json::json!({
+        "code": cli.code.trim(),
+        "name": name,
+    });
+    if let Some(key) = corra_runner::machine_key::machine_key() {
+        body["machine_key"] = serde_json::json!(key);
+    }
     let resp = corra_runner::tls::hub_http_client(None)
         .post(format!("{hub}/pair/machine"))
-        .json(&serde_json::json!({
-            "code": cli.code.trim(),
-            "name": name,
-        }))
+        .json(&body)
         .send()
         .await
         .with_context(|| format!("reaching {hub}/pair/machine"))?;

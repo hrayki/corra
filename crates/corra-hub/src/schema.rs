@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    paired_machine_keys,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1666,6 +1667,15 @@ fn phone_machines(tx: &Transaction) -> Result<()> {
          ALTER TABLE settings ADD COLUMN phone_size TEXT NOT NULL DEFAULT '4x8';
          ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
          ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn paired_machine_keys(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE machines ADD COLUMN machine_key TEXT;
+         CREATE UNIQUE INDEX machines_by_machine_key ON machines(machine_key)
+           WHERE machine_key IS NOT NULL AND status NOT IN ('destroying', 'destroyed');",
     )?;
     Ok(())
 }
