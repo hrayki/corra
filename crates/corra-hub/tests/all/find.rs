@@ -474,11 +474,24 @@ async fn find_reads_a_long_log_in_chunks_without_losing_or_repeating_a_match() {
     let mut log = Log::new(&hub).await;
     let turn = new_id().to_string();
     let mut said = vec![log.ask(&turn, "watch the okapi").await];
-    let notice = json!({ "kind": "notice", "level": "info", "text": "okapi notice" });
+    let notice: Event = serde_json::from_value(
+        json!({ "kind": "notice", "level": "info", "text": "okapi notice" }),
+    )
+    .unwrap();
     for edge in [2000, 2001, 4000, 4001] {
-        let mut at = hub.db().thread(log.thread).await.unwrap().unwrap().last_seq;
-        while at < edge - 1 {
-            at = log.add(notice.clone()).await;
+        let at = hub.db().thread(log.thread).await.unwrap().unwrap().last_seq;
+        let events: Vec<StoredEvent> = (at + 1..=edge - 1)
+            .map(|seq| StoredEvent {
+                seq,
+                ts: 1,
+                event: notice.clone(),
+            })
+            .collect();
+        if !events.is_empty() {
+            hub.db()
+                .insert_imported_events(log.thread, events)
+                .await
+                .unwrap();
         }
         said.push(log.say(&turn, "the okapi moved").await);
     }
