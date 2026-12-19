@@ -1268,6 +1268,12 @@ impl Hub {
         if changed("settled") || changed("hidden") {
             self.github_recheck().await;
         }
+        if changed("settled")
+            && c.settled == Some(true)
+            && let Err(e) = self.take_queue(thread).await
+        {
+            tracing::warn!(%thread, "couldn't drop the messages waiting for the thread: {e:#}");
+        }
         if (changed("settled") && c.settled == Some(true))
             || (changed("hidden") && c.hidden == Some(true))
         {

@@ -215,6 +215,57 @@ async fn a_message_sent_while_away_waits_behind_the_one_the_computer_had_not_tak
 }
 
 #[tokio::test]
+async fn settling_a_thread_drops_the_message_waiting_for_its_offline_computer() {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("before settle"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("before settle".to_string(), Some(o.machine))]
+    );
+
+    corra_hub::calls::exec_call(
+        &o.hub,
+        corra_proto::app::AppCall::UpdateThread {
+            thread: o.thread,
+            title: None,
+            pinned: None,
+            settled: Some(true),
+            hidden: None,
+            settings: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(queued(&o).await.is_empty());
+    assert!(
+        o.hub
+            .db()
+            .thread(o.thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .settled_at
+            .is_some()
+    );
+
+    o.hub
+        .send(o.thread, text("after settle"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("after settle".to_string(), Some(o.machine))]
+    );
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "after settle");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_message_sent_while_away_mid_turn_goes_once_the_left_turn_is_closed() {
     let o = computer(ThreadStatus::Running).await;
     o.hub.send(o.thread, text("B"), None, true).await.unwrap();
