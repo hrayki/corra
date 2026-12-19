@@ -329,7 +329,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     && !hub.providers().is_starting(m.id)
                 {
                     tracing::warn!(machine = %m.name, "a machine was lost");
-                    lost(hub, &m).await;
+                    let _ = lost(hub, &m).await;
                 }
             }
             MachineStatus::Creating | MachineStatus::Failed => {
@@ -343,7 +343,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     .starting
                     .unwrap_or(m.created_at);
                 if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
-                    lost(hub, &m).await;
+                    let _ = lost(hub, &m).await;
                 }
             }
             MachineStatus::Destroying => {
@@ -582,9 +582,20 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
     }
 }
 
-pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
+pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
     if !hub.begin_sleep(m.id) {
-        return;
+        return false;
+    }
+    if hub
+        .db()
+        .machine(m.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|x| x.status == MachineStatus::Asleep)
+    {
+        hub.end_sleep(m.id).await;
+        return true;
     }
     'done: {
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
@@ -669,6 +680,7 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
         }
     }
     hub.end_sleep(m.id).await;
+    true
 }
 
 pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
