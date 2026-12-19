@@ -275,11 +275,13 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             .iter()
             .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
-        let watched = hub.watched(&on_machine);
+        let watched_panel = phone == Some(m.id) && hub.phone_panel_watched();
+        let watched = hub.watched(&on_machine) || watched_panel;
         if running {
             hub.touch_machine(m.id);
         }
-        let held = phone == Some(m.id) && crate::phone::held_by_thread(hub).await;
+        let held =
+            phone == Some(m.id) && (crate::phone::held_by_thread(hub).await || watched_panel);
         let since = hub.db().machine_since(m.id).await?;
         let last = hub
             .last_activity(m.id)

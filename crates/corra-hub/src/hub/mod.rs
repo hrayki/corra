@@ -91,6 +91,12 @@ impl EphemeralMachine {
 
 const APP_IN_USE_MS: i64 = 10 * 60 * 1000;
 
+#[derive(Default)]
+struct PhonePanels {
+    clients: HashSet<u64>,
+    direct: usize,
+}
+
 pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
@@ -128,6 +134,7 @@ pub struct Hub {
     sleeping: Mutex<HashSet<MachineId>>,
     slept: tokio::sync::Notify,
     phone_generation: watch::Sender<u64>,
+    phone_panels: Mutex<PhonePanels>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -311,6 +318,7 @@ impl Hub {
             sleeping: Mutex::new(HashSet::new()),
             slept: tokio::sync::Notify::new(),
             phone_generation: watch::channel(0).0,
+            phone_panels: Mutex::new(PhonePanels::default()),
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -1130,6 +1138,38 @@ impl Hub {
                 w.remove(&thread);
             }
         }
+    }
+
+    pub(crate) fn phone_panel_open(&self, client: Option<u64>) {
+        let mut p = self.phone_panels.lock().unwrap();
+        match client {
+            Some(id) => {
+                p.clients.insert(id);
+            }
+            None => p.direct += 1,
+        }
+    }
+
+    pub(crate) fn phone_panel_close(&self, client: Option<u64>) -> bool {
+        let mut p = self.phone_panels.lock().unwrap();
+        match client {
+            Some(id) => {
+                p.clients.remove(&id);
+            }
+            None => p.direct = p.direct.saturating_sub(1),
+        }
+        !p.clients.is_empty() || p.direct > 0
+    }
+
+    pub(crate) fn phone_panel_leave(&self, client: u64) -> bool {
+        let mut p = self.phone_panels.lock().unwrap();
+        let removed = p.clients.remove(&client);
+        removed && p.clients.is_empty() && p.direct == 0
+    }
+
+    pub(crate) fn phone_panel_watched(&self) -> bool {
+        let p = self.phone_panels.lock().unwrap();
+        !p.clients.is_empty() || p.direct > 0
     }
 
     pub async fn set_live_status(&self, thread: ThreadId, status: Value) {

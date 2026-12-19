@@ -156,6 +156,7 @@ mod all {
     mod merge;
     mod outdated;
     mod phone;
+    mod phone_panel;
     mod projects;
     mod push;
     mod queue;

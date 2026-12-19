@@ -119,7 +119,7 @@ test('the phone screen is named, shows a focus ring and lets Tab move focus out'
   }
 })
 
-test('reconnecting the hub does not wake the phone while the panel stays open', async () => {
+test('reconnecting the hub keeps the phone panel watched while it stays open', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   await context.addInitScript(() => {
     Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
@@ -137,7 +137,7 @@ test('reconnecting the hub does not wake the phone while the panel stays open', 
     await page.evaluate(() => window.phoneFixture.setConnection(true))
     await page.getByRole('application').waitFor()
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
-    assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length), 0)
+    assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length), 1)
   } finally {
     await context.close()
   }
@@ -168,6 +168,7 @@ test('closing the phone panel while it starts never opens the phone', async () =
     await page.goto(`${base}tests/phone/index.html`)
     await page.waitForFunction(() => typeof window.resolveVideo === 'function')
     await page.evaluate(() => window.phoneFixture.unmount())
+    assert.ok(await page.evaluate(() => window.phoneCalls.some((c) => c.op === 'phone_close')))
     await page.evaluate(() => {
       window.phoneCalls.length = 0
       window.resolveVideo({ supported: true })

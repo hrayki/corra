@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
+import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ChevronLeft from 'lucide-solid/icons/chevron-left'
 import Circle from 'lucide-solid/icons/circle'
@@ -88,7 +88,7 @@ export function PhonePanel() {
   let decoder: VideoDecoder | undefined
   let poll: number | undefined
   let fallback: number | undefined
-  let opened = false
+  let watching = false
   let generation = 0
 
   const send = (input: PhoneInput) => void call({ op: 'phone_input', input }).catch((e) => console.warn("couldn't send phone input", e))
@@ -100,6 +100,21 @@ export function PhonePanel() {
     fallback = undefined
   }
 
+  const watch = () => {
+    if (watching || !hubConnected() || !enabled()) return
+    watching = true
+    void call({ op: 'phone_open' })
+      .then((s) => setPhone(s))
+      .catch((e) => setError(errorText(e)))
+  }
+
+  const unwatch = () => {
+    if (!watching) return
+    watching = false
+    if (!hubConnected()) return
+    void call({ op: 'phone_close' }).catch((e) => console.warn("couldn't close the phone's screen", e))
+  }
+
   const close = () => {
     generation++
     stop?.()
@@ -107,10 +122,6 @@ export function PhonePanel() {
     clearTimers()
     if (decoder && decoder.state !== 'closed') decoder.close()
     decoder = undefined
-    if (opened) {
-      opened = false
-      void call({ op: 'phone_close' }).catch((e) => console.warn("couldn't close the phone's screen", e))
-    }
     setShown(false)
   }
 
@@ -218,7 +229,6 @@ export function PhonePanel() {
       }
       decoder.decode(new EncodedVideoChunk({ type: m.key ? 'key' : 'delta', timestamp: n++ * 33333, data: chunk }))
     })
-    opened = true
     fallback = window.setTimeout(() => {
       if (gen !== generation) return
       if (!shown() && live()) {
@@ -238,12 +248,16 @@ export function PhonePanel() {
     }
   }
 
-  onMount(() => {
-    if (!hubConnected() || !enabled()) return
-    void call({ op: 'phone_open' })
-      .then((s) => setPhone(s))
-      .catch((e) => setError(errorText(e)))
-  })
+  createEffect(
+    on(
+      () => [hubConnected(), enabled()] as const,
+      ([up, on]) => {
+        if (up && on) watch()
+        else if (!up) watching = false
+        else unwatch()
+      },
+    ),
+  )
   createEffect(
     on(
       () => [status(), phone()?.id] as const,
@@ -253,7 +267,10 @@ export function PhonePanel() {
       },
     ),
   )
-  onCleanup(close)
+  onCleanup(() => {
+    close()
+    unwatch()
+  })
 
   const point = (e: MouseEvent) => {
     const el = live() ? canvas : box.querySelector('img')

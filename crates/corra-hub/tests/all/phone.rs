@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,9 +32,14 @@ struct Fake {
     fail_sleep: Arc<AtomicBool>,
     fail_wake: Arc<AtomicBool>,
     gone: Arc<AtomicBool>,
+    stops: Arc<AtomicUsize>,
 }
 
 impl Fake {
+    fn stops(&self) -> usize {
+        self.stops.load(Ordering::Relaxed)
+    }
+
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "the fake phone answers its own messages and ignores the rest"
@@ -53,6 +58,7 @@ impl Fake {
         let uploads = self.uploads.clone();
         let boot_gate = self.boot_gate.clone();
         let fail_boot = self.fail_boot.clone();
+        let stops = self.stops.clone();
         let base = hub.providers().hub_url.clone();
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -61,14 +67,10 @@ impl Fake {
                         id,
                         body: RunnerRequest::Phone { action },
                     } => {
-                        let failed =
-                            matches!(&action, PhoneOp::Boot) && fail_boot.load(Ordering::Relaxed);
+                        let boot = matches!(&action, PhoneOp::Boot);
+                        let failed = boot && fail_boot.load(Ordering::Relaxed);
                         calls.lock().unwrap().push(format!("phone {action:?}"));
-                        let gate = if matches!(&action, PhoneOp::Boot) {
-                            boot_gate.lock().unwrap().take()
-                        } else {
-                            None
-                        };
+                        let gate = boot.then(|| boot_gate.lock().unwrap().take()).flatten();
                         if let Some((started, release)) = gate {
                             started.notify_one();
                             release.notified().await;
@@ -130,6 +132,9 @@ impl Fake {
                         .push(format!("tunnel data {id} {data}")),
                     HubMsg::TunnelClose { id } => {
                         calls.lock().unwrap().push(format!("tunnel close {id}"))
+                    }
+                    HubMsg::PhoneStop => {
+                        stops.fetch_add(1, Ordering::Relaxed);
                     }
                     _ => {}
                 }
@@ -295,7 +300,7 @@ async fn add_caller(hub: &HubRef, project: ProjectId, title: &str) -> (MachineId
     (machine, thread.id)
 }
 
-async fn end_turn(hub: &HubRef, thread: ThreadId) {
+pub(super) async fn end_turn(hub: &HubRef, thread: ThreadId) {
     hub.append(
         thread,
         None,
@@ -314,18 +319,24 @@ async fn end_turn(hub: &HubRef, thread: ThreadId) {
     .unwrap();
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    hub: HubRef,
+    pub(super) hub: HubRef,
     fake: Arc<Fake>,
-    base: String,
-    machine_a: MachineId,
-    thread_a: ThreadId,
+    pub(super) base: String,
+    pub(super) machine_a: MachineId,
+    pub(super) thread_a: ThreadId,
     machine_b: MachineId,
     thread_b: ThreadId,
 }
 
-async fn fixture() -> Fixture {
+impl Fixture {
+    pub(super) fn stops(&self) -> usize {
+        self.fake.stops()
+    }
+}
+
+pub(super) async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -376,11 +387,11 @@ async fn fixture() -> Fixture {
     }
 }
 
-async fn machine_status(f: &Fixture, id: MachineId) -> MachineStatus {
+pub(super) async fn machine_status(f: &Fixture, id: MachineId) -> MachineStatus {
     f.hub.db().machine(id).await.unwrap().unwrap().status
 }
 
-async fn start_as(f: &Fixture, machine: MachineId, thread: ThreadId) -> MachineId {
+pub(super) async fn start_as(f: &Fixture, machine: MachineId, thread: ThreadId) -> MachineId {
     corra_hub::tools::call(&f.hub, machine, thread, "t1", "phone.start", json!({}))
         .await
         .unwrap();

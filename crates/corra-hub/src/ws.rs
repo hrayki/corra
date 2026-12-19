@@ -471,6 +471,22 @@ async fn app_loop(
             }
             hub.app_used();
             let id = req.id;
+            if matches!(req.body, AppCall::PhoneOpen | AppCall::PhoneClose) {
+                let reply = match handle_app_call(&hub, &tx, &subs, &client, req.body).await {
+                    Ok(v) => HubToApp::Reply {
+                        id,
+                        ok: Some(v),
+                        err: None,
+                    },
+                    Err(e) => HubToApp::Reply {
+                        id,
+                        ok: None,
+                        err: Some(format!("{e:#}")),
+                    },
+                };
+                tx.send(&reply).await;
+                continue;
+            }
             let hub = hub.clone();
             let tx2 = tx.clone();
             let subs = subs.clone();
@@ -519,6 +535,7 @@ async fn app_loop(
     for t in subs.lock().unwrap().drain() {
         hub.watch(t, false);
     }
+    crate::phone::panel_client_gone(&hub, client.id).await;
     crate::notify::set_presence(&hub, client.id, false);
     result
 }
@@ -646,6 +663,12 @@ async fn handle_app_call(
             crate::auth::list_sessions(hub, Some(&client.session)).await?,
             |r| r.sessions,
         )?,
+        AppCall::PhoneOpen => reply(crate::phone::panel_open_for(hub, client.id).await, |r| {
+            r.phone_open
+        })?,
+        AppCall::PhoneClose => reply(crate::phone::panel_close_for(hub, client.id).await, |r| {
+            r.phone_close
+        })?,
         AppCall::Subscribe {
             thread,
             after_seq,
