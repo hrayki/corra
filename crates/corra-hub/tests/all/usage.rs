@@ -1,4 +1,4 @@
-use corra_hub::db::Db;
+use corra_hub::db::{Db, SCHEMA_VERSION, schema_of};
 use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
@@ -973,4 +973,43 @@ async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work(
         .find(|a| a["agent"] == "claude")
         .unwrap();
     assert!(claude["windows"].as_array().unwrap().is_empty() && claude["note"].is_string());
+}
+
+#[tokio::test]
+async fn a_v54_database_gains_the_usage_report_indexes() {
+    let dir = super::schema::fixture_of("corra-v54.db");
+    let path = dir.path().join("corra.db");
+    let _hub = super::schema::migrate(dir.path()).await;
+    assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let names: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
+             ('usage_turns_by_ts', 'limit_readings_by_at', 'limit_readings_by_agent_window', 'exa_calls_by_ts', 'machine_usage_by_end')
+             ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "exa_calls_by_ts",
+            "limit_readings_by_agent_window",
+            "limit_readings_by_at",
+            "machine_usage_by_end",
+            "usage_turns_by_ts"
+        ]
+    );
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'usage_turns_by_ts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("agent"), "{sql}");
+    assert!(sql.contains("compactions"), "{sql}");
 }

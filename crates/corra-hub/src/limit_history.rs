@@ -2,7 +2,7 @@ use corra_proto::app::{LimitCause, LimitReading};
 use corra_proto::{AgentKind, ThreadId, UsageWindow};
 use rusqlite::{Connection, params};
 
-const MAX_READINGS: usize = 2000;
+const MAX_READINGS: usize = 1000;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Why {
@@ -119,10 +119,12 @@ pub fn since(
         Some(since) => c
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM limit_readings WHERE id IN (
-                     SELECT id FROM (
-                         SELECT id, MAX(at) FROM limit_readings
-                          WHERE at < ?1 AND cause != 'resume' AND {AGENTS}
-                          GROUP BY agent, window))
+                     SELECT (SELECT lr.id FROM limit_readings lr
+                              WHERE lr.agent = d.agent AND lr.window = d.window
+                                AND lr.at < ?1 AND lr.cause != 'resume'
+                                AND (?2 IS NULL OR lr.agent IN (SELECT value FROM json_each(?2)))
+                              ORDER BY lr.at DESC, lr.id DESC LIMIT 1)
+                     FROM (SELECT DISTINCT agent, window FROM limit_readings) d)
                  ORDER BY at, id"
             ))?
             .query_map(params![since, agents], row)?
@@ -132,12 +134,12 @@ pub fn since(
         None => vec![],
     };
     let since = since.unwrap_or(i64::MIN);
-    let (n, first, last, windows): (i64, Option<i64>, Option<i64>, i64) = c.query_row(
+    let (n, first, last): (i64, Option<i64>, Option<i64>) = c.query_row(
         &format!(
-            "SELECT COUNT(*), MIN(at), MAX(at), COUNT(DISTINCT agent || ' ' || window) FROM limit_readings WHERE at >= ?1 AND {AGENTS}"
+            "SELECT COUNT(*), MIN(at), MAX(at) FROM limit_readings WHERE at >= ?1 AND {AGENTS}"
         ),
-        params![since, agents],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        params![since, &agents],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let (Some(first), Some(last)) = (first, last) else {
         return Ok((before, false));
@@ -153,6 +155,13 @@ pub fn since(
         );
         return Ok((before, false));
     }
+    let windows: i64 = c.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM limit_readings WHERE at >= ?1 AND {AGENTS} GROUP BY agent, window)"
+        ),
+        params![since, &agents],
+        |r| r.get(0),
+    )?;
     let buckets = (MAX_READINGS as i64 / windows.max(1)).max(1);
     let width = (last - first) / buckets + 1;
     let mut st = c.prepare(&format!(
@@ -296,5 +305,72 @@ mod tests {
         let (recent, thinned) = since(&c, Some(2_900_000), None).unwrap();
         assert!(!thinned);
         assert_eq!(recent.len(), 200 + 2);
+    }
+
+    #[test]
+    fn the_reading_before_a_range_skips_resumes_and_takes_the_latest_at_that_time() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE limit_readings (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, window TEXT NOT NULL,
+             at INTEGER NOT NULL, label TEXT NOT NULL, used_pct REAL, resets_at INTEGER, blocked INTEGER NOT NULL,
+             cause TEXT NOT NULL DEFAULT 'reading', thread TEXT);
+             CREATE TABLE threads (id TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        let reading = (LimitCause::Reading, None);
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 10.0, false),
+            100,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 20.0, false),
+            200,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 30.0, false),
+            200,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Codex,
+            &reading,
+            &window("five_hour", 50.0, false),
+            150,
+        )
+        .unwrap();
+        resumed(&c, AgentKind::Claude, corra_proto::new_id(), 300).unwrap();
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 40.0, false),
+            400,
+        )
+        .unwrap();
+
+        let (all, thinned) = since(&c, Some(400), None).unwrap();
+        assert!(!thinned);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all[0].at, 150);
+        assert_eq!(all[1].at, 200);
+        assert_eq!(all[1].used_pct, Some(30.0));
+        assert_eq!(all[2].at, 400);
+        assert!(all.iter().all(|r| r.cause != LimitCause::Resume));
+
+        let (claude, _) = since(&c, Some(400), Some(&[AgentKind::Claude])).unwrap();
+        assert_eq!(claude.len(), 2, "{claude:?}");
+        assert_eq!(claude[0].used_pct, Some(30.0));
     }
 }

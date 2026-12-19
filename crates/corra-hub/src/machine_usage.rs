@@ -180,8 +180,12 @@ pub fn spans(
     let floor = since.unwrap_or(i64::MIN);
     let mut st = c.prepare(
         "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.state, u.start_at, u.end_at
-         FROM machine_usage u LEFT JOIN machines m ON m.id = u.machine
-         WHERE (u.end_at IS NULL OR u.end_at > ?1) AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)",
+         FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
+         WHERE u.end_at > ?1 AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
+         UNION ALL
+         SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.state, u.start_at, u.end_at
+         FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
+         WHERE u.end_at IS NULL AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)",
     )?;
     st.query_map(params![floor, until, project], |r| {
         Ok(SpanRow {
@@ -200,10 +204,11 @@ pub fn spans(
 }
 
 pub struct ExaRow {
-    pub ts: i64,
-    pub tool: String,
     pub thread: Option<String>,
     pub project: String,
+    pub calls: i64,
+    pub searches: i64,
+    pub fetches: i64,
     pub usd: f64,
 }
 
@@ -215,17 +220,23 @@ pub fn exa_calls(
 ) -> rusqlite::Result<Vec<ExaRow>> {
     let project = project.map(|p| p.to_string());
     let mut st = c.prepare(
-        "SELECT ts, tool, thread, project, usd FROM exa_calls
-         WHERE ts >= ?1 AND ts <= ?2 AND (?3 IS NULL OR project = ?3)",
+        "SELECT thread, project, COUNT(*),
+            SUM(CASE WHEN substr(tool, 1, 10) = 'web_search' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN tool = 'web_fetch_exa' THEN 1 ELSE 0 END),
+            SUM(usd)
+         FROM exa_calls
+         WHERE ts >= ?1 AND ts <= ?2 AND (?3 IS NULL OR project = ?3)
+         GROUP BY thread, project",
     )?;
     let floor = since.unwrap_or(i64::MIN);
     st.query_map(params![floor, until, project], |r| {
         Ok(ExaRow {
-            ts: r.get(0)?,
-            tool: r.get(1)?,
-            thread: r.get(2)?,
-            project: r.get(3)?,
-            usd: r.get(4)?,
+            thread: r.get(0)?,
+            project: r.get(1)?,
+            calls: r.get(2)?,
+            searches: r.get(3)?,
+            fetches: r.get(4)?,
+            usd: r.get(5)?,
         })
     })?
     .collect()

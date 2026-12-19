@@ -101,23 +101,25 @@ function WindowRow(props: { line: LimitLine; since: number; until: number; now?:
   }
   const shown = () => props.now ?? last()
   const runs = () => {
-    const out: { x0: number; x1: number; y: number; blocked: boolean }[][] = []
+    const done: { d: string; area: string; blocked: { x0: number; x1: number }[] }[] = []
     let run: { x0: number; x1: number; y: number; blocked: boolean }[] = []
+    const flush = () => {
+      if (!run.length) return
+      const d = run.map((s, i) => `${i === 0 ? `M${s.x0},${s.y}` : `V${s.y}`}H${s.x1}`).join('')
+      done.push({ d, area: `${d}V${y(0)}H${run[0].x0}Z`, blocked: run.filter((s) => s.blocked) })
+      run = []
+    }
     props.line.points.forEach((p, i) => {
       const end = props.line.points[i + 1]?.at ?? props.until
       if (p.pct === undefined) {
-        if (run.length) out.push(run)
-        run = []
+        flush()
         return
       }
       run.push({ x0: x(p.at), x1: x(end), y: y(p.pct), blocked: p.blocked })
     })
-    if (run.length) out.push(run)
-    return out
+    flush()
+    return done
   }
-  const path = (run: { x0: number; x1: number; y: number }[]) =>
-    run.map((s, i) => `${i === 0 ? `M${s.x0},${s.y}` : `V${s.y}`}H${s.x1}`).join('')
-  const area = (run: { x0: number; x1: number; y: number }[]) => `${path(run)}V${y(0)}H${run[0].x0}Z`
   const color = () => seriesColor(props.line.agent)
   return (
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 sm:flex-nowrap">
@@ -137,11 +139,11 @@ function WindowRow(props: { line: LimitLine; since: number; until: number; now?:
             <For each={runs()}>
               {(run) => (
                 <>
-                  <For each={run.filter((s) => s.blocked)}>
+                  <For each={run.blocked}>
                     {(s) => <rect x={s.x0} y={y(100)} width={Math.max(1, s.x1 - s.x0)} height={y(0) - y(100)} class="fill-bad/15" />}
                   </For>
-                  <path d={area(run)} fill={color()} fill-opacity="0.1" />
-                  <path d={path(run)} fill="none" stroke={color()} stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+                  <path d={run.area} fill={color()} fill-opacity="0.1" />
+                  <path d={run.d} fill="none" stroke={color()} stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
                 </>
               )}
             </For>

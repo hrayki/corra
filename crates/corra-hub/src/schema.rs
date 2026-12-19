@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    usage_report_indexes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1656,6 +1657,20 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn usage_report_indexes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "DROP INDEX usage_turns_by_ts;
+         CREATE INDEX usage_turns_by_ts ON usage_turns(ts, agent, model, project, thread, turn, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, estimate_usd, turns, duration_ms, compactions);
+         DROP INDEX limit_readings_by_at;
+         CREATE INDEX limit_readings_by_at ON limit_readings(at, agent, window, cause, blocked, used_pct, resets_at, label, thread);
+         CREATE INDEX limit_readings_by_agent_window ON limit_readings(agent, window, at, cause);
+         DROP INDEX exa_calls_by_ts;
+         CREATE INDEX exa_calls_by_ts ON exa_calls(ts, project, thread, tool, usd);
+         CREATE INDEX machine_usage_by_end ON machine_usage(end_at, start_at);",
     )?;
     Ok(())
 }
