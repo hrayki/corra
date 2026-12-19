@@ -82,10 +82,36 @@ test('the pace says where a window is heading in plain words', () => {
   assert.equal(over?.text, 'On pace to reach the limit in 1h 10m')
 
   const early = windowPace({ key: 'seven_day', label: 'Weekly', used_pct: 4, resets_at: now + 6.8 * 86_400_000, blocked: false }, now)
-  assert.equal(early?.text, undefined, 'too early in the window to project')
+  assert.equal(early?.text, 'On pace to reach the limit in 4d 19h')
 
   const limited = windowPace({ key: 'five_hour', label: '5-hour', used_pct: 100, resets_at: now + 3600_000, blocked: true }, now)
   assert.equal(limited?.text, undefined)
+})
+
+test('the pace shows early with usage, with elapsed time, or never in the first five minutes', () => {
+  const resets = Date.UTC(2027, 0, 17)
+  const monthly = windowPace(
+    { key: 'monthly', label: 'Go · Monthly', used_pct: 34, resets_at: resets, blocked: false },
+    resets - (29 * 24 + 13) * 3600_000,
+  )
+  assert.equal(monthly?.elapsedPct, 5)
+  assert.equal(monthly?.text, 'On pace to reach the limit in 2d 19h')
+
+  const byTime = windowPace({ key: 'five_hour', label: '5-hour', used_pct: 0.5, resets_at: now + 4.5 * 3600_000, blocked: false }, now)
+  assert.equal(byTime?.elapsedPct, 10)
+  assert.equal(byTime?.text, 'On pace for 5% by the reset')
+
+  const tooSoon = windowPace(
+    { key: 'five_hour', label: '5-hour', used_pct: 5, resets_at: now + 5 * 3600_000 - 2 * 60_000, blocked: false },
+    now,
+  )
+  assert.equal(tooSoon?.text, undefined)
+
+  const soonEnough = windowPace(
+    { key: 'five_hour', label: '5-hour', used_pct: 5, resets_at: now + 5 * 3600_000 - 5 * 60_000, blocked: false },
+    now,
+  )
+  assert.equal(soonEnough?.text, 'On pace to reach the limit in 1h 35m')
 })
 
 test('a monthly window paces against the month before its reset', () => {

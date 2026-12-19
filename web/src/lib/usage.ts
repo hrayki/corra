@@ -54,7 +54,7 @@ export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefi
   const deltaPts = Math.round(used) - elapsedPct
   const status: UsagePace['status'] = Math.abs(deltaPts) <= 2 ? 'on_track' : deltaPts < 0 ? 'under' : 'over'
   const pace = { elapsedPct, deltaPts, status }
-  if (w.blocked || used < 1 || elapsedPct < 10) return pace
+  if (w.blocked || elapsed < 5 * 60_000 || (used < 1 && elapsedPct < 10)) return pace
   const projected = (used / elapsed) * duration
   if (projected < 100) return { ...pace, text: `On pace for ${Math.min(99, Math.round(projected))}% by the reset` }
   const left = ((100 - used) / used) * elapsed
