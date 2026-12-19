@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    idle_minutes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1657,6 +1658,11 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
     )?;
+    Ok(())
+}
+
+fn idle_minutes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE settings ADD COLUMN idle_minutes INTEGER NOT NULL DEFAULT 15;")?;
     Ok(())
 }
 

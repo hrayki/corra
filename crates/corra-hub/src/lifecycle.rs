@@ -8,14 +8,6 @@ use corra_proto::*;
 use crate::db::Db;
 use crate::hub::{Hub, hash_token, new_token};
 
-fn idle_ms() -> i64 {
-    std::env::var("CORRA_IDLE_MINUTES")
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(15)
-        * 60
-        * 1000
-}
 pub(crate) const LOST_AFTER_MS: i64 = 90 * 1000;
 pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
@@ -222,6 +214,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     }
     retry_sleep_cleanups(hub).await;
     let now = now_ms();
+    let idle_ms = i64::from(hub.settings().idle_minutes) * 60 * 1000;
     let threads = hub.db().threads().await?;
     let projects = hub.db().projects().await?;
     let phone = hub.db().phone_machine().await.ok().flatten().map(|m| m.id);
@@ -290,7 +283,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         } else if compact_only {
             COMPACT_IDLE_MS
         } else {
-            idle_ms()
+            idle_ms
         };
         match m.status {
             MachineStatus::Connected if !hub.runner_connected(m.id) => {

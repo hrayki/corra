@@ -250,6 +250,89 @@ async fn a_previous_sleep_image_that_fails_to_delete_is_retried_by_the_sweep() {
 }
 
 #[tokio::test]
+async fn an_idle_machine_sleeps_after_the_configured_minutes_and_not_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    hub.providers()
+        .add(std::sync::Arc::new(Snapshots::default()));
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("snapshots".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "snapshots".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (runner, _heard) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(m, runner, Default::default()).await;
+    assert_eq!(hub.settings().idle_minutes, 15);
+    for bad in [0, 1441] {
+        assert!(
+            hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(bad))
+                .await
+                .is_err(),
+            "{bad} minutes was accepted"
+        );
+    }
+    assert_eq!(hub.settings().idle_minutes, 15);
+    hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(60))
+        .await
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(1))
+        .await
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(1440))
+        .await
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(60))
+        .await
+        .unwrap();
+    hub.touch_machine_at(m, now_ms() - 30 * 60 * 1000);
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Connected,
+        "a machine idle for 30 minutes was put to sleep before its configured 60"
+    );
+    hub.change_setting(corra_proto::app::SettingChange::IdleMinutes(15))
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Asleep,
+        "shortening the idle time did not apply to a machine already awake"
+    );
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-new")
+    );
+}
+
+#[tokio::test]
 async fn a_sleep_image_that_cannot_be_deleted_on_retire_is_retried_by_the_sweep() {
     let dir = tempfile::tempdir().unwrap();
     let provider = std::sync::Arc::new(FlakySnapshots {

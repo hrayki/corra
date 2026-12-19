@@ -210,6 +210,42 @@ test('machines without a project and temporary machines stay listed', async () =
   }
 })
 
+test('idle machines sleep after the minutes set on the Machines page', async () => {
+  const { context, page } = await machinesPage()
+  try {
+    const field = page.getByLabel('Sleep idle machines after minutes', { exact: true })
+    await field.waitFor({ timeout: 2000 })
+    assert.equal(await field.inputValue(), '15')
+    await field.fill('30')
+    await field.blur()
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { idle_minutes?: number }).idle_minutes === 30),
+    )
+    await page.waitForFunction(
+      () => document.querySelector<HTMLInputElement>('[aria-label="Sleep idle machines after minutes"]')?.value === '30',
+    )
+    assert.equal(await field.inputValue(), '30')
+    await page.getByText('Cloud machines sleep after 30 idle minutes and keep their disk.').waitFor({ timeout: 2000 })
+    await field.fill('0')
+    await field.blur()
+    await page.getByText('A whole number of minutes from 1 to 1440 (24 hours).').waitFor({ timeout: 2000 })
+    await field.fill('1441')
+    await field.press('Enter')
+    await page.getByText('A whole number of minutes from 1 to 1440 (24 hours).').waitFor({ timeout: 2000 })
+    assert.equal(
+      await page.evaluate(() =>
+        window.settingsCalls.some((c) => {
+          const minutes = (c.settings as { idle_minutes?: number } | undefined)?.idle_minutes
+          return c.op === 'set_settings' && (minutes === 0 || minutes === 1441)
+        }),
+      ),
+      false,
+    )
+  } finally {
+    await context.close()
+  }
+})
+
 test('the Android phone switch turns the hub phone on and offers its size', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()

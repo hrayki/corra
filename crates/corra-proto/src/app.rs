@@ -498,6 +498,8 @@ pub struct HubSettings {
     pub phone: bool,
     #[serde(default = "default_phone_size")]
     pub phone_size: String,
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +570,7 @@ impl Default for HubSettings {
             agents: SharedAgentSettings::default(),
             phone: false,
             phone_size: default_phone_size(),
+            idle_minutes: DEFAULT_IDLE_MINUTES,
         }
     }
 }
@@ -610,7 +613,12 @@ pub enum SettingChange {
     AgentTelemetry(bool),
     Phone(bool),
     PhoneSize(String),
+    IdleMinutes(u32),
 }
+
+pub const DEFAULT_IDLE_MINUTES: u32 = 15;
+pub const MIN_IDLE_MINUTES: u32 = 1;
+pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
@@ -626,6 +634,10 @@ pub fn phone_size_ok(size: &str) -> bool {
 
 fn default_phone_size() -> String {
     "4x8".into()
+}
+
+fn default_idle_minutes() -> u32 {
+    DEFAULT_IDLE_MINUTES
 }
 
 pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
@@ -692,6 +704,14 @@ impl HubSettings {
                 }
                 self.phone_size = size.to_string();
             }
+            SettingChange::IdleMinutes(n)
+                if !(MIN_IDLE_MINUTES..=MAX_IDLE_MINUTES).contains(&n) =>
+            {
+                return Err(format!(
+                    "idle minutes is between {MIN_IDLE_MINUTES} and {MAX_IDLE_MINUTES}"
+                ));
+            }
+            SettingChange::IdleMinutes(n) => self.idle_minutes = n,
         }
         Ok(())
     }
