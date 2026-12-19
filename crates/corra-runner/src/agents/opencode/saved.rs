@@ -615,10 +615,13 @@ esac"#,
                 false,
             ),
         ] {
+            if pid.exists() {
+                std::fs::remove_file(&pid).unwrap();
+            }
             let bin = fake(tmp.path(), &body);
             let done = tokio::time::timeout(
                 Duration::from_secs(30),
-                export(&bin, tmp.path(), "ses_1", &dir, Duration::from_secs(2)),
+                export(&bin, tmp.path(), "ses_1", &dir, Duration::from_secs(1)),
             )
             .await
             .expect("a hung export is stopped");
