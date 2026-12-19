@@ -164,6 +164,44 @@ async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_
 }
 
 #[tokio::test]
+async fn settling_a_thread_drops_the_message_waiting_for_its_offline_computer_and_a_later_one_still_goes()
+ {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("hello from the train"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("hello from the train".to_string(), Some(o.machine))]
+    );
+    o.hub
+        .change_thread(
+            o.thread,
+            corra_hub::hub::ThreadChange {
+                settled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(queued(&o).await.is_empty());
+    let settled = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    assert!(settled.settled_at.is_some());
+
+    let mut ws = back(&o).await;
+    connected(&o, true).await;
+    o.hub
+        .send(o.thread, text("after settling"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(prompt(&mut ws).await.0, "after settling");
+    let reopened = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    assert!(reopened.settled_at.is_none());
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_message_sent_while_away_waits_behind_the_one_the_computer_had_not_taken() {
     let o = computer(ThreadStatus::Idle).await;
     let mut ws = back(&o).await;

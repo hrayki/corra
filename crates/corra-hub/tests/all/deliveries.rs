@@ -133,6 +133,37 @@ async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
 }
 
 #[tokio::test]
+async fn settling_a_thread_drops_a_message_the_runner_has_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.send(thread, text("hello"), None, false).await.unwrap();
+    let id = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    assert!(hub.deliveries().await.iter().any(|(d, _)| *d == id));
+    hub.change_thread(
+        thread,
+        corra_hub::hub::ThreadChange {
+            settled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(hub.deliveries().await.iter().all(|(d, _)| *d != id));
+
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.redeliver_to(machine).await;
+    hub.send(thread, text("after settling"), None, false)
+        .await
+        .unwrap();
+    let again = got(&mut rx).await;
+    assert!(
+        matches!(&again, HubMsg::Prompt { input, .. } if *input == text("after settling")),
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_message_waiting_for_its_runner_survives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (thread, machine, id) = {

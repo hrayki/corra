@@ -703,6 +703,28 @@ impl Hub {
         Ok(items)
     }
 
+    async fn drop_waiting(&self, thread: ThreadId) {
+        let dropped = self
+            .db
+            .write(move |c| -> rusqlite::Result<usize> {
+                let queued =
+                    c.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
+                c.execute(
+                    "DELETE FROM deliveries WHERE thread = ?1",
+                    [thread.to_string()],
+                )?;
+                Ok(queued)
+            })
+            .await;
+        match dropped {
+            Ok(0) => {}
+            Ok(_) => self.publish_queue(thread, vec![]),
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't drop the messages waiting for a settled thread: {e:#}")
+            }
+        }
+    }
+
     async fn take_queued(
         &self,
         thread: ThreadId,
@@ -1263,6 +1285,9 @@ impl Hub {
         let changed = |field: &str| fields.iter().any(|f| f == field);
         if changed("hidden") && c.hidden == Some(true) {
             crate::reminders::clear_thread(self, thread).await;
+        }
+        if changed("settled") && c.settled == Some(true) {
+            self.drop_waiting(thread).await;
         }
         self.publish_thread(t);
         if changed("settled") || changed("hidden") {
