@@ -106,6 +106,7 @@ pub fn resumed(
 const COLUMNS: &str = "agent, window, at, label, used_pct, resets_at, blocked, cause, thread";
 
 const AGENTS: &str = "(?2 IS NULL OR agent IN (SELECT value FROM json_each(?2)))";
+const AGENTS_L: &str = "(?2 IS NULL OR l.agent IN (SELECT value FROM json_each(?2)))";
 
 pub fn since(
     c: &Connection,
@@ -119,11 +120,14 @@ pub fn since(
         Some(since) => c
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM limit_readings WHERE id IN (
-                     SELECT id FROM (
-                         SELECT id, MAX(at) FROM limit_readings
-                          WHERE at < ?1 AND cause != 'resume' AND {AGENTS}
-                          GROUP BY agent, window))
-                 ORDER BY at, id"
+                     SELECT (
+                         SELECT l.id FROM limit_readings l
+                          WHERE l.agent = g.agent AND l.window = g.window AND l.at < ?1
+                            AND l.cause != 'resume' AND {AGENTS_L}
+                          ORDER BY l.at DESC, l.id ASC LIMIT 1
+                     )
+                     FROM (SELECT DISTINCT agent, window FROM limit_readings WHERE {AGENTS}) g
+                 ) ORDER BY at, id"
             ))?
             .query_map(params![since, agents], row)?
             .flatten()
@@ -296,5 +300,75 @@ mod tests {
         let (recent, thinned) = since(&c, Some(2_900_000), None).unwrap();
         assert!(!thinned);
         assert_eq!(recent.len(), 200 + 2);
+    }
+
+    #[test]
+    fn the_reading_before_a_range_keeps_each_filtered_agent_and_window() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE limit_readings (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, window TEXT NOT NULL,
+             at INTEGER NOT NULL, label TEXT NOT NULL, used_pct REAL, resets_at INTEGER, blocked INTEGER NOT NULL,
+             cause TEXT NOT NULL DEFAULT 'reading', thread TEXT);
+             CREATE TABLE threads (id TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        let reading = (LimitCause::Reading, None);
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 20.0, false),
+            1_000,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("five_hour", 35.0, false),
+            2_000,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Claude,
+            &reading,
+            &window("seven_day", 40.0, false),
+            2_500,
+        )
+        .unwrap();
+        put(
+            &c,
+            AgentKind::Codex,
+            &reading,
+            &window("five_hour", 60.0, false),
+            1_500,
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
+             VALUES ('claude', '', 3_000, '', NULL, NULL, 0, 'resume', NULL)",
+            [],
+        )
+        .unwrap();
+        let (claude, thinned) = since(&c, Some(4_000), Some(&[AgentKind::Claude])).unwrap();
+        assert!(!thinned);
+        let claude: Vec<(AgentKind, String, i64, Option<f64>)> = claude
+            .into_iter()
+            .map(|r| (r.agent, r.window, r.at, r.used_pct))
+            .collect();
+        assert_eq!(
+            claude,
+            [
+                (AgentKind::Claude, "five_hour".into(), 2_000, Some(35.0)),
+                (AgentKind::Claude, "seven_day".into(), 2_500, Some(40.0)),
+            ]
+        );
+        let (all, _) = since(&c, Some(4_000), None).unwrap();
+        assert!(
+            all.iter()
+                .any(|r| r.agent == AgentKind::Codex && r.at == 1_500)
+        );
+        assert!(all.iter().all(|r| r.cause != LimitCause::Resume));
     }
 }

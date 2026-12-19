@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    usage_report_indexes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1666,6 +1667,52 @@ fn phone_machines(tx: &Transaction) -> Result<()> {
          ALTER TABLE settings ADD COLUMN phone_size TEXT NOT NULL DEFAULT '4x8';
          ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
          ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn usage_report_indexes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE usage_revision (
+             id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
+             revision INTEGER NOT NULL
+         );
+         INSERT INTO usage_revision (id, revision) VALUES (1, 1), (2, 1);
+         CREATE INDEX limit_readings_by_agent_window_at ON limit_readings(agent, window, at);
+         CREATE INDEX limit_readings_by_at_agent_window ON limit_readings(at, agent, window);
+         CREATE TRIGGER usage_turns_revision_insert AFTER INSERT ON usage_turns BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER usage_turns_revision_update AFTER UPDATE ON usage_turns BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER usage_turns_revision_delete AFTER DELETE ON usage_turns BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER model_prices_revision_insert AFTER INSERT ON model_prices BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER model_prices_revision_update AFTER UPDATE ON model_prices BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER model_prices_revision_delete AFTER DELETE ON model_prices BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 1;
+         END;
+         CREATE TRIGGER limit_readings_revision_insert AFTER INSERT ON limit_readings BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;
+         CREATE TRIGGER limit_readings_revision_update AFTER UPDATE ON limit_readings BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;
+         CREATE TRIGGER limit_readings_revision_delete AFTER DELETE ON limit_readings BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;
+         CREATE TRIGGER threads_revision_delete AFTER DELETE ON threads BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;
+         CREATE TRIGGER projects_revision_delete AFTER DELETE ON projects BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;",
     )?;
     Ok(())
 }

@@ -278,6 +278,137 @@ async fn a_title_call_counts_in_the_cost_but_not_as_a_turn() {
 }
 
 #[tokio::test]
+async fn a_cached_report_updates_only_the_part_whose_rows_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    let (_, b, _) = usage_fixture(&db, &path, now_ms()).await;
+    let now = now_ms();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
+         VALUES ('claude', 'five_hour', ?1, '5-hour', 20.0, ?2, 0, 'reading', NULL)",
+        params![now - 3_600_000, now + 3_600_000],
+    )
+    .unwrap();
+    drop(conn);
+    let first = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(first.totals.turns, 4);
+    assert_eq!(first.limits.len(), 1);
+    let now = now_ms() + 1;
+    two_model_turn(&db, b, now).await;
+    let after_turn = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(after_turn.totals.turns, 5);
+    assert_eq!(
+        after_turn.limits, first.limits,
+        "a new turn keeps the limit cache"
+    );
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
+             VALUES ('claude', 'five_hour', ?1, '5-hour', 35.0, ?2, 0, 'reading', NULL)",
+            params![now + 1_000, now + 3_600_000],
+        )
+        .unwrap();
+    let after_limit = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(after_limit.totals.turns, 5);
+    assert_eq!(
+        after_limit.limits.len(),
+        2,
+        "a new limit reading invalidates the cached limits"
+    );
+}
+
+#[tokio::test]
+async fn cached_reports_stay_apart_by_filter_range_and_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    usage_fixture(&db, &path, now_ms()).await;
+    let all = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    let claude = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            agent: Some(AgentKind::Claude),
+            ..Default::default()
+        },
+    )
+    .await;
+    let all_again = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(all_again.totals, all.totals);
+    assert_eq!(claude.totals.turns, 3);
+    assert_ne!(claude.totals, all.totals);
+    let now = now_ms();
+    let utc = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    let new_york = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("America/New_York".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_ne!(utc.since, new_york.since);
+    let utc_again = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(utc_again.since, utc.since);
+    assert_eq!(utc_again.totals, utc.totals);
+}
+
+#[tokio::test]
+async fn a_cached_report_sees_a_model_name_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    usage_fixture(&db, &path, now_ms()).await;
+    let before = usage(&db, app::UsageRange::All).await;
+    let before_name = before
+        .models
+        .iter()
+        .find(|g| g.key == "claude-opus-5-5")
+        .unwrap()
+        .name
+        .clone();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_prices(provider, model, name, input, output, cache_read, cache_write)
+             VALUES ('anthropic', 'claude-opus-5-5', 'Renamed Opus', 1, 2, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let after = usage(&db, app::UsageRange::All).await;
+    let opus = after
+        .models
+        .iter()
+        .find(|g| g.key == "claude-opus-5-5")
+        .unwrap();
+    assert_eq!(opus.name.as_deref(), Some("Renamed Opus"));
+    assert_ne!(opus.name, before_name);
+}
+
+#[tokio::test]
 async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
     for (mode, checkpointed) in [
         (Checkpoints::Sqlite, true),

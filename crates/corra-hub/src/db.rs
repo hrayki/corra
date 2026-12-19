@@ -38,6 +38,7 @@ pub struct Db {
     pool: Arc<Pool>,
     settings: Arc<RwLock<HubSettings>>,
     clock: Clock,
+    usage_cache: Arc<Mutex<crate::usage_stats::Cache>>,
 }
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
@@ -293,6 +294,7 @@ impl Db {
             pool: Arc::new(Pool::new(path, checkpoints, host, conn)),
             settings: Arc::new(RwLock::new(settings)),
             clock: Clock::new("hub"),
+            usage_cache: Arc::new(Mutex::new(crate::usage_stats::Cache::default())),
         })
     }
 
@@ -1777,8 +1779,10 @@ impl Db {
         zone: Option<String>,
         now: i64,
     ) -> Result<app::UsageReport> {
+        let cache = self.usage_cache.clone();
         self.read(move |c| {
-            crate::usage_stats::report(
+            let mut cache = cache.lock().unwrap();
+            crate::usage_stats::report_cached(
                 c,
                 crate::usage_stats::Ask {
                     range,
@@ -1787,6 +1791,7 @@ impl Db {
                     zone: zone.as_deref(),
                     now,
                 },
+                &mut cache,
             )
         })
         .await

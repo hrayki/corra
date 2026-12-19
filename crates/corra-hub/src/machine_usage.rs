@@ -170,6 +170,48 @@ pub struct SpanRow {
     pub end_at: Option<i64>,
 }
 
+pub struct SpanTotal {
+    pub machine: String,
+    pub name: String,
+    pub project: Option<String>,
+    pub provider: String,
+    pub kind: Option<String>,
+    pub size: String,
+    pub state: String,
+    pub ms: i64,
+}
+
+pub fn span_totals(
+    c: &Connection,
+    since: Option<i64>,
+    until: i64,
+    project: Option<ProjectId>,
+) -> rusqlite::Result<Vec<SpanTotal>> {
+    let project = project.map(|p| p.to_string());
+    let floor = since.unwrap_or(i64::MIN);
+    let mut st = c.prepare(
+        "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.state,
+                SUM(MAX(0, MIN(COALESCE(u.end_at, ?2), ?2) - MAX(u.start_at, ?1))) AS ms
+         FROM machine_usage u LEFT JOIN machines m ON m.id = u.machine
+         WHERE (u.end_at IS NULL OR u.end_at > ?1) AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
+         GROUP BY u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.state
+         HAVING ms > 0",
+    )?;
+    st.query_map(params![floor, until, project], |r| {
+        Ok(SpanTotal {
+            machine: r.get(0)?,
+            name: r.get(1)?,
+            project: r.get(2)?,
+            provider: r.get(3)?,
+            kind: r.get(4)?,
+            size: r.get(5)?,
+            state: r.get(6)?,
+            ms: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+
 pub fn spans(
     c: &Connection,
     since: Option<i64>,

@@ -1,6 +1,8 @@
-import { For, Match, Show, Switch, createMemo, createResource, createSignal, onMount } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
+import { hubOrigin } from '../../lib/auth'
+import { cacheScope, loadCachedUsageReport, peekUsageReport, rememberUsageReport } from '../../lib/cache'
 import { harnessOf, hubConnected, state } from '../../lib/state'
 import { refreshUsage } from '../../lib/hub'
 import { duration, tokens } from '../../lib/format'
@@ -49,14 +51,51 @@ export function UsagePage() {
   const [filter, setFilter] = createSignal<UsageFilter>({})
   const pick = (key: FilterKey, value: string) => setFilter(toggled(filter(), key, value))
   const ask = createMemo(() => (hubConnected() ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
-  const [data, { refetch }] = createResource(ask, (a) => usageReport(a.range, a.filter))
+  const scope = () => cacheScope(hubOrigin())
+  const [report, setReport] = createSignal<UsageReport | undefined>(peekUsageReport(scope(), range(), filter()))
+  const [failed, setFailed] = createSignal<string | undefined>()
+  let latestRequest = 0
+  onCleanup(() => {
+    latestRequest++
+  })
+  const load = async (r: UsageRange, f: UsageFilter) => {
+    const id = ++latestRequest
+    let settled = false
+    setFailed(undefined)
+    const cached = peekUsageReport(scope(), r, f)
+    if (cached) setReport(cached)
+    else {
+      void loadCachedUsageReport(scope(), r, f)
+        .then((disk) => {
+          if (disk && id === latestRequest && !settled) setReport(disk)
+        })
+        .catch((e) => console.warn("couldn't read the cached usage report", e))
+    }
+    try {
+      const next = await usageReport(r, f)
+      if (id !== latestRequest) return
+      settled = true
+      rememberUsageReport(scope(), r, f, next)
+      setReport(next)
+    } catch (e) {
+      if (id !== latestRequest) return
+      settled = true
+      setFailed(e instanceof Error ? e.message : String(e))
+    }
+  }
+  createEffect(() => {
+    const a = ask()
+    if (a) void load(a.range, a.filter)
+  })
+  const retry = () => {
+    const a = ask()
+    if (a) void load(a.range, a.filter)
+  }
   const view = (): View => {
     if (!hubConnected()) return { kind: 'offline' }
-    if (data.state === 'errored') {
-      const failed: unknown = data.error
-      return { kind: 'failed', error: failed instanceof Error ? failed.message : String(failed) }
-    }
-    const shown = data.latest
+    const error = failed()
+    if (error !== undefined) return { kind: 'failed', error }
+    const shown = report()
     if (!shown) return { kind: 'loading' }
     const f = filter()
     const current =
@@ -82,7 +121,7 @@ export function UsagePage() {
         <Show when={filtered(filter())}>
           <FilterBar
             filter={filter()}
-            models={data.latest?.models ?? []}
+            models={report()?.models ?? []}
             onRemove={(k) => setFilter(toggled(filter(), k, filter()[k] ?? ''))}
             onClear={() => setFilter({})}
           />
@@ -95,12 +134,7 @@ export function UsagePage() {
             {(v) => (
               <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13.5px]">
                 <span class="text-bad">Couldn't load usage: {v().error}</span>
-                <button
-                  data-ui="button"
-                  type="button"
-                  class="font-medium text-ink underline underline-offset-2"
-                  onClick={() => void refetch()}
-                >
+                <button data-ui="button" type="button" class="font-medium text-ink underline underline-offset-2" onClick={() => retry()}>
                   Try again
                 </button>
               </div>

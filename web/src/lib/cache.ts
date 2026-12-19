@@ -3,14 +3,19 @@ import type { AgentUsage } from '../proto/AgentUsage'
 import type { HubToApp } from '../proto/HubToApp'
 import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
+import type { UsageFilter } from '../proto/UsageFilter'
+import type { UsageRange } from '../proto/UsageRange'
+import type { UsageReport } from '../proto/UsageReport'
 
 const DB_NAME = 'corra-cache'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const CACHE_SCHEMA = 1
 const SNAPSHOTS = 'snapshots'
 const THREADS = 'threads'
+const USAGE = 'usage'
 const MAX_THREADS = 30
 const MAX_THREAD_EVENTS = 600
+const MAX_USAGE_REPORTS = 12
 
 export type SnapshotMessage = Extract<HubToApp, { t: 'snapshot' }>
 
@@ -34,6 +39,16 @@ export type CachedThread = {
   lastSeq: number
 }
 
+type CachedUsage = {
+  v: number
+  key: string
+  scope: string
+  savedAt: number
+  report: UsageReport
+}
+
+const usageMemory = new Map<string, { scope: string; report: UsageReport }>()
+
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
 export function cacheScope(origin: string): string {
@@ -52,6 +67,10 @@ function openDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(SNAPSHOTS)) db.createObjectStore(SNAPSHOTS)
         if (!db.objectStoreNames.contains(THREADS)) {
           const store = db.createObjectStore(THREADS, { keyPath: 'key' })
+          store.createIndex('scope', 'scope')
+        }
+        if (!db.objectStoreNames.contains(USAGE)) {
+          const store = db.createObjectStore(USAGE, { keyPath: 'key' })
           store.createIndex('scope', 'scope')
         }
       }
@@ -184,16 +203,81 @@ export async function pruneCachedThreads(scope: string, keep: Set<string>): Prom
 }
 
 export async function clearCache(scope: string): Promise<void> {
+  for (const [id, entry] of usageMemory) if (entry.scope === scope) usageMemory.delete(id)
   const db = await openDb()
   if (!db) return
   try {
-    const tx = db.transaction([SNAPSHOTS, THREADS], 'readwrite')
+    const tx = db.transaction([SNAPSHOTS, THREADS, USAGE], 'readwrite')
     tx.objectStore(SNAPSHOTS).delete(scope)
     const threads = tx.objectStore(THREADS)
     const keys = (await reqValue(threads.index('scope').getAllKeys(scope))) as IDBValidKey[]
     for (const k of keys) threads.delete(k)
+    const usage = tx.objectStore(USAGE)
+    const reports = (await reqValue(usage.index('scope').getAllKeys(scope))) as IDBValidKey[]
+    for (const k of reports) usage.delete(k)
     await txDone(tx)
   } catch (e) {
     console.warn("couldn't clear the local cache", e)
+  }
+}
+
+function usageId(scope: string, range: UsageRange, filter: UsageFilter): string {
+  return JSON.stringify([scope, range, filter.agent ?? null, filter.model ?? null, filter.project ?? null])
+}
+
+function rememberUsageMemory(id: string, scope: string, report: UsageReport): void {
+  usageMemory.delete(id)
+  usageMemory.set(id, { scope, report })
+  while (usageMemory.size > MAX_USAGE_REPORTS) {
+    const oldest = usageMemory.keys().next().value
+    if (oldest === undefined) break
+    usageMemory.delete(oldest)
+  }
+}
+
+export function peekUsageReport(scope: string, range: UsageRange, filter: UsageFilter): UsageReport | undefined {
+  return usageMemory.get(usageId(scope, range, filter))?.report
+}
+
+export function rememberUsageReport(scope: string, range: UsageRange, filter: UsageFilter, report: UsageReport): void {
+  const id = usageId(scope, range, filter)
+  rememberUsageMemory(id, scope, report)
+  void saveCachedUsage(scope, id, report)
+}
+
+async function saveCachedUsage(scope: string, key: string, report: UsageReport): Promise<void> {
+  const db = await openDb()
+  if (!db) return
+  try {
+    const entry: CachedUsage = { v: CACHE_SCHEMA, key, scope, savedAt: Date.now(), report }
+    const tx = db.transaction(USAGE, 'readwrite')
+    const store = tx.objectStore(USAGE)
+    store.put(entry)
+    const all = (await reqValue(store.index('scope').getAll(scope))) as CachedUsage[]
+    if (all.length > MAX_USAGE_REPORTS) {
+      all.sort((a, b) => a.savedAt - b.savedAt)
+      for (const old of all.slice(0, all.length - MAX_USAGE_REPORTS)) store.delete(old.key)
+    }
+    await txDone(tx)
+  } catch (e) {
+    console.warn("couldn't save the cached usage report", e)
+  }
+}
+
+export async function loadCachedUsageReport(scope: string, range: UsageRange, filter: UsageFilter): Promise<UsageReport | null> {
+  const id = usageId(scope, range, filter)
+  const memory = usageMemory.get(id)
+  if (memory) return memory.report
+  const db = await openDb()
+  if (!db) return null
+  try {
+    const tx = db.transaction(USAGE, 'readonly')
+    const raw = (await reqValue(tx.objectStore(USAGE).get(id))) as CachedUsage | undefined
+    if (!raw || raw.v !== CACHE_SCHEMA || raw.scope !== scope || !raw.report || !Array.isArray(raw.report.buckets)) return null
+    rememberUsageMemory(id, scope, raw.report)
+    return raw.report
+  } catch (e) {
+    console.warn("couldn't read the cached usage report", e)
+    return null
   }
 }

@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use corra_proto::app::{
-    ExaSpend, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup, UsageRange,
-    UsageReport, UsageStep, UsageTotals,
+    ExaSpend, LimitReading, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup,
+    UsageRange, UsageReport, UsageStep, UsageTotals,
 };
 use corra_proto::{AgentKind, Choice, Event, MachineId, ModelUsage, ProjectId, ThreadId, Usage};
 use jiff::tz::TimeZone;
@@ -201,7 +201,97 @@ pub struct Ask<'a> {
     pub now: i64,
 }
 
-pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
+#[derive(Clone, PartialEq, Eq)]
+struct Key {
+    range: u8,
+    agent: Option<AgentKind>,
+    model: Option<String>,
+    project: Option<ProjectId>,
+    thread: Option<ThreadId>,
+    zone: Option<String>,
+    step: u8,
+    since: Option<i64>,
+    edges: Vec<i64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LimitsKey {
+    since: Option<i64>,
+    agents: Option<Vec<AgentKind>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    usage_revision: Option<i64>,
+    usage: Vec<(Key, Summary)>,
+    limits_revision: Option<i64>,
+    limits: Vec<(LimitsKey, (Vec<LimitReading>, bool))>,
+}
+
+impl Cache {
+    fn usage_get(&mut self, revision: i64, key: &Key) -> Option<Summary> {
+        if self.usage_revision != Some(revision) {
+            self.usage.clear();
+            self.usage_revision = Some(revision);
+        }
+        self.usage
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, summary)| summary.clone())
+    }
+
+    fn usage_put(&mut self, key: Key, summary: Summary) {
+        if self.usage.len() >= 16 {
+            self.usage.remove(0);
+        }
+        self.usage.push((key, summary));
+    }
+
+    fn limits_get(&mut self, revision: i64, key: &LimitsKey) -> Option<(Vec<LimitReading>, bool)> {
+        if self.limits_revision != Some(revision) {
+            self.limits.clear();
+            self.limits_revision = Some(revision);
+        }
+        self.limits
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, limits)| limits.clone())
+    }
+
+    fn limits_put(&mut self, key: LimitsKey, limits: (Vec<LimitReading>, bool)) {
+        if self.limits.len() >= 8 {
+            self.limits.remove(0);
+        }
+        self.limits.push((key, limits));
+    }
+}
+
+struct Plan {
+    step: UsageStep,
+    edges: Vec<i64>,
+    since: Option<i64>,
+    scope_since: Option<i64>,
+}
+
+fn range_id(range: UsageRange) -> u8 {
+    match range {
+        UsageRange::Day => 0,
+        UsageRange::Week => 1,
+        UsageRange::Month => 2,
+        UsageRange::All => 3,
+    }
+}
+
+fn step_id(step: UsageStep) -> u8 {
+    match step {
+        UsageStep::Hour => 0,
+        UsageStep::Day => 1,
+        UsageStep::Week => 2,
+        UsageStep::Month => 3,
+    }
+}
+
+fn plan_report(c: &Connection, ask: &Ask) -> rusqlite::Result<Plan> {
     let zone = ask
         .zone
         .and_then(|z| TimeZone::get(z).ok())
@@ -222,27 +312,68 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
     };
     let (step, edges) = plan(ask.range, &zone, ask.now, first);
     let since = edges.first().copied();
-    let scope = Scope {
-        since: since.filter(|_| ask.range != UsageRange::All),
-        filter: ask.filter,
+    Ok(Plan {
+        step,
+        edges,
+        since,
+        scope_since: since.filter(|_| ask.range != UsageRange::All),
+    })
+}
+
+fn key_of(ask: &Ask, plan: &Plan) -> Key {
+    Key {
+        range: range_id(ask.range),
+        agent: ask.filter.agent,
+        model: ask.filter.model.clone(),
+        project: ask.filter.project,
         thread: ask.thread,
+        zone: ask.zone.map(str::to_owned),
+        step: step_id(plan.step),
+        since: plan.since,
+        edges: plan.edges.clone(),
+    }
+}
+
+fn revision(c: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
+    c.query_row(
+        "SELECT revision FROM usage_revision WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn limits_filter(ask: &Ask, groups: &[UsageGroup]) -> Option<Vec<AgentKind>> {
+    let picked = match (&ask.filter.agent, &ask.filter.model, &ask.filter.project) {
+        (Some(agent), _, _) => Some(vec![*agent]),
+        (None, None, None) => None,
+        _ => Some(
+            groups
+                .iter()
+                .filter_map(|g| AgentKind::parse(&g.key))
+                .collect(),
+        ),
     };
-    let totals = scope.totals(c)?;
-    let prices = Prices::load(c)?;
-    let models = scope
-        .groups(c, Dim::Model)?
-        .into_iter()
-        .map(|g| UsageGroup {
-            name: prices.name(&g.key),
-            ..g
-        })
-        .collect();
-    let mut report = UsageReport {
+    picked.map(|list| {
+        AgentKind::ALL
+            .into_iter()
+            .filter(|agent| list.contains(agent))
+            .collect()
+    })
+}
+
+fn base_report(
+    ask: &Ask,
+    plan: &Plan,
+    totals: UsageTotals,
+    models: Vec<UsageGroup>,
+) -> UsageReport {
+    UsageReport {
         range: ask.range,
         filter: ask.filter.clone(),
-        since,
+        since: plan.since,
         until: ask.now,
-        step,
+        step: plan.step,
         buckets: vec![],
         totals,
         agents: vec![],
@@ -254,33 +385,447 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
         limits_thinned: false,
         machines: vec![],
         exa: vec![],
-    };
+    }
+}
+
+pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
+    let plan = plan_report(c, &ask)?;
+    let prices = Prices::load(c)?;
+    let summary = summarize(
+        c,
+        plan.scope_since,
+        ask.thread,
+        ask.filter,
+        &plan.edges,
+        &prices,
+    )?;
+    let Summary {
+        totals,
+        agents,
+        models,
+        projects,
+        buckets,
+        threads,
+        more_threads,
+    } = summary;
+    let mut report = base_report(&ask, &plan, totals, models);
     if ask.thread.is_some() {
         return Ok(report);
     }
-    report.machines = machine_spend(c, scope.since, ask.now, ask.filter.project)?;
-    report.exa = exa_spend(c, scope.since, ask.now, ask.filter.project)?;
-    report.agents = scope.groups(c, Dim::Agent)?;
-    report.projects = scope.groups(c, Dim::Project)?;
-    report.buckets = scope.buckets(c, &edges)?;
-    let (threads, count) = scope.threads(c)?;
-    report.more_threads = count.saturating_sub(threads.len() as u64);
+    report.agents = agents;
+    report.projects = projects;
+    report.buckets = buckets;
     report.threads = threads;
-    let agents: Option<Vec<AgentKind>> =
-        match (&ask.filter.agent, &ask.filter.model, &ask.filter.project) {
-            (Some(agent), _, _) => Some(vec![*agent]),
-            (None, None, None) => None,
-            _ => Some(
-                report
-                    .agents
-                    .iter()
-                    .filter_map(|g| AgentKind::parse(&g.key))
-                    .collect(),
-            ),
-        };
+    report.more_threads = more_threads;
+    report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    let agents = limits_filter(&ask, &report.agents);
     (report.limits, report.limits_thinned) =
-        crate::limit_history::since(c, scope.since, agents.as_deref())?;
+        crate::limit_history::since(c, plan.scope_since, agents.as_deref())?;
     Ok(report)
+}
+
+pub(crate) fn report_cached(
+    c: &Connection,
+    ask: Ask,
+    cache: &mut Cache,
+) -> rusqlite::Result<UsageReport> {
+    let plan = plan_report(c, &ask)?;
+    let (Some(usage_revision), Some(limits_revision)) = (revision(c, 1)?, revision(c, 2)?) else {
+        return report(c, ask);
+    };
+    let key = key_of(&ask, &plan);
+    let summary = match cache.usage_get(usage_revision, &key) {
+        Some(summary) => summary,
+        None => {
+            let prices = Prices::load(c)?;
+            let summary = summarize(
+                c,
+                plan.scope_since,
+                ask.thread,
+                ask.filter,
+                &plan.edges,
+                &prices,
+            )?;
+            cache.usage_put(key, summary.clone());
+            summary
+        }
+    };
+    let Summary {
+        totals,
+        agents,
+        models,
+        projects,
+        buckets,
+        threads,
+        more_threads,
+    } = summary;
+    let mut report = base_report(&ask, &plan, totals, models);
+    if ask.thread.is_some() {
+        return Ok(report);
+    }
+    report.agents = agents;
+    report.projects = projects;
+    report.buckets = buckets;
+    report.threads = threads;
+    report.more_threads = more_threads;
+    report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    let limits_key = LimitsKey {
+        since: plan.scope_since,
+        agents: limits_filter(&ask, &report.agents),
+    };
+    let limits = match cache.limits_get(limits_revision, &limits_key) {
+        Some(limits) => limits,
+        None => {
+            let limits =
+                crate::limit_history::since(c, limits_key.since, limits_key.agents.as_deref())?;
+            cache.limits_put(limits_key, limits.clone());
+            limits
+        }
+    };
+    (report.limits, report.limits_thinned) = limits;
+    Ok(report)
+}
+
+struct TurnRow {
+    ts: i64,
+    model: String,
+    thread: String,
+    project: String,
+    agent: String,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    reasoning_tokens: i64,
+    cost_usd: Option<f64>,
+    estimate_usd: Option<f64>,
+    title: bool,
+    turns: i64,
+    duration_ms: i64,
+    compactions: i64,
+}
+
+fn load_turns(
+    c: &Connection,
+    since: Option<i64>,
+    thread: Option<ThreadId>,
+) -> rusqlite::Result<Vec<TurnRow>> {
+    let mut sql = String::from(
+        "SELECT u.ts, u.model, u.thread, u.project, u.agent, u.input_tokens, u.output_tokens,
+                u.cache_read_tokens, u.cache_write_tokens, u.reasoning_tokens, u.cost_usd,
+                u.estimate_usd, u.turn LIKE 'title:%', u.turns, u.duration_ms, u.compactions
+         FROM usage_turns u",
+    );
+    let mut clauses = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(since) = since {
+        clauses.push("u.ts >= ?");
+        args.push(Value::Integer(since));
+    }
+    if let Some(thread) = thread {
+        clauses.push("u.thread = ?");
+        args.push(Value::Text(thread.to_string()));
+    }
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+    let mut st = c.prepare(&sql)?;
+    let rows = st.query_map(params_from_iter(args), |r| {
+        Ok(TurnRow {
+            ts: r.get(0)?,
+            model: r.get(1)?,
+            thread: r.get(2)?,
+            project: r.get(3)?,
+            agent: r.get(4)?,
+            input_tokens: r.get(5)?,
+            output_tokens: r.get(6)?,
+            cache_read_tokens: r.get(7)?,
+            cache_write_tokens: r.get(8)?,
+            reasoning_tokens: r.get(9)?,
+            cost_usd: r.get(10)?,
+            estimate_usd: r.get(11)?,
+            title: r.get::<_, i64>(12)? != 0,
+            turns: r.get(13)?,
+            duration_ms: r.get(14)?,
+            compactions: r.get(15)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[derive(Default)]
+struct Accum {
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    reasoning_tokens: i64,
+    reported_usd: f64,
+    estimated_usd: f64,
+    calls_usd: f64,
+    unpriced_tokens: i64,
+    turns: i64,
+    timed_turns: i64,
+    duration_ms: i64,
+    compactions: i64,
+}
+
+impl Accum {
+    fn add(&mut self, r: &TurnRow) {
+        self.input_tokens += r.input_tokens;
+        self.output_tokens += r.output_tokens;
+        self.cache_read_tokens += r.cache_read_tokens;
+        self.cache_write_tokens += r.cache_write_tokens;
+        self.reasoning_tokens += r.reasoning_tokens;
+        self.reported_usd += r.cost_usd.unwrap_or(0.0);
+        if r.cost_usd.is_none() {
+            self.estimated_usd += r.estimate_usd.unwrap_or(0.0);
+        }
+        if r.title {
+            self.calls_usd += r.cost_usd.or(r.estimate_usd).unwrap_or(0.0);
+        }
+        if r.cost_usd.is_none() && r.estimate_usd.is_none() {
+            self.unpriced_tokens +=
+                r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens;
+        }
+        self.turns += r.turns;
+        if r.duration_ms > 0 {
+            self.timed_turns += r.turns;
+        }
+        self.duration_ms += r.duration_ms;
+        self.compactions += r.compactions;
+    }
+
+    fn totals(&self) -> UsageTotals {
+        let n = |v: i64| v.max(0) as u64;
+        UsageTotals {
+            input_tokens: n(self.input_tokens),
+            output_tokens: n(self.output_tokens),
+            cache_read_tokens: n(self.cache_read_tokens),
+            cache_write_tokens: n(self.cache_write_tokens),
+            reasoning_tokens: n(self.reasoning_tokens),
+            reported_usd: self.reported_usd,
+            estimated_usd: self.estimated_usd,
+            calls_usd: self.calls_usd,
+            unpriced_tokens: n(self.unpriced_tokens),
+            turns: n(self.turns),
+            timed_turns: n(self.timed_turns),
+            duration_ms: n(self.duration_ms),
+            compactions: n(self.compactions),
+        }
+    }
+
+    fn weight(&self) -> f64 {
+        self.reported_usd + self.estimated_usd
+    }
+
+    fn tokens(&self) -> i64 {
+        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+    }
+}
+
+fn heavier(a: &Accum, b: &Accum) -> Ordering {
+    b.weight()
+        .partial_cmp(&a.weight())
+        .unwrap_or(Ordering::Equal)
+        .then_with(|| b.tokens().cmp(&a.tokens()))
+}
+
+struct ThreadAcc {
+    project: String,
+    agent: String,
+    totals: Accum,
+}
+
+struct Tally<'a> {
+    filter_agent: Option<&'a str>,
+    filter_model: Option<&'a str>,
+    filter_project: Option<String>,
+    edges: &'a [i64],
+    totals: Accum,
+    agents: HashMap<String, Accum>,
+    models: HashMap<String, Accum>,
+    projects: HashMap<String, Accum>,
+    buckets: Vec<HashMap<String, Accum>>,
+    threads: HashMap<String, ThreadAcc>,
+}
+
+impl<'a> Tally<'a> {
+    fn new(filter: &'a UsageFilter, edges: &'a [i64]) -> Self {
+        Tally {
+            filter_agent: filter.agent.map(|a| a.as_str()),
+            filter_model: filter.model.as_deref(),
+            filter_project: filter.project.map(|p| p.to_string()),
+            edges,
+            totals: Accum::default(),
+            agents: HashMap::new(),
+            models: HashMap::new(),
+            projects: HashMap::new(),
+            buckets: (0..edges.len().saturating_sub(1))
+                .map(|_| HashMap::new())
+                .collect(),
+            threads: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, row: &TurnRow) {
+        let agent = self.filter_agent.is_none_or(|a| row.agent == a);
+        let model = self.filter_model.is_none_or(|m| row.model == m);
+        let project = self
+            .filter_project
+            .as_deref()
+            .is_none_or(|p| row.project == p);
+        if model && project {
+            add_group(&mut self.agents, &row.agent, row);
+        }
+        if agent && project {
+            add_group(&mut self.models, &row.model, row);
+        }
+        if agent && model {
+            add_group(&mut self.projects, &row.project, row);
+        }
+        if agent && model && project {
+            self.add_matching(row);
+        }
+    }
+
+    fn add_matching(&mut self, row: &TurnRow) {
+        self.totals.add(row);
+        if let Some(i) = bucket_index(self.edges, row.ts) {
+            add_group(&mut self.buckets[i], &row.agent, row);
+        }
+        if let Some(thread) = self.threads.get_mut(&row.thread) {
+            thread.totals.add(row);
+            return;
+        }
+        let mut totals = Accum::default();
+        totals.add(row);
+        self.threads.insert(
+            row.thread.clone(),
+            ThreadAcc {
+                project: row.project.clone(),
+                agent: row.agent.clone(),
+                totals,
+            },
+        );
+    }
+
+    fn summary(self, edges: &[i64], prices: &Prices) -> Summary {
+        let (threads, more_threads) = build_threads(self.threads);
+        Summary {
+            totals: self.totals.totals(),
+            agents: named_groups(self.agents, None),
+            models: named_groups(self.models, Some(prices)),
+            projects: named_groups(self.projects, None),
+            buckets: build_buckets(edges, self.buckets),
+            threads,
+            more_threads,
+        }
+    }
+}
+
+fn add_group(map: &mut HashMap<String, Accum>, key: &str, row: &TurnRow) {
+    if let Some(acc) = map.get_mut(key) {
+        acc.add(row);
+        return;
+    }
+    let mut acc = Accum::default();
+    acc.add(row);
+    map.insert(key.to_owned(), acc);
+}
+
+fn bucket_index(edges: &[i64], ts: i64) -> Option<usize> {
+    let at = edges.partition_point(|edge| *edge <= ts);
+    let index = at.checked_sub(1)?;
+    (index + 1 < edges.len()).then_some(index)
+}
+
+#[derive(Clone)]
+struct Summary {
+    totals: UsageTotals,
+    agents: Vec<UsageGroup>,
+    models: Vec<UsageGroup>,
+    projects: Vec<UsageGroup>,
+    buckets: Vec<UsageBucket>,
+    threads: Vec<ThreadUsage>,
+    more_threads: u64,
+}
+
+fn summarize(
+    c: &Connection,
+    since: Option<i64>,
+    thread: Option<ThreadId>,
+    filter: &UsageFilter,
+    edges: &[i64],
+    prices: &Prices,
+) -> rusqlite::Result<Summary> {
+    let mut tally = Tally::new(filter, edges);
+    for row in load_turns(c, since, thread)? {
+        tally.add(&row);
+    }
+    Ok(tally.summary(edges, prices))
+}
+
+fn named_groups(groups: HashMap<String, Accum>, prices: Option<&Prices>) -> Vec<UsageGroup> {
+    let mut sorted: Vec<(String, Accum)> = groups.into_iter().collect();
+    sorted.sort_by(|a, b| heavier(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)));
+    sorted
+        .into_iter()
+        .map(|(key, acc)| UsageGroup {
+            name: prices.and_then(|p| p.name(&key)),
+            key,
+            totals: acc.totals(),
+        })
+        .collect()
+}
+
+fn build_buckets(edges: &[i64], groups: Vec<HashMap<String, Accum>>) -> Vec<UsageBucket> {
+    edges
+        .windows(2)
+        .zip(groups)
+        .map(|(w, map)| {
+            let mut agents: Vec<(String, Accum)> = map.into_iter().collect();
+            agents.sort_by(|a, b| a.0.cmp(&b.0));
+            UsageBucket {
+                start: w[0],
+                end: w[1],
+                agents: agents
+                    .into_iter()
+                    .map(|(key, acc)| UsageGroup {
+                        key,
+                        name: None,
+                        totals: acc.totals(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn build_threads(map: HashMap<String, ThreadAcc>) -> (Vec<ThreadUsage>, u64) {
+    let count = map.len() as u64;
+    let mut list: Vec<(String, ThreadAcc)> = map.into_iter().collect();
+    list.sort_by(|a, b| heavier(&a.1.totals, &b.1.totals).then_with(|| a.0.cmp(&b.0)));
+    let threads = list
+        .into_iter()
+        .take(TOP_THREADS)
+        .filter_map(|(thread, acc)| {
+            let thread = thread.parse::<ThreadId>().ok()?;
+            let project = acc.project.parse::<ProjectId>().ok()?;
+            let agent = AgentKind::parse(&acc.agent)?;
+            Some(ThreadUsage {
+                thread,
+                project,
+                agent,
+                totals: acc.totals.totals(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let more = count.saturating_sub(threads.len() as u64);
+    (threads, more)
 }
 
 fn machine_spend(
@@ -297,7 +842,7 @@ fn machine_spend(
         kind: String,
         size: String,
     }
-    let rows = crate::machine_usage::spans(c, since, until, project)?;
+    let rows = crate::machine_usage::span_totals(c, since, until, project)?;
     let mut grouped: HashMap<Key, MachineSpend> = HashMap::new();
     for row in rows {
         let Some(label) = pricing::label(&row.provider) else {
@@ -313,16 +858,14 @@ fn machine_spend(
             },
             None => None,
         };
-        let start = row.start_at.max(since.unwrap_or(row.start_at));
-        let end = row.end_at.unwrap_or(until).min(until);
-        if end <= start {
-            continue;
-        }
         let asleep = row.state == "asleep";
-        let ms = end - start;
-        let Some(cost) =
-            pricing::machine_cost(&row.provider, row.kind.as_deref(), &row.size, asleep, ms)
-        else {
+        let Some(cost) = pricing::machine_cost(
+            &row.provider,
+            row.kind.as_deref(),
+            &row.size,
+            asleep,
+            row.ms,
+        ) else {
             continue;
         };
         let key = Key {
@@ -345,9 +888,9 @@ fn machine_spend(
             usd: 0.0,
         });
         if asleep {
-            entry.asleep_ms += ms as u64;
+            entry.asleep_ms += row.ms as u64;
         } else {
-            entry.awake_ms += ms as u64;
+            entry.awake_ms += row.ms as u64;
         }
         entry.usd += cost;
     }
@@ -493,198 +1036,6 @@ fn start_of(at: &ZonedDateTime, step: UsageStep) -> Option<ZonedDateTime> {
             .start_of_day()
             .ok(),
         UsageStep::Month => at.first_of_month().ok()?.start_of_day().ok(),
-    }
-}
-
-const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0),
-    COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_write_tokens), 0),
-    COALESCE(SUM(u.reasoning_tokens), 0), TOTAL(u.cost_usd),
-    TOTAL(CASE WHEN u.cost_usd IS NULL THEN u.estimate_usd END),
-    TOTAL(CASE WHEN u.turn LIKE 'title:%' THEN COALESCE(u.cost_usd, u.estimate_usd) END),
-    COALESCE(SUM(CASE WHEN u.cost_usd IS NULL AND u.estimate_usd IS NULL
-        THEN u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens END), 0),
-    COALESCE(SUM(u.turns), 0), COALESCE(SUM(CASE WHEN u.duration_ms > 0 THEN u.turns END), 0),
-    COALESCE(SUM(u.duration_ms), 0), COALESCE(SUM(u.compactions), 0)";
-
-const HEAVIEST: &str =
-    "TOTAL(u.cost_usd) + TOTAL(CASE WHEN u.cost_usd IS NULL THEN u.estimate_usd END) DESC,
-    SUM(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens) DESC";
-
-fn totals_at(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
-    let n = |i: usize| -> rusqlite::Result<u64> { Ok(r.get::<_, i64>(at + i)?.max(0) as u64) };
-    Ok(UsageTotals {
-        input_tokens: n(0)?,
-        output_tokens: n(1)?,
-        cache_read_tokens: n(2)?,
-        cache_write_tokens: n(3)?,
-        reasoning_tokens: n(4)?,
-        reported_usd: r.get(at + 5)?,
-        estimated_usd: r.get(at + 6)?,
-        calls_usd: r.get(at + 7)?,
-        unpriced_tokens: n(8)?,
-        turns: n(9)?,
-        timed_turns: n(10)?,
-        duration_ms: n(11)?,
-        compactions: n(12)?,
-    })
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Dim {
-    Agent,
-    Model,
-    Project,
-}
-
-impl Dim {
-    fn column(self) -> &'static str {
-        match self {
-            Dim::Agent => "u.agent",
-            Dim::Model => "u.model",
-            Dim::Project => "u.project",
-        }
-    }
-}
-
-struct Scope<'a> {
-    since: Option<i64>,
-    filter: &'a UsageFilter,
-    thread: Option<ThreadId>,
-}
-
-impl Scope<'_> {
-    fn sql(&self, except: Option<Dim>) -> (String, Vec<Value>) {
-        self.sql_from(self.since, except)
-    }
-
-    fn sql_from(&self, since: Option<i64>, except: Option<Dim>) -> (String, Vec<Value>) {
-        let mut sql = String::from("1");
-        let mut args = vec![];
-        let mut and = |dim: Option<Dim>, test: &str, value: Option<Value>| {
-            if let Some(value) = value
-                && (dim.is_none() || dim != except)
-            {
-                sql.push_str(&format!(" AND {test} ?"));
-                args.push(value);
-            }
-        };
-        let text = |v: String| Value::Text(v);
-        and(None, "u.ts >=", since.map(Value::Integer));
-        and(None, "u.thread =", self.thread.map(|t| text(t.to_string())));
-        and(
-            Some(Dim::Agent),
-            "u.agent =",
-            self.filter.agent.map(|a| text(a.as_str().into())),
-        );
-        and(
-            Some(Dim::Model),
-            "u.model =",
-            self.filter.model.clone().map(text),
-        );
-        and(
-            Some(Dim::Project),
-            "u.project =",
-            self.filter.project.map(|p| text(p.to_string())),
-        );
-        (sql, args)
-    }
-
-    fn totals(&self, c: &Connection) -> rusqlite::Result<UsageTotals> {
-        let (scope, args) = self.sql(None);
-        c.query_row(
-            &format!("SELECT {SUMS} FROM usage_turns u WHERE {scope}"),
-            params_from_iter(args),
-            |r| totals_at(r, 0),
-        )
-    }
-
-    fn groups(&self, c: &Connection, dim: Dim) -> rusqlite::Result<Vec<UsageGroup>> {
-        let (scope, args) = self.sql(Some(dim));
-        let column = dim.column();
-        let mut st = c.prepare(&format!(
-            "SELECT {column}, {SUMS} FROM usage_turns u WHERE {scope}
-             GROUP BY {column} ORDER BY {HEAVIEST}, {column}"
-        ))?;
-        st.query_map(params_from_iter(args), |r| {
-            Ok(UsageGroup {
-                key: r.get(0)?,
-                name: None,
-                totals: totals_at(r, 1)?,
-            })
-        })?
-        .collect()
-    }
-
-    fn buckets(&self, c: &Connection, edges: &[i64]) -> rusqlite::Result<Vec<UsageBucket>> {
-        let mut buckets: Vec<UsageBucket> = edges
-            .windows(2)
-            .map(|w| UsageBucket {
-                start: w[0],
-                end: w[1],
-                agents: vec![],
-            })
-            .collect();
-        if buckets.is_empty() {
-            return Ok(buckets);
-        }
-        let (scope, mut args) = self.sql_from(None, None);
-        let spans: Vec<[i64; 2]> = buckets.iter().map(|b| [b.start, b.end]).collect();
-        args.insert(
-            0,
-            Value::Text(serde_json::to_string(&spans).unwrap_or_default()),
-        );
-        let mut st = c.prepare(&format!(
-            "WITH b(i, lo, hi) AS (
-                 SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
-             )
-             SELECT b.i, u.agent, {SUMS} FROM b JOIN usage_turns u ON u.ts >= b.lo AND u.ts < b.hi
-             WHERE {scope} GROUP BY b.i, u.agent ORDER BY b.i, u.agent"
-        ))?;
-        let rows = st.query_map(params_from_iter(args), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                UsageGroup {
-                    key: r.get(1)?,
-                    name: None,
-                    totals: totals_at(r, 2)?,
-                },
-            ))
-        })?;
-        for row in rows {
-            let (i, group) = row?;
-            if let Some(b) = usize::try_from(i).ok().and_then(|i| buckets.get_mut(i)) {
-                b.agents.push(group);
-            }
-        }
-        Ok(buckets)
-    }
-
-    fn threads(&self, c: &Connection) -> rusqlite::Result<(Vec<ThreadUsage>, u64)> {
-        let (scope, args) = self.sql(None);
-        let mut st = c.prepare(&format!(
-            "SELECT u.thread, u.project, u.agent, COUNT(*) OVER (), {SUMS} FROM usage_turns u WHERE {scope}
-             GROUP BY +u.thread ORDER BY {HEAVIEST}, u.thread LIMIT {TOP_THREADS}"
-        ))?;
-        let mut count = 0;
-        let mut threads = vec![];
-        let mut rows = st.query(params_from_iter(args))?;
-        while let Some(r) = rows.next()? {
-            count = r.get::<_, i64>(3)?.max(0) as u64;
-            let (Ok(thread), Ok(project), Some(agent)) = (
-                r.get::<_, String>(0)?.parse(),
-                r.get::<_, String>(1)?.parse(),
-                AgentKind::parse(&r.get::<_, String>(2)?),
-            ) else {
-                continue;
-            };
-            threads.push(ThreadUsage {
-                thread,
-                project,
-                agent,
-                totals: totals_at(r, 4)?,
-            });
-        }
-        Ok((threads, count))
     }
 }
 

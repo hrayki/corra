@@ -64,17 +64,17 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
   const [active, setActive] = createSignal<number>()
   const value = (b: UsageBucket) => (props.measure === 'cost' ? sum(b, cost) : sum(b, allTokens))
   const scale = createMemo(() => ticks(Math.max(0, ...props.buckets.map(value))))
-  const top = () => scale().at(-1) ?? 1
-  const format = (n: number) => (props.measure === 'cost' ? moneyAxis(scale())(n) : tokens(n))
-  const left = () => Math.max(28, ...scale().map((t) => format(t).length * 6.4 + 8))
-  const plotW = () => Math.max(0, w() - left())
+  const top = createMemo(() => scale().at(-1) ?? 1)
+  const format = createMemo(() => (props.measure === 'cost' ? moneyAxis(scale()) : tokens))
+  const left = createMemo(() => Math.max(28, ...scale().map((t) => format()(t).length * 6.4 + 8)))
+  const plotW = createMemo(() => Math.max(0, w() - left()))
   const plotH = HEIGHT - TOP - AXIS
-  const band = () => plotW() / Math.max(1, props.buckets.length)
-  const barW = () => Math.max(2, Math.min(24, band() * 0.62))
+  const band = createMemo(() => plotW() / Math.max(1, props.buckets.length))
+  const barW = createMemo(() => Math.max(2, Math.min(24, band() * 0.62)))
   const y = (v: number) => TOP + plotH - (v / top()) * plotH
-  const labelEvery = () => Math.max(1, Math.ceil(props.buckets.length / Math.max(1, Math.floor(plotW() / 72))))
+  const labelEvery = createMemo(() => Math.max(1, Math.ceil(props.buckets.length / Math.max(1, Math.floor(plotW() / 72)))))
   const agents = createMemo(() => [...new Set(props.buckets.flatMap((b) => b.agents.map((g) => g.key)))].filter(isAgent).sort(bySeries))
-  const anyTint = () => props.measure === 'cost' && props.buckets.some((b) => b.agents.some((g) => g.totals.estimated_usd > 0))
+  const anyTint = createMemo(() => props.measure === 'cost' && props.buckets.some((b) => b.agents.some((g) => g.totals.estimated_usd > 0)))
   const pointAt = (e: PointerEvent) => {
     if (!box) return
     const x = e.clientX - box.getBoundingClientRect().left - left()
@@ -129,7 +129,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
                     shape-rendering="crispEdges"
                   />
                   <text x={left() - 8} y={y(t)} dy="0.32em" text-anchor="end" class="num fill-faint text-[11px]">
-                    {format(t)}
+                    {format()(t)}
                   </text>
                 </>
               )}
