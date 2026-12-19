@@ -115,29 +115,38 @@ async fn arrange_wake(hub: &HubRef, caller: &Thread, wake: Wake, ready: &[Thread
     Ok(())
 }
 
+struct StartBatch<'a> {
+    project: &'a Project,
+    req: &'a args::Start,
+    on: Option<MachineId>,
+    shares_folder: bool,
+    locked: bool,
+}
+
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
     let req = args::start(input)?;
     let placed = place(hub, caller, from, &req).await?;
     let p = &placed.project;
-    let mut out = vec![];
-    let mut ready = vec![];
-    for one in &req.threads {
-        match start_one(hub, caller, p, &req, placed.on, placed.shares_folder, one).await {
-            Ok((t, input)) => {
-                out.push(json!({
-                    "thread": t.id,
-                    "title": t.title,
-                    "agent": t.agent,
-                    "project": p.name,
-                    "folder": t.cwd,
-                    "branch": t.worktree.as_ref().map(|w| &w.branch),
-                    "fresh": req.workspace == Workspace::Fresh,
-                }));
-                ready.push((t, input));
-            }
-            Err(e) => out.push(json!({ "prompt": brief(&one.prompt), "error": format!("{e:#}") })),
-        }
-    }
+    let locked = req.workspace == Workspace::Fresh;
+    let batch = StartBatch {
+        project: p,
+        req: &req,
+        on: placed.on,
+        shares_folder: placed.shares_folder,
+        locked,
+    };
+    let (out, ready) = if locked {
+        hub.providers()
+            .with_temporary_lock(|| async {
+                hub.providers()
+                    .ensure_temporary_room(hub, p, req.threads.len())
+                    .await?;
+                start_many(hub, caller, &batch).await
+            })
+            .await?
+    } else {
+        start_many(hub, caller, &batch).await?
+    };
     if ready.is_empty() {
         let why: Vec<&str> = out.iter().filter_map(|t| t["error"].as_str()).collect();
         bail!("{}", why.join("; "));
@@ -155,6 +164,33 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     }))
 }
 
+async fn start_many(
+    hub: &HubRef,
+    caller: &Thread,
+    batch: &StartBatch<'_>,
+) -> Result<(Vec<Value>, Vec<(Thread, Vec<InputPart>)>)> {
+    let mut out = vec![];
+    let mut ready = vec![];
+    for one in &batch.req.threads {
+        match start_one(hub, caller, batch, one).await {
+            Ok((t, input)) => {
+                out.push(json!({
+                    "thread": t.id,
+                    "title": t.title,
+                    "agent": t.agent,
+                    "project": batch.project.name,
+                    "folder": t.cwd,
+                    "branch": t.worktree.as_ref().map(|w| &w.branch),
+                    "fresh": batch.req.workspace == Workspace::Fresh,
+                }));
+                ready.push((t, input));
+            }
+            Err(e) => out.push(json!({ "prompt": brief(&one.prompt), "error": format!("{e:#}") })),
+        }
+    }
+    Ok((out, ready))
+}
+
 fn brief(prompt: &str) -> String {
     let mut s: String = prompt.chars().take(60).collect();
     if prompt.chars().count() > 60 {
@@ -166,28 +202,25 @@ fn brief(prompt: &str) -> String {
 async fn start_one(
     hub: &HubRef,
     caller: &Thread,
-    p: &Project,
-    req: &args::Start,
-    on: Option<MachineId>,
-    shares_folder: bool,
+    batch: &StartBatch<'_>,
     one: &args::One,
 ) -> Result<(Thread, Vec<InputPart>)> {
     let agent = one.agent.unwrap_or(caller.agent);
     let mut n = NewThread {
         settings: settings_for(caller, one, agent),
         started_by: Some(caller.id),
-        nested: req.under_me,
-        ..NewThread::new(p.id, agent)
+        nested: batch.req.under_me,
+        ..NewThread::new(batch.project.id, agent)
     };
-    match req.workspace {
+    match batch.req.workspace {
         Workspace::Fresh => {
             n.fresh = Some(Fresh {
-                max_hours: req.max_hours,
+                max_hours: batch.req.max_hours,
             })
         }
         Workspace::Folder => {
-            n.machine = on;
-            if shares_folder {
+            n.machine = batch.on;
+            if batch.shares_folder {
                 n.cwd = Cwd::Picked(caller.cwd.clone());
             }
         }
@@ -220,7 +253,7 @@ async fn start_one(
         text: one.prompt.clone(),
     }];
     let made = n.worktree.clone().zip(n.machine);
-    match hub.add_thread(n, &input).await {
+    match hub.add_thread_with(n, &input, batch.locked).await {
         Ok(t) => Ok((t, input)),
         Err(e) => {
             if let Some((w, m)) = made

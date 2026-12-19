@@ -6,11 +6,12 @@ import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo } from '../../lib/machines'
+import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo, temporaryInUse } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, AddRow, InlineConfirm, Toggle } from '../controls'
+import { Btn, AddRow, InlineConfirm, Toggle, inputClass } from '../controls'
+import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
@@ -56,6 +57,7 @@ export function MachinesPage() {
   return (
     <Page title="Machines" subtitle={machines().length ? `${awake()} awake · ${machines().length} in all` : undefined}>
       <Projects list={projects()} />
+      <TemporaryMachines />
       <PairedComputers list={pairedList()} />
       <Show when={others().length}>
         <OtherMachines list={others()} />
@@ -82,6 +84,84 @@ function Projects(props: { list: Project[] }) {
       </Card>
       <Problem text={error()} />
     </Section>
+  )
+}
+
+function TemporaryMachines() {
+  const [error, setError] = createSignal('')
+  const inUse = createMemo(() => Object.values(state.machines).filter(temporaryInUse))
+  const perProject = createMemo(() => {
+    const counts = new Map<string, number>()
+    for (const m of inUse()) if (m.project) counts.set(m.project, (counts.get(m.project) ?? 0) + 1)
+    const rows = Object.values(state.projects)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => `${p.name} ${counts.get(p.id) ?? 0}`)
+    for (const [id, count] of counts) if (!state.projects[id]) rows.push(`${id} ${count}`)
+    return rows
+  })
+  return (
+    <Section title="Temporary machines" hint="Fresh threads each run on their own temporary cloud machine.">
+      <Card>
+        <Row title="Per project" detail="The most temporary machines one project can have at once.">
+          <TemporaryLimitField
+            label="Temporary machines per project"
+            saved={state.settings?.max_temporary_machines_per_project ?? 3}
+            save={(n) => updateSettings({ max_temporary_machines_per_project: n })}
+            onError={setError}
+          />
+        </Row>
+        <Row title="In total" detail="The most temporary machines the hub can have at once.">
+          <TemporaryLimitField
+            label="Temporary machines in total"
+            saved={state.settings?.max_temporary_machines_total ?? 6}
+            save={(n) => updateSettings({ max_temporary_machines_total: n })}
+            onError={setError}
+          />
+        </Row>
+        <Row title="In use" detail={perProject().length ? perProject().join(' · ') : 'No projects yet.'}>
+          <span class="tabular-nums text-mute">{inUse().length} in total</span>
+        </Row>
+      </Card>
+      <Problem text={error()} />
+    </Section>
+  )
+}
+
+function TemporaryLimitField(props: { label: string; saved: number; save: (n: number) => Promise<unknown>; onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
+  const [draft, setDraft] = createSignal<string | null>(null)
+  const shown = () => draft() ?? String(props.saved)
+  const commit = () => {
+    const raw = draft()
+    if (raw === null) return
+    const value = raw.trim()
+    const n = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      props.onError(`${props.label} must be between 1 and 100.`)
+      return
+    }
+    if (n === props.saved) {
+      setDraft(null)
+      return
+    }
+    void run(async () => {
+      await props.save(n)
+      setDraft(null)
+    })
+  }
+  return (
+    <input
+      data-ui="input"
+      aria-label={props.label}
+      class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+      inputmode="numeric"
+      value={shown()}
+      onInput={(e) => setDraft(e.currentTarget.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit()
+      }}
+    />
   )
 }
 

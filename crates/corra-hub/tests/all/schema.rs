@@ -1163,6 +1163,8 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
             agents: corra_proto::app::SharedAgentSettings::default(),
             phone: false,
             phone_size: "4x8".into(),
+            max_temporary_machines_per_project: 3,
+            max_temporary_machines_total: 6,
         }
     );
     assert_eq!(

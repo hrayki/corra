@@ -24,6 +24,8 @@ const settings: HubSettings = {
   notify: { needs: true, done: true, failed: true },
   phone: true,
   phone_size: '4x8',
+  max_temporary_machines_per_project: 3,
+  max_temporary_machines_total: 6,
   agents: {
     rules: '',
     skills: [],

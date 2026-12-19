@@ -236,3 +236,42 @@ test('the Android phone switch turns the hub phone on and offers its size', asyn
     await context.close()
   }
 })
+
+test('temporary machine limits are editable and show use per project and in total', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
+    const section = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Temporary machines/ }) })
+    await section.waitFor({ timeout: 5000 })
+    const perProject = section.getByRole('textbox', { name: 'Temporary machines per project' })
+    const total = section.getByRole('textbox', { name: 'Temporary machines in total' })
+    assert.equal(await perProject.inputValue(), '3')
+    assert.equal(await total.inputValue(), '6')
+    await section.getByText('alpha 1 · beta 0 · laptop 0', { exact: true }).waitFor({ timeout: 2000 })
+    await section.getByText('1 in total', { exact: true }).waitFor({ timeout: 2000 })
+    await perProject.fill('5')
+    await perProject.press('Enter')
+    await page.waitForFunction(() =>
+      window.settingsCalls.some(
+        (c) =>
+          c.op === 'set_settings' &&
+          (c.settings as { max_temporary_machines_per_project?: number }).max_temporary_machines_per_project === 5,
+      ),
+    )
+    assert.equal(await perProject.inputValue(), '5')
+    await total.fill('9')
+    await total.press('Enter')
+    await page.waitForFunction(() =>
+      window.settingsCalls.some(
+        (c) => c.op === 'set_settings' && (c.settings as { max_temporary_machines_total?: number }).max_temporary_machines_total === 9,
+      ),
+    )
+    assert.equal(await total.inputValue(), '9')
+    await perProject.fill('0')
+    await perProject.press('Enter')
+    await section.getByText('Temporary machines per project must be between 1 and 100.').waitFor({ timeout: 2000 })
+  } finally {
+    await context.close()
+  }
+})

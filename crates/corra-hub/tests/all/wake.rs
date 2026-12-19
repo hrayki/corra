@@ -899,7 +899,8 @@ fn on_m(
 
 async fn listed(hub: &HubRef, caller: (ThreadId, MachineId)) -> serde_json::Value {
     let all = tool(hub, caller, "machines.list", serde_json::json!({})).await;
-    all.as_array()
+    all["machines"]
+        .as_array()
         .unwrap()
         .iter()
         .find(|m| m["name"] == "m")

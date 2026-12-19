@@ -498,6 +498,10 @@ pub struct HubSettings {
     pub phone: bool,
     #[serde(default = "default_phone_size")]
     pub phone_size: String,
+    #[serde(default = "default_max_temporary_machines_per_project")]
+    pub max_temporary_machines_per_project: u32,
+    #[serde(default = "default_max_temporary_machines_total")]
+    pub max_temporary_machines_total: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +572,8 @@ impl Default for HubSettings {
             agents: SharedAgentSettings::default(),
             phone: false,
             phone_size: default_phone_size(),
+            max_temporary_machines_per_project: DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT,
+            max_temporary_machines_total: DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL,
         }
     }
 }
@@ -610,6 +616,29 @@ pub enum SettingChange {
     AgentTelemetry(bool),
     Phone(bool),
     PhoneSize(String),
+    MaxTemporaryMachinesPerProject(u32),
+    MaxTemporaryMachinesTotal(u32),
+}
+
+pub const DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT: u32 = 3;
+pub const DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL: u32 = 6;
+pub const MAX_TEMPORARY_MACHINES: u32 = 100;
+
+fn default_max_temporary_machines_per_project() -> u32 {
+    DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT
+}
+
+fn default_max_temporary_machines_total() -> u32 {
+    DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL
+}
+
+fn temporary_machine_limit(what: &str, n: u32) -> Result<u32, String> {
+    if !(1..=MAX_TEMPORARY_MACHINES).contains(&n) {
+        return Err(format!(
+            "temporary machines {what} must be between 1 and {MAX_TEMPORARY_MACHINES}"
+        ));
+    }
+    Ok(n)
 }
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
@@ -691,6 +720,13 @@ impl HubSettings {
                     ));
                 }
                 self.phone_size = size.to_string();
+            }
+            SettingChange::MaxTemporaryMachinesPerProject(n) => {
+                self.max_temporary_machines_per_project =
+                    temporary_machine_limit("per project", n)?;
+            }
+            SettingChange::MaxTemporaryMachinesTotal(n) => {
+                self.max_temporary_machines_total = temporary_machine_limit("in total", n)?;
             }
         }
         Ok(())

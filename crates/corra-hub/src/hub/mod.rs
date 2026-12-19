@@ -492,20 +492,6 @@ impl Hub {
             .await
     }
 
-    pub fn ephemeral_caps() -> (usize, usize) {
-        let per_project = std::env::var("CORRA_MAX_EXTRA_MACHINES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(3);
-        let total = std::env::var("CORRA_MAX_EXTRA_MACHINES_TOTAL")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(6);
-        (per_project, total)
-    }
-
     fn prefs_of(m: &Machine) -> MachinePrefs {
         if m.provider != "existing" {
             return MachinePrefs {
