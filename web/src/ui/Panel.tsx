@@ -11,15 +11,15 @@ import { state } from '../lib/state'
 import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
-import { AgentPanel } from './panel/AgentPanel'
-import { DiffPanel } from './panel/DiffPanel'
-import { FilesPanel } from './panel/FilesPanel'
 import { StartedPanel } from './panel/StartedPanel'
 import { LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
 const PhonePanel = lazy(lazyPart(() => import('./Phone').then((m) => ({ default: m.PhonePanel }))))
+const DiffPanel = lazy(lazyPart(() => import('./panel/DiffPanel').then((m) => ({ default: m.DiffPanel }))))
+const FilesPanel = lazy(lazyPart(() => import('./panel/FilesPanel').then((m) => ({ default: m.FilesPanel }))))
+const AgentPanel = lazy(lazyPart(() => import('./panel/AgentPanel').then((m) => ({ default: m.AgentPanel }))))
 
 export function SidePanel(props: { thread: string }) {
   const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
@@ -94,15 +94,19 @@ export function SidePanel(props: { thread: string }) {
           <X size={16} />
         </button>
       </div>
-      <div class="min-h-0 flex-1 overflow-auto">
+      <div class="min-h-0 flex-1 overflow-auto" classList={{ 'overflow-hidden': tab() === 'threads' }}>
         <Show when={tab() === 'threads'}>
           <StartedPanel parent={props.thread} threads={started()} />
         </Show>
         <Show when={tab() === 'diff'}>
-          <DiffPanel thread={props.thread} turn={(panel() as { turn?: string }).turn} file={(panel() as { file?: string }).file} />
+          <LazyPane what="the changes">
+            <DiffPanel thread={props.thread} turn={(panel() as { turn?: string }).turn} file={(panel() as { file?: string }).file} />
+          </LazyPane>
         </Show>
         <Show when={tab() === 'files'}>
-          <FilesPanel thread={props.thread} />
+          <LazyPane what="the files">
+            <FilesPanel thread={props.thread} />
+          </LazyPane>
         </Show>
         <Show when={tab() === 'terminal'}>
           <LazyPane what="the terminal">
@@ -115,7 +119,11 @@ export function SidePanel(props: { thread: string }) {
           </LazyPane>
         </Show>
         <Show when={panel()?.kind === 'agent' && (panel() as { tool: string }).tool} keyed>
-          {(tool) => <AgentPanel thread={props.thread} tool={tool} />}
+          {(tool) => (
+            <LazyPane what="the agent">
+              <AgentPanel thread={props.thread} tool={tool} />
+            </LazyPane>
+          )}
         </Show>
       </div>
     </aside>

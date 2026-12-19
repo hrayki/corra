@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
@@ -38,10 +38,65 @@ import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/mach
 import { nestUnder, nestedMark, nestedTally } from '../lib/nested'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
+import { windowWidth } from '../lib/panel'
+import { clampScroll, scrollFor, type VirtualSpan } from '../lib/virtual'
 
 const SHOWN = 6
+const NAV_TOP = 4
+const NAV_BOTTOM = 16
+const BLOCK_GAP = 8
+const OVERSCAN = 320
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
+
+type Place = 'thread' | 'folder' | 'branch'
+
+type FlatItem = {
+  key: string
+  kind: 'row' | 'more'
+  blockKey: string
+  offset: number
+  top: number
+  height: number
+  thread?: Thread
+  nested?: boolean
+  aside?: boolean
+  separator?: boolean
+  place?: Place
+  foldKey?: string
+  hidden?: number
+  openMore?: boolean
+}
+
+type BlockLayout = {
+  key: string
+  kind: 'pinned' | 'group'
+  groupKey?: string
+  foldKey?: string
+  top: number
+  height: number
+  headerKey: string
+  headerHeight: number
+  childrenHeight: number
+  items: FlatItem[]
+}
+
+type NavLayout = {
+  blocks: BlockLayout[]
+  blockMap: Map<string, BlockLayout>
+  itemMap: Map<string, FlatItem>
+  spanMap: Map<string, VirtualSpan>
+  order: string[]
+  height: number
+}
+
+type SettledLayout = {
+  items: FlatItem[]
+  itemMap: Map<string, FlatItem>
+  order: string[]
+  height: number
+  total: number
+}
 
 export function Sidebar() {
   const [q, setQ] = createSignal('')
@@ -113,7 +168,6 @@ export function Sidebar() {
       })
       .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
-  type Group = ReturnType<typeof groups>[number]
   const groupKeys = createMemo(() => groups().map((g) => g.key))
   const groupOf = createMemo(() => new Map(groups().map((g) => [g.key, g])))
   const settled = createMemo(() =>
@@ -127,20 +181,444 @@ export function Sidebar() {
     [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
   )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
+  const shortcutIds = createMemo(() => new Set(order()))
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
-  const family = (t: Thread, place?: string) => (
-    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={num(t)} />}>
-      <div class="relative border-t border-sidebar-border/60 first:border-t-0">
-        <Row t={t} active={current() === t.id} project={place} num={num(t)} aside />
-        <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
+
+  const narrow = () => windowWidth() < 768
+  const headerHeight = () => (narrow() ? 44 : 36)
+  const rowBase = () => (narrow() ? 64 : 56)
+  const moreHeight = () => (narrow() ? 40 : 32)
+
+  const familyItems = (list: Thread[], blockKey: string, prefix: string, rb: number, placeOf: (t: Thread) => Place, start: number) => {
+    const items: FlatItem[] = []
+    let offset = start
+    let first = true
+    for (const t of list) {
+      const kids = childrenOf(t)
+      const separator = !first
+      const height = rb + (separator ? 1 : 0)
+      items.push({
+        key: `${prefix}row:${t.id}`,
+        kind: 'row',
+        blockKey,
+        offset,
+        top: offset,
+        height,
+        thread: t,
+        nested: false,
+        aside: kids.length > 0,
+        separator,
+        place: placeOf(t),
+      })
+      offset += height
+      first = false
+      if (kids.length > 0 && nestShown(t)) {
+        for (const w of kids) {
+          const nestedHeight = rb + 1
+          items.push({
+            key: `${prefix}row:${w.id}`,
+            kind: 'row',
+            blockKey,
+            offset,
+            top: offset,
+            height: nestedHeight,
+            thread: w,
+            nested: true,
+            aside: false,
+            separator: true,
+            place: 'branch',
+          })
+          offset += nestedHeight
+        }
+      }
+    }
+    return { items, height: offset - start }
+  }
+
+  const navLayout = createMemo<NavLayout>(() => {
+    const hh = headerHeight()
+    const rb = rowBase()
+    const mh = moreHeight()
+    const blocks: BlockLayout[] = []
+    let y = NAV_TOP
+    const addBlock = (block: BlockLayout, itemsTop: number) => {
+      for (const item of block.items) item.top = itemsTop + item.offset
+      blocks.push(block)
+      y = block.top + block.height
+    }
+    const pinnedList = pinned()
+    if (pinnedList.length) {
+      const blockKey = 'pinned'
+      const fam = familyItems(pinnedList, blockKey, '', rb, () => 'thread', 0)
+      const top = y
+      const height = 2 + hh + fam.height
+      addBlock(
+        {
+          key: blockKey,
+          kind: 'pinned',
+          top,
+          height,
+          headerKey: `header:${blockKey}`,
+          headerHeight: hh,
+          childrenHeight: fam.height,
+          items: fam.items,
+        },
+        top + 1 + hh,
+      )
+    }
+    for (const key of groupKeys()) {
+      const g = groupOf().get(key)!
+      const blockKey = `group:${key}`
+      const top = blocks.length === 0 ? y : y + BLOCK_GAP
+      const foldedNow = !!folded()[g.foldKey]
+      let items: FlatItem[] = []
+      let childrenHeight = 0
+      if (!foldedNow) {
+        const listed = listedOf(g)
+        const fam = familyItems(listed, blockKey, '', rb, () => 'folder', 0)
+        items = fam.items
+        childrenHeight = fam.height
+        const hidden = g.open.length - listed.length
+        if (hidden > 0 || more()[g.foldKey]) {
+          items.push({
+            key: `more:${key}`,
+            kind: 'more',
+            blockKey,
+            offset: childrenHeight,
+            top: childrenHeight,
+            height: mh,
+            foldKey: g.foldKey,
+            hidden,
+            openMore: !!more()[g.foldKey],
+          })
+          childrenHeight += mh
+        }
+      }
+      const height = 2 + hh + childrenHeight
+      addBlock(
+        {
+          key: blockKey,
+          kind: 'group',
+          groupKey: key,
+          foldKey: g.foldKey,
+          top,
+          height,
+          headerKey: `header:${blockKey}`,
+          headerHeight: hh,
+          childrenHeight,
+          items,
+        },
+        top + 1 + hh,
+      )
+    }
+    const blockMap = new Map(blocks.map((b) => [b.key, b] as const))
+    const itemMap = new Map<string, FlatItem>()
+    const spanMap = new Map<string, VirtualSpan>()
+    const order: string[] = []
+    for (const b of blocks) {
+      spanMap.set(b.headerKey, { key: b.headerKey, top: b.top, size: Math.min(b.height, b.headerHeight + 2) })
+      order.push(b.headerKey)
+      for (const it of b.items) {
+        itemMap.set(it.key, it)
+        spanMap.set(it.key, { key: it.key, top: it.top, size: it.height })
+        order.push(it.key)
+      }
+    }
+    const lastBlock = blocks[blocks.length - 1]
+    const height = lastBlock ? lastBlock.top + lastBlock.height + NAV_BOTTOM : 0
+    return { blocks, blockMap, itemMap, spanMap, order, height }
+  })
+
+  const settledLayout = createMemo<SettledLayout>(() => {
+    const rb = rowBase()
+    const fam = familyItems(settled(), 'settled', 'settled:', rb, () => 'thread', 0)
+    const itemMap = new Map(fam.items.map((it) => [it.key, it] as const))
+    const order = fam.items.map((it) => it.key)
+    return { items: fam.items, itemMap, order, height: fam.height, total: fam.height + 2 }
+  })
+
+  let navEl: HTMLElement | undefined
+  const [navView, setNavView] = createSignal({ top: 0, height: 0 })
+  const syncNav = () => {
+    if (!navEl) return
+    const top = navEl.scrollTop
+    const height = navEl.clientHeight
+    const cur = navView()
+    if (cur.top !== top || cur.height !== height) setNavView({ top, height })
+  }
+  onMount(() => {
+    if (!navEl) return
+    const ro = new ResizeObserver(syncNav)
+    ro.observe(navEl)
+    onCleanup(() => ro.disconnect())
+    syncNav()
+  })
+  createEffect(() => {
+    navLayout()
+    settledOpen()
+    queueMicrotask(syncNav)
+  })
+
+  const tailKey = createMemo(() => {
+    const layout = navLayout()
+    for (let i = layout.order.length - 1; i >= 0; i--) {
+      const key = layout.order[i]
+      if (layout.itemMap.get(key)?.kind === 'row') return key
+    }
+    return undefined
+  })
+
+  const visibleBlockKeys = createMemo(() => {
+    const v = navView()
+    const h = v.height || 800
+    const y0 = v.top - OVERSCAN
+    const y1 = v.top + h + OVERSCAN
+    const quick = shortcutIds()
+    const tail = tailKey()
+    return navLayout()
+      .blocks.filter(
+        (b) => (b.top + b.height > y0 && b.top < y1) || b.items.some((it) => (it.thread && quick.has(it.thread.id)) || it.key === tail),
+      )
+      .map((b) => b.key)
+  })
+
+  const navHeight = createMemo(() => navView().height)
+  const ensureNav = (key: string) => {
+    const span = navLayout().spanMap.get(key)
+    if (!span || !navEl) return
+    const viewport = navEl.clientHeight || 800
+    const top = clampScroll(scrollFor(span, navEl.scrollTop, viewport), navEl.scrollHeight, viewport)
+    if (Math.abs(top - navEl.scrollTop) > 0.5) {
+      navEl.scrollTop = top
+      syncNav()
+    }
+  }
+
+  createEffect(() => {
+    const id = current()
+    navHeight()
+    if (!id) return
+    const span = navLayout().spanMap.get(`row:${id}`)
+    if (!span || !navEl || navEl.clientHeight === 0) return
+    const top = clampScroll(scrollFor(span, navEl.scrollTop, navEl.clientHeight), navEl.scrollHeight, navEl.clientHeight)
+    if (Math.abs(top - navEl.scrollTop) > 0.5) {
+      navEl.scrollTop = top
+      syncNav()
+    }
+  })
+
+  const focusables = (slot: Element | null) =>
+    slot
+      ? [...slot.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(
+          (el) => el.tabIndex >= 0 && el.getClientRects().length > 0,
+        )
+      : []
+
+  const handleTab = (e: KeyboardEvent, scroller: HTMLElement, keys: string[], ensure: (key: string) => void) => {
+    if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement) || !scroller.contains(active)) return
+    const slot = active.closest('[data-vkey]')
+    const key = slot?.getAttribute('data-vkey')
+    if (!slot || !key || !scroller.contains(slot)) return
+    const elements = focusables(slot)
+    const at = elements.indexOf(active)
+    if (at < 0) return
+    const index = keys.indexOf(key)
+    if (index < 0) return
+    const rendered = (k: string) => !!scroller.querySelector(`[data-vkey="${CSS.escape(k)}"]`)
+    if (!e.shiftKey && at === elements.length - 1) {
+      for (let i = index + 1; i < keys.length; i++) {
+        const next = keys[i]
+        if (next === 'header:pinned') continue
+        if (rendered(next)) return
+        e.preventDefault()
+        ensure(next)
+        queueMicrotask(() => focusables(scroller.querySelector(`[data-vkey="${CSS.escape(next)}"]`))[0]?.focus({ preventScroll: true }))
+        return
+      }
+    } else if (e.shiftKey && at === 0) {
+      for (let i = index - 1; i >= 0; i--) {
+        const prev = keys[i]
+        if (prev === 'header:pinned') continue
+        if (rendered(prev)) return
+        e.preventDefault()
+        ensure(prev)
+        queueMicrotask(() => {
+          const target = focusables(scroller.querySelector(`[data-vkey="${CSS.escape(prev)}"]`))
+          target[target.length - 1]?.focus({ preventScroll: true })
+        })
+        return
+      }
+    }
+  }
+
+  const NavBlock = (props: { blockKey: string }) => {
+    const b = () => navLayout().blockMap.get(props.blockKey)!
+    const keys = createMemo(() => {
+      const block = b()
+      const v = navView()
+      const h = v.height || 800
+      const y0 = v.top - OVERSCAN
+      const y1 = v.top + h + OVERSCAN
+      const quick = shortcutIds()
+      const tail = tailKey()
+      return block.items
+        .filter((it) => (it.top + it.height > y0 && it.top < y1) || (!!it.thread && quick.has(it.thread.id)) || it.key === tail)
+        .map((it) => it.key)
+    })
+    const GroupHeader = () => {
+      const g = createMemo(() => groupOf().get(b().groupKey ?? '')!)
+      const open = () => !folded()[g().foldKey]
+      const p = () => hubProject(g().name)
+      const machine = () => (p() ? projectMachine(p()!) : undefined)
+      const onProjectPage = () => {
+        const r = route()
+        return r.kind === 'project' && r.id === p()?.id
+      }
+      return (
+        <BlockHeader
+          title={g().name}
+          icon={<ProjectIcon project={p()} size={16} />}
+          folded={!open()}
+          activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
+          count={open() ? undefined : g().open.length}
+          flag={open() ? undefined : g().flag}
+          onFold={() => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
+          newHref={href({ kind: 'new', project: g().name })}
+          settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
+          trusted={!!p()?.trusted}
+          side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
+        />
+      )
+    }
+    return (
+      <section class={`${block} absolute inset-x-0`} style={{ top: `${b().top}px`, height: `${b().height}px` }}>
+        <div data-vkey={b().headerKey}>
+          {b().kind === 'pinned' ? <BlockHeader title="Pinned" side={<Pin size={13} class="text-faint" />} /> : <GroupHeader />}
+        </div>
+        <div class="relative" style={{ height: `${b().childrenHeight}px` }}>
+          <For each={keys()}>{(key) => <ItemView itemKey={key} lookup={() => navLayout().itemMap} />}</For>
+        </div>
+      </section>
+    )
+  }
+
+  const ItemView = (props: { itemKey: string; lookup: () => Map<string, FlatItem> }) => {
+    const item = () => props.lookup().get(props.itemKey)!
+    return (
+      <div data-vkey={props.itemKey} class="absolute inset-x-0 top-0" style={{ top: `${item().offset}px` }}>
+        {item().kind === 'row' ? (
+          <RowView itemKey={props.itemKey} lookup={props.lookup} />
+        ) : (
+          <MoreView itemKey={props.itemKey} lookup={props.lookup} />
+        )}
       </div>
-      <Show when={nestShown(t)}>
-        <For each={childrenOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worktree?.branch} nested />}</For>
-      </Show>
-    </Show>
-  )
+    )
+  }
+
+  const RowView = (props: { itemKey: string; lookup: () => Map<string, FlatItem> }) => {
+    const item = () => props.lookup().get(props.itemKey)!
+    const t = () => item().thread!
+    const place = () => (item().place === 'thread' ? threadPlace(t()) : item().place === 'folder' ? ownFolder(t()) : t().worktree?.branch)
+    const kids = () => childrenOf(t())
+    return (
+      <div class="relative">
+        <Row
+          t={t()}
+          active={current() === t().id}
+          project={place()}
+          num={num(t())}
+          aside={!!item().aside}
+          nested={!!item().nested}
+          separator={!!item().separator}
+        />
+        <Show when={kids().length > 0}>
+          <NestToggle nested={kids()} shown={shown} open={nestShown(t())} onToggle={() => toggleNest(t().id)} />
+        </Show>
+      </div>
+    )
+  }
+
+  const MoreView = (props: { itemKey: string; lookup: () => Map<string, FlatItem> }) => {
+    const item = () => props.lookup().get(props.itemKey)!
+    return (
+      <button
+        data-ui="button"
+        class="flex h-8 w-full items-center border-t border-sidebar-border/60 px-3 text-[12.5px] text-sidebar-mute hover:text-sidebar-text max-md:h-10"
+        onClick={() => {
+          const key = item().foldKey ?? ''
+          setMore((m) => ({ ...m, [key]: !m[key] }))
+        }}
+      >
+        {item().openMore ? 'Show fewer' : `Show ${item().hidden ?? 0} more`}
+      </button>
+    )
+  }
+
+  const SettledList = () => {
+    let el: HTMLDivElement | undefined
+    const [view, setView] = createSignal({ top: 0, height: 0 })
+    const sync = () => {
+      if (!el) return
+      const top = el.scrollTop
+      const height = el.clientHeight
+      const cur = view()
+      if (cur.top !== top || cur.height !== height) setView({ top, height })
+    }
+    onMount(() => {
+      if (!el) return
+      const ro = new ResizeObserver(sync)
+      ro.observe(el)
+      onCleanup(() => ro.disconnect())
+      sync()
+    })
+    createEffect(() => {
+      settledLayout()
+      queueMicrotask(sync)
+    })
+    const keys = createMemo(() => {
+      const v = view()
+      const h = v.height || 800
+      const y0 = v.top - OVERSCAN
+      const y1 = v.top + h + OVERSCAN
+      return settledLayout()
+        .items.filter((it) => 10 + it.top + it.height > y0 && 10 + it.top < y1)
+        .map((it) => it.key)
+    })
+    const ensure = (key: string) => {
+      const it = settledLayout().itemMap.get(key)
+      if (!it || !el) return
+      const viewport = el.clientHeight || 800
+      const span: VirtualSpan = { key, top: 10 + it.top, size: it.height }
+      const top = clampScroll(scrollFor(span, el.scrollTop, viewport), el.scrollHeight, viewport)
+      if (Math.abs(top - el.scrollTop) > 0.5) {
+        el.scrollTop = top
+        sync()
+      }
+    }
+    return (
+      <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border">
+        <div
+          ref={(node) => {
+            el = node
+          }}
+          onScroll={sync}
+          onKeyDown={(e) => handleTab(e, el!, settledLayout().order, ensure)}
+          class="min-h-0 overflow-y-auto px-2.5 py-2.5"
+        >
+          <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
+            <div class={`${block} relative`} style={{ height: `${settledLayout().total}px` }}>
+              <For each={keys()}>{(key) => <ItemView itemKey={key} lookup={() => settledLayout().itemMap} />}</For>
+            </div>
+          </Show>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <aside data-ui="sidebar" class="flex h-full w-full flex-col">
       <div data-ui="sidebar-wallpaper" aria-hidden="true" />
@@ -191,73 +669,29 @@ export function Sidebar() {
         </div>
       </div>
       <nav
-        class="relative min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
+        ref={(node) => {
+          navEl = node
+        }}
+        onScroll={syncNav}
+        onKeyDown={(e) => handleTab(e, navEl!, navLayout().order, ensureNav)}
+        class="relative min-h-0 overflow-y-auto px-2.5"
         classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
       >
-        <Show when={pinned().length}>
-          <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => family(t, threadPlace(t))}</For>
-          </Block>
+        <Show when={navLayout().blocks.length > 0}>
+          <div class="relative" style={{ height: `${navLayout().height}px` }}>
+            <For each={visibleBlockKeys()}>{(blockKey) => <NavBlock blockKey={blockKey} />}</For>
+          </div>
         </Show>
-        <For each={groupKeys()}>
-          {(key) => {
-            const g = createMemo<Group>((last) => groupOf().get(key) ?? last, groupOf().get(key)!)
-            const open = () => !folded()[g().foldKey]
-            const listed = () => listedOf(g())
-            const hidden = () => g().open.length - listed().length
-            const p = () => hubProject(g().name)
-            const machine = () => (p() ? projectMachine(p()!) : undefined)
-            const newHref = () => href({ kind: 'new', project: g().name })
-            const onProjectPage = () => {
-              const r = route()
-              return r.kind === 'project' && r.id === p()?.id
-            }
-            return (
-              <Block
-                title={g().name}
-                icon={<ProjectIcon project={p()} size={16} />}
-                folded={!open()}
-                activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
-                count={open() ? undefined : g().open.length}
-                flag={open() ? undefined : g().flag}
-                onFold={() => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
-                newHref={newHref()}
-                settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
-                trusted={!!p()?.trusted}
-                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
-              >
-                <Show when={open()}>
-                  <For each={listed()}>{(t) => family(t, ownFolder(t))}</For>
-                  <Show when={hidden() > 0 || more()[g().foldKey]}>
-                    <button
-                      data-ui="button"
-                      class="flex h-8 w-full items-center border-t border-sidebar-border/60 px-3 text-[12.5px] text-sidebar-mute hover:text-sidebar-text max-md:h-10"
-                      onClick={() => setMore((m) => ({ ...m, [g().foldKey]: !m[g().foldKey] }))}
-                    >
-                      {more()[g().foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
-                    </button>
-                  </Show>
-                </Show>
-              </Block>
-            )
-          }}
-        </For>
         <Show when={empty()}>
-          <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
-            {q().trim() ? 'No matching threads.' : 'No active threads yet. Start one and it shows up here.'}
-          </p>
+          <div class="pt-1 pb-4">
+            <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
+              {q().trim() ? 'No matching threads.' : 'No active threads yet. Start one and it shows up here.'}
+            </p>
+          </div>
         </Show>
       </nav>
       <Show when={settledOpen()}>
-        <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border">
-          <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
-            <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
-              <div class={block}>
-                <For each={settled()}>{(t) => family(t, threadPlace(t))}</For>
-              </div>
-            </Show>
-          </div>
-        </div>
+        <SettledList />
       </Show>
       <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-sidebar-border px-2.5">
         <div class="flex">
@@ -350,7 +784,7 @@ function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   )
 }
 
-function Block(props: {
+function BlockHeader(props: {
   title: string
   icon?: JSX.Element
   side?: JSX.Element
@@ -362,7 +796,6 @@ function Block(props: {
   settingsHref?: string
   trusted?: boolean
   flag?: Shown
-  children: JSX.Element
 }) {
   const actions = () => !!props.settingsHref || !!props.newHref
   const buttons = () => (
@@ -403,44 +836,41 @@ function Block(props: {
     </>
   )
   return (
-    <section class={block}>
-      <div
-        class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
-        classList={{ 'border-b border-sidebar-border/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
+    <div
+      class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
+      classList={{ 'border-b border-sidebar-border/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
+    >
+      <button
+        data-ui="button"
+        class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
+        aria-expanded={props.onFold ? !props.folded : undefined}
+        disabled={!props.onFold}
+        onClick={() => props.onFold?.()}
       >
-        <button
-          data-ui="button"
-          class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
-          aria-expanded={props.onFold ? !props.folded : undefined}
-          disabled={!props.onFold}
-          onClick={() => props.onFold?.()}
-        >
-          {heading()}
-        </button>
-        <div class="grid min-w-14 shrink-[4] items-center justify-items-end *:col-start-1 *:row-start-1 max-md:min-w-[13px]">
-          <Show when={props.side}>
-            <div
-              class="flex min-w-[13px] max-w-full md:pr-2"
-              classList={{
-                'md:group-hover:pointer-events-none md:group-hover:opacity-0 md:group-has-[:focus-visible]:pointer-events-none md:group-has-[:focus-visible]:opacity-0':
-                  actions(),
-              }}
-            >
-              {props.side}
-            </div>
-          </Show>
-          <Show when={actions()}>
-            <div class="relative z-10 flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
-              {buttons()}
-            </div>
-          </Show>
-        </div>
+        {heading()}
+      </button>
+      <div class="grid min-w-14 shrink-[4] items-center justify-items-end *:col-start-1 *:row-start-1 max-md:min-w-[13px]">
+        <Show when={props.side}>
+          <div
+            class="flex min-w-[13px] max-w-full md:pr-2"
+            classList={{
+              'md:group-hover:pointer-events-none md:group-hover:opacity-0 md:group-has-[:focus-visible]:pointer-events-none md:group-has-[:focus-visible]:opacity-0':
+                actions(),
+            }}
+          >
+            {props.side}
+          </div>
+        </Show>
         <Show when={actions()}>
-          <div class="flex shrink-0 md:hidden">{buttons()}</div>
+          <div class="relative z-10 flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
+            {buttons()}
+          </div>
         </Show>
       </div>
-      <div>{props.children}</div>
-    </section>
+      <Show when={actions()}>
+        <div class="flex shrink-0 md:hidden">{buttons()}</div>
+      </Show>
+    </div>
   )
 }
 
@@ -471,7 +901,15 @@ function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open
   )
 }
 
-function Row(props: { t: Thread; active: boolean; project?: string; num?: number; aside?: boolean; nested?: boolean }) {
+function Row(props: {
+  t: Thread
+  active: boolean
+  project?: string
+  num?: number
+  aside?: boolean
+  nested?: boolean
+  separator?: boolean
+}) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () =>
     statusWord(shown(), {
@@ -491,8 +929,9 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         )
       }
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-sidebar-border/60 py-2 pr-3 transition-colors duration-100 first:border-t-0 max-md:py-3"
+      class="group/card flex min-w-0 flex-col gap-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
       classList={{
+        'border-t border-sidebar-border/60': props.separator !== false,
         'pl-3': !props.nested,
         'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
       }}
