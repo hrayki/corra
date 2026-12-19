@@ -377,7 +377,7 @@ impl Runner {
         threads
     }
 
-    fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
+    pub(super) fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
         match msg {
             HubMsg::Welcome { .. } => {}
             HubMsg::Ack {
@@ -414,7 +414,7 @@ impl Runner {
                     Some(out),
                 );
             }
-            HubMsg::Interrupt { thread } => self.cmd(thread, SessionCmd::Interrupt),
+            HubMsg::Interrupt { thread } => self.interrupt(thread),
             HubMsg::StopTask { thread, tool } => self.cmd(thread, SessionCmd::StopTask { tool }),
             HubMsg::SignIn {
                 thread,

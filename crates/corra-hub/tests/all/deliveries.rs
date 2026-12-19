@@ -431,6 +431,173 @@ async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped
     );
 }
 
+#[derive(Clone, Copy)]
+enum Through {
+    App,
+    ThreadsSend,
+}
+
+async fn send_via(hub: &HubRef, thread: ThreadId, s: &str, queue: bool, through: Through) -> bool {
+    match through {
+        Through::App => {
+            let v = corra_hub::calls::exec_call(
+                hub,
+                corra_proto::app::AppCall::Send {
+                    thread,
+                    input: text(s),
+                    settings: None,
+                    queue,
+                    client_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            serde_json::from_value::<corra_proto::reply::Sent>(v)
+                .unwrap()
+                .queued
+        }
+        Through::ThreadsSend => {
+            hub.send_checked(thread, text(s), queue, None)
+                .await
+                .unwrap();
+            !hub.queued(thread).await.is_empty()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_now_after_a_stop_waits_for_the_stopped_turn() {
+    for through in [Through::App, Through::ThreadsSend] {
+        for queue in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+            assert!(
+                !hub.send_once(thread, text("first"), None, false, None)
+                    .await
+                    .unwrap()
+            );
+            let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+            hub.took(&first).await;
+            report(&hub, machine, turn_event(thread, 1, None)).await;
+            assert!(hub.interrupt(thread).await.unwrap().is_empty());
+            assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+            assert!(
+                send_via(&hub, thread, "second", queue, through).await,
+                "a message sent after a stop while the turn ends must be queued"
+            );
+            assert_eq!(hub.queued(thread).await.len(), 1);
+            assert!(rx.try_recv().is_err(), "a prompt went to the stopping turn");
+            report(
+                &hub,
+                machine,
+                turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+            )
+            .await;
+            let next = got(&mut rx).await;
+            assert!(
+                matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+                "{next:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
+    for through in [Through::App, Through::ThreadsSend] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+        assert!(
+            !hub.send_once(thread, text("first"), None, false, None)
+                .await
+                .unwrap()
+        );
+        let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+        hub.took(&first).await;
+
+        assert!(
+            send_via(&hub, thread, "second", false, through).await,
+            "a message sent while the first turn starts must be queued"
+        );
+        assert_eq!(hub.queued(thread).await.len(), 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "a prompt slipped into the starting turn"
+        );
+        report(&hub, machine, turn_event(thread, 2, None)).await;
+        report(
+            &hub,
+            machine,
+            turn_event(thread, 3, Some(TurnOutcome::Completed)),
+        )
+        .await;
+        let next = got(&mut rx).await;
+        assert!(
+            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+            "{next:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(
+        !hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap()
+    );
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+    assert!(
+        send_via(&hub, thread, "second", false, Through::App).await,
+        "a message sent after a stop must wait"
+    );
+    assert!(rx.try_recv().is_err());
+    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
+    for through in [Through::App, Through::ThreadsSend] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+        hub.set_thread_status(thread, ThreadStatus::Starting)
+            .await
+            .unwrap();
+        assert!(
+            send_via(&hub, thread, "second", false, through).await,
+            "a message sent while the thread is starting must be queued"
+        );
+        assert_eq!(hub.queued(thread).await.len(), 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "a prompt went out while the thread was starting"
+        );
+        report(&hub, machine, turn_event(thread, 1, None)).await;
+        report(
+            &hub,
+            machine,
+            turn_event(thread, 2, Some(TurnOutcome::Completed)),
+        )
+        .await;
+        let next = got(&mut rx).await;
+        assert!(
+            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+            "{next:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_its_thread() {
     let dir = tempfile::tempdir().unwrap();

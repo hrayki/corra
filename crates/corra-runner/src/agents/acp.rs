@@ -651,6 +651,7 @@ struct State {
     tools: HashMap<String, Tool>,
     asks: Asks<Ask>,
     pending: HashMap<u64, Value>,
+    reserved: Option<(String, Vec<InputPart>)>,
     held: VecDeque<(String, Vec<InputPart>)>,
     wake_until: Option<tokio::time::Instant>,
     slash: Vec<String>,
@@ -698,6 +699,7 @@ impl State {
             tools: HashMap::new(),
             asks: Asks::default(),
             pending: HashMap::new(),
+            reserved: None,
             held: VecDeque::new(),
             wake_until: None,
             slash: vec![],
@@ -820,22 +822,24 @@ async fn talk(
     initialize_acp(acp, &mut st).await?;
     let initial = ctx.initial.take();
     if let Some(input) = &initial {
-        start_turn(
-            ctx,
-            &mut st,
-            uuid::Uuid::now_v7().to_string(),
-            input.clone(),
-        );
-        *current.lock().unwrap() = st.turns.open().cloned();
+        st.reserved = Some((uuid::Uuid::now_v7().to_string(), input.clone()));
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
-    connect(ctx, acp, bin, &servers, &mut st).await?;
+    if let Err(e) = connect(ctx, acp, bin, &servers, &mut st).await {
+        return start_failed(ctx, acp, &mut st, e).await;
+    }
     agent.session_ready(ctx, &st.session);
     st.watch = agent.watch(&st.session);
-    apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await?;
+    if let Err(e) = apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await {
+        return start_failed(ctx, acp, &mut st, e).await;
+    }
     quota::ask(ctx, acp, &st).await;
     announce(ctx, &st);
+    if let Some((turn, input)) = st.reserved.take() {
+        start_turn(ctx, &mut st, turn, input);
+        *current.lock().unwrap() = st.turns.open().cloned();
+    }
     while let Some(msg) = acp.early.pop_front() {
         on_message(ctx, acp, bin, &servers, &mut st, msg).await?;
     }
@@ -866,17 +870,24 @@ async fn connect(
     if opened.is_ok() {
         opened = open_session(ctx, acp, st, servers).await;
     }
-    let Err(e) = opened else {
-        return Ok(());
-    };
-    if !st.turns.is_open() {
+    opened
+}
+
+async fn start_failed(
+    ctx: &mut SessionCtx,
+    acp: &mut Acp,
+    st: &mut State,
+    e: anyhow::Error,
+) -> Result<()> {
+    let Some((turn, input)) = st.reserved.take() else {
         return Err(e);
-    }
+    };
     let text = format!("{e:#}");
     let tail = acp.tail().await;
     if !tail.is_empty() {
         tracing::warn!("{} didn't start: {text}\n{tail}", acp.program);
     }
+    start_turn(ctx, st, turn, input);
     drop_held(ctx, st);
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     st.failed = Some(text.clone());
@@ -1064,6 +1075,9 @@ async fn interrupt_command(
     servers: &[Value],
     st: &mut State,
 ) -> Result<()> {
+    if !st.turns.is_open() && st.prompts.is_empty() && st.asks.is_empty() {
+        return Ok(());
+    }
     acp.notify("session/cancel", json!({ "sessionId": st.session }))
         .await?;
     drop_held(ctx, st);
@@ -1166,6 +1180,11 @@ async fn on_prompt_reply(
     if let Some(e) = msg.get("error") {
         prompt_failed(ctx, st, e, steer);
     } else if let Some(r) = msg["result"]["stopReason"].as_str() {
+        if r == "cancelled"
+            && let Some(item) = steer
+        {
+            ctx.out.unread(&item);
+        }
         st.stop = Some(r.to_string());
     }
     if let Some(u) = msg["result"]["usage"].as_object() {

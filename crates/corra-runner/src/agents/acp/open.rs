@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::login::Login;
 use super::settings::apply_settings;
-use super::turn::{drop_held, finish_turn, hold, start_wake};
+use super::turn::{drop_held, finish_turn, hold, start_turn, start_wake};
 use super::{Acp, Inject, State, absorb_choice_updates, announce};
 use crate::agents::{SessionCmd, SessionCtx};
 
@@ -190,7 +190,10 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
     let label = st.agent.kind().name();
     let turn = match st.turns.open().cloned() {
         Some(t) => t,
-        None => start_wake(ctx, st, Some(format!("{label} needs you to sign in."))),
+        None => match st.reserved.as_ref() {
+            Some((turn, _)) => turn.clone(),
+            None => start_wake(ctx, st, Some(format!("{label} needs you to sign in."))),
+        },
     };
     let request = format!("signin-{}", uuid::Uuid::now_v7());
     ctx.out.event(Event::Request {
@@ -254,6 +257,11 @@ fn give_up_sign_in(ctx: &SessionCtx, st: &mut State, request: String, response: 
         id: request,
         response,
     });
+    if !st.turns.is_open()
+        && let Some((turn, input)) = st.reserved.take()
+    {
+        start_turn(ctx, st, turn, input);
+    }
     drop_held(ctx, st);
     finish_turn(ctx, st, TurnOutcome::Interrupted, None);
 }

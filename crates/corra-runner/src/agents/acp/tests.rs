@@ -808,6 +808,93 @@ async fn bypass_mode_auto_approves_tools_but_still_surfaces_questions_and_toggle
 }
 
 #[tokio::test]
+async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let first = agy.expect("session/prompt").await;
+    agy.answer(&first, json!({ "stopReason": "end_turn" }))
+        .await;
+    drain(&mut rx, |o| {
+        matches!(o, AgentOut::Status(ThreadStatus::Idle))
+    })
+    .await;
+
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "next after idle stop".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let next = agy.next().await;
+    assert_eq!(
+        next["method"], "session/prompt",
+        "the idle stop reached the agent: {next}"
+    );
+    assert_eq!(next["params"]["prompt"][0]["text"], "next after idle stop");
+    agy.answer(&next, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let completed = events(&out).into_iter().any(|e| {
+        matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        )
+    });
+    assert!(completed, "{out:?}");
+}
+
+#[tokio::test]
+async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let first = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "cancelled steer".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let second = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    agy.expect("session/cancel").await;
+    agy.answer(&second, json!({ "stopReason": "cancelled" }))
+        .await;
+    agy.answer(&first, json!({ "stopReason": "cancelled" }))
+        .await;
+    let out = drain(&mut rx, ended).await;
+    let shown = out
+        .iter()
+        .find_map(|o| {
+            if let AgentOut::Event(Event::ItemCompleted {
+                item:
+                    Item {
+                        id,
+                        body: ItemBody::UserMessage { content },
+                        ..
+                    },
+                ..
+            }) = o
+                && matches!(&content[..], [InputPart::Text { text }] if text == "cancelled steer")
+            {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .expect("the steer wasn't shown");
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Unread { item }) if *item == shown)),
+        "the cancelled steer wasn't marked unread"
+    );
+}
+
+#[tokio::test]
 async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_prompts() {
     let (mut agy, mut rx, cmd) = start(AgentSettings::default());
     open(&mut agy).await;

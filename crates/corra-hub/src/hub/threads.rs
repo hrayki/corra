@@ -232,6 +232,18 @@ impl Hub {
         self.taken.lock().unwrap().remove(&thread);
     }
 
+    pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().contains(&thread)
+    }
+
+    pub(crate) fn clear_stopping(&self, thread: ThreadId) {
+        self.stopping.lock().unwrap().remove(&thread);
+    }
+
+    pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().remove(&thread)
+    }
+
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
         Ok(t.status == ThreadStatus::Starting
             && self.delivering.lock().unwrap().contains_key(&t.id)
@@ -439,6 +451,9 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_stopping(thread);
+            }
             self.status_moved(thread);
             self.publish_thread(&t);
         }
@@ -458,6 +473,9 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_stopping(thread);
+            }
             self.status_moved(thread);
             self.publish_thread(&t);
         }
@@ -882,6 +900,30 @@ impl Hub {
         });
     }
 
+    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let t = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+        let active = matches!(
+            t.status,
+            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+        ) || self.delivering(thread).await
+            || self.db.open_turn(thread).await?.is_some();
+        if active {
+            self.stopping.lock().unwrap().insert(thread);
+        }
+        if let Err(e) = self.send_runner(m, HubMsg::Interrupt { thread }) {
+            if active {
+                self.stopping.lock().unwrap().remove(&thread);
+            }
+            return Err(e);
+        }
+        self.take_queue(thread).await
+    }
+
     pub async fn send(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -948,9 +990,24 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
-            if (queue && (self.busy(thread).await || self.delivering(thread).await))
-                || !self.claim_delivery(thread, queue)
-            {
+            let status = self.db.thread(thread).await?.map(|t| t.status);
+            let starting = matches!(status, Some(ThreadStatus::Starting));
+            let busy = matches!(
+                status,
+                Some(ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting)
+            );
+            let steer_now = matches!(status, Some(ThreadStatus::Running | ThreadStatus::Waiting));
+            let stopping = self.is_stopping(thread);
+            let hold = if queue {
+                let delivering = self.delivering(thread).await;
+                stopping || starting || busy || delivering || !self.claim_delivery(thread, true)
+            } else {
+                stopping
+                    || starting
+                    || (self.taken_unshown(thread) && !steer_now)
+                    || !self.claim_delivery(thread, false)
+            };
+            if hold {
                 self.enqueue_checked(thread, input, client_id, approved, None)
                     .await?;
                 return Ok(true);
@@ -1533,6 +1590,7 @@ impl Hub {
         }
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
+        self.clear_stopping(thread);
         self.db.delete_thread_at(thread, at).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);

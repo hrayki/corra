@@ -616,10 +616,12 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                         }
                     }
                     SessionCmd::Interrupt => {
-                        st.interrupting = st.turns.is_open();
-                        proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
-                        for id in st.permissions.ids() {
-                            resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
+                        if st.turns.is_open() {
+                            st.interrupting = true;
+                            proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
+                            for id in st.permissions.ids() {
+                                resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
+                            }
                         }
                     }
                     SessionCmd::Respond { request, response } => {

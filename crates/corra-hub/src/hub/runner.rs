@@ -312,6 +312,9 @@ impl Hub {
         if matches!(event, Event::TurnStarted { .. }) {
             self.drop_held_finish(thread).await;
         }
+        if matches!(event, Event::TurnCompleted { .. }) {
+            self.clear_stopping(thread);
+        }
         let held = matches!(
             event,
             Event::TurnCompleted {
@@ -578,6 +581,7 @@ impl Hub {
         status: ThreadStatus,
     ) -> Result<()> {
         let mut status = status;
+        let was_stopping = self.is_stopping(thread);
         if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
             if self.end_turn(thread, false).await? {
                 self.hub_notice(
@@ -593,10 +597,16 @@ impl Hub {
                 status = ThreadStatus::Waiting;
             }
         }
+        let stopped = was_stopping && self.take_stopping(thread);
         match was {
-            Some(was) => self.change_status_from(thread, was, status).await,
-            None => self.set_thread_status(thread, status).await,
+            Some(was) => self.change_status_from(thread, was, status).await?,
+            None => self.set_thread_status(thread, status).await?,
         }
+        if stopped && status == ThreadStatus::Idle {
+            self.status_moved(thread);
+            self.send_next_queued(thread).await;
+        }
+        Ok(())
     }
 
     pub async fn stop_task(&self, thread: ThreadId, tool: String) -> Result<()> {
@@ -843,17 +853,6 @@ impl Hub {
             )
             .await;
         }
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        self.send_runner(m, HubMsg::Interrupt { thread })?;
-        self.take_queue(thread).await
     }
 
     pub async fn respond(

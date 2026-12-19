@@ -73,11 +73,14 @@ impl Runner {
             matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error)
                 && spec_changed(&s.spec, next)
         });
+        let starting = s.status == ThreadStatus::Starting;
         if s.parking || s.stopping {
             s.held.push((input, settings, delivery));
             if spec.is_some() {
                 s.restart = spec;
             }
+        } else if s.interrupting || starting || s.cmds.is_closed() {
+            s.held.push((input, settings, delivery));
         } else if changed {
             s.stopping = true;
             s.parking = false;
@@ -90,6 +93,25 @@ impl Runner {
             self.took(delivery, out);
         }
         true
+    }
+
+    pub(super) fn interrupt(&mut self, thread: ThreadId) {
+        let active = if let Some(s) = self.sessions.get_mut(&thread) {
+            if matches!(
+                s.status,
+                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+            ) {
+                s.interrupting = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if active {
+            self.cmd(thread, SessionCmd::Interrupt);
+        }
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {

@@ -104,6 +104,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         background: (0, 0),
         parking: true,
         stopping: false,
+        interrupting: false,
         held: vec![],
         restart: None,
     }
@@ -655,4 +656,119 @@ fn a_gapped_ack_stays_visible_to_the_client_until_the_copy_has_it() {
             text: "gapped".into(),
         }
     );
+}
+
+fn say(text: &str) -> Vec<InputPart> {
+    vec![InputPart::Text { text: text.into() }]
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harness() {
+    use corra_proto::runner::{HubMsg, RunnerMsg};
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.status = ThreadStatus::Running;
+        s.parking = false;
+        r.sessions.insert(thread, s);
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+
+        r.on_hub(HubMsg::Interrupt { thread }, &tx);
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)),
+            "{agent:?} wasn't interrupted"
+        );
+        let send = |text: &str, delivery: &str| commands::Send {
+            thread,
+            spec: None,
+            input: say(text),
+            settings: None,
+            delivery: Some(delivery.into()),
+        };
+        assert!(r.send(send("first", "d1"), Some(&tx)));
+        assert!(r.send(send("second", "d2"), Some(&tx)));
+        assert!(
+            sent.try_recv().is_err(),
+            "a message went into the stopping {agent:?} turn"
+        );
+        assert_eq!(r.sessions[&thread].held.len(), 2);
+
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("first")),
+            "{agent:?} didn't start the first kept message after the stop"
+        );
+        assert_eq!(r.sessions[&thread].held.len(), 1);
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("second")),
+            "{agent:?} didn't start the second kept message"
+        );
+        assert!(r.sessions[&thread].held.is_empty());
+        let took: Vec<String> = std::iter::from_fn(|| out.try_recv().ok())
+            .filter_map(|(m, _)| {
+                if let RunnerMsg::Took { delivery } = m {
+                    Some(delivery)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            took,
+            ["d1", "d2"],
+            "{agent:?} acknowledged a held message too soon"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_every_harness() {
+    use corra_proto::runner::RunnerMsg;
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.status = ThreadStatus::Starting;
+        s.parking = false;
+        r.sessions.insert(thread, s);
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+
+        assert!(r.send(
+            commands::Send {
+                thread,
+                spec: None,
+                input: say("sent while starting"),
+                settings: None,
+                delivery: Some("d1".into()),
+            },
+            Some(&tx)
+        ));
+        assert!(
+            sent.try_recv().is_err(),
+            "a message went into the starting {agent:?} session"
+        );
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Running), Some(&tx));
+        assert!(sent.try_recv().is_err());
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("sent while starting")),
+            "{agent:?} didn't start the message kept for its next turn"
+        );
+        assert!(
+            std::iter::from_fn(|| out.try_recv().ok()).any(|(m, _)| matches!(
+                m,
+                RunnerMsg::Took { delivery } if delivery == "d1"
+            ))
+        );
+    }
 }

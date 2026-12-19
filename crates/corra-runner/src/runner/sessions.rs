@@ -90,6 +90,7 @@ impl Runner {
                 background: (0, 0),
                 parking: false,
                 stopping: false,
+                interrupting: false,
                 held: vec![],
                 restart: None,
             },
@@ -280,11 +281,17 @@ impl Runner {
                     s.status = status;
                     s.idle_since = matches!(status, ThreadStatus::Idle | ThreadStatus::Error)
                         .then(std::time::Instant::now);
+                    if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                        s.interrupting = false;
+                    }
                 }
                 self.log.status(thread, status);
                 self.publish_local_thread(thread);
                 if let Some(tx) = tx {
                     tx.send(RunnerMsg::ThreadStatus { thread, status });
+                }
+                if status == ThreadStatus::Idle {
+                    self.release_held(thread, tx);
                 }
             }
             AgentOut::Usage(usage) => {
@@ -426,13 +433,28 @@ impl Runner {
         if let Some(settings) = settings {
             spec.settings = settings;
         }
+        let rest: Vec<_> = held.collect();
         let out = OutTx(self.bg_tx.clone());
         self.start(spec, Some(input), Some(&out));
-        self.took(delivery, tx);
-        for (input, settings, delivery) in held {
-            self.cmd(thread, SessionCmd::Send { input, settings });
-            self.took(delivery, tx);
+        if let Some(session) = self.sessions.get_mut(&thread) {
+            session.held = rest;
         }
+        self.took(delivery, tx);
         true
+    }
+
+    fn release_held(&mut self, thread: ThreadId, tx: Option<&OutTx>) {
+        let next = {
+            let Some(s) = self.sessions.get_mut(&thread) else {
+                return;
+            };
+            if s.parking || s.stopping || s.held.is_empty() || s.cmds.is_closed() {
+                return;
+            }
+            s.held.remove(0)
+        };
+        let (input, settings, delivery) = next;
+        self.cmd(thread, SessionCmd::Send { input, settings });
+        self.took(delivery, tx);
     }
 }
