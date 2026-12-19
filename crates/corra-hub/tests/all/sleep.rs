@@ -42,7 +42,7 @@ impl Provider for Snapshots {
     }
     async fn forget(&self, _hub: &Hub, sleep_ref: &str) -> Result<()> {
         self.forgotten.lock().unwrap().push(sleep_ref.into());
-        Ok(())
+        anyhow::bail!("this snapshot can't be deleted yet")
     }
 }
 
