@@ -136,6 +136,15 @@ sides together.
 | Shell scripts and workflows are sound | `scripts/check scripts` |
 | CI and `mise install` use the same tool versions | `scripts/ci-tools`, version checks in `scripts/guard` and `scripts/check` |
 
+## Cutting a release
+
+Run the Release workflow from the Actions tab, or `gh workflow run release.yml -f bump=minor`, with `patch`, `minor`,
+`major` or an exact version like `v0.14.0-rc.1`. `scripts/release-version next` picks the version and refuses one that
+already exists or isn't newer than the newest SemVer tag. The workflow runs CI, signs the files with the `release`
+environment's keys and leaves a draft whose notes cover the changes since the previous tag. Read the notes, then publish
+the draft: publishing creates the tag, and the Release published workflow moves `latest` to it when it is the newest
+final version. Hubs see a release only once it is published.
+
 ## Recordings
 
 While `~/.corra/recordings/` exists on a machine, the runner records each Claude Code process it starts there: the app's

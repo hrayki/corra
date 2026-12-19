@@ -440,22 +440,26 @@ migration's. On SIGTERM it stops renewing, has Litestream copy its last changes,
 
 ## Updates
 
-Each push to main that passes CI publishes a release named for its commit time and short hash, like
-`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, Litestream,
-`corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. CI then publishes
-the launcher's image, built from base images pinned by digest (the Rust one at the toolchain's version), to
-`ghcr.io/hrayki/corra`, one release at a time, tagged with the release's name and, when it is the newest release,
-`latest`. Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher, the
-desktop updater and Desktop's runner install check the SHA-256 checksums and the signature against the built-in public
-key (or `CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
+A release is cut by running the Release workflow with a bump (`patch`, `minor` or `major`, from the newest SemVer tag)
+or an exact version like `v0.13.0`. It runs CI on main's head, creates a draft GitHub release of that version holding
+the hub with the app built in, the runner, the Modal helper, Litestream, `corra-desktop-linux-x64.tar.gz`,
+`install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`, and pushes the launcher's image, built from base
+images pinned by digest (the Rust one at the toolchain's version), to `ghcr.io/hrayki/corra` tagged with the version.
+Nothing reaches a hub until the draft is published. Publishing a final version that is the newest SemVer one makes it
+GitHub's latest release and tags its image `latest`; a pre-release like `v0.14.0-rc.1` is published as a pre-release
+and never becomes latest. A push to main only runs CI. Releases before `v0.13.0` were published from each push to main
+and named for its commit time and short hash, like `2026.11.26-143205-6793d3e`.
+
+Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher, the desktop
+updater and Desktop's runner install check the SHA-256 checksums and the signature against the built-in public key (or
+`CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
 `CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release without it, checks it before downloading, and installs a
 version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
 the signature.
 
-A release may instead be named by SemVer, like `v0.13.0`. The hub, Desktop and the app order versions alike: any SemVer
-version is newer than any dated one, dated ones compare by their time, and SemVer ones by SemVer precedence, so a
-pre-release like `v0.13.0-rc.1` is older than `v0.13.0`. The app shows a SemVer version as itself, and a compare link
-between two SemVer versions uses their tags.
+The hub, Desktop and the app order versions alike: any SemVer version is newer than any dated one, dated ones compare by
+their time, and SemVer ones by SemVer precedence, so a pre-release like `v0.13.0-rc.1` is older than `v0.13.0`. The app
+shows a SemVer version as itself, and a compare link between two SemVer versions uses their tags.
 
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads the new version while the old hub
