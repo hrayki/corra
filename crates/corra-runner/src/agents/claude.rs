@@ -396,6 +396,7 @@ struct State {
     background_tasks: HashMap<String, BackgroundTask>,
     wake_causes: Vec<String>,
     queued_turns: VecDeque<(String, Vec<InputPart>)>,
+    after_stop: VecDeque<Vec<InputPart>>,
     ran: std::collections::HashSet<String>,
     taken: std::collections::HashSet<String>,
     interrupting: bool,
@@ -437,6 +438,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         background_tasks: HashMap::new(),
         wake_causes: vec![],
         queued_turns: VecDeque::new(),
+        after_stop: VecDeque::new(),
         ran: Default::default(),
         taken: Default::default(),
         interrupting: false,
@@ -603,39 +605,73 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                 if let Some(r) = &mut proc.io.rec {
                     r.app(&cmd, false);
                 }
-                match cmd {
-                    SessionCmd::Send { input, settings } => {
-                        if let Some(s) = settings {
-                            apply_settings(ctx, st, proc, s).await?;
-                        }
-                        send_user(ctx, st, proc, input).await?;
-                    }
-                    SessionCmd::StopTask { tool } => {
-                        if let Some(id) = st.task_ids.get(&tool) {
-                            proc.control(json!({ "subtype": "stop_task", "task_id": id })).await?;
-                        }
-                    }
-                    SessionCmd::Interrupt => {
-                        st.interrupting = st.turns.is_open();
-                        proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
-                        for id in st.permissions.ids() {
-                            resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
-                        }
-                    }
-                    SessionCmd::Respond { request, response } => {
-                        resolve_permission(ctx, st, proc, &request, response).await?;
-                    }
-                    SessionCmd::Settings(s) => apply_settings(ctx, st, proc, s).await?,
-                    SessionCmd::SignIn { .. } => {}
-                    SessionCmd::Stop => {
-                        proc.kill().await;
-                        finish_open_turn(ctx, st, TurnOutcome::Interrupted, None);
-                        return Ok(());
-                    }
+                if !on_command(ctx, st, proc, cmd).await? {
+                    return Ok(());
                 }
             }
         }
     }
+}
+
+async fn on_command(
+    ctx: &mut SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    cmd: SessionCmd,
+) -> Result<bool> {
+    match cmd {
+        SessionCmd::Send { input, settings } => {
+            if let Some(s) = settings {
+                apply_settings(ctx, st, proc, s).await?;
+            }
+            if st.interrupting {
+                st.after_stop.push_back(input);
+            } else {
+                send_user(ctx, st, proc, input).await?;
+            }
+        }
+        SessionCmd::StopTask { tool } => {
+            if let Some(id) = st.task_ids.get(&tool) {
+                proc.control(json!({ "subtype": "stop_task", "task_id": id }))
+                    .await?;
+            }
+        }
+        SessionCmd::Interrupt => {
+            st.interrupting = st.turns.is_open();
+            proc.control(json!({ "subtype": "interrupt", "cancel_queued": true }))
+                .await?;
+            for id in st.permissions.ids() {
+                resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
+            }
+        }
+        SessionCmd::Respond { request, response } => {
+            resolve_permission(ctx, st, proc, &request, response).await?;
+        }
+        SessionCmd::Settings(s) => apply_settings(ctx, st, proc, s).await?,
+        SessionCmd::SignIn { .. } => {}
+        SessionCmd::Stop => {
+            proc.kill().await;
+            finish_open_turn(ctx, st, TurnOutcome::Interrupted, None);
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn on_result_message(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    msg: &Value,
+) -> Result<()> {
+    on_result(ctx, st, msg);
+    if st.turns.open().is_none()
+        && st.queued_turns.is_empty()
+        && let Some(input) = st.after_stop.pop_front()
+    {
+        send_user(ctx, st, proc, input).await?;
+    }
+    Ok(())
 }
 
 async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Value) -> Result<()> {
@@ -652,7 +688,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         "stream_event" => on_stream(ctx, st, &msg),
         "assistant" => on_assistant(ctx, st, &msg),
         "user" => on_user(ctx, st, &msg),
-        "result" => on_result(ctx, st, &msg),
+        "result" => on_result_message(ctx, st, proc, &msg).await?,
         "control_request" => on_control_request(ctx, st, proc, &msg).await?,
         "control_response" => {
             let r = &msg["response"];
@@ -711,6 +747,120 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
 #[cfg(test)]
 mod env_tests {
     use super::*;
+
+    fn test_ctx() -> SessionCtx {
+        let (out_tx, _out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (hub_tx, _hub_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        SessionCtx {
+            baseline: Default::default(),
+            hub_url: String::new(),
+            git_token: String::new(),
+            git_proxy: None,
+            hub: hub_tx,
+            sync: None,
+            spec: StartSpec {
+                thread: new_id(),
+                project: None,
+                agent: AgentKind::Claude,
+                cwd: "/tmp".into(),
+                extra_dirs: vec![],
+                resume_session: None,
+                settings: AgentSettings::default(),
+                next_seq: 1,
+                tools: vec![],
+                repos: vec![],
+                agent_env: vec![],
+                fork_of: None,
+                resume_at: None,
+                context: None,
+                shared: None,
+                rules: String::new(),
+                github_sign_in: false,
+                images: Default::default(),
+            },
+            cwd: std::path::PathBuf::from("/tmp"),
+            extra_dirs: vec![],
+            out: super::super::session::Out::new(out_tx),
+            cmds: cmd_rx,
+            initial: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_after_an_interrupt_runs_once_the_result_ends_the_turn() {
+        use tokio::io::AsyncBufReadExt;
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_ctx();
+        ctx.out = super::super::session::Out::new(out_tx);
+        let (mut st, _) = new_state(&ctx);
+        turns::start_turn(
+            &ctx,
+            &mut st,
+            "t1".into(),
+            vec![InputPart::Text {
+                text: "first".into(),
+            }],
+        );
+        st.user_turn = true;
+        st.knows_users = true;
+        st.interrupting = true;
+        st.after_stop.push_back(vec![InputPart::Text {
+            text: "after the stop".into(),
+        }]);
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (runner_reads, runner_writes) = tokio::io::split(theirs);
+        let (claude_reads, _claude_writes) = tokio::io::split(ours);
+        let mut proc = Proc::piped(Box::new(runner_reads), Box::new(runner_writes));
+        on_message(
+            &ctx,
+            &mut st,
+            &mut proc,
+            json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "errors": ["aborted"],
+                "terminal_reason": "aborted_streaming",
+                "user_message_uuids": ["t1"],
+                "uuid": "r1",
+            }),
+        )
+        .await
+        .unwrap();
+        let mut lines = tokio::io::BufReader::new(claude_reads).lines();
+        let line = tokio::time::timeout(std::time::Duration::from_secs(1), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the next message wasn't written to Claude");
+        let written: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(written["type"], "user");
+        assert_eq!(written["message"]["content"][0]["text"], "after the stop");
+        let mut started = vec![];
+        let mut outcomes = vec![];
+        while let Ok(o) = out_rx.try_recv() {
+            if let crate::agents::AgentOut::Event(Event::TurnStarted { input, .. }) = &o {
+                started.push(
+                    input
+                        .iter()
+                        .find_map(|p| {
+                            if let InputPart::Text { text } = p {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default(),
+                );
+            }
+            if let crate::agents::AgentOut::Event(Event::TurnCompleted { outcome, .. }) = &o {
+                outcomes.push(*outcome);
+            }
+        }
+        assert_eq!(started, ["first", "after the stop"]);
+        assert_eq!(outcomes, [TurnOutcome::Interrupted]);
+    }
 
     #[test]
     fn the_hubs_auto_compact_setting_becomes_claude_codes_own_variables() {

@@ -66,7 +66,9 @@ struct Session {
     background: (u32, u32),
     parking: bool,
     stopping: bool,
+    ending: bool,
     held: Vec<(Vec<InputPart>, Option<AgentSettings>, Option<String>)>,
+    next_turn: Vec<(Vec<InputPart>, Option<AgentSettings>, Option<String>)>,
     restart: Option<StartSpec>,
 }
 

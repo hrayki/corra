@@ -18,7 +18,6 @@
     "crates/corra-hub/src/lifecycle.rs": 3,
     "crates/corra-hub/src/main.rs": 1,
     "crates/corra-hub/src/storage.rs": 1,
-    "crates/corra-runner/src/agents/claude.rs": 1,
     "crates/corra-runner/src/agents/updates.rs": 1
   },
   "clippy::let_underscore_must_use": {

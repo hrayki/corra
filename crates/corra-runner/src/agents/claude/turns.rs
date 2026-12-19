@@ -83,6 +83,7 @@ pub(super) fn finish_open_turn(
     outcome: TurnOutcome,
     error: Option<String>,
 ) {
+    st.interrupting = false;
     if let Some(turn) = st.turns.open()
         && st.user_turn
         && st.knows_lifecycle

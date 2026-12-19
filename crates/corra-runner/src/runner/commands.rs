@@ -73,10 +73,16 @@ impl Runner {
             matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error)
                 && spec_changed(&s.spec, next)
         });
+        let mut flush_next = false;
         if s.parking || s.stopping {
             s.held.push((input, settings, delivery));
             if spec.is_some() {
                 s.restart = spec;
+            }
+        } else if s.ending || !s.next_turn.is_empty() {
+            s.next_turn.push((input, settings, delivery));
+            if !s.ending {
+                flush_next = true;
             }
         } else if changed {
             s.stopping = true;
@@ -88,6 +94,9 @@ impl Runner {
             s.idle_since = None;
             tell(&s.cmds, SessionCmd::Send { input, settings });
             self.took(delivery, out);
+        }
+        if flush_next {
+            self.flush_next(thread, out);
         }
         true
     }
@@ -141,13 +150,25 @@ impl Runner {
         self.cmd(thread, SessionCmd::Stop);
     }
 
+    pub(super) fn interrupt(&mut self, thread: ThreadId) {
+        if let Some(s) = self.sessions.get_mut(&thread)
+            && s.idle_since.is_none()
+        {
+            s.ending = true;
+        }
+        self.cmd(thread, SessionCmd::Interrupt);
+    }
+
     fn held_contains(&self, thread: ThreadId, delivery: &Option<String>) -> bool {
         let Some(d) = delivery else {
             return false;
         };
-        self.sessions
-            .get(&thread)
-            .is_some_and(|s| s.held.iter().any(|(_, _, h)| h.as_deref() == Some(d)))
+        self.sessions.get(&thread).is_some_and(|s| {
+            s.held
+                .iter()
+                .chain(s.next_turn.iter())
+                .any(|(_, _, h)| h.as_deref() == Some(d))
+        })
     }
 
     fn seen(&self, delivery: &Option<String>, out: Option<&OutTx>) -> bool {

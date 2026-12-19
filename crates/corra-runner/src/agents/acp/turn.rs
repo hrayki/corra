@@ -29,6 +29,7 @@ pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -
 pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
     st.stop = None;
     st.failed = None;
+    st.interrupting = false;
     st.began = Some(tokio::time::Instant::now());
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }
@@ -125,6 +126,7 @@ pub(super) fn finish_turn(
     outcome: TurnOutcome,
     error: Option<String>,
 ) {
+    st.interrupting = false;
     close_text(ctx, st);
     let Some(turn) = st.turns.open().cloned() else {
         return;

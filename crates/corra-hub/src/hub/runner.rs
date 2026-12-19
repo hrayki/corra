@@ -232,6 +232,15 @@ impl Hub {
         };
         let hub_seq = stored.seq;
         let event = stored.event.clone();
+        if matches!(
+            &event,
+            Event::TurnStarted { .. } | Event::TurnCompleted { .. }
+        ) {
+            if matches!(&event, Event::TurnCompleted { .. }) {
+                self.stop_ended(thread);
+            }
+            self.start_ended(thread);
+        }
         if let Ok(Some(t)) = self.db.thread(thread).await
             && let Some(m) = t.machine
         {
@@ -578,8 +587,10 @@ impl Hub {
         status: ThreadStatus,
     ) -> Result<()> {
         let mut status = status;
+        let awaiting_stop = self.stopping(thread);
         if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
-            if self.end_turn(thread, false).await? {
+            let ended = self.end_turn(thread, false).await?;
+            if ended {
                 self.hub_notice(
                     thread,
                     NoticeLevel::Warning,
@@ -592,21 +603,22 @@ impl Hub {
             ) {
                 status = ThreadStatus::Waiting;
             }
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.stop_ended(thread);
+                self.start_ended(thread);
+                if !ended
+                    && awaiting_stop
+                    && status == ThreadStatus::Idle
+                    && self.db.last_outcome(thread).await? != Some(TurnOutcome::Failed)
+                {
+                    self.send_next_queued(thread).await;
+                }
+            }
         }
         match was {
             Some(was) => self.change_status_from(thread, was, status).await,
             None => self.set_thread_status(thread, status).await,
         }
-    }
-
-    pub async fn stop_task(&self, thread: ThreadId, tool: String) -> Result<()> {
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        self.send_runner(m, HubMsg::StopTask { thread, tool })
     }
 
     pub fn working(&self, thread: ThreadId) -> u32 {
@@ -843,17 +855,6 @@ impl Hub {
             )
             .await;
         }
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        self.send_runner(m, HubMsg::Interrupt { thread })?;
-        self.take_queue(thread).await
     }
 
     pub async fn respond(

@@ -1073,3 +1073,86 @@ async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
         "{woke}"
     );
 }
+
+#[tokio::test]
+async fn a_thread_tool_send_after_a_stop_queues_until_the_turn_ends() {
+    let mut s = setup().await;
+    for (i, queue) in [false, true].into_iter().enumerate() {
+        let turn = format!("t{i}");
+        let worker = Thread {
+            id: new_id(),
+            title: format!("worker {i}"),
+            status: ThreadStatus::Running,
+            started_by: s.lead.started_by,
+            ..s.lead.clone()
+        };
+        s.hub.db().insert_thread(&worker).await.unwrap();
+        s.hub
+            .append(
+                worker.id,
+                None,
+                now_ms(),
+                Event::TurnStarted {
+                    turn: turn.clone(),
+                    input: vec![],
+                    settings: AgentSettings::default(),
+                    cause: None,
+                },
+            )
+            .await
+            .unwrap();
+        tool(
+            &s,
+            "threads.stop",
+            json!({ "thread": worker.id.to_string() }),
+        )
+        .await
+        .unwrap();
+        tool(
+            &s,
+            "threads.send",
+            json!({
+                "thread": worker.id.to_string(),
+                "message": "second",
+                "queue": queue,
+            }),
+        )
+        .await
+        .unwrap();
+        let waiting = s.hub.queued(worker.id).await;
+        assert_eq!(waiting.len(), 1, "queue: {queue}");
+        assert_eq!(
+            text_of(waiting[0].input.clone()),
+            Some("second".into()),
+            "queue: {queue}"
+        );
+        assert!(
+            next_for(&mut s.rx, worker.id, Duration::from_millis(200))
+                .await
+                .is_none(),
+            "sent while stopping, queue: {queue}"
+        );
+        s.hub
+            .append(
+                worker.id,
+                None,
+                now_ms(),
+                Event::TurnCompleted {
+                    turn,
+                    outcome: TurnOutcome::Interrupted,
+                    usage: None,
+                    error: None,
+                    anchor: None,
+                    resets_at: None,
+                    summary: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            next_for(&mut s.rx, worker.id, Duration::from_secs(2)).await,
+            Some("second".into()),
+            "not sent after the stop, queue: {queue}"
+        );
+    }
+}

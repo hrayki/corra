@@ -104,7 +104,9 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         background: (0, 0),
         parking: true,
         stopping: false,
+        ending: false,
         held: vec![],
+        next_turn: vec![],
         restart: None,
     }
 }
@@ -153,6 +155,116 @@ async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn a_message_sent_after_an_interrupt_waits_for_the_turn_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut session = closing_session(thread, cmds);
+    session.parking = false;
+    session.status = ThreadStatus::Running;
+    session.idle_since = None;
+    session.cwd = dir.path().to_path_buf();
+    let spec = session.spec.clone();
+    r.sessions.insert(thread, session);
+    let (client_tx, _replies) = mpsc::unbounded_channel();
+    let client = super::desktop::Client {
+        id: 7,
+        tx: client_tx,
+    };
+    r.thread_call(&client, corra_proto::app::AppCall::Interrupt { thread });
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
+
+    let (out_tx, _out_rx) = mpsc::unbounded_channel();
+    let out = OutTx(out_tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: Some(spec),
+            input: vec![InputPart::Text {
+                text: "after".into()
+            }],
+            settings: None,
+            delivery: Some("after-id".into()),
+        },
+        Some(&out),
+    ));
+    assert!(
+        sent.try_recv().is_err(),
+        "the message went to the stopping turn"
+    );
+    assert!(!r.took.iter().any(|d| d == "after-id"));
+
+    r.on_agent(
+        thread,
+        crate::agents::AgentOut::Event(Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Interrupted,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        }),
+        Some(&out),
+    );
+    r.on_agent(
+        thread,
+        crate::agents::AgentOut::Status(ThreadStatus::Idle),
+        Some(&out),
+    );
+    assert!(
+        matches!(
+            sent.try_recv(),
+            Ok(SessionCmd::Send { input, .. })
+                if matches!(&input[..], [InputPart::Text { text }] if text == "after")
+        ),
+        "the held message didn't start the next turn"
+    );
+    assert!(r.took.iter().any(|d| d == "after-id"));
+}
+
+#[tokio::test]
+async fn an_interrupt_while_idle_does_not_hold_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut session = closing_session(thread, cmds);
+    session.parking = false;
+    session.status = ThreadStatus::Idle;
+    session.idle_since = Some(std::time::Instant::now());
+    let spec = session.spec.clone();
+    r.sessions.insert(thread, session);
+    let (client_tx, _replies) = mpsc::unbounded_channel();
+    let client = super::desktop::Client {
+        id: 7,
+        tx: client_tx,
+    };
+    r.thread_call(&client, corra_proto::app::AppCall::Interrupt { thread });
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
+    let (out_tx, _out_rx) = mpsc::unbounded_channel();
+    let out = OutTx(out_tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: Some(spec),
+            input: vec![InputPart::Text {
+                text: "next".into()
+            }],
+            settings: None,
+            delivery: Some("next-id".into()),
+        },
+        Some(&out),
+    ));
+    assert!(
+        matches!(sent.try_recv(), Ok(SessionCmd::Send { .. })),
+        "a message to an idle thread waited for a turn that wasn't running"
+    );
+    assert!(r.took.iter().any(|d| d == "next-id"));
 }
 
 #[tokio::test]

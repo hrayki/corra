@@ -90,7 +90,9 @@ impl Runner {
                 background: (0, 0),
                 parking: false,
                 stopping: false,
+                ending: false,
                 held: vec![],
+                next_turn: vec![],
                 restart: None,
             },
         );
@@ -209,6 +211,31 @@ impl Runner {
         }))
     }
 
+    pub(super) fn flush_next(&mut self, thread: ThreadId, tx: Option<&OutTx>) {
+        let next = {
+            let Some(s) = self.sessions.get_mut(&thread) else {
+                return;
+            };
+            if s.parking || s.stopping || s.next_turn.is_empty() || s.cmds.is_closed() {
+                return;
+            }
+            let (input, settings, delivery) = s.next_turn.remove(0);
+            s.idle_since = None;
+            tell(&s.cmds, SessionCmd::Send { input, settings });
+            delivery
+        };
+        self.took(next, tx);
+    }
+
+    pub(super) fn stop_settled(&mut self, thread: ThreadId, tx: Option<&OutTx>, flush: bool) {
+        if let Some(s) = self.sessions.get_mut(&thread) {
+            s.ending = false;
+        }
+        if flush {
+            self.flush_next(thread, tx);
+        }
+    }
+
     pub(super) fn cmd(&self, thread: ThreadId, cmd: SessionCmd) {
         if let Some(s) = self.sessions.get(&thread) {
             tell(&s.cmds, cmd);
@@ -285,6 +312,9 @@ impl Runner {
                 self.publish_local_thread(thread);
                 if let Some(tx) = tx {
                     tx.send(RunnerMsg::ThreadStatus { thread, status });
+                }
+                if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                    self.stop_settled(thread, tx, status == ThreadStatus::Idle);
                 }
             }
             AgentOut::Usage(usage) => {
@@ -385,7 +415,14 @@ impl Runner {
                 }
             });
         }
-        let ended = self.sessions.remove(&thread);
+        let mut ended = self.sessions.remove(&thread);
+        if let Some(s) = &mut ended {
+            if !s.next_turn.is_empty() {
+                let next = std::mem::take(&mut s.next_turn);
+                s.held.splice(0..0, next);
+            }
+            s.ending = false;
+        }
         if let Some(s) = ended
             .filter(|s| s.restart.is_some() || !s.held.is_empty() || (s.parking && error.is_none()))
             && !self.upgrade.switching()

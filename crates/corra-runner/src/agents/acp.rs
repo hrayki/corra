@@ -645,6 +645,8 @@ struct State {
     steers: HashMap<u64, String>,
     stop: Option<String>,
     failed: Option<String>,
+    interrupting: bool,
+    held_stop: VecDeque<Vec<InputPart>>,
     text: Option<Slot>,
     thought: Option<Slot>,
     n: u64,
@@ -692,6 +694,8 @@ impl State {
             steers: HashMap::new(),
             stop: None,
             failed: None,
+            interrupting: false,
+            held_stop: VecDeque::new(),
             text: None,
             thought: None,
             n: 0,
@@ -1040,6 +1044,13 @@ async fn send_command(
             on_message(ctx, acp, bin, servers, st, msg).await?;
         }
     }
+    if st.interrupting {
+        if st.turns.is_open() || !st.prompts.is_empty() {
+            st.held_stop.push_back(input);
+            return Ok(());
+        }
+        st.interrupting = false;
+    }
     match st.turns.open().cloned() {
         None => {
             start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
@@ -1064,6 +1075,7 @@ async fn interrupt_command(
     servers: &[Value],
     st: &mut State,
 ) -> Result<()> {
+    st.interrupting = st.turns.is_open();
     acp.notify("session/cancel", json!({ "sessionId": st.session }))
         .await?;
     drop_held(ctx, st);
@@ -1182,6 +1194,10 @@ async fn on_prompt_reply(
         respawn_without_bypass(ctx, acp, bin, servers, st).await?;
     }
     if let Some((id, next)) = st.held.pop_front() {
+        start_turn(ctx, st, id, next.clone());
+        prompt(acp, st, &next).await?;
+    } else if let Some(next) = st.held_stop.pop_front() {
+        let id = uuid::Uuid::now_v7().to_string();
         start_turn(ctx, st, id, next.clone());
         prompt(acp, st, &next).await?;
     }

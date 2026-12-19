@@ -869,6 +869,75 @@ async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_pro
 }
 
 #[tokio::test]
+async fn a_message_sent_after_an_interrupt_runs_as_the_next_turn() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let first = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    agy.expect("session/cancel").await;
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "after the stop".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            agy.expect("session/prompt")
+        )
+        .await
+        .is_err(),
+        "sent while the turn was cancelling"
+    );
+    agy.answer(&first, json!({ "stopReason": "cancelled" }))
+        .await;
+    let second = agy.expect("session/prompt").await;
+    assert_eq!(second["params"]["prompt"][0]["text"], "after the stop");
+    agy.answer(&second, json!({ "stopReason": "end_turn" }))
+        .await;
+    let out = drain(&mut rx, |o| {
+        matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            })
+        )
+    })
+    .await;
+    let outcomes: Vec<TurnOutcome> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::TurnCompleted { outcome, .. }) = o {
+                Some(*outcome)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(outcomes, [TurnOutcome::Interrupted, TurnOutcome::Completed]);
+    let started: Vec<&str> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::TurnStarted { input, .. }) = o {
+                input.iter().find_map(|p| {
+                    if let InputPart::Text { text } = p {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(started, ["fix the build", "after the stop"]);
+}
+
+#[tokio::test]
 async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on() {
     let (mut agy, mut rx, cmd) = start(AgentSettings::default());
     open(&mut agy).await;

@@ -466,3 +466,158 @@ async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_it
     );
     assert!(!queued(&hub, thread, "third").await);
 }
+
+async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
+    hub.queued(thread)
+        .await
+        .into_iter()
+        .map(|q| corra_hub::hub::input_text(&q.input))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_send_now_after_a_stop_waits_for_the_stopped_turn_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    assert!(
+        hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "queued: false"
+    );
+    assert_eq!(waiting(&hub, thread).await, ["second"]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_err(),
+        "sent while the turn was stopping"
+    );
+
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+    assert!(waiting(&hub, thread).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_send_now_while_a_turn_starts_waits_for_that_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(
+        !hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap()
+    );
+    let first = got(&mut rx).await;
+    let first_delivery = delivery_of(&first).expect("no delivery id");
+    assert!(matches!(first, HubMsg::Prompt { .. }), "{first:?}");
+    hub.took(&first_delivery).await;
+
+    assert!(
+        hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "sent while the turn was starting"
+    );
+    assert_eq!(waiting(&hub, thread).await, ["second"]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_err(),
+        "sent before the turn started"
+    );
+
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+    assert!(waiting(&hub, thread).await.is_empty());
+}
+
+#[tokio::test]
+async fn app_send_now_after_a_stop_and_while_starting_queues() {
+    use corra_proto::app::AppCall;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+    let call = |input| AppCall::Send {
+        thread,
+        input,
+        settings: None,
+        queue: false,
+        client_id: None,
+    };
+    let value = corra_hub::calls::exec_call(&hub, call(text("stopping now")))
+        .await
+        .unwrap();
+    assert_eq!(value["queued"], true);
+    assert_eq!(waiting(&hub, thread).await, ["stopping now"]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_err(),
+        "sent while the turn was stopping"
+    );
+
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    let first = got(&mut rx).await;
+    assert!(
+        matches!(&first, HubMsg::Prompt { input, .. } if *input == text("stopping now")),
+        "{first:?}"
+    );
+    hub.took(delivery_of(&first).unwrap().as_str()).await;
+
+    let value = corra_hub::calls::exec_call(&hub, call(text("starting now")))
+        .await
+        .unwrap();
+    assert_eq!(value["queued"], true);
+    assert_eq!(waiting(&hub, thread).await, ["starting now"]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_err(),
+        "sent while the turn was starting"
+    );
+
+    report(&hub, machine, turn_event(thread, 3, None)).await;
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 4, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("starting now")),
+        "{next:?}"
+    );
+}
