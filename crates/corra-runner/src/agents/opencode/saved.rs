@@ -610,7 +610,7 @@ esac"#,
             (format!("sleep 600 & echo $! > {pid:?}; wait"), true),
             (
                 format!(
-                    r#"sleep 600 & echo $! > {pid:?}; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#
+                    r#"sleep 600 & echo $! > {pid:?}; id="${{4:-$2}}"; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$id""#
                 ),
                 false,
             ),
@@ -618,7 +618,7 @@ esac"#,
             let bin = fake(tmp.path(), &body);
             let done = tokio::time::timeout(
                 Duration::from_secs(30),
-                export(&bin, tmp.path(), "ses_1", &dir, Duration::from_secs(2)),
+                export(&bin, tmp.path(), "ses_1", &dir, Duration::from_secs(1)),
             )
             .await
             .expect("a hung export is stopped");

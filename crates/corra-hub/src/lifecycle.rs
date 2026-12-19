@@ -451,6 +451,10 @@ async fn how_to_rest(db: &Db, sleeps: bool, m: &Machine) -> Rest {
     if !sleeps {
         return Rest::Retire;
     }
+    if matches!(db.machine(m.id).await, Ok(Some(current)) if matches!(current.status, MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying))
+    {
+        return Rest::Stay;
+    }
     match db.machine_provider_ref(m.id).await {
         Ok(Some(r)) => Rest::Sleep(r),
         Ok(None) => Rest::Retire,
@@ -585,6 +589,17 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
     if !hub.begin_sleep(m.id) {
         return;
+    }
+    match hub.db().machine(m.id).await {
+        Ok(Some(current))
+            if matches!(
+                current.status,
+                MachineStatus::Offline | MachineStatus::Creating | MachineStatus::Failed
+            ) => {}
+        _ => {
+            hub.end_sleep(m.id).await;
+            return;
+        }
     }
     'done: {
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();

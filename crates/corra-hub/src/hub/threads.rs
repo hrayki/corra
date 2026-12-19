@@ -200,21 +200,24 @@ impl Hub {
 
     pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
-            || self
-                .db
-                .read(move |c| {
-                    c.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
-                        [thread.to_string()],
-                        |r| r.get(0),
-                    )
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
-                    false
-                })
+            || self.delivery_exists(thread).await
             || self.taken_unshown(thread)
+    }
+
+    async fn delivery_exists(&self, thread: ThreadId) -> bool {
+        self.db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
+                false
+            })
     }
 
     fn taken_unshown(&self, thread: ThreadId) -> bool {
@@ -360,9 +363,9 @@ impl Hub {
         tokio::spawn(async move {
             let thread = d.thread;
             if let Err(e) = hub.deliver_tracked(id, d).await {
+                let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
                 hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
                     .await;
-                let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
             }
         });
     }
@@ -411,7 +414,8 @@ impl Hub {
                 ThreadStatus::Idle
                     if t.hidden_at.is_none()
                         && !self.queued(t.id).await.is_empty()
-                        && self.db.last_outcome(t.id).await? != Some(TurnOutcome::Failed) =>
+                        && self.db.last_outcome(t.id).await? != Some(TurnOutcome::Failed)
+                        && !self.delivering(t.id).await =>
                 {
                     self.send_next_queued(t.id).await;
                 }
@@ -974,9 +978,9 @@ impl Hub {
     }
 
     async fn not_delivered(&self, thread: ThreadId, client_id: Option<String>, e: &anyhow::Error) {
+        let _ = self.set_thread_status(thread, ThreadStatus::Error).await;
         self.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
             .await;
-        let _ = self.set_thread_status(thread, ThreadStatus::Error).await;
         self.tell_follower_text(thread, &format!("couldn't take a message: {e:#}"))
             .await;
         if let Some(client_id) = client_id {
@@ -1200,6 +1204,17 @@ impl Hub {
         machine: MachineId,
     ) -> Result<()> {
         if self.makes_machine(machine).await || self.prepared(machine, project) {
+            return Ok(());
+        }
+        let lock = self
+            .preparing
+            .lock()
+            .unwrap()
+            .entry((machine, project))
+            .or_default()
+            .clone();
+        let _preparing = lock.lock_owned().await;
+        if self.prepared(machine, project) {
             return Ok(());
         }
         let p = self

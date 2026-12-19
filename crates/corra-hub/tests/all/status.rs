@@ -116,8 +116,7 @@ fn allow() -> RequestResponse {
     RequestResponse::Allow { always: false }
 }
 
-async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
-    tokio::time::sleep(Duration::from_millis(100)).await;
+async fn send_failures(hub: &HubRef, thread: ThreadId) -> usize {
     hub.db()
         .events_after(thread, 0, 1000)
         .await
@@ -127,6 +126,20 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
             |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
         )
         .count()
+}
+
+async fn tried_to_send(hub: &HubRef, thread: ThreadId, expected: usize) -> usize {
+    if expected > 0 {
+        let waiting = hub.clone();
+        crate::until(hub, "the failed sends to be noted", move || {
+            let hub = waiting.clone();
+            async move { send_failures(&hub, thread).await == expected }
+        })
+        .await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    send_failures(hub, thread).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -145,7 +158,7 @@ async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_
     hub.respond(thread, id, allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
     assert_eq!(
-        tried_to_send(&hub, thread).await,
+        tried_to_send(&hub, thread, 1).await,
         1,
         "the queue didn't move"
     );
@@ -164,7 +177,7 @@ async fn a_yes_after_a_failed_turn_shows_the_error_and_keeps_the_queue() {
     hub.send(thread, text("next"), None, true).await.unwrap();
     hub.respond(thread, id, allow()).await.unwrap();
     assert_eq!(status(&hub, thread).await, ThreadStatus::Error);
-    assert_eq!(tried_to_send(&hub, thread).await, 0);
+    assert_eq!(tried_to_send(&hub, thread, 0).await, 0);
     assert_eq!(hub.queued(thread).await.len(), 1);
 }
 

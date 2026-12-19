@@ -49,15 +49,20 @@ impl Provider for Snapshots {
 #[tokio::test]
 async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
     let dir = tempfile::tempdir().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: "http://127.0.0.1:1".into(),
-        dev_no_auth: false,
-        storage: None,
-    })
-    .await
+    let db = Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+        || {},
+    )
     .unwrap();
-    let hub = built.state.hub.clone();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
+    let hub = Hub::new(
+        db,
+        Providers::new("http://127.0.0.1:1".into()),
+        secrets,
+        dir.path().to_path_buf(),
+        corra_hub::blobs::Store::new(dir.path(), None),
+    );
     let provider = std::sync::Arc::new(Snapshots::default());
     hub.providers().add(provider.clone());
     let p = hub
