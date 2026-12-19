@@ -679,8 +679,11 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine, waiting: bool) {
 }
 
 pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
-    let Some(_retiring) = hub.providers().begin_retiring(machine) else {
-        return Ok(());
+    let _retiring = loop {
+        if let Some(retiring) = hub.providers().begin_retiring(machine) {
+            break retiring;
+        }
+        hub.providers().wait_retiring(machine).await;
     };
     let m = hub
         .db()

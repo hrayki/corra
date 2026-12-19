@@ -347,6 +347,7 @@ pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
     retiring: Arc<Mutex<HashSet<MachineId>>>,
+    retiring_done: Arc<tokio::sync::Notify>,
     ephemeral_lock: tokio::sync::Mutex<()>,
     minting: tokio::sync::Mutex<()>,
     project_starts: OneAtATime<ProjectId>,
@@ -357,11 +358,16 @@ pub struct Providers {
 
 struct Starting(Arc<Mutex<HashSet<MachineId>>>, MachineId);
 
-pub struct Retiring(Arc<Mutex<HashSet<MachineId>>>, MachineId);
+pub struct Retiring(
+    Arc<Mutex<HashSet<MachineId>>>,
+    Arc<tokio::sync::Notify>,
+    MachineId,
+);
 
 impl Drop for Retiring {
     fn drop(&mut self) {
-        self.0.lock().unwrap().remove(&self.1);
+        self.0.lock().unwrap().remove(&self.2);
+        self.1.notify_waiters();
     }
 }
 
@@ -481,6 +487,7 @@ impl Providers {
             by_name: RwLock::new(by_name),
             starting: Arc::default(),
             retiring: Arc::default(),
+            retiring_done: Arc::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
             minting: tokio::sync::Mutex::new(()),
             project_starts: OneAtATime::default(),
@@ -974,7 +981,19 @@ impl Providers {
             .lock()
             .unwrap()
             .insert(machine)
-            .then(|| Retiring(self.retiring.clone(), machine))
+            .then(|| Retiring(self.retiring.clone(), self.retiring_done.clone(), machine))
+    }
+
+    pub async fn wait_retiring(&self, machine: MachineId) {
+        loop {
+            let done = self.retiring_done.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            if !self.retiring.lock().unwrap().contains(&machine) {
+                return;
+            }
+            done.await;
+        }
     }
 
     pub async fn reserved_for(&self, hub: &Hub, thread: ThreadId) -> Result<Option<Thread>> {
