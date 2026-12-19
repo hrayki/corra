@@ -17,7 +17,7 @@ import {
   startRunner,
 } from "./runner.ts";
 import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
-import type { LocalDirs } from "./protocol.ts";
+import { setHubAuthToken, type LocalDirs } from "./protocol.ts";
 import { DesktopTray } from "./tray.ts";
 import {
   DesktopUpdater,
@@ -175,6 +175,10 @@ function registerIpc(): void {
     const before = config.activeHub()?.id ?? null;
     config.removeHub(id);
     hubsChanged(before !== (config.activeHub()?.id ?? null));
+    return true;
+  });
+  handle("corra:auth:set-token", (_e, hubUrl, token) => {
+    setHubAuthToken(hubUrl, token);
     return true;
   });
 

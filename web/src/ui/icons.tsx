@@ -1,9 +1,10 @@
-import { For, Show, createUniqueId, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
 import { paired } from '../lib/catalog'
+import { hubConnected } from '../lib/state'
 import { blobSrc } from '../lib/upload'
 import type { Project } from '../proto/Project'
 
@@ -239,18 +240,60 @@ const BRAND_ICONS: Record<string, (props: MarkProps) => JSX.Element> = {
 
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {
   const size = () => props.size ?? 16
+  const [attempt, setAttempt] = createSignal(0)
+  let failed = false
+  let wasConnected = untrack(hubConnected)
+  let requestedConnected = false
+  let lastIcon: string | null | undefined
+  createEffect(() => {
+    const connected = hubConnected()
+    if (connected && !wasConnected && failed) {
+      failed = false
+      setAttempt((n) => n + 1)
+    }
+    wasConnected = connected
+  })
+  createEffect(() => {
+    const icon = props.project?.icon
+    if (icon === lastIcon) return
+    lastIcon = icon
+    failed = false
+    setAttempt(0)
+  })
+  onMount(() => {
+    const retry = () => {
+      if (!failed) return
+      failed = false
+      setAttempt((n) => n + 1)
+    }
+    window.addEventListener('online', retry)
+    onCleanup(() => window.removeEventListener('online', retry))
+  })
+  const src = (icon: string) => {
+    requestedConnected = untrack(hubConnected)
+    const base = blobSrc(icon, 'image/png')
+    const retry = attempt()
+    return retry ? `${base}&retry=${retry}` : base
+  }
   return (
     <Show when={props.project?.icon}>
       {(icon) => (
         <img
           data-ui="project-icon"
-          src={blobSrc(icon(), 'image/png')}
+          src={src(icon())}
           alt=""
           width={size()}
           height={size()}
           draggable={false}
           class={`shrink-0 rounded-sm object-contain ${props.class ?? ''}`}
           style={{ width: `${size()}px`, height: `${size()}px` }}
+          onError={() => {
+            failed = true
+            if (untrack(hubConnected) && !requestedConnected) {
+              failed = false
+              setAttempt((n) => n + 1)
+            }
+          }}
         />
       )}
     </Show>

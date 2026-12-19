@@ -12,6 +12,8 @@ const fakeTransport = path.join(web, 'tests', 'project-icon', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
+const blobRequests: string[] = []
+const failingBlobs = new Set<string>()
 
 const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
@@ -29,6 +31,14 @@ before(async () => {
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
             if (req.url?.startsWith('/blob/')) {
+              blobRequests.push(req.url)
+              const sha = req.url.slice('/blob/'.length).split('?')[0]
+              if (failingBlobs.has(sha)) {
+                res.statusCode = 404
+                res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+                res.end('missing')
+                return
+              }
               res.statusCode = 200
               res.setHeader('content-type', 'image/png')
               res.end(Buffer.from(photo, 'base64'))
@@ -116,6 +126,50 @@ test('an icon file over 2 MB is rejected before it is read', async () => {
     const calls = await page.evaluate(() => window.iconCalls.filter((c) => c.op === 'set_project_icon'))
     assert.equal(calls.length, 0)
   } finally {
+    await context.close()
+  }
+})
+
+test('a project icon that failed retries once the hub connects again', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  const sha = '1'.repeat(64)
+  blobRequests.length = 0
+  failingBlobs.add(sha)
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await page.evaluate(() => window.setHubConnection(false))
+    await page.getByLabel('Choose icon image').setInputFiles({
+      name: 'logo.svg',
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#d9480f"/></svg>',
+      ),
+    })
+    await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'set_project_icon'))
+    await page.waitForFunction(() => {
+      const images = [...document.querySelectorAll('img[src^="/blob/"]')]
+      return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 0)
+    })
+    const failed = [...blobRequests]
+    assert.ok(failed.length > 0)
+    assert.ok(failed.every((url) => url === `/blob/${sha}?type=image%2Fpng`))
+
+    failingBlobs.delete(sha)
+    await page.evaluate(async () => {
+      window.setHubConnection(true)
+      await Promise.resolve()
+    })
+    await page.waitForFunction(() => {
+      const images = [...document.querySelectorAll('img[src^="/blob/"]')]
+      return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
+    })
+    const retried = blobRequests.slice(failed.length)
+    assert.ok(retried.length > 0)
+    assert.ok(retried.every((url) => url === `/blob/${sha}?type=image%2Fpng&retry=1`))
+  } finally {
+    failingBlobs.delete(sha)
     await context.close()
   }
 })

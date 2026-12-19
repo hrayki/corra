@@ -22,6 +22,7 @@ import {
   handleCorraAppRequest,
   resolveStartTarget,
   resolveStaticAsset,
+  setHubAuthToken,
 } from "../src/main/protocol.ts";
 import { pairRunner, runnerPaths } from "../src/main/runner.ts";
 import {
@@ -278,6 +279,96 @@ test("corra-app protocol serves bundled UI safely and proxies hub auth requests"
     assert.equal(offline.status, 502);
   } finally {
     fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("Desktop signs proxied blobs with the saved token, misses local copies into the hub, and does not cache failures", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-blob-"));
+  const webDir = path.join(home, "web");
+  const dirs = {
+    uploads: path.join(home, "uploads"),
+    blobs: path.join(home, "blobs"),
+  };
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.mkdirSync(dirs.blobs, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+  const png = Buffer.from("icon bytes that need the hub");
+  const sha = crypto.createHash("sha256").update(png).digest("hex");
+  const seen: Array<string | undefined> = [];
+  let accepted = "Bearer saved";
+  const server = http.createServer((req, res) => {
+    if (req.url === "/auth/logout") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    seen.push(req.headers.authorization);
+    if (req.headers.authorization !== accepted) {
+      res.writeHead(401, {
+        "content-type": "text/plain",
+        "cache-control": "public, max-age=600",
+      });
+      res.end("unauthorized");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "image/png",
+      "cache-control": "private, max-age=31536000, immutable",
+    });
+    res.end(png);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const hubUrl = `http://127.0.0.1:${port}`;
+  const fetchBlob = (withLocal: boolean) =>
+    handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}${blobSrc(sha, "image/png")}`),
+      {
+        webDir: () => webDir,
+        activeHubUrl: () => hubUrl,
+        localDirs: withLocal ? () => dirs : undefined,
+      },
+    );
+  try {
+    setHubAuthToken(`${hubUrl}/`, "saved");
+    const first = await fetchBlob(true);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await first.arrayBuffer()), png);
+
+    accepted = "Bearer rotated";
+    setHubAuthToken(hubUrl, "rotated");
+    const rotated = await fetchBlob(false);
+    assert.equal(rotated.status, 200);
+    assert.deepEqual(seen, ["Bearer saved", "Bearer rotated"]);
+
+    setHubAuthToken(hubUrl, null);
+    const denied = await fetchBlob(false);
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get("cache-control"), "no-store");
+    assert.equal(seen.at(-1), undefined);
+
+    setHubAuthToken(hubUrl, "saved");
+    accepted = "Bearer saved";
+    const out = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/logout`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer saved",
+        },
+        body: "{}",
+      }),
+      { webDir: () => webDir, activeHubUrl: () => hubUrl },
+    );
+    assert.equal(out.status, 200);
+    const afterLogout = await fetchBlob(false);
+    assert.equal(afterLogout.status, 401);
+    assert.equal(seen.at(-1), undefined);
+  } finally {
+    setHubAuthToken(hubUrl, null);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

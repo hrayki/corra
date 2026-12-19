@@ -111,7 +111,10 @@ const SHOWN = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    },
   });
 }
 
@@ -198,6 +201,17 @@ const HUB_PROXY_PREFIXES = [
 ];
 const hubAuthHeaders = new Map<string, string>();
 
+function hubBase(hubUrl: string): string {
+  return hubUrl.replace(/\/+$/, "");
+}
+
+export function setHubAuthToken(hubUrl: string, token: string | null): void {
+  const base = hubBase(hubUrl);
+  if (!base) return;
+  if (token) hubAuthHeaders.set(base, `Bearer ${token}`);
+  else hubAuthHeaders.delete(base);
+}
+
 function isHubProxyPath(pathname: string): boolean {
   return HUB_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
@@ -225,10 +239,13 @@ export async function handleCorraAppRequest(
     if (!hub) {
       return new Response(JSON.stringify({ error: "No hub configured" }), {
         status: 503,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
       });
     }
-    const base = hub.replace(/\/+$/, "");
+    const base = hubBase(hub);
     const target = `${base}${u.pathname}${u.search}`;
     const headers = new Headers();
     for (const key of [
@@ -241,13 +258,16 @@ export async function handleCorraAppRequest(
       if (val) headers.set(key, val);
     }
     const incomingAuth = req.headers.get("authorization");
+    const remembered = hubAuthHeaders.get(base);
     if (u.pathname === "/auth/logout") {
+      if (!incomingAuth && remembered) {
+        headers.set("authorization", remembered);
+      }
       hubAuthHeaders.delete(base);
     } else if (incomingAuth) {
       hubAuthHeaders.set(base, incomingAuth);
-    } else {
-      const remembered = hubAuthHeaders.get(base);
-      if (remembered) headers.set("authorization", remembered);
+    } else if (remembered) {
+      headers.set("authorization", remembered);
     }
     const init: RequestInit = {
       method: req.method,
@@ -270,6 +290,13 @@ export async function handleCorraAppRequest(
         const val = upstream.headers.get(key);
         if (val) respHeaders.set(key, val);
       }
+      if (!upstream.ok) respHeaders.set("cache-control", "no-store");
+      if (upstream.status === 401 && !u.pathname.startsWith("/auth/")) {
+        const used = headers.get("authorization");
+        if (used && hubAuthHeaders.get(base) === used) {
+          hubAuthHeaders.delete(base);
+        }
+      }
       return new Response(upstream.body ?? (await upstream.arrayBuffer()), {
         status: upstream.status,
         headers: respHeaders,
@@ -277,7 +304,10 @@ export async function handleCorraAppRequest(
     } catch {
       return new Response(JSON.stringify({ error: "Hub unreachable" }), {
         status: 502,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
       });
     }
   }

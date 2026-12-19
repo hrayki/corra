@@ -47,6 +47,8 @@ setState({
   threads: { [thread.id]: thread },
 })
 
+window.setHubConnection = (open: boolean) => setState({ conn: open ? 'open' : 'closed' })
+
 render(
   () => (
     <div class="flex h-screen w-screen">

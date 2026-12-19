@@ -66,6 +66,7 @@ const installDesktopBridge = () => {
       switch: async () => ({ id: 'hub-1', name: 'Test hub', url: 'https://hub.test' }),
       remove: async () => true,
     },
+    auth: { setToken: async () => true },
     local: {
       state: async () => null,
       open: async () => {},
