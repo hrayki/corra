@@ -1202,6 +1202,17 @@ impl Hub {
         if self.makes_machine(machine).await || self.prepared(machine, project) {
             return Ok(());
         }
+        let lock = self
+            .setup_locks
+            .lock()
+            .unwrap()
+            .entry((machine, project))
+            .or_default()
+            .clone();
+        let _setup = lock.lock().await;
+        if self.makes_machine(machine).await || self.prepared(machine, project) {
+            return Ok(());
+        }
         let p = self
             .db
             .project(project)

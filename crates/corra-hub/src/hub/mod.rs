@@ -91,12 +91,15 @@ impl EphemeralMachine {
 
 const APP_IN_USE_MS: i64 = 10 * 60 * 1000;
 
+type SetupLocks = Mutex<HashMap<(MachineId, ProjectId), Arc<tokio::sync::Mutex<()>>>>;
+
 pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
     store: crate::blobs::Store,
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     readying: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
+    setup_locks: SetupLocks,
     move_room: Arc<tokio::sync::Semaphore>,
     shrink_tries: crate::shrink::Tries,
     hurried: Arc<moving::Hurried>,
@@ -263,6 +266,7 @@ impl Hub {
             store,
             session_locks: Mutex::new(HashMap::new()),
             readying: Mutex::new(HashMap::new()),
+            setup_locks: Mutex::new(HashMap::new()),
             move_room: Arc::new(tokio::sync::Semaphore::new((host.budget() >> 10) as usize)),
             shrink_tries: Default::default(),
             hurried: Arc::default(),
