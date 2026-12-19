@@ -13,6 +13,7 @@ import { useConn } from './transport'
 import { checkBuild } from './version'
 
 const NOTICE_GRACE_MS = 1_500
+const AUTH_PRIME_TIMEOUT_MS = 3_000
 const SNAPSHOT_SAVE_MS = 300
 const SNAPSHOT_INITIAL_SAVE_MS = 80
 const SW_REGISTER_MS = 500
@@ -323,7 +324,14 @@ function loadCached(scope: string, gen: number) {
   })
 }
 
-function connectHub(httpOrigin: string, retry: boolean) {
+async function primeHubAuth(): Promise<void> {
+  if (!desktop() || !hubOrigin() || !deviceToken()) return
+  const priming = authState().catch((e) => console.warn("couldn't prime the hub sign-in for images", e))
+  await Promise.race([priming, new Promise<void>((resolve) => setTimeout(resolve, AUTH_PRIME_TIMEOUT_MS))])
+}
+
+async function connectHub(httpOrigin: string, retry: boolean) {
+  await primeHubAuth()
   const scope = cacheScope(httpOrigin)
   const wsBase = wsOriginFrom(httpOrigin)
   const gen = startConn({
@@ -339,9 +347,10 @@ function connectHub(httpOrigin: string, retry: boolean) {
   loadCached(scope, gen)
 }
 
-function connectRunner(linked: boolean) {
+async function connectRunner(linked: boolean) {
   const d = desktop()
   if (!d) return
+  if (linked) await primeHubAuth()
   const scope = cacheScope(hubOrigin())
   const gen = startConn({
     url: () => '',
@@ -382,10 +391,10 @@ function followRunner(local: LocalState | null) {
   const choice = chooseConnection(active, local)
   if (choice.kind === 'runner' && choice.linked && state.connection === 'hub') {
     setState('connection', 'runner-linked')
-    connectRunner(true)
+    void connectRunner(true)
   } else if (choice.kind === 'hub' && state.connection === 'runner-linked') {
     setState('connection', 'hub')
-    connectHub(active, true)
+    void connectHub(active, true)
   }
 }
 
@@ -406,7 +415,7 @@ function useLocalOnly() {
   setHubOrigin('')
   setState('hubFailed', true)
   setHub('unset')
-  connectRunner(false)
+  void connectRunner(false)
 }
 
 export function enterOfflineMode() {
@@ -429,7 +438,7 @@ export async function boot() {
   const d = desktop()
   if (!d) {
     setHubOrigin('')
-    connectHub(location.origin, false)
+    await connectHub(location.origin, false)
     return
   }
   d.local.onChanged(followRunner)
@@ -454,12 +463,12 @@ export async function boot() {
       }
       setState('connection', 'runner-linked')
       setHubOrigin(choice.hubUrl)
-      connectRunner(true)
+      await connectRunner(true)
       return
     case 'hub':
       setState('connection', 'hub')
       setHubOrigin(choice.hubUrl)
-      connectHub(choice.hubUrl, true)
+      await connectHub(choice.hubUrl, true)
       return
     case 'none':
       setState('connection', null)

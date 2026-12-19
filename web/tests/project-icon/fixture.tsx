@@ -47,6 +47,8 @@ setState({
   threads: { [thread.id]: thread },
 })
 
+window.setConn = (conn) => setState('conn', conn)
+
 render(
   () => (
     <div class="flex h-screen w-screen">

@@ -393,6 +393,163 @@ test("a photo sent on a computer without its hub lands in the runner's uploads a
   }
 });
 
+test("Desktop remembers the device token a sign-in returns, so a hub image loads right after signing in", async () => {
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
+  const png = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+  ]);
+  const seen: string[] = [];
+  try {
+    fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+    for (const [pathName, hub, token] of [
+      ["/auth/key", "https://signin-hub.example.test", "cs_signed_in"],
+      ["/auth/pair/finish", "https://pair-hub.example.test", "cs_paired"],
+    ] as const) {
+      const opts = {
+        webDir: () => webDir,
+        activeHubUrl: () => hub,
+        fetchImpl: async (
+          input: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const url = String(input);
+          const auth = new Headers(init?.headers).get("authorization");
+          seen.push(`${url} ${auth ?? ""}`);
+          if (url === `${hub}${pathName}`) {
+            return new Response(JSON.stringify({ token }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (url.startsWith(`${hub}/blob/`)) {
+            return auth === `Bearer ${token}`
+              ? new Response(png, {
+                  status: 200,
+                  headers: {
+                    "content-type": "image/png",
+                    "cache-control": "private, max-age=31536000, immutable",
+                  },
+                })
+              : new Response("no", { status: 401 });
+          }
+          throw new Error(`unexpected ${url}`);
+        },
+      };
+      const signedIn = await handleCorraAppRequest(
+        new Request(`${CORRA_APP_ORIGIN}${pathName}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            key: "0123456789abcdef0123",
+            device: "Corra Desktop",
+          }),
+        }),
+        opts,
+      );
+      assert.equal(signedIn.status, 200);
+      assert.deepEqual(await signedIn.json(), { token });
+      const img = await handleCorraAppRequest(
+        new Request(
+          `${CORRA_APP_ORIGIN}${blobSrc("cd".repeat(32), "image/png")}`,
+        ),
+        opts,
+      );
+      assert.equal(img.status, 200);
+      assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
+    }
+    assert.match(
+      seen.join("\n"),
+      new RegExp(
+        `blob/${"cd".repeat(32)}\\?type=image%2Fpng Bearer cs_signed_in`,
+      ),
+    );
+    assert.match(
+      seen.join("\n"),
+      new RegExp(`blob/${"cd".repeat(32)}\\?type=image%2Fpng Bearer cs_paired`),
+    );
+  } finally {
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("a failed hub image isn't cached, and a token the hub refuses is forgotten", async () => {
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
+  const hub = "https://stale-hub.example.test";
+  const blobAuth: (string | null)[] = [];
+  let reachable = true;
+  const opts = {
+    webDir: () => webDir,
+    activeHubUrl: () => hub,
+    fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
+      if (!reachable) throw new Error("ECONNREFUSED");
+      const url = String(input);
+      const auth = new Headers(init?.headers).get("authorization");
+      if (url === `${hub}/auth/state`) {
+        return new Response(JSON.stringify({ signed_in: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      blobAuth.push(auth);
+      return new Response("no", {
+        status: 401,
+        headers: { "cache-control": "private, max-age=31536000, immutable" },
+      });
+    },
+  };
+  try {
+    fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+    const taught = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/state`, {
+        headers: { authorization: "Bearer cs_stale" },
+      }),
+      opts,
+    );
+    assert.equal(taught.status, 200);
+    await taught.text();
+    const first = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}${blobSrc("ef".repeat(32), "image/png")}`,
+      ),
+      opts,
+    );
+    assert.equal(first.status, 401);
+    assert.equal(first.headers.get("cache-control"), "no-store");
+    await first.text();
+    const second = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}${blobSrc("ef".repeat(32), "image/png")}`,
+      ),
+      opts,
+    );
+    assert.equal(second.status, 401);
+    assert.equal(second.headers.get("cache-control"), "no-store");
+    await second.text();
+    assert.deepEqual(blobAuth, ["Bearer cs_stale", null]);
+    reachable = false;
+    const offline = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}${blobSrc("ef".repeat(32), "image/png")}`,
+      ),
+      opts,
+    );
+    assert.equal(offline.status, 502);
+    assert.equal(offline.headers.get("cache-control"), "no-store");
+    await offline.text();
+    const noHub = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}${blobSrc("ef".repeat(32), "image/png")}`,
+      ),
+      { ...opts, activeHubUrl: () => null },
+    );
+    assert.equal(noHub.status, 503);
+    assert.equal(noHub.headers.get("cache-control"), "no-store");
+    await noHub.text();
+  } finally {
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
 test("local socket client speaks native AppRequest and HubToApp messages", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
   const sockPath = path.join(dir, "local.sock");

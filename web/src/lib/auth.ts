@@ -1,8 +1,12 @@
+import { createSignal } from 'solid-js'
 import { desktop } from './bridge.ts'
 import { cacheScope, clearCache } from './cache.ts'
 import { prefs } from './prefs.ts'
 
 let activeHubOrigin = ''
+
+const [authVersionSignal, setAuthVersion] = createSignal(0)
+export const authVersion = () => authVersionSignal()
 
 export function setHubOrigin(origin: string) {
   activeHubOrigin = origin.replace(/\/+$/, '')
@@ -20,10 +24,12 @@ export function deviceToken(): string | undefined {
 
 export function clearDeviceToken() {
   token().clear()
+  setAuthVersion((n) => n + 1)
 }
 
 function saveDeviceToken(value: string) {
   token().set(value)
+  setAuthVersion((n) => n + 1)
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -45,7 +51,9 @@ export async function authState(): Promise<{ local?: boolean; signed_in: boolean
     headers: t ? { authorization: `Bearer ${t}` } : {},
   })
   if (!r.ok) throw new Error(`The hub answered ${r.status}`)
-  return r.json()
+  const answered = (await r.json()) as { local?: boolean; signed_in: boolean }
+  setAuthVersion((n) => n + 1)
+  return answered
 }
 
 export async function signInWithKey(key: string) {

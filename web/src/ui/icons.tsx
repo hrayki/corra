@@ -1,9 +1,11 @@
-import { For, Show, createUniqueId, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, onMount, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
+import { authVersion } from '../lib/auth'
 import { paired } from '../lib/catalog'
+import { state } from '../lib/state'
 import { blobSrc } from '../lib/upload'
 import type { Project } from '../proto/Project'
 
@@ -239,20 +241,59 @@ const BRAND_ICONS: Record<string, (props: MarkProps) => JSX.Element> = {
 
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {
   const size = () => props.size ?? 16
+  const [failed, setFailed] = createSignal(false)
+  const [attempts, setAttempts] = createSignal(0)
+  const [online, setOnline] = createSignal(0)
+  let shownIcon: string | null | undefined
+  let seenConn = state.conn
+  let seenOnline = 0
+  let seenAuth = authVersion()
+  onMount(() => {
+    const back = () => setOnline((n) => n + 1)
+    window.addEventListener('online', back)
+    onCleanup(() => window.removeEventListener('online', back))
+  })
+  createEffect(() => {
+    const icon = props.project?.icon
+    if (icon !== shownIcon) {
+      shownIcon = icon
+      setFailed(false)
+      setAttempts(0)
+    }
+  })
+  createEffect(() => {
+    const conn = state.conn
+    const onlineNow = online()
+    const version = authVersion()
+    const reopened = conn === 'open' && seenConn !== 'open'
+    const changed = onlineNow !== seenOnline || version !== seenAuth
+    seenConn = conn
+    seenOnline = onlineNow
+    seenAuth = version
+    if (failed() && (reopened || changed)) {
+      setFailed(false)
+      setAttempts((n) => n + 1)
+    }
+  })
+  const src = () => {
+    const icon = props.project?.icon
+    if (!icon) return ''
+    const attempt = attempts()
+    return attempt ? `${blobSrc(icon, 'image/png')}&retry=${attempt}` : blobSrc(icon, 'image/png')
+  }
   return (
     <Show when={props.project?.icon}>
-      {(icon) => (
-        <img
-          data-ui="project-icon"
-          src={blobSrc(icon(), 'image/png')}
-          alt=""
-          width={size()}
-          height={size()}
-          draggable={false}
-          class={`shrink-0 rounded-sm object-contain ${props.class ?? ''}`}
-          style={{ width: `${size()}px`, height: `${size()}px` }}
-        />
-      )}
+      <img
+        data-ui="project-icon"
+        src={src()}
+        alt=""
+        width={size()}
+        height={size()}
+        draggable={false}
+        onError={() => setFailed(true)}
+        class={`shrink-0 rounded-sm object-contain ${props.class ?? ''}`}
+        style={{ width: `${size()}px`, height: `${size()}px` }}
+      />
     </Show>
   )
 }

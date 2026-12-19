@@ -197,6 +197,20 @@ const HUB_PROXY_PREFIXES = [
   "/blob/",
 ];
 const hubAuthHeaders = new Map<string, string>();
+const DEVICE_SIGN_IN_PATHS = new Set(["/auth/key", "/auth/pair/finish"]);
+
+function deviceTokenFrom(body: ArrayBuffer): string | undefined {
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as {
+      token?: unknown;
+    };
+    return typeof parsed.token === "string" && parsed.token
+      ? parsed.token
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isHubProxyPath(pathname: string): boolean {
   return HUB_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
@@ -225,7 +239,10 @@ export async function handleCorraAppRequest(
     if (!hub) {
       return new Response(JSON.stringify({ error: "No hub configured" }), {
         status: 503,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
       });
     }
     const base = hub.replace(/\/+$/, "");
@@ -249,6 +266,7 @@ export async function handleCorraAppRequest(
       const remembered = hubAuthHeaders.get(base);
       if (remembered) headers.set("authorization", remembered);
     }
+    const sentAuth = headers.get("authorization");
     const init: RequestInit = {
       method: req.method,
       headers,
@@ -270,6 +288,29 @@ export async function handleCorraAppRequest(
         const val = upstream.headers.get(key);
         if (val) respHeaders.set(key, val);
       }
+      if (!upstream.ok) {
+        respHeaders.set("cache-control", "no-store");
+        if (
+          upstream.status === 401 &&
+          sentAuth &&
+          hubAuthHeaders.get(base) === sentAuth
+        ) {
+          hubAuthHeaders.delete(base);
+        }
+      }
+      if (
+        upstream.ok &&
+        req.method === "POST" &&
+        DEVICE_SIGN_IN_PATHS.has(u.pathname)
+      ) {
+        const body = await upstream.arrayBuffer();
+        const token = deviceTokenFrom(body);
+        if (token) hubAuthHeaders.set(base, `Bearer ${token}`);
+        return new Response(body, {
+          status: upstream.status,
+          headers: respHeaders,
+        });
+      }
       return new Response(upstream.body ?? (await upstream.arrayBuffer()), {
         status: upstream.status,
         headers: respHeaders,
@@ -277,7 +318,10 @@ export async function handleCorraAppRequest(
     } catch {
       return new Response(JSON.stringify({ error: "Hub unreachable" }), {
         status: 502,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
       });
     }
   }

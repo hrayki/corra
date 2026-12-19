@@ -14,6 +14,7 @@ let browser: Browser
 let base: string
 
 const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+let blobsBlocked = false
 
 before(async () => {
   server = await createServer({
@@ -29,6 +30,12 @@ before(async () => {
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
             if (req.url?.startsWith('/blob/')) {
+              if (blobsBlocked) {
+                res.statusCode = 401
+                res.setHeader('cache-control', 'no-store')
+                res.end('no')
+                return
+              }
               res.statusCode = 200
               res.setHeader('content-type', 'image/png')
               res.end(Buffer.from(photo, 'base64'))
@@ -116,6 +123,38 @@ test('an icon file over 2 MB is rejected before it is read', async () => {
     const calls = await page.evaluate(() => window.iconCalls.filter((c) => c.op === 'set_project_icon'))
     assert.equal(calls.length, 0)
   } finally {
+    await context.close()
+  }
+})
+
+test('an icon that fails to load tries again after reconnecting', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    blobsBlocked = true
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#d9480f"/></svg>',
+    )
+    await page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svg })
+    const sidebarIcon = page.locator('aside img[src^="/blob/"]')
+    await sidebarIcon.waitFor()
+    await page.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>('aside img[src^="/blob/"]')
+      return !!img && img.complete && img.naturalWidth === 0
+    })
+    assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/1{64}\?type=image%2Fpng$/)
+    blobsBlocked = false
+    await page.evaluate(() => window.setConn('closed'))
+    await page.evaluate(() => window.setConn('open'))
+    await page.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>('aside img[src^="/blob/"]')
+      return !!img && img.complete && img.naturalWidth > 0
+    })
+    assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/1{64}\?type=image%2Fpng&retry=1$/)
+  } finally {
+    blobsBlocked = false
     await context.close()
   }
 })
