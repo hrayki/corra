@@ -30,6 +30,7 @@ import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
 import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
+import { createChunkedList } from '../lib/chunked'
 
 const [uploading, setUploading] = createSignal<string | null>(null)
 
@@ -207,6 +208,9 @@ export function NewThread(props: { project?: string }) {
       .filter((t) => !t.hidden_at && !t.settled_at && needsYou(t.status))
       .sort((a, b) => b.updated_at - a.updated_at),
   )
+  const askingChunk = createChunkedList(12, 20)
+  const shownAsking = () => askingChunk.shown(asking())
+  const hiddenAsking = () => asking().length - shownAsking().length
   const recentHere = createMemo(() => {
     const p = project()
     if (!p) return []
@@ -476,9 +480,21 @@ export function NewThread(props: { project?: string }) {
                   Needs you
                   <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
                 </h2>
-                <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
+                <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised" onFocusIn={askingChunk.onFocusIn}>
+                  <For each={shownAsking()}>{(t, i) => <ThreadLine t={t} project tail={i() >= shownAsking().length - 4} />}</For>
+                  <Show when={hiddenAsking() > 0}>
+                    <button
+                      data-ui="button"
+                      class="flex h-9 w-full items-center px-3.5 text-[12.5px] text-mute hover:text-ink"
+                      onClick={askingChunk.grow}
+                    >
+                      Show {hiddenAsking()} more
+                    </button>
+                  </Show>
                 </div>
+                <Show when={hiddenAsking() > 0}>
+                  <div ref={askingChunk.sentinel} class="h-px" />
+                </Show>
               </section>
             </Show>
             <Show when={recentHere().length}>

@@ -26,6 +26,7 @@ import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
+import { createChunkedList } from '../lib/chunked'
 import { LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { href } from '../lib/route'
@@ -112,6 +113,9 @@ export function ProjectPage(props: { id: string }) {
       .filter((t) => t.project === props.id && !t.hidden_at && !t.settled_at)
       .sort((a, b) => b.updated_at - a.updated_at),
   )
+  const chunk = createChunkedList(20, 20)
+  const shownThreads = () => chunk.shown(openThreads())
+  const hiddenThreads = () => openThreads().length - shownThreads().length
   const settledCount = createMemo(
     () => Object.values(state.threads).filter((t) => t.project === props.id && !t.hidden_at && t.settled_at).length,
   )
@@ -123,7 +127,7 @@ export function ProjectPage(props: { id: string }) {
   const pickBtn = `${smallBtn} max-md:h-10`
 
   return (
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div class="min-h-0 flex-1 overflow-y-auto" onFocusIn={chunk.onFocusIn}>
       <div class="mx-auto max-w-2xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <Show when={p()} fallback={<p class="text-[13.5px] text-mute">{synced() ? "This project isn't on the hub." : 'Loading'}</p>}>
           <div class="mb-5 flex items-center gap-2">
@@ -351,7 +355,17 @@ export function ProjectPage(props: { id: string }) {
             </h2>
             <Show when={openThreads().length}>
               <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                <For each={openThreads()}>{(t) => <ThreadLine t={t} />}</For>
+                <For each={shownThreads()}>{(t, i) => <ThreadLine t={t} tail={i() >= shownThreads().length - 4} />}</For>
+                <Show when={hiddenThreads() > 0}>
+                  <div ref={chunk.sentinel} class="h-px" />
+                  <button
+                    data-ui="button"
+                    class="flex h-9 w-full items-center border-t border-line/60 px-3.5 text-[12.5px] text-mute hover:text-ink"
+                    onClick={chunk.grow}
+                  >
+                    Show {hiddenThreads()} more
+                  </button>
+                </Show>
               </div>
             </Show>
           </Show>

@@ -8,6 +8,7 @@ import { unread } from '../../lib/seen'
 import { shownStatus, statusTone, statusWord, type Shown } from '../../lib/status'
 import { nestedTally } from '../../lib/nested'
 import { EFFORTS } from '../../lib/choices'
+import { createChunkedList } from '../../lib/chunked'
 import { AgentIcon } from '../icons'
 import { StatusMark } from '../status'
 import { href } from '../../lib/route'
@@ -16,20 +17,33 @@ const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), fals
 const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord(s))
 
 export function StartedPanel(props: { parent: string; threads: Thread[] }) {
+  const chunk = createChunkedList(16, 20)
+  const shownThreads = () => chunk.shown(props.threads)
+  const hidden = () => props.threads.length - shownThreads().length
   return (
-    <div class="space-y-2 p-3">
+    <div class="space-y-2 p-3" onFocusIn={chunk.onFocusIn}>
       <p class="flex flex-wrap gap-x-1 px-1 text-[12.5px] text-mute">
         <span>Started from this thread</span>
         <For each={nestedTally(props.threads.map(shownOf))}>{(part) => <span class="whitespace-nowrap">· {part}</span>}</For>
       </p>
       <div class="overflow-hidden rounded-xl border border-line bg-raised">
-        <For each={props.threads}>{(t) => <StartedRow t={t} parent={props.parent} />}</For>
+        <For each={shownThreads()}>{(t, i) => <StartedRow t={t} parent={props.parent} tail={i() >= shownThreads().length - 4} />}</For>
+        <Show when={hidden() > 0}>
+          <div ref={chunk.sentinel} class="h-px" />
+          <button
+            data-ui="button"
+            class="flex h-9 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink"
+            onClick={chunk.grow}
+          >
+            Show {hidden()} more
+          </button>
+        </Show>
       </div>
     </div>
   )
 }
 
-function StartedRow(props: { t: Thread; parent: string }) {
+function StartedRow(props: { t: Thread; parent: string; tail?: boolean }) {
   const shown = () => shownOf(props.t)
   const harness = () =>
     [harnessOf(props.t.agent).name, props.t.settings.model, props.t.settings.effort && EFFORTS[props.t.settings.effort]]
@@ -41,6 +55,7 @@ function StartedRow(props: { t: Thread; parent: string }) {
     <a
       href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
+      data-chunk-tail={props.tail || undefined}
       class="flex min-w-0 flex-col gap-1 border-t border-line/60 px-3 py-2.5 first:border-t-0"
     >
       <span class="flex min-w-0 items-center gap-2">

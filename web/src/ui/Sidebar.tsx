@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
@@ -40,13 +40,16 @@ import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 
 const SHOWN = 6
+const FIRST_PAGE = 12
+const GROW = 20
+const moreBtn =
+  'flex h-8 w-full items-center border-t border-sidebar-border/60 px-3 text-[12.5px] text-sidebar-mute hover:text-sidebar-text max-md:h-10'
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 
 export function Sidebar() {
   const [q, setQ] = createSignal('')
   const [settledOpen, setSettledOpen] = createSignal(false)
-  const [more, setMore] = createSignal<Record<string, boolean>>({})
   const [folded, setFoldedRaw] = createSignal(prefs.sidebarFolded.get())
   const setFolded = (f: (old: Record<string, boolean>) => Record<string, boolean>) => {
     const next = f(folded())
@@ -56,7 +59,15 @@ export function Sidebar() {
   const [nestOpen, setNestOpenRaw] = createSignal(prefs.sidebarNested.get())
   const toggleNest = (id: string) => {
     const next = { ...nestOpen(), [id]: !nestOpen()[id] }
-    if (!next[id]) delete next[id]
+    if (!next[id]) {
+      delete next[id]
+      setNestCounts((m) => {
+        if (!(id in m)) return m
+        const copy = { ...m }
+        delete copy[id]
+        return copy
+      })
+    }
     setNestOpenRaw(next)
     prefs.sidebarNested.set(next)
   }
@@ -81,6 +92,66 @@ export function Sidebar() {
   const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
   const nestShown = (t: Thread) => !!nestOpen()[t.id] || childrenOf(t).some((w) => w.id === current())
   const topLevel = (t: Thread) => !nest().nested.has(t.id)
+  const [pinnedCount, setPinnedCount] = createSignal(FIRST_PAGE)
+  const [settledCount, setSettledCount] = createSignal(FIRST_PAGE)
+  const [groupCounts, setGroupCounts] = createSignal<Record<string, number>>({})
+  const [nestCounts, setNestCounts] = createSignal<Record<string, number>>({})
+  const groupCount = (key: string) => groupCounts()[key] ?? SHOWN
+  const nestCount = (id: string) => nestCounts()[id] ?? FIRST_PAGE
+  const growList = (key: string) => {
+    if (key === 'pinned') setPinnedCount((c) => c + GROW)
+    else if (key === 'settled') setSettledCount((c) => c + GROW)
+    else if (key.startsWith('group:')) {
+      const k = key.slice('group:'.length)
+      setGroupCounts((m) => ({ ...m, [k]: (m[k] ?? SHOWN) + GROW }))
+    } else if (key.startsWith('nest:')) {
+      const k = key.slice('nest:'.length)
+      setNestCounts((m) => ({ ...m, [k]: (m[k] ?? FIRST_PAGE) + GROW }))
+    }
+  }
+  const sentinelSeen = new Set<Element>()
+  const sentinelKey = new Map<Element, string>()
+  const sentinelEl = new Map<string, Element>()
+  const sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!sentinelSeen.has(entry.target)) {
+          sentinelSeen.add(entry.target)
+          continue
+        }
+        if (!entry.isIntersecting) continue
+        const key = sentinelKey.get(entry.target)
+        if (key) growList(key)
+      }
+    },
+    { rootMargin: '0px 0px 200px 0px' },
+  )
+  onCleanup(() => sentinelObserver.disconnect())
+  const sentinelRef = (key: string) => (el: HTMLDivElement | undefined) => {
+    const prev = sentinelEl.get(key)
+    if (prev && prev !== el) {
+      sentinelObserver.unobserve(prev)
+      sentinelKey.delete(prev)
+      sentinelSeen.delete(prev)
+    }
+    if (el) {
+      sentinelEl.set(key, el)
+      sentinelKey.set(el, key)
+      sentinelObserver.observe(el)
+    } else sentinelEl.delete(key)
+  }
+  const onRowFocusIn = (e: FocusEvent) => {
+    const row = e.target instanceof Element ? e.target.closest('[data-chunk-list]') : null
+    if (row instanceof HTMLElement && row.dataset.chunkTail && row.dataset.chunkList) growList(row.dataset.chunkList)
+  }
+  createEffect(
+    on(q, () => {
+      setPinnedCount(FIRST_PAGE)
+      setSettledCount(FIRST_PAGE)
+      setGroupCounts({})
+      setNestCounts({})
+    }),
+  )
   const pinned = createMemo(() =>
     threads()
       .filter((t) => t.pinned_at && topLevel(t))
@@ -121,26 +192,91 @@ export function Sidebar() {
       .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
+  const shownPinned = () => pinned().slice(0, pinnedCount())
+  const shownSettled = () => settled().slice(0, settledCount())
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
-    more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
+    g.open.filter((t, i) => i < groupCount(g.foldKey) || g.keep(t))
   const order = createMemo(() =>
     [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
   )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
+  createEffect(
+    on(
+      () => [current(), q(), settledOpen()] as const,
+      () => {
+        const id = current()
+        if (!id) return
+        const pi = pinned().findIndex((x) => x.id === id)
+        if (pi >= pinnedCount()) setPinnedCount(pi + 1)
+        const si = settled().findIndex((x) => x.id === id)
+        if (si >= settledCount()) setSettledCount(si + 1)
+        const t = state.threads[id]
+        const parent = t?.started_by
+        const parentThread = parent ? state.threads[parent] : undefined
+        if (t?.nested && parent && parentThread) {
+          const ki = childrenOf(parentThread).findIndex((x) => x.id === id)
+          if (ki >= nestCount(parent)) setNestCounts((m) => ({ ...m, [parent]: ki + 1 }))
+        }
+      },
+    ),
+  )
+  createEffect(
+    on(
+      () => [current(), settledOpen()] as const,
+      ([id]) => {
+        if (!id) return
+        requestAnimationFrame(() => {
+          const el = document.querySelector<HTMLElement>(`[data-ui="sidebar"] a[href="#/t/${CSS.escape(id)}"]`)
+          if (!el || document.activeElement === el) return
+          const box = el.closest('nav') ?? el.closest('.overflow-y-auto')
+          if (!box) return
+          const r = el.getBoundingClientRect()
+          const b = box.getBoundingClientRect()
+          if (r.top >= b.top && r.bottom <= b.bottom) return
+          el.scrollIntoView({ block: 'nearest' })
+        })
+      },
+    ),
+  )
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
-  const family = (t: Thread, place?: string) => (
-    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={num(t)} />}>
-      <div class="relative border-t border-sidebar-border/60 first:border-t-0">
-        <Row t={t} active={current() === t.id} project={place} num={num(t)} aside />
-        <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
-      </div>
-      <Show when={nestShown(t)}>
-        <For each={childrenOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worktree?.branch} nested />}</For>
+  const family = (t: Thread, place: string | undefined, list: string, idx: number, total: number) => {
+    const tail = idx >= total - 4
+    const shownKids = () => childrenOf(t).slice(0, nestCount(t.id))
+    const hiddenKids = () => childrenOf(t).length - shownKids().length
+    return (
+      <Show
+        when={childrenOf(t).length > 0}
+        fallback={<Row t={t} active={current() === t.id} project={place} num={num(t)} list={list} tail={tail} />}
+      >
+        <div class="relative border-t border-sidebar-border/60 first:border-t-0">
+          <Row t={t} active={current() === t.id} project={place} num={num(t)} aside list={list} tail={tail} />
+          <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
+        </div>
+        <Show when={nestShown(t)}>
+          <For each={shownKids()}>
+            {(w, i) => (
+              <Row
+                t={w}
+                active={current() === w.id}
+                project={w.worktree?.branch}
+                nested
+                list={`nest:${t.id}`}
+                tail={i() >= shownKids().length - 4}
+              />
+            )}
+          </For>
+          <Show when={hiddenKids() > 0}>
+            <div ref={sentinelRef(`nest:${t.id}`)} class="h-px" />
+            <button data-ui="button" class={`${moreBtn} pl-7`} onClick={() => growList(`nest:${t.id}`)}>
+              Show {hiddenKids()} more
+            </button>
+          </Show>
+        </Show>
       </Show>
-    </Show>
-  )
+    )
+  }
   return (
     <aside data-ui="sidebar" class="flex h-full w-full flex-col">
       <div data-ui="sidebar-wallpaper" aria-hidden="true" />
@@ -193,10 +329,17 @@ export function Sidebar() {
       <nav
         class="relative min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
         classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
+        onFocusIn={onRowFocusIn}
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => family(t, threadPlace(t))}</For>
+            <For each={shownPinned()}>{(t, i) => family(t, threadPlace(t), 'pinned', i(), shownPinned().length)}</For>
+            <Show when={pinned().length > shownPinned().length}>
+              <div ref={sentinelRef('pinned')} class="h-px" />
+              <button data-ui="button" class={moreBtn} onClick={() => growList('pinned')}>
+                Show {pinned().length - shownPinned().length} more
+              </button>
+            </Show>
           </Block>
         </Show>
         <For each={groupKeys()}>
@@ -227,14 +370,20 @@ export function Sidebar() {
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>{(t) => family(t, ownFolder(t))}</For>
-                  <Show when={hidden() > 0 || more()[g().foldKey]}>
+                  <For each={listed()}>{(t, i) => family(t, ownFolder(t), `group:${g().foldKey}`, i(), listed().length)}</For>
+                  <Show when={hidden() > 0}>
+                    <div ref={sentinelRef(`group:${g().foldKey}`)} class="h-px" />
+                  </Show>
+                  <Show when={hidden() > 0 || groupCount(g().foldKey) > SHOWN}>
                     <button
                       data-ui="button"
-                      class="flex h-8 w-full items-center border-t border-sidebar-border/60 px-3 text-[12.5px] text-sidebar-mute hover:text-sidebar-text max-md:h-10"
-                      onClick={() => setMore((m) => ({ ...m, [g().foldKey]: !m[g().foldKey] }))}
+                      class={moreBtn}
+                      onClick={() => {
+                        if (hidden() > 0) growList(`group:${g().foldKey}`)
+                        else setGroupCounts((m) => ({ ...m, [g().foldKey]: SHOWN }))
+                      }}
                     >
-                      {more()[g().foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
+                      {hidden() > 0 ? `Show ${hidden()} more` : 'Show fewer'}
                     </button>
                   </Show>
                 </Show>
@@ -250,10 +399,16 @@ export function Sidebar() {
       </nav>
       <Show when={settledOpen()}>
         <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border">
-          <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
+          <div class="min-h-0 overflow-y-auto px-2.5 py-2.5" onFocusIn={onRowFocusIn}>
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
-                <For each={settled()}>{(t) => family(t, threadPlace(t))}</For>
+                <For each={shownSettled()}>{(t, i) => family(t, threadPlace(t), 'settled', i(), shownSettled().length)}</For>
+                <Show when={settled().length > shownSettled().length}>
+                  <div ref={sentinelRef('settled')} class="h-px" />
+                  <button data-ui="button" class={moreBtn} onClick={() => growList('settled')}>
+                    Show {settled().length - shownSettled().length} more
+                  </button>
+                </Show>
               </div>
             </Show>
           </div>
@@ -471,7 +626,16 @@ function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open
   )
 }
 
-function Row(props: { t: Thread; active: boolean; project?: string; num?: number; aside?: boolean; nested?: boolean }) {
+function Row(props: {
+  t: Thread
+  active: boolean
+  project?: string
+  num?: number
+  aside?: boolean
+  nested?: boolean
+  list?: string
+  tail?: boolean
+}) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () =>
     statusWord(shown(), {
@@ -483,6 +647,8 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
     <a
       href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
+      data-chunk-list={props.list}
+      data-chunk-tail={props.tail || undefined}
       data-selected={props.active ? 'true' : undefined}
       onContextMenu={(e) =>
         openContextMenu(

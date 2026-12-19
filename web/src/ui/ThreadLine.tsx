@@ -9,13 +9,14 @@ import { AgentIcon } from './icons'
 import { StatusMark } from './status'
 import { href } from '../lib/route'
 
-export function ThreadLine(props: { t: Thread; project?: boolean }) {
+export function ThreadLine(props: { t: Thread; project?: boolean; tail?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false)
   const word = () => statusWord(shown(), { settled: !!props.t.settled_at })
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
+      data-chunk-tail={props.tail || undefined}
       class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 max-md:py-3"
     >
       <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>
