@@ -144,7 +144,7 @@ jobs:
         with:
           toolchain: '1.100.1'
           targets: x86_64-unknown-linux-musl
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+      - uses: mlugg/setup-zig@272b55e6c4fcef353f6d923050ff32f018636378
         with:
           version: 0.17.1
           use-cache: false
@@ -179,7 +179,7 @@ jobs:
         with:
           toolchain: '1.100.1'
           targets: x86_64-unknown-linux-musl
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+      - uses: mlugg/setup-zig@272b55e6c4fcef353f6d923050ff32f018636378
         with:
           version: 0.17.1
           use-cache: false
