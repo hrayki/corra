@@ -1263,6 +1263,7 @@ impl Hub {
         let handing = self.github_out.lock().await;
         let standing = self.github_standing_or_none().await.get(&machine).copied();
         let github = self.github_for(standing).await;
+        self.touch_welcomed_machine(machine).await;
         tx.send(HubMsg::Welcome {
             machine,
             acks,
@@ -1294,7 +1295,6 @@ impl Hub {
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
-        self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
             && let Err(e) = self.computer_project(machine).await
