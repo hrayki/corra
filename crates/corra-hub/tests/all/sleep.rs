@@ -120,9 +120,12 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
             .any(|s| s == "snap-old"),
         "the sleep the machine still points at was deleted"
     );
-    assert_eq!(
-        hub.db().sleep_cleanups().await.unwrap(),
-        vec![("snapshots".to_string(), "snap-new".to_string())]
+    let cleanups = hub.db().sleep_cleanups().await.unwrap();
+    let forgotten = provider.forgotten.lock().unwrap().clone();
+    assert!(
+        cleanups == vec![("snapshots".to_string(), "snap-new".to_string())]
+            || (cleanups.is_empty() && forgotten.iter().any(|s| s == "snap-new")),
+        "the unrecorded sleep was neither queued for cleanup nor cleaned up: {cleanups:?} {forgotten:?}"
     );
 }
 
