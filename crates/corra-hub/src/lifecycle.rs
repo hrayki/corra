@@ -329,7 +329,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     && !hub.providers().is_starting(m.id)
                 {
                     tracing::warn!(machine = %m.name, "a machine was lost");
-                    lost(hub, &m).await;
+                    lost(hub, &m, false).await;
                 }
             }
             MachineStatus::Creating | MachineStatus::Failed => {
@@ -343,7 +343,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     .starting
                     .unwrap_or(m.created_at);
                 if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
-                    lost(hub, &m).await;
+                    lost(hub, &m, false).await;
                 }
             }
             MachineStatus::Destroying => {
@@ -582,10 +582,22 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
     }
 }
 
-pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
-    if !hub.begin_sleep(m.id) {
+pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine, waiting: bool) {
+    if (!waiting && hub.providers().is_starting(m.id)) || !hub.begin_sleep(m.id) {
         return;
     }
+    let Some(live) = hub.db().machine(m.id).await.ok().flatten() else {
+        hub.end_sleep(m.id).await;
+        return;
+    };
+    if !matches!(
+        live.status,
+        MachineStatus::Offline | MachineStatus::Creating | MachineStatus::Failed
+    ) {
+        hub.end_sleep(m.id).await;
+        return;
+    }
+    let m = &live;
     'done: {
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
         if let Some(s) = &sleep_ref {
@@ -594,13 +606,8 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
                 hub.publish_machine(m.id).await;
                 break 'done;
             };
-            let runtime = hub
-                .db()
-                .machine_provider_ref(m.id)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| s.clone());
+            let provider_ref = hub.db().machine_provider_ref(m.id).await.ok().flatten();
+            let runtime = provider_ref.unwrap_or_else(|| s.clone());
             if provider.sleep_keeps_machine() {
                 match provider.status(hub, &runtime).await {
                     Ok(crate::providers::ProviderStatus::Gone) => {
