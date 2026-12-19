@@ -71,6 +71,7 @@ async fn cloud_project(hub: &HubRef, name: &str, trusted: bool) -> (Project, Mac
             status: MachineStatus::Connected,
             project: Some(p.id),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: format!("h-{name}"),
             provider_ref: None,
         })
@@ -262,6 +263,7 @@ async fn paired_laptop(hub: &HubRef) -> (Machine, Project) {
             status: MachineStatus::Connected,
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "laptop-hash".into(),
             provider_ref: None,
         })
@@ -490,6 +492,7 @@ async fn a_manager_thread_and_a_normal_thread_never_share_a_cloud_machine() {
             status: MachineStatus::Connected,
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "laptop-hash".into(),
             provider_ref: None,
         })
@@ -509,6 +512,7 @@ fn runner_update_pending_reflects_connected_build_mismatch() {
         status: MachineStatus::Connected,
         project: None,
         size: "4x8".into(),
+        disk_gb: None,
         info: Some(MachineInfo {
             runner_build: Some("old-sha".into()),
             ..Default::default()
@@ -555,6 +559,7 @@ async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_th
             status: MachineStatus::Connected,
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "laptop-hash".into(),
             provider_ref: None,
         })
@@ -731,4 +736,53 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
             .unwrap_err();
     assert!(paired.to_string().contains("use one of: "), "{paired}");
     assert!(hub.db().project_by_name("laptop").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_manager_sets_a_projects_disk_with_projects_save() {
+    let (_dir, hub) = test_hub().await;
+    let (ops, m) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, ops.id, m, "manager").await;
+    let call = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m, caller.id, "t1", "projects.save", input).await }
+    };
+
+    let made = call(json!({
+        "project": "builder", "create": true, "provider": "agent37",
+        "kind": "performance", "size": "4x16", "disk_gb": 80,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            made["kind"].as_str(),
+            made["size"].as_str(),
+            made["disk_gb"].as_u64()
+        ),
+        (Some("performance"), Some("4x16"), Some(80))
+    );
+    let refused = call(json!({ "project": "builder", "disk_gb": 101 }))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("2 to 100 GB"), "{refused}");
+    assert_eq!(
+        hub.db()
+            .project_by_name("builder")
+            .await
+            .unwrap()
+            .unwrap()
+            .disk_gb,
+        Some(80)
+    );
+    let listed = corra_hub::tools::call(&hub, m, caller.id, "t1", "projects.list", json!({}))
+        .await
+        .unwrap();
+    let builder = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "builder")
+        .unwrap();
+    assert_eq!(builder["disk_gb"], 80);
 }

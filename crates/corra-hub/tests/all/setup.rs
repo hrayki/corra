@@ -32,6 +32,7 @@ async fn awake_machine(
             provider: "modal".into(),
             project: Some(project.id),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: "setup-test-token-hash".into(),
             provider_ref: Some("sb-awake".into()),
             status: MachineStatus::Connected,

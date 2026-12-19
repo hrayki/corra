@@ -196,7 +196,7 @@
     "crates/corra-hub/tests/all/restart.rs": 4,
     "crates/corra-hub/tests/all/sandboxes.rs": 1,
     "crates/corra-hub/tests/all/secret.rs": 1,
-    "crates/corra-hub/tests/all/security.rs": 7,
+    "crates/corra-hub/tests/all/security.rs": 5,
     "crates/corra-hub/tests/all/seen.rs": 1,
     "crates/corra-hub/tests/all/status.rs": 2,
     "crates/corra-hub/tests/all/strays.rs": 1,

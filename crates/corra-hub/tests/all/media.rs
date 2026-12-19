@@ -34,6 +34,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
             provider: "existing".into(),
             project: None,
             size: "existing".into(),
+            disk_gb: None,
             token_hash: hash_token(&machine_token),
             provider_ref: None,
             status: MachineStatus::Connected,

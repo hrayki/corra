@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corra_hub::hub::{EphemeralMachine, Hub, NewProject};
+use corra_hub::hub::{EphemeralMachine, Hub, HubRef, NewProject};
 use corra_hub::providers::{CreateRequest, Description, Provider};
 use corra_proto::app::AppCall;
 use corra_proto::runner::HubMsg;
@@ -278,6 +278,23 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     );
 }
 
+async fn removed_cloud_machine(hub: &HubRef, project: ProjectId, token: &str) -> Machine {
+    hub.db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "cloud".into(),
+            provider: "fakecloud".into(),
+            project: Some(project),
+            size: "2x4".into(),
+            disk_gb: None,
+            token_hash: corra_hub::hub::hash_token(token),
+            provider_ref: Some("ref-cloud".into()),
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -302,20 +319,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
         .await
         .unwrap();
     let token = corra_hub::hub::new_token("cm");
-    let cloud = hub
-        .db()
-        .insert_machine(corra_hub::db::NewMachine {
-            name: "cloud".into(),
-            provider: "fakecloud".into(),
-            project: Some(p.id),
-            size: "2x4".into(),
-            token_hash: corra_hub::hub::hash_token(&token),
-            provider_ref: Some("ref-cloud".into()),
-            status: MachineStatus::Offline,
-            kind: None,
-        })
-        .await
-        .unwrap();
+    let cloud = removed_cloud_machine(&hub, p.id, &token).await;
     hub.db()
         .set_machine_sleep_ref(cloud.id, Some("sleep-cloud"))
         .await
@@ -358,6 +362,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
             token_hash: corra_hub::hub::hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,
@@ -438,6 +443,7 @@ async fn cloud_machine(
             provider: "fakecloud".into(),
             project: Some(project),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: format!("h-{name}"),
             provider_ref: Some(format!("ref-{name}")),
             status,
@@ -606,6 +612,7 @@ async fn reach_setup() -> Reach {
             status: MachineStatus::Connected,
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "laptop-hash".into(),
             provider_ref: None,
         })

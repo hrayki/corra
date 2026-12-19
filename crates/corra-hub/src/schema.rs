@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    machine_disks,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1656,6 +1657,15 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn machine_disks(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE projects ADD COLUMN disk_gb INTEGER;
+         ALTER TABLE machines ADD COLUMN disk_gb INTEGER;
+         ALTER TABLE machine_usage ADD COLUMN disk_gb INTEGER;",
     )?;
     Ok(())
 }

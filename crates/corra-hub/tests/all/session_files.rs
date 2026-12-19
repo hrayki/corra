@@ -564,6 +564,7 @@ async fn machine(hub: &HubRef, project: ProjectId) -> (MachineId, String) {
             provider: EXISTING_PROVIDER.into(),
             project: Some(project),
             size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
             token_hash: hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,

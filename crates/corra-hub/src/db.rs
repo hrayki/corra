@@ -173,6 +173,7 @@ pub struct NewMachine {
     pub provider: String,
     pub project: Option<ProjectId>,
     pub size: String,
+    pub disk_gb: Option<u32>,
     pub token_hash: String,
     pub provider_ref: Option<String>,
     pub status: MachineStatus,
@@ -511,7 +512,7 @@ impl Db {
         let id = p.id;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -531,7 +532,8 @@ impl Db {
                     json(&p.tools),
                     json(&p.packages),
                     p.script,
-                    p.computer.map(|m| m.to_string())
+                    p.computer.map(|m| m.to_string()),
+                    p.disk_gb
                 ],
             )?;
             changes::note(c, ChangeKind::Project, id)?;
@@ -559,7 +561,7 @@ impl Db {
                 return Ok(None);
             };
             c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17 WHERE id = ?1",
+                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18 WHERE id = ?1",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -577,7 +579,8 @@ impl Db {
                     json(&p.tools),
                     json(&p.packages),
                     p.script,
-                    p.icon
+                    p.icon,
+                    p.disk_gb
                 ],
             )?;
             changes::note(c, ChangeKind::Project, p.id)?;
@@ -657,7 +660,7 @@ impl Db {
         let asleep = m.status == MachineStatus::Asleep;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind, disk_gb) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     id.to_string(),
                     m.name,
@@ -668,7 +671,8 @@ impl Db {
                     m.token_hash,
                     m.provider_ref,
                     now,
-                    m.kind
+                    m.kind,
+                    m.disk_gb
                 ],
             )?;
             changes::note(c, ChangeKind::Machine, id)?;
@@ -908,8 +912,14 @@ impl Db {
         .await
     }
 
-    pub async fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
-        self.set_machine_kind_size_at(id, kind, size, now_ms())
+    pub async fn set_machine_kind_size(
+        &self,
+        id: MachineId,
+        kind: &str,
+        size: &str,
+        disk_gb: Option<u32>,
+    ) -> Result<()> {
+        self.set_machine_kind_size_at(id, kind, size, disk_gb, now_ms())
             .await
     }
 
@@ -918,25 +928,28 @@ impl Db {
         id: MachineId,
         kind: &str,
         size: &str,
+        disk_gb: Option<u32>,
         at: i64,
     ) -> Result<()> {
         let kind = kind.to_string();
         let size = size.to_string();
         self.write(move |c| -> rusqlite::Result<()> {
-            let old: Option<(Option<String>, String)> = c
+            let old: Option<(Option<String>, String, Option<u32>)> = c
                 .query_row(
-                    "SELECT kind, size FROM machines WHERE id = ?1",
+                    "SELECT kind, size, disk_gb FROM machines WHERE id = ?1",
                     [id.to_string()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let n = c.execute(
-                "UPDATE machines SET kind = ?2, size = ?3 WHERE id = ?1",
-                params![id.to_string(), kind, size],
+                "UPDATE machines SET kind = ?2, size = ?3, disk_gb = ?4 WHERE id = ?1",
+                params![id.to_string(), kind, size, disk_gb],
             )?;
             if n > 0 {
-                if old.as_ref().is_some_and(|(was_kind, was_size)| {
-                    was_kind.as_deref() != Some(kind.as_str()) || was_size != &size
+                if old.as_ref().is_some_and(|(was_kind, was_size, was_disk)| {
+                    was_kind.as_deref() != Some(kind.as_str())
+                        || was_size != &size
+                        || *was_disk != disk_gb
                 }) {
                     crate::machine_usage::split_for_size_change(c, id, at)?;
                 }
@@ -1817,9 +1830,9 @@ fn record_usage(
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb";
 
-const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
+const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup, disk_gb FROM machines";
 
 pub(crate) fn project_by_id(c: &Connection, id: ProjectId) -> rusqlite::Result<Option<Project>> {
     c.query_row(
@@ -1860,6 +1873,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         trusted: r.get(13)?,
         kind: r.get(14)?,
         created_at: r.get(8)?,
+        disk_gb: r.get(19)?,
     })
 }
 
@@ -1882,6 +1896,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         expires_at: r.get(11)?,
         use_hub_logins: r.get(12)?,
         apply_setup: r.get(13)?,
+        disk_gb: r.get(14)?,
     })
 }
 

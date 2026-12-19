@@ -299,6 +299,7 @@ async fn a_removed_computer_still_shows_to_the_threads_that_ran_on_it() {
         provider: provider.into(),
         project: None,
         size: provider.into(),
+        disk_gb: None,
         token_hash: hash_token(&new_token("cm")),
         provider_ref: None,
         status: MachineStatus::Destroyed,

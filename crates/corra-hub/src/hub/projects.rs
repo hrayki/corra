@@ -80,6 +80,7 @@ impl Hub {
             provider: provider.clone(),
             kind: None,
             size: "4x8".into(),
+            disk_gb: None,
             settings: AgentSettings {
                 permission_mode: n.permission_mode,
                 ..Default::default()
@@ -97,7 +98,7 @@ impl Hub {
             trusted: n.trusted,
             created_at: now_ms(),
         };
-        self.place_project(&mut p, Some(provider), n.kind, n.size)?;
+        self.place_project(&mut p, Some(provider), n.kind, n.size, n.disk_gb)?;
         self.db.insert_project(&p).await?;
         self.publish_project(&p);
         Ok(p)
@@ -155,7 +156,7 @@ impl Hub {
                 if let Some(s) = c.settings {
                     p.settings = s;
                 }
-                hub.place_project(p, c.provider, c.kind, c.size)?;
+                hub.place_project(p, c.provider, c.kind, c.size, c.disk_gb)?;
                 Ok(Some(before))
             })
             .await?
@@ -268,6 +269,7 @@ impl Hub {
         provider: Option<String>,
         kind: Option<String>,
         size: Option<String>,
+        disk_gb: Option<u32>,
     ) -> Result<()> {
         let before = (
             p.provider.clone(),
@@ -306,15 +308,41 @@ impl Hub {
             p.kind = kinds.first().map(|k| k.name.clone());
         }
         let kind = self.providers.kind(&p.provider, p.kind.as_deref());
-        if let Some(sz) = size.filter(|s| !s.trim().is_empty()) {
-            if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
+        let limits = kind.as_ref().and_then(|k| k.limits.as_ref());
+        let fitted = if let Some(sz) = size.filter(|s| !s.trim().is_empty()) {
+            if let Some(l) = limits {
                 crate::providers::check_limits(l, sz.trim())?;
             }
-            p.size = sz.trim().to_string();
-        }
-        if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
-            p.size = crate::providers::fit_limits(l, &p.size);
-        }
+            match limits {
+                Some(l) => crate::providers::fit_limits(l, sz.trim()),
+                None => sz.trim().to_string(),
+            }
+        } else {
+            match limits {
+                Some(l) => crate::providers::fit_limits(l, &p.size),
+                None => p.size.clone(),
+            }
+        };
+        let disk_gb = match disk_gb {
+            Some(want) => {
+                let Some(l) = limits else {
+                    bail!("{} has no disk size to choose", p.provider);
+                };
+                if crate::providers::disk_range(l, &fitted).is_none() {
+                    bail!("{} has no disk size to choose", p.provider);
+                }
+                crate::providers::check_disk(l, &fitted, want)?;
+                Some(want)
+            }
+            None => match (limits, p.disk_gb) {
+                (Some(l), Some(want)) => {
+                    crate::providers::disk_range(l, &fitted).map(|r| want.clamp(r.min_gb, r.max_gb))
+                }
+                _ => None,
+            },
+        };
+        p.size = fitted;
+        p.disk_gb = disk_gb;
         let after = (
             p.provider.clone(),
             self.providers.disk_kind(&p.provider, p.kind.as_deref()),

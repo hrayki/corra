@@ -41,6 +41,7 @@ async fn serve(dir: &std::path::Path) -> (String, HubRef, ThreadId, MachineId) {
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "box-hash".into(),
             provider_ref: None,
             status: MachineStatus::Connected,

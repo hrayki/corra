@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, fitSize, makers, paired, parseSize } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -76,12 +76,21 @@ export function PlaceAndKindPicker(props: {
   )
 }
 
-export function LimitPicker(props: { limits: SizeLimits; size: string; onChange: (size: string) => void; pill?: string }) {
+export function LimitPicker(props: {
+  limits: SizeLimits
+  size: string
+  onChange: (size: string) => void
+  pill?: string
+  diskGb?: number
+  onDiskChange?: (diskGb: number) => void
+}) {
   const [open, setOpen] = createSignal(false)
   const current = () => fitSize(props.limits, props.size)
   const cur = () => parseSize(current())
   const pill = () => props.pill ?? placePill
   const sizes = () => props.limits.sizes ?? []
+  const range = () => (props.onDiskChange ? diskRange(props.limits, current()) : undefined)
+  const disk = () => fitDisk(props.limits, current(), props.diskGb)
   const sizeLabel = (size: string) => {
     const s = parseSize(size)
     return `${cpuLabel(s.cpu)}, ${s.memory_gb} GB`
@@ -142,6 +151,37 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
             <span class="num">{sizeLabel(current())}</span>
             <ChevronDown size={13} class="text-faint" />
           </Menu>
+        </Show>
+        <Show when={range()}>
+          {(r) => (
+            <span class={pill()}>
+              <span>Disk</span>
+              <input
+                data-ui="input"
+                type="number"
+                aria-label="Disk in GB"
+                class="num w-12 bg-transparent text-right outline-none"
+                min={r().min_gb}
+                max={r().max_gb}
+                step={1}
+                value={disk()}
+                title={`${r().min_gb} to ${r().max_gb} GB`}
+                onInput={(e) => {
+                  const n = e.currentTarget.valueAsNumber
+                  if (Number.isInteger(n) && n >= r().min_gb && n <= r().max_gb) props.onDiskChange?.(n)
+                }}
+                onBlur={(e) => {
+                  const n = e.currentTarget.valueAsNumber
+                  const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
+                  if (fitted !== undefined) {
+                    e.currentTarget.value = String(fitted)
+                    if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
+                  }
+                }}
+              />
+              <span>GB</span>
+            </span>
+          )}
         </Show>
       </span>
       <Show when={open()}>

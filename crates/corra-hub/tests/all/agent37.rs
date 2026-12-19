@@ -391,6 +391,7 @@ fn req(kind: &str, size: &str) -> CreateRequest {
         machine: new_id(),
         kind: kind.into(),
         size: Size::parse(size),
+        disk_gb: None,
         env: vec![
             ("CORRA_HUB".into(), "https://hub.example".into()),
             ("CORRA_TOKEN".into(), "it's-secret".into()),
@@ -464,6 +465,65 @@ async fn a_cloud_machine_is_made_from_the_base_slept_woken_and_deleted() {
     p.destroy(&hub, &woke).await.unwrap();
     p.destroy(&hub, &woke).await.unwrap();
     assert_eq!(p.status(&hub, &woke).await.unwrap(), ProviderStatus::Gone);
+}
+
+#[tokio::test]
+async fn a_performance_machine_takes_its_type_and_disk_and_only_grows_on_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+
+    let mut chosen = req("performance", "4x16");
+    chosen.disk_gb = Some(80);
+    let id = p.create(&hub, chosen).await.unwrap();
+    let log = take(&cloud);
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("create ") && l.contains(" performance 4x16 disk=80 ")),
+        "{log:?}"
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let mut smaller = req("performance", "4x16");
+    smaller.disk_gb = Some(60);
+    p.wake(&hub, &id, smaller).await.unwrap();
+    assert_eq!(
+        take(&cloud),
+        [format!("start {id}")],
+        "a smaller chosen disk must not shrink or resize the instance"
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        80
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let mut bigger = req("performance", "4x16");
+    bigger.disk_gb = Some(100);
+    p.wake(&hub, &id, bigger).await.unwrap();
+    let log = take(&cloud);
+    assert!(
+        log.iter()
+            .any(|l| l == &format!("resize {id} 4x16 disk=100")),
+        "{log:?}"
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        100
+    );
+
+    let mut defaulted = req("performance", "2x4");
+    defaulted.disk_gb = None;
+    p.create(&hub, defaulted).await.unwrap();
+    let log = take(&cloud);
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("create ") && l.contains(" performance 2x4 disk=40 ")),
+        "a performance machine with no chosen disk keeps today's 40 GB: {log:?}"
+    );
 }
 
 #[tokio::test]

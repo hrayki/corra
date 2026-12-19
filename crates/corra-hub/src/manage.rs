@@ -92,6 +92,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines." },
                 "kind": kind,
                 "size": size,
+                "disk_gb": { "type": "integer", "description": "" },
                 "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name." },
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
                 "tools": { "type": "array", "items": { "type": "string" }, "description": "mise names, like node@22 or npm:prettier. A repo's own mise.toml is installed anyway." },
@@ -707,6 +708,7 @@ async fn list_projects(hub: &HubRef) -> Result<Value> {
                 },
                 "kind": p.kind,
                 "size": p.size,
+                "disk_gb": p.disk_gb,
                 "folder": p.path,
                 "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
                 "rules": p.rules,
@@ -874,6 +876,15 @@ async fn env_of(hub: &HubRef, p: &Project) -> Value {
 
 async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
     let opt = |k: &str| input[k].as_str().map(String::from);
+    let disk_gb = match input.get("disk_gb") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| anyhow!("disk_gb must be a whole number of GB"))?,
+        ),
+    };
     let list = |k: &str| {
         input[k].as_array().map(|a| {
             a.iter()
@@ -889,6 +900,7 @@ async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value
                 provider: opt("provider"),
                 kind: opt("kind"),
                 size: opt("size"),
+                disk_gb,
                 rules: opt("rules"),
                 tools: list("tools"),
                 packages: list("packages"),
@@ -906,6 +918,7 @@ async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value
         "provider": p.provider,
         "kind": p.kind,
         "size": p.size,
+        "disk_gb": p.disk_gb,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
         "rules": p.rules,
         "tools": p.tools,

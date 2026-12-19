@@ -131,6 +131,7 @@ async fn thread_in(hub: &HubRef, p: &Project) -> (MachineId, ThreadId) {
             status: MachineStatus::Connected,
             project: Some(p.id),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: format!("{}-hash", p.name),
             provider_ref: None,
         })

@@ -24,6 +24,7 @@ async fn machine(hub: &HubRef, name: &str, project: ProjectId) -> (MachineId, St
             provider: EXISTING_PROVIDER.into(),
             project: Some(project),
             size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
             token_hash: hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,

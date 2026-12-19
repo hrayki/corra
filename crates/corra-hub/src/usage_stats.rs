@@ -296,6 +296,7 @@ fn machine_spend(
         provider: String,
         kind: String,
         size: String,
+        disk_gb: Option<u32>,
     }
     let rows = crate::machine_usage::spans(c, since, until, project)?;
     let mut grouped: HashMap<Key, MachineSpend> = HashMap::new();
@@ -320,9 +321,14 @@ fn machine_spend(
         }
         let asleep = row.state == "asleep";
         let ms = end - start;
-        let Some(cost) =
-            pricing::machine_cost(&row.provider, row.kind.as_deref(), &row.size, asleep, ms)
-        else {
+        let Some(cost) = pricing::machine_cost(
+            &row.provider,
+            row.kind.as_deref(),
+            &row.size,
+            row.disk_gb,
+            asleep,
+            ms,
+        ) else {
             continue;
         };
         let key = Key {
@@ -331,6 +337,7 @@ fn machine_spend(
             provider: row.provider.clone(),
             kind: row.kind.clone().unwrap_or_default(),
             size: row.size.clone(),
+            disk_gb: row.disk_gb,
         };
         let entry = grouped.entry(key).or_insert_with(|| MachineSpend {
             machine,
@@ -340,6 +347,7 @@ fn machine_spend(
             provider_label: label.into(),
             kind: row.kind.clone(),
             size: row.size.clone(),
+            disk_gb: row.disk_gb,
             awake_ms: 0,
             asleep_ms: 0,
             usd: 0.0,

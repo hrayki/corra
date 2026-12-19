@@ -286,6 +286,7 @@ async fn rig() -> (Rig, String, HubRef) {
             provider: "existing".into(),
             project: None,
             size: "existing".into(),
+            disk_gb: None,
             token_hash: hash_token(&rig.token),
             provider_ref: None,
             status: MachineStatus::Offline,

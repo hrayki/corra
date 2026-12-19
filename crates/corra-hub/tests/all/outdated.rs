@@ -59,6 +59,7 @@ async fn rig(env: &mut crate::EnvGuard) -> Rig {
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
             token_hash: hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,

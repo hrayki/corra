@@ -1026,6 +1026,7 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: "box-hash".into(),
             provider_ref: None,
             status: MachineStatus::Connected,

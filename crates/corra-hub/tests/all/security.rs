@@ -2,7 +2,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, hash_token, new_token};
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::*;
 use reqwest::StatusCode;
 use serde_json::json;
@@ -35,6 +35,23 @@ async fn start_hub(dir: &std::path::Path) -> (String, corra_hub::auth::AppState,
     (url, state, key)
 }
 
+async fn box_machine(hub: &HubRef, token: &str) -> Machine {
+    hub.db()
+        .insert_machine(NewMachine {
+            name: "box".into(),
+            provider: "existing".into(),
+            project: None,
+            size: "existing".into(),
+            disk_gb: None,
+            token_hash: hash_token(token),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints() {
     let dir = tempfile::tempdir().unwrap();
@@ -42,20 +59,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
     let hub = &state.hub;
 
     let runner_token = new_token("cm");
-    let m = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "box".into(),
-            provider: "existing".into(),
-            project: None,
-            size: "existing".into(),
-            token_hash: hash_token(&runner_token),
-            provider_ref: None,
-            status: MachineStatus::Connected,
-            kind: None,
-        })
-        .await
-        .unwrap();
+    let m = box_machine(hub, &runner_token).await;
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -391,20 +395,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     let runner_token = new_token("cm");
-    let m = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "box".into(),
-            provider: "existing".into(),
-            project: None,
-            size: "existing".into(),
-            token_hash: hash_token(&runner_token),
-            provider_ref: None,
-            status: MachineStatus::Connected,
-            kind: None,
-        })
-        .await
-        .unwrap();
+    let m = box_machine(hub, &runner_token).await;
     let p = hub
         .create_project(NewProject {
             name: "p".into(),

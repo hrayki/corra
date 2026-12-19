@@ -317,6 +317,7 @@ async fn machine(hub: &HubRef, provider: &str) -> MachineId {
             provider: provider.into(),
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: corra_proto::new_id().to_string(),
             provider_ref: None,
             status: MachineStatus::Connected,

@@ -639,6 +639,9 @@ pub struct Project {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub kind: Option<String>,
     pub size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk_gb: Option<u32>,
     pub settings: AgentSettings,
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -738,6 +741,9 @@ pub struct Machine {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub project: Option<ProjectId>,
     pub size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk_gb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub info: Option<MachineInfo>,
@@ -1031,6 +1037,31 @@ pub struct SizeLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sizes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk_gb: Option<DiskLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk_shapes: Option<Vec<DiskShape>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DiskLimits {
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DiskShape {
+    pub size: String,
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1276,6 +1307,7 @@ mod tests {
             provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),
+            disk_gb: None,
             settings: AgentSettings::default(),
             path: None,
             rules: String::new(),
@@ -1303,8 +1335,15 @@ mod tests {
         assert_eq!(read, project);
         let mut cleared = sent;
         cleared["icon"] = serde_json::json!(null);
+        assert!(cleared.get("disk_gb").is_none());
         let read: Project = serde_json::from_value(cleared).unwrap();
         assert_eq!(read.icon, None);
+        let mut sized = project.clone();
+        sized.disk_gb = Some(80);
+        let sent = serde_json::to_value(&sized).unwrap();
+        assert_eq!(sent["disk_gb"], 80);
+        let read: Project = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.disk_gb, Some(80));
     }
 
     #[test]

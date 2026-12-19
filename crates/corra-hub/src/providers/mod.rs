@@ -29,6 +29,7 @@ pub struct CreateRequest {
     pub machine: MachineId,
     pub kind: String,
     pub size: Size,
+    pub disk_gb: Option<u32>,
     pub env: Vec<(String, String)>,
 }
 
@@ -55,6 +56,21 @@ pub struct Limits {
     pub cpus: &'static [u32],
     pub memory_gb: &'static [u32],
     pub sizes: &'static [&'static str],
+    pub disk_gb: Option<DiskRange>,
+    pub disk_shapes: &'static [ShapeDiskRange],
+}
+
+pub struct DiskRange {
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
+}
+
+pub struct ShapeDiskRange {
+    pub size: &'static str,
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
 }
 
 pub struct Kind {
@@ -77,6 +93,22 @@ impl From<Kind> for KindInfo {
                 memory_gb: l.memory_gb.to_vec(),
                 sizes: (!l.sizes.is_empty())
                     .then(|| l.sizes.iter().map(|s| (*s).to_string()).collect()),
+                disk_gb: l.disk_gb.map(|d| DiskLimits {
+                    min_gb: d.min_gb,
+                    max_gb: d.max_gb,
+                    default_gb: d.default_gb,
+                }),
+                disk_shapes: (!l.disk_shapes.is_empty()).then(|| {
+                    l.disk_shapes
+                        .iter()
+                        .map(|d| DiskShape {
+                            size: d.size.to_string(),
+                            min_gb: d.min_gb,
+                            max_gb: d.max_gb,
+                            default_gb: d.default_gb,
+                        })
+                        .collect()
+                }),
             }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
@@ -143,6 +175,36 @@ pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
             list(&limits.memory_gb)
         ),
     }
+}
+
+pub fn disk_range(limits: &SizeLimits, size: &str) -> Option<DiskLimits> {
+    let fitted = fit_limits(limits, size);
+    limits
+        .disk_shapes
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|d| Size::exact(&d.size) == Size::exact(&fitted))
+        .map(|d| DiskLimits {
+            min_gb: d.min_gb,
+            max_gb: d.max_gb,
+            default_gb: d.default_gb,
+        })
+        .or_else(|| limits.disk_gb.clone())
+}
+
+pub fn check_disk(limits: &SizeLimits, size: &str, disk_gb: u32) -> Result<()> {
+    let Some(range) = disk_range(limits, size) else {
+        bail!("this kind has no disk size to choose");
+    };
+    if disk_gb < range.min_gb || disk_gb > range.max_gb {
+        bail!(
+            "{disk_gb} GB isn't a disk this size offers: give {} to {} GB",
+            range.min_gb,
+            range.max_gb
+        );
+    }
+    Ok(())
 }
 
 pub async fn hub_id(hub: &Hub) -> String {
@@ -742,6 +804,7 @@ impl Providers {
                         provider: p.provider.clone(),
                         project: Some(p.id),
                         size: p.size.clone(),
+                        disk_gb: p.disk_gb,
                         token_hash: hash_token(&new_token("cm")),
                         provider_ref: None,
                         status: MachineStatus::Creating,
@@ -752,10 +815,13 @@ impl Providers {
             }
         };
         let m = if woke {
-            hub.db().set_machine_kind_size(m.id, &kind, &p.size).await?;
+            hub.db()
+                .set_machine_kind_size(m.id, &kind, &p.size, p.disk_gb)
+                .await?;
             Machine {
                 kind: Some(kind),
                 size: p.size.clone(),
+                disk_gb: p.disk_gb,
                 ..m
             }
         } else {
@@ -866,6 +932,7 @@ impl Providers {
             machine: m.id,
             kind: self.kind_name(&m.provider, m.kind.as_deref()),
             size: Size::parse(&m.size),
+            disk_gb: m.disk_gb,
             env: self.machine_env(hub, m.id).await?,
         };
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;
@@ -1041,6 +1108,7 @@ impl Providers {
                 provider: p.provider.clone(),
                 project: Some(p.id),
                 size: p.size.clone(),
+                disk_gb: p.disk_gb,
                 token_hash: hash_token(&new_token("cm")),
                 provider_ref: None,
                 status: MachineStatus::Creating,
@@ -1103,7 +1171,7 @@ impl Providers {
                     {
                         let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
                         hub.db()
-                            .set_machine_kind_size(m.id, &kind, &owner.size)
+                            .set_machine_kind_size(m.id, &kind, &owner.size, owner.disk_gb)
                             .await?;
                     }
                     return self.boot_or_wake(hub, Some(p), m.id, "").await;

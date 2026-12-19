@@ -58,3 +58,30 @@ test('a kind with whole sizes offers only those sizes in the picker', async () =
     await context.close()
   }
 })
+
+test('a kind with disk sizes offers the disk for the chosen size and fits it', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/limits/index.html`)
+    const disk = page.getByLabel('Disk in GB')
+    assert.equal(await disk.inputValue(), '40')
+    await disk.fill('80')
+    await disk.blur()
+    assert.deepEqual(await page.evaluate(() => window.pickedDisks), [80])
+    await disk.fill('999')
+    await disk.blur()
+    assert.equal(await disk.inputValue(), '100')
+    assert.deepEqual(await page.evaluate(() => window.pickedDisks), [80, 100])
+
+    await page.getByRole('button', { name: 'Size', exact: true }).click()
+    await page.getByRole('menuitem', { name: '2 CPUs, 4 GB', exact: true }).click()
+    assert.equal(await disk.inputValue(), '60', 'a disk past the smaller size range fits to its maximum when shown')
+    await disk.fill('61')
+    await disk.blur()
+    assert.equal(await disk.inputValue(), '60')
+    assert.ok((await page.evaluate(() => window.pickedDisks)).every((n) => n <= 100))
+  } finally {
+    await context.close()
+  }
+})

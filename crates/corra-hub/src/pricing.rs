@@ -111,6 +111,10 @@ pub const AGENT37_VM_COMPUTE: Factor = Factor {
     factor: 2.5,
     source: AGENT37_PRICE,
 };
+pub const AGENT37_PERFORMANCE_COMPUTE: Factor = Factor {
+    factor: 4.0,
+    source: AGENT37_PRICE,
+};
 pub const AGENT37_MINUTES_PER_MONTH: f64 = 730.0 * 60.0;
 
 fn seconds(ms: i64) -> f64 {
@@ -167,7 +171,12 @@ pub fn source(provider: &str) -> Option<Source> {
     }
 }
 
-pub fn agent37_disk_gb(kind: Option<&str>, memory_gb: u32) -> f64 {
+pub fn agent37_disk_gb(kind: Option<&str>, memory_gb: u32, disk_gb: Option<u32>) -> f64 {
+    if kind != Some("android")
+        && let Some(disk) = disk_gb
+    {
+        return f64::from(disk);
+    }
     match kind {
         Some("android") => 20.0,
         Some("container") => match memory_gb {
@@ -183,6 +192,7 @@ pub fn machine_cost(
     provider: &str,
     kind: Option<&str>,
     size: &str,
+    disk_gb: Option<u32>,
     asleep: bool,
     duration_ms: i64,
 ) -> Option<f64> {
@@ -214,12 +224,12 @@ pub fn machine_cost(
         "agent37" => {
             let memory_u32 = memory as u32;
             let compute = cpu * AGENT37_CPU.usd + memory * AGENT37_MEMORY.usd;
-            let compute = if matches!(kind, Some("vm" | "android")) {
-                compute * AGENT37_VM_COMPUTE.factor
-            } else {
-                compute
+            let compute = match kind {
+                Some("performance") => compute * AGENT37_PERFORMANCE_COMPUTE.factor,
+                Some("vm" | "android") => compute * AGENT37_VM_COMPUTE.factor,
+                _ => compute,
             };
-            let disk = agent37_disk_gb(kind, memory_u32) * AGENT37_DISK.usd;
+            let disk = agent37_disk_gb(kind, memory_u32, disk_gb) * AGENT37_DISK.usd;
             let months = minutes(duration_ms) / AGENT37_MINUTES_PER_MONTH;
             Some(if asleep {
                 disk * months

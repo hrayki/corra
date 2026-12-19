@@ -58,3 +58,15 @@ export function fitSize(limits: SizeLimits, want: string) {
 }
 
 export const cpuLabel = (n: number) => (n === 1 ? '1 CPU' : `${n} CPUs`)
+
+export function diskRange(limits: SizeLimits, size: string) {
+  const fitted = fitSize(limits, size)
+  return (limits.disk_shapes ?? []).find((d) => fitSize(limits, d.size) === fitted) ?? limits.disk_gb
+}
+
+export function fitDisk(limits: SizeLimits, size: string, want: number | undefined) {
+  const range = diskRange(limits, size)
+  if (!range) return undefined
+  const value = want ?? range.default_gb
+  return Math.min(range.max_gb, Math.max(range.min_gb, value))
+}

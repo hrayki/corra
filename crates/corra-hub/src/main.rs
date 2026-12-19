@@ -126,6 +126,7 @@ async fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
                     provider: "existing".into(),
                     project: None,
                     size: "existing".into(),
+                    disk_gb: None,
                     token_hash: hash_token(&token),
                     provider_ref: None,
                     status: MachineStatus::Offline,
