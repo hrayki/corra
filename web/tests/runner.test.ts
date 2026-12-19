@@ -205,6 +205,42 @@ test('the signed-out message signs the app out and stops reconnecting', async ()
   mock.timers.reset()
 })
 
+test('Desktop boot treats loopback aliases of the same hub as one hub', () => {
+  const runner = (hub_url: string) => ({ hub_url })
+  assert.deepEqual(chooseConnection('http://127.0.0.1:7830', runner('http://localhost:7830')), {
+    kind: 'runner',
+    linked: true,
+    hubUrl: 'http://127.0.0.1:7830',
+  })
+  assert.deepEqual(chooseConnection('http://localhost:7830', runner('http://127.0.0.1:7830')), {
+    kind: 'runner',
+    linked: true,
+    hubUrl: 'http://localhost:7830',
+  })
+  assert.deepEqual(chooseConnection('http://[::1]:7830', runner('http://localhost:7830/')), {
+    kind: 'runner',
+    linked: true,
+    hubUrl: 'http://[::1]:7830',
+  })
+  assert.deepEqual(chooseConnection('http://localhost:7830', runner('http://[::1]:7830')), {
+    kind: 'runner',
+    linked: true,
+    hubUrl: 'http://localhost:7830',
+  })
+  assert.deepEqual(chooseConnection('http://127.0.0.1:7830', runner('http://localhost:7831')), {
+    kind: 'hub',
+    hubUrl: 'http://127.0.0.1:7830',
+  })
+  assert.deepEqual(chooseConnection('https://127.0.0.1:7830', runner('http://localhost:7830')), {
+    kind: 'hub',
+    hubUrl: 'https://127.0.0.1:7830',
+  })
+  assert.deepEqual(chooseConnection('http://localhost:7830', runner('http://192.168.1.10:7830')), {
+    kind: 'hub',
+    hubUrl: 'http://localhost:7830',
+  })
+})
+
 test('Desktop boot picks the linked runner, the local-only runner, or the hub', () => {
   const runner = (hub_url: string) => ({ hub_url })
   assert.deepEqual(chooseConnection('https://hub.test', runner('https://hub.test/')), {
