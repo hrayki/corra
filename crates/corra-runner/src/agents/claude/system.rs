@@ -504,6 +504,7 @@ pub(super) fn drop_queued(ctx: &SessionCtx, st: &mut State, id: &str) {
         return;
     };
     st.queued_turns.remove(i);
+    st.held_turns.remove(id);
     ctx.out.unread(id);
 }
 

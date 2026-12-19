@@ -27,6 +27,7 @@ pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -
 }
 
 pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
+    st.stopping = false;
     st.stop = None;
     st.failed = None;
     st.began = Some(tokio::time::Instant::now());
@@ -34,6 +35,7 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
 }
 
 pub(super) fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>) -> String {
+    st.stopping = false;
     st.stop = None;
     st.failed = None;
     st.began = Some(tokio::time::Instant::now());

@@ -466,3 +466,188 @@ async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_it
     );
     assert!(!queued(&hub, thread, "third").await);
 }
+
+#[tokio::test]
+async fn a_message_sent_now_after_a_stop_while_a_turn_runs_waits_for_the_stopped_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    assert!(
+        hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "sent into the stopped turn"
+    );
+    assert_eq!(
+        hub.queued(thread)
+            .await
+            .iter()
+            .map(|q| q.input.clone())
+            .collect::<Vec<_>>(),
+        [text("second")]
+    );
+    assert!(rx.try_recv().is_err());
+
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_queued_after_a_stop_while_a_turn_runs_waits_for_the_stopped_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    hub.send_checked(thread, text("second"), true, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.queued(thread)
+            .await
+            .iter()
+            .map(|q| q.input.clone())
+            .collect::<Vec<_>>(),
+        [text("second")]
+    );
+    assert!(rx.try_recv().is_err());
+
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_now_while_its_turn_is_starting_waits_for_that_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(&hub, machine, status(thread, ThreadStatus::Starting)).await;
+
+    assert!(
+        hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "sent into the starting turn"
+    );
+    assert!(rx.try_recv().is_err());
+
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_before_its_turn_starts_runs_when_the_session_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    assert!(
+        hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "sent into the stopped starting turn"
+    );
+    assert!(rx.try_recv().is_err());
+
+    report(
+        &hub,
+        machine,
+        corra_proto::runner::RunnerMsg::ThreadEnded {
+            thread,
+            error: None,
+        },
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_now_mid_turn_still_steers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+
+    assert!(
+        !hub.send_once(thread, text("second"), None, false, None)
+            .await
+            .unwrap(),
+        "queued instead of steering a running turn"
+    );
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+    assert!(hub.queued(thread).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_with_no_turn_running_does_not_hold_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    assert!(
+        !hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap(),
+        "held by a stop that stopped nothing"
+    );
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("first")),
+        "{next:?}"
+    );
+}

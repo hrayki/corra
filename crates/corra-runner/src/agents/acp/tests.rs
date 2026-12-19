@@ -601,6 +601,71 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
 }
 
 #[tokio::test]
+async fn a_message_sent_after_a_stop_becomes_the_next_turn() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let p = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    agy.expect("session/cancel").await;
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "and this".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    drain(&mut rx, |o| {
+        matches!(o, AgentOut::Event(Event::ItemCompleted { item: Item { body: ItemBody::UserMessage { content }, .. }, .. }) if content.iter().any(|p| matches!(p, InputPart::Text { text } if text == "and this")))
+    })
+    .await;
+    assert!(
+        futures_util::FutureExt::now_or_never(agy.lines.next_line()).is_none(),
+        "the second message was steered into the stopping turn"
+    );
+    agy.answer(&p, json!({ "stopReason": "cancelled" })).await;
+    let second = agy.expect("session/prompt").await;
+    assert_eq!(second["params"]["prompt"][0]["text"], "and this");
+    agy.answer(&second, json!({ "stopReason": "end_turn" }))
+        .await;
+    let first = drain(&mut rx, ended).await;
+    assert!(
+        first.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            })
+        )),
+        "{first:?}"
+    );
+    let rest = drain(&mut rx, ended).await;
+    let all: Vec<&AgentOut> = first.iter().chain(rest.iter()).collect();
+    assert!(
+        all.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            })
+        )),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnStarted { input, .. })
+                if input.iter().any(|p| matches!(p, InputPart::Text { text } if text == "and this"))
+        )),
+        "{all:?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Unread { .. }))),
+        "{all:?}"
+    );
+}
+
+#[tokio::test]
 async fn modes_normalize_and_unsupported_modes_leave_agy_as_it_is() {
     for (stored, set) in [
         ("auto", None),

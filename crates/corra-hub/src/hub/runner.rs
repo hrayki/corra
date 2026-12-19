@@ -331,6 +331,7 @@ impl Hub {
             self.cancel_cards_of(thread, turn).await?;
         }
         if drain {
+            self.take_stopping(thread);
             self.send_next_queued(thread).await;
         }
         Ok(())
@@ -348,6 +349,7 @@ impl Hub {
 
     async fn after_turn(&self, thread: ThreadId, event: &Event) {
         if matches!(event, Event::TurnCompleted { .. }) {
+            self.take_stopping(thread);
             crate::phone::turn_ended(self, thread).await;
         }
         match event {
@@ -594,9 +596,14 @@ impl Hub {
             }
         }
         match was {
-            Some(was) => self.change_status_from(thread, was, status).await,
-            None => self.set_thread_status(thread, status).await,
+            Some(was) => self.change_status_from(thread, was, status).await?,
+            None => self.set_thread_status(thread, status).await?,
         }
+        if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) && self.take_stopping(thread)
+        {
+            self.send_next_queued(thread).await;
+        }
+        Ok(())
     }
 
     pub async fn stop_task(&self, thread: ThreadId, tool: String) -> Result<()> {
@@ -843,17 +850,6 @@ impl Hub {
             )
             .await;
         }
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        self.send_runner(m, HubMsg::Interrupt { thread })?;
-        self.take_queue(thread).await
     }
 
     pub async fn respond(

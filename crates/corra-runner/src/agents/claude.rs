@@ -396,6 +396,7 @@ struct State {
     background_tasks: HashMap<String, BackgroundTask>,
     wake_causes: Vec<String>,
     queued_turns: VecDeque<(String, Vec<InputPart>)>,
+    held_turns: std::collections::HashSet<String>,
     ran: std::collections::HashSet<String>,
     taken: std::collections::HashSet<String>,
     interrupting: bool,
@@ -437,6 +438,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         background_tasks: HashMap::new(),
         wake_causes: vec![],
         queued_turns: VecDeque::new(),
+        held_turns: Default::default(),
         ran: Default::default(),
         taken: Default::default(),
         interrupting: false,
@@ -592,7 +594,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     close_running_tools(ctx, st);
                     st.turns.end(&ctx.out, outcome, None, None, st.anchor.clone(), None);
                     st.interrupting = false;
-                    next_or_idle(ctx, st, outcome);
+                    next_or_idle(ctx, st, proc, outcome).await?;
                 }
             }
             Some(v) = deferred_rx.recv() => {
@@ -652,7 +654,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         "stream_event" => on_stream(ctx, st, &msg),
         "assistant" => on_assistant(ctx, st, &msg),
         "user" => on_user(ctx, st, &msg),
-        "result" => on_result(ctx, st, &msg),
+        "result" => on_result(ctx, st, proc, &msg).await?,
         "control_request" => on_control_request(ctx, st, proc, &msg).await?,
         "control_response" => {
             let r = &msg["response"];
@@ -710,6 +712,9 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
 
 #[cfg(test)]
 mod env_tests {
+    use crate::agents::AgentOut;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
     use super::*;
 
     #[test]
@@ -725,6 +730,127 @@ mod env_tests {
         assert_eq!(
             claude_var("ANTHROPIC_API_KEY", "sk"),
             ("ANTHROPIC_API_KEY", "sk")
+        );
+    }
+
+    type Peer = tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;
+
+    fn stopping_ctx(
+        out_tx: tokio::sync::mpsc::UnboundedSender<AgentOut>,
+        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<SessionCmd>,
+        hub_tx: tokio::sync::mpsc::UnboundedSender<crate::agents::HubCall>,
+    ) -> SessionCtx {
+        SessionCtx {
+            baseline: Default::default(),
+            hub_url: String::new(),
+            git_token: String::new(),
+            git_proxy: None,
+            hub: hub_tx,
+            sync: None,
+            spec: StartSpec {
+                thread: new_id(),
+                agent: AgentKind::Claude,
+                cwd: "/tmp".into(),
+                extra_dirs: vec![],
+                resume_session: None,
+                settings: AgentSettings::default(),
+                next_seq: 1,
+                tools: vec![],
+                repos: vec![],
+                agent_env: vec![],
+                resume_at: None,
+                fork_of: None,
+                context: None,
+                shared: None,
+                rules: String::new(),
+                github_sign_in: false,
+                images: Default::default(),
+                project: None,
+            },
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            out: crate::agents::session::Out::new(out_tx),
+            cmds: cmd_rx,
+            initial: None,
+        }
+    }
+
+    async fn peer_user(peer: &mut Peer) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next_line())
+            .await
+            .expect("nothing reached Claude Code")
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_while_stopping_is_written_as_the_next_turn() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (hub_tx, _hub_rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = stopping_ctx(out_tx, cmd_rx, hub_tx);
+        let (mut st, _) = new_state(&ctx);
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (runner_reads, runner_writes) = tokio::io::split(theirs);
+        let (peer_reads, _peer_writes) = tokio::io::split(ours);
+        let mut proc = Proc::piped(Box::new(runner_reads), Box::new(runner_writes));
+        let mut peer = BufReader::new(peer_reads).lines();
+        let text = |s: &str| vec![InputPart::Text { text: s.into() }];
+        send_user(&ctx, &mut st, &mut proc, text("first"))
+            .await
+            .unwrap();
+        let first = peer_user(&mut peer).await;
+        let first_uuid = first["uuid"].as_str().unwrap().to_string();
+        assert_eq!(first["message"]["content"][0]["text"], "first");
+
+        st.interrupting = true;
+        send_user(&ctx, &mut st, &mut proc, text("second"))
+            .await
+            .unwrap();
+        assert!(
+            futures_util::FutureExt::now_or_never(peer.next_line()).is_none(),
+            "the second message reached Claude Code while the first turn was stopping"
+        );
+        let held = st.queued_turns.front().unwrap().0.clone();
+
+        on_result(
+            &ctx,
+            &mut st,
+            &mut proc,
+            &json!({
+                "type": "result",
+                "subtype": "error",
+                "is_error": false,
+                "terminal_reason": "aborted_stopped",
+                "user_message_uuids": [first_uuid],
+                "usage": {},
+                "modelUsage": {},
+            }),
+        )
+        .await
+        .unwrap();
+        let second = peer_user(&mut peer).await;
+        assert_eq!(second["uuid"], held);
+        assert_eq!(second["message"]["content"][0]["text"], "second");
+
+        let mut seen = vec![];
+        while let Ok(out) = out_rx.try_recv() {
+            seen.push(out);
+        }
+        assert!(seen.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted { turn, outcome: TurnOutcome::Interrupted, .. }) if turn == &first_uuid
+        )));
+        assert!(seen.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnStarted { turn, input, .. }) if turn == &held && input == &text("second")
+        )));
+        assert!(
+            !seen
+                .iter()
+                .any(|o| matches!(o, AgentOut::Event(Event::Unread { .. }))),
+            "{seen:?}"
         );
     }
 }

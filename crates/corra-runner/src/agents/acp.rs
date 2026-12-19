@@ -643,6 +643,7 @@ struct State {
     turns: Turns,
     prompts: Vec<u64>,
     steers: HashMap<u64, String>,
+    stopping: bool,
     stop: Option<String>,
     failed: Option<String>,
     text: Option<Slot>,
@@ -690,6 +691,7 @@ impl State {
             turns: Turns::default(),
             prompts: vec![],
             steers: HashMap::new(),
+            stopping: false,
             stop: None,
             failed: None,
             text: None,
@@ -1045,7 +1047,7 @@ async fn send_command(
             start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
             prompt(acp, st, &input).await?;
         }
-        Some(_) if !st.asks.is_empty() => hold(ctx, st, input),
+        Some(_) if !st.asks.is_empty() || st.stopping => hold(ctx, st, input),
         Some(running) => {
             close_text(ctx, st);
             let item = uuid::Uuid::now_v7().to_string();
@@ -1066,6 +1068,7 @@ async fn interrupt_command(
 ) -> Result<()> {
     acp.notify("session/cancel", json!({ "sessionId": st.session }))
         .await?;
+    st.stopping = true;
     drop_held(ctx, st);
     for id in st.asks.ids() {
         answer(ctx, acp, st, &id, RequestResponse::Cancelled).await?;

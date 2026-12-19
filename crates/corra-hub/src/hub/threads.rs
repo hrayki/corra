@@ -232,6 +232,25 @@ impl Hub {
         self.taken.lock().unwrap().remove(&thread);
     }
 
+    pub(crate) fn mark_stopping(&self, thread: ThreadId) {
+        self.stopping.lock().unwrap().insert(thread);
+    }
+
+    pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().remove(&thread)
+    }
+
+    fn is_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().contains(&thread)
+    }
+
+    async fn starting(&self, thread: ThreadId) -> bool {
+        if matches!(self.db.open_turn(thread).await, Ok(Some(_))) {
+            return false;
+        }
+        matches!(self.db.thread(thread).await, Ok(Some(t)) if t.status == ThreadStatus::Starting)
+    }
+
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
         Ok(t.status == ThreadStatus::Starting
             && self.delivering.lock().unwrap().contains_key(&t.id)
@@ -858,6 +877,31 @@ impl Hub {
         Ok(self.take_queued(thread, Some(id)).await?.map(|(q, _)| q))
     }
 
+    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let t = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+        let gate = self.send_gate.lock().await;
+        let stopping = self.busy(thread).await
+            || self.delivering(thread).await
+            || matches!(self.db.open_turn(thread).await, Ok(Some(_)));
+        if stopping {
+            self.mark_stopping(thread);
+        }
+        let result = match self.send_runner(m, HubMsg::Interrupt { thread }) {
+            Ok(()) => self.take_queue(thread).await,
+            Err(e) => Err(e),
+        };
+        if result.is_err() && stopping {
+            self.take_stopping(thread);
+        }
+        drop(gate);
+        result
+    }
+
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
         if matches!(self.offline_computer(thread).await, Ok(Some(_)))
             || matches!(self.removed_computer(thread).await, Ok(Some(_)))
@@ -948,13 +992,17 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
-            if (queue && (self.busy(thread).await || self.delivering(thread).await))
+            let gate = self.send_gate.lock().await;
+            if self.is_stopping(thread)
+                || self.starting(thread).await
+                || (queue && (self.busy(thread).await || self.delivering(thread).await))
                 || !self.claim_delivery(thread, queue)
             {
                 self.enqueue_checked(thread, input, client_id, approved, None)
                     .await?;
                 return Ok(true);
             }
+            drop(gate);
             let first = self.unstarted(thread, &input).await.then(|| input.clone());
             let hub = self.clone();
             tokio::spawn(async move {

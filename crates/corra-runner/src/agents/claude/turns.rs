@@ -37,19 +37,13 @@ pub(super) async fn apply_settings(
     Ok(())
 }
 
-pub(super) async fn send_user(
-    ctx: &SessionCtx,
-    st: &mut State,
-    proc: &mut Proc,
-    input: Vec<InputPart>,
-) -> Result<()> {
-    let content = session::content(&input, &crate::images::Shelf::here(), |media_type, data| {
+async fn write_user(st: &State, proc: &mut Proc, turn: &str, input: &[InputPart]) -> Result<()> {
+    let content = session::content(input, &crate::images::Shelf::here(), |media_type, data| {
         json!({
             "type": "image",
             "source": { "type": "base64", "media_type": media_type, "data": data }
         })
     });
-    let turn = uuid::Uuid::now_v7().to_string();
     proc.write(&json!({
         "type": "user",
         "uuid": turn,
@@ -57,11 +51,27 @@ pub(super) async fn send_user(
         "parent_tool_use_id": null,
         "session_id": st.session_id,
     }))
-    .await?;
+    .await
+}
+
+pub(super) async fn send_user(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    input: Vec<InputPart>,
+) -> Result<()> {
+    let turn = uuid::Uuid::now_v7().to_string();
+    let held = st.interrupting && st.turns.is_open();
+    if !held {
+        write_user(st, proc, &turn, &input).await?;
+    }
     match st.turns.open().cloned() {
         None => start_turn(ctx, st, turn, input),
         Some(running) => {
             ctx.out.user_message(&running, &turn, input.clone());
+            if held {
+                st.held_turns.insert(turn.clone());
+            }
             st.queued_turns.push_back((turn, input));
         }
     }
@@ -103,6 +113,7 @@ pub(super) fn finish_open_turn(
             .end(&ctx.out, outcome, None, error, st.anchor.clone(), resets_at);
     }
     while let Some((turn, _)) = st.queued_turns.pop_front() {
+        st.held_turns.remove(&turn);
         if !st.taken.contains(&turn) && !st.ran.contains(&turn) {
             ctx.out.unread(&turn);
         }
@@ -224,7 +235,12 @@ pub(super) fn tool_body(
     }
 }
 
-pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
+pub(super) async fn on_result(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    msg: &Value,
+) -> Result<()> {
     if let Some(models) = msg["modelUsage"].as_object()
         && let Some(w) = models
             .values()
@@ -243,7 +259,7 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         && msg["num_turns"].as_u64() == Some(0)
     {
         unclaimed(st, msg);
-        return;
+        return Ok(());
     }
     let stopped = st.interrupting
         && msg["terminal_reason"]
@@ -262,12 +278,12 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         st.streams.clear();
         st.message_blocks.clear();
         unclaimed(st, msg);
-        return;
+        return Ok(());
     }
     st.interrupting = false;
     if !st.turns.is_open() {
         unclaimed(st, msg);
-        return;
+        return Ok(());
     }
     close_running_tools(ctx, st);
     st.streams.clear();
@@ -309,7 +325,7 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         st.anchor.clone(),
         resets_at,
     );
-    next_or_idle(ctx, st, outcome);
+    next_or_idle(ctx, st, proc, outcome).await
 }
 
 pub(super) fn unclaimed(st: &mut State, msg: &Value) {
@@ -339,15 +355,24 @@ pub(super) fn turn_usage(msg: &Value) -> Usage {
     }
 }
 
-pub(super) fn next_or_idle(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome) {
+pub(super) async fn next_or_idle(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    outcome: TurnOutcome,
+) -> Result<()> {
     while st
         .queued_turns
         .front()
         .is_some_and(|(t, _)| st.ran.contains(t))
     {
-        st.queued_turns.pop_front();
+        let (turn, _) = st.queued_turns.pop_front().unwrap();
+        st.held_turns.remove(&turn);
     }
     if let Some((turn, input)) = st.queued_turns.pop_front() {
+        if st.held_turns.remove(&turn) {
+            write_user(st, proc, &turn, &input).await?;
+        }
         start_turn(ctx, st, turn, input);
     } else {
         let status = if outcome == TurnOutcome::Failed {
@@ -357,4 +382,5 @@ pub(super) fn next_or_idle(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcom
         };
         ctx.out.status(status);
     }
+    Ok(())
 }
