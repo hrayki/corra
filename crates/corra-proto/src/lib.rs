@@ -639,6 +639,9 @@ pub struct Project {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub kind: Option<String>,
     pub size: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub disk_gb: Option<u32>,
     pub settings: AgentSettings,
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -1031,6 +1034,31 @@ pub struct SizeLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sizes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk: Option<DiskLimits>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DiskLimits {
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sizes: Option<Vec<DiskSizeLimits>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DiskSizeLimits {
+    pub size: String,
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1276,6 +1304,7 @@ mod tests {
             provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),
+            disk_gb: None,
             settings: AgentSettings::default(),
             path: None,
             rules: String::new(),
@@ -1288,7 +1317,14 @@ mod tests {
             created_at: 1,
         };
         let sent = serde_json::to_value(&project).unwrap();
-        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+        for field in [
+            "icon",
+            "default_machine",
+            "computer",
+            "kind",
+            "disk_gb",
+            "path",
+        ] {
             assert!(
                 sent.get(field).is_some_and(serde_json::Value::is_null),
                 "{field}"
@@ -1296,7 +1332,14 @@ mod tests {
         }
         let mut old = sent.clone();
         let map = old.as_object_mut().unwrap();
-        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+        for field in [
+            "icon",
+            "default_machine",
+            "computer",
+            "kind",
+            "disk_gb",
+            "path",
+        ] {
             map.remove(field);
         }
         let read: Project = serde_json::from_value(old).unwrap();

@@ -80,6 +80,7 @@ impl Hub {
             provider: provider.clone(),
             kind: None,
             size: "4x8".into(),
+            disk_gb: None,
             settings: AgentSettings {
                 permission_mode: n.permission_mode,
                 ..Default::default()
@@ -97,7 +98,7 @@ impl Hub {
             trusted: n.trusted,
             created_at: now_ms(),
         };
-        self.place_project(&mut p, Some(provider), n.kind, n.size)?;
+        self.place_project(&mut p, Some(provider), n.kind, n.size, n.disk_gb)?;
         self.db.insert_project(&p).await?;
         self.publish_project(&p);
         Ok(p)
@@ -155,7 +156,7 @@ impl Hub {
                 if let Some(s) = c.settings {
                     p.settings = s;
                 }
-                hub.place_project(p, c.provider, c.kind, c.size)?;
+                hub.place_project(p, c.provider, c.kind, c.size, c.disk_gb)?;
                 Ok(Some(before))
             })
             .await?
@@ -268,23 +269,25 @@ impl Hub {
         provider: Option<String>,
         kind: Option<String>,
         size: Option<String>,
+        disk_gb: Option<u32>,
     ) -> Result<()> {
         let before = (
             p.provider.clone(),
             self.providers.disk_kind(&p.provider, p.kind.as_deref()),
         );
+        let mut next = p.clone();
         if let Some(pr) = provider {
             if self.providers.get(&pr).is_none() {
                 bail!("unknown provider {pr}");
             }
-            if pr != p.provider {
-                p.provider = pr;
-                p.kind = None;
+            if pr != next.provider {
+                next.provider = pr;
+                next.kind = None;
             }
         }
         let kinds = self
             .providers
-            .get(&p.provider)
+            .get(&next.provider)
             .map(|x| x.describe().kinds)
             .unwrap_or_default();
         if let Some(k) = kind.filter(|k| !k.is_empty()) {
@@ -292,7 +295,7 @@ impl Hub {
                 let names: Vec<_> = kinds.iter().map(|x| x.name.as_str()).collect();
                 bail!(
                     "{} has no kind called {k}; it has {}",
-                    p.provider,
+                    next.provider,
                     if names.is_empty() {
                         "none".to_string()
                     } else {
@@ -300,33 +303,56 @@ impl Hub {
                     }
                 );
             }
-            p.kind = Some(k);
+            next.kind = Some(k);
         }
-        if p.kind.is_none() && !kinds.is_empty() && p.default_machine.is_none() {
-            p.kind = kinds.first().map(|k| k.name.clone());
+        if next.kind.is_none() && !kinds.is_empty() && next.default_machine.is_none() {
+            next.kind = kinds.first().map(|k| k.name.clone());
         }
-        let kind = self.providers.kind(&p.provider, p.kind.as_deref());
+        let kind = self.providers.kind(&next.provider, next.kind.as_deref());
+        let limits = kind.as_ref().and_then(|k| k.limits.as_ref());
         if let Some(sz) = size.filter(|s| !s.trim().is_empty()) {
-            if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
+            if let Some(l) = limits {
                 crate::providers::check_limits(l, sz.trim())?;
             }
-            p.size = sz.trim().to_string();
+            next.size = sz.trim().to_string();
         }
-        if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
-            p.size = crate::providers::fit_limits(l, &p.size);
+        if let Some(l) = limits {
+            next.size = crate::providers::fit_limits(l, &next.size);
+        }
+        if let Some(l) = limits.filter(|l| l.disk.is_some()) {
+            if let Some(want) = disk_gb {
+                let kind_name = next.kind.clone().unwrap_or_default();
+                crate::providers::check_disk(l, &next.size, want)
+                    .map_err(|e| anyhow!("{e} for {} {kind_name}", next.provider))?;
+                next.disk_gb = Some(want);
+            }
+            next.disk_gb = crate::providers::resolve_disk(l, &next.size, next.disk_gb);
+            if next.disk_gb.is_none() {
+                bail!("{} has no disk size for {}", next.provider, next.size);
+            }
+        } else {
+            if let Some(want) = disk_gb {
+                bail!(
+                    "{} doesn't take a disk size, so it can't take {want} GB",
+                    next.provider
+                );
+            }
+            next.disk_gb = None;
         }
         let after = (
-            p.provider.clone(),
-            self.providers.disk_kind(&p.provider, p.kind.as_deref()),
+            next.provider.clone(),
+            self.providers
+                .disk_kind(&next.provider, next.kind.as_deref()),
         );
         if after != before
             && self
                 .providers
-                .get(&p.provider)
+                .get(&next.provider)
                 .is_some_and(|x| x.creates_machines())
         {
-            p.default_machine = None;
+            next.default_machine = None;
         }
+        *p = next;
         Ok(())
     }
 

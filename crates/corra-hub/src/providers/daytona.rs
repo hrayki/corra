@@ -10,8 +10,8 @@ use super::http::{
     with_body,
 };
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, DiskSpec, Kind, Limits, Provider,
+    ProviderStatus, RUNNER_ONCE_SCRIPT, Size, dns_name, hub_tag,
 };
 use crate::hub::Hub;
 
@@ -19,6 +19,13 @@ const API: &str = "https://api.daytona.com";
 const NAME: &str = "Daytona";
 const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
 const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
+const DISK_GB: u32 = 256;
+const SANDBOX_DISK: DiskSpec = DiskSpec {
+    min_gb: 1,
+    max_gb: DISK_GB,
+    default_gb: DISK_GB,
+    sizes: &[],
+};
 const LIFETIME_SECS: u64 = 24 * 3600;
 
 #[derive(Debug, Clone, Copy)]
@@ -200,7 +207,7 @@ fn long_poll_ms(deadline: tokio::time::Instant) -> String {
 }
 
 pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value {
-    json!({
+    let mut body = json!({
         "name": dns_name(&req.name, 128),
         "image": image,
         "labels": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
@@ -213,7 +220,11 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value 
             "idle_expiry_seconds": -1,
         },
         "wait_seconds": 0,
-    })
+    });
+    if req.disk_gb != SANDBOX_DISK.default_gb {
+        body["disk_max_mib"] = json!(u64::from(req.disk_gb) * 1024);
+    }
+    body
 }
 
 pub fn image_request(dockerfile: &str) -> Value {
@@ -304,6 +315,7 @@ impl Provider for Daytona {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                         sizes: &[],
+                        disk: Some(SANDBOX_DISK),
                     }),
                     sleeps: "It's stopped, keeping its disk.",
                     max_hours: Some(24),
@@ -316,6 +328,10 @@ impl Provider for Daytona {
 
     fn creates_machines(&self) -> bool {
         true
+    }
+
+    fn default_disk_gb(&self, _kind: &str, _size: Size) -> u32 {
+        DISK_GB
     }
 
     fn max_lifetime(&self) -> Option<Duration> {

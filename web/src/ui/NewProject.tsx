@@ -3,13 +3,13 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'
-import { fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
+import { fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine } from '../lib/machines'
 import { toneText } from '../lib/status'
-import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, formPill, projectPlaces } from './ProjectForm'
+import { DiskPicker, LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, formPill, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { RepoPicker } from './RepoPicker'
 import { ProjectIcon, ProviderIcon } from './icons'
@@ -75,6 +75,8 @@ export function NewProject() {
     const limits = kind()?.limits
     return limits ? fitSize(limits, chosenSize()) : chosenSize()
   }
+  const [chosenDisk, setChosenDisk] = createSignal<number | undefined>(undefined)
+  const disk = () => fitDisk(kind()?.limits, size(), chosenDisk())
   const onComputer = () => !!place()?.key.startsWith('machine:')
 
   const projectName = () => (name() ?? repos()[0]?.split('/').pop() ?? '').trim()
@@ -91,6 +93,7 @@ export function NewProject() {
         provider: onComputer() ? undefined : p.key,
         kind: onComputer() ? undefined : kind()?.name,
         size: !onComputer() && kind()?.limits ? size() : undefined,
+        disk_gb: !onComputer() && kind()?.limits ? disk() : undefined,
         machine: onComputer() ? p.key.slice(8) : undefined,
         rules: rules(),
         tools: tools(),
@@ -159,7 +162,14 @@ export function NewProject() {
                       selectedKind={kind()}
                       onSelectKind={(k) => setKindName(k)}
                     />
-                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setChosenSize} />}</Show>
+                    <Show when={kind()?.limits}>
+                      {(l) => (
+                        <>
+                          <LimitPicker limits={l()} size={size()} onChange={setChosenSize} />
+                          <DiskPicker limits={l()} size={size()} diskGb={disk()} onChange={setChosenDisk} />
+                        </>
+                      )}
+                    </Show>
                   </div>
                   <Show when={kind()?.about}>
                     <p class={help}>{kind()!.about}</p>

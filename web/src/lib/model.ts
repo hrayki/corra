@@ -200,6 +200,7 @@ function cleanProject(p: Project): Project {
     default_machine: p.default_machine ?? undefined,
     computer: p.computer ?? undefined,
     kind: p.kind ?? undefined,
+    disk_gb: p.disk_gb ?? undefined,
     path: p.path ?? undefined,
   }
 }

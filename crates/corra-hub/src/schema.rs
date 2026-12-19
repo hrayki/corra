@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    project_disks,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1667,6 +1668,55 @@ fn phone_machines(tx: &Transaction) -> Result<()> {
          ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
          ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;",
     )?;
+    Ok(())
+}
+
+fn project_disks(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE projects ADD COLUMN disk_gb INTEGER;")?;
+    let mut stmt = tx.prepare("SELECT id, provider, kind, size FROM projects")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, provider, kind, size) in rows {
+        let disk = match provider.as_str() {
+            "agent37" => Some(match kind.as_deref() {
+                Some("android") => 20,
+                Some("container") => {
+                    let memory = size
+                        .split_once('x')
+                        .and_then(|(_, m)| {
+                            m.trim()
+                                .trim_end_matches("gb")
+                                .trim_end_matches("GB")
+                                .parse::<u32>()
+                                .ok()
+                        })
+                        .unwrap_or(8);
+                    match memory {
+                        0..=4 => 12,
+                        5..=8 => 20,
+                        _ => 40,
+                    }
+                }
+                Some(_) | None => 40,
+            }),
+            "daytona" => Some(256),
+            _ => None,
+        };
+        if let Some(gb) = disk {
+            tx.execute(
+                "UPDATE projects SET disk_gb = ?2 WHERE id = ?1",
+                params![id, gb],
+            )?;
+        }
+    }
     Ok(())
 }
 

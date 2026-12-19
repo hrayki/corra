@@ -207,6 +207,59 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
 }
 
 #[tokio::test]
+async fn migrating_projects_fills_in_todays_disk_sizes() {
+    let dir = super::schema::fixture_of("corra-v54.db");
+    let conn = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    for (id, name, provider, kind, size) in [
+        (
+            "11111111-1111-4111-8111-111111111111",
+            "disk-container",
+            "agent37",
+            Some("container"),
+            "4x8",
+        ),
+        (
+            "22222222-2222-4222-8222-222222222222",
+            "disk-vm",
+            "agent37",
+            Some("vm"),
+            "8x64",
+        ),
+        (
+            "33333333-3333-4333-8333-333333333333",
+            "disk-daytona",
+            "daytona",
+            Some("sandbox"),
+            "4x8",
+        ),
+        (
+            "44444444-4444-4444-8444-444444444444",
+            "disk-modal",
+            "modal",
+            Some("vm"),
+            "4x8",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO projects (id, name, provider, size, created_at, kind) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            rusqlite::params![id, name, provider, size, kind],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let hub = super::schema::migrate(dir.path()).await;
+    for (name, disk) in [
+        ("disk-container", Some(20)),
+        ("disk-vm", Some(40)),
+        ("disk-daytona", Some(256)),
+        ("disk-modal", None),
+    ] {
+        let p = hub.db().project_by_name(name).await.unwrap().unwrap();
+        assert_eq!(p.disk_gb, disk, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn static_manage_actions_match_defs() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;

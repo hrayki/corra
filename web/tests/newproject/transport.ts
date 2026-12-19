@@ -1,6 +1,6 @@
 export * from '../../src/lib/transport'
 
-export type Call = { op: string; name?: string; provider?: string; kind?: string; size?: string }
+export type Call = { op: string; name?: string; provider?: string; kind?: string; size?: string; disk_gb?: number }
 
 declare global {
   interface Window {
@@ -21,6 +21,7 @@ export function call(c: Call): Promise<unknown> {
       provider: c.provider ?? 'modal',
       kind: c.kind,
       size: c.size ?? '4x8',
+      disk_gb: c.disk_gb,
       settings: {},
       rules: '',
       tools: [],

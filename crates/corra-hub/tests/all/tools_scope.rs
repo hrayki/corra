@@ -732,3 +732,60 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
     assert!(paired.to_string().contains("use one of: "), "{paired}");
     assert!(hub.db().project_by_name("laptop").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn projects_save_takes_disk_gb_for_providers_with_disks() {
+    let (_dir, hub) = test_hub().await;
+    let (ops, m) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, ops.id, m, "manager").await;
+    let call = |action: &'static str, input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m, caller.id, "t1", action, input).await }
+    };
+    let made = call(
+        "projects.save",
+        json!({
+            "project": "perf", "create": true, "provider": "agent37",
+            "kind": "performance", "size": "8x64", "disk_gb": 100
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made["disk_gb"], 100);
+    assert_eq!(made["kind"], "performance");
+    let list = call("projects.list", json!({})).await.unwrap();
+    let perf = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "perf")
+        .unwrap();
+    assert_eq!(perf["disk_gb"], 100);
+    let refused = call(
+        "projects.save",
+        json!({ "project": "perf", "disk_gb": 101 }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("2 to 100 GB"), "{refused}");
+    let lowered = call("projects.save", json!({ "project": "perf", "disk_gb": 60 }))
+        .await
+        .unwrap();
+    assert_eq!(lowered["disk_gb"], 60);
+    let modal = call(
+        "projects.save",
+        json!({ "project": "modapp", "create": true, "provider": "modal", "size": "4x8" }),
+    )
+    .await
+    .unwrap();
+    assert!(modal["disk_gb"].is_null());
+    let refused = call(
+        "projects.save",
+        json!({ "project": "modapp", "disk_gb": 20 }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("doesn't take a disk size"), "{refused}");
+}

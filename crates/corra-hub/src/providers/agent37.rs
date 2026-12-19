@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::http::{Api, secret, unless_gone, with_body};
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, boot_command, dns_name, hub_tag,
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, DiskSizeSpec, DiskSpec, Kind, Limits,
+    Provider, ProviderStatus, Size, boot_command, dns_name, hub_tag,
 };
 use crate::hub::Hub;
 
@@ -21,8 +21,128 @@ const CONTAINER_SHAPES: &[&str] = &["2x4", "4x8", "4x16", "4x32"];
 const VM_CPUS: &[u32] = &[2, 4, 8];
 const VM_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
 const VM_SHAPES: &[&str] = &["2x4", "2x8", "4x8", "4x16", "4x32", "8x32", "8x64"];
+const PERFORMANCE_CPUS: &[u32] = &[2, 4, 8];
+const PERFORMANCE_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
+const PERFORMANCE_SHAPES: &[&str] = &["2x4", "4x8", "4x16", "4x32", "8x64"];
 const VM_DISK_GB: u32 = 40;
 const ANDROID_DISK_GB: u32 = 20;
+const CONTAINER_DISK: DiskSpec = DiskSpec {
+    min_gb: 2,
+    max_gb: 80,
+    default_gb: 40,
+    sizes: &[
+        DiskSizeSpec {
+            size: "2x4",
+            min_gb: 2,
+            max_gb: 12,
+            default_gb: 12,
+        },
+        DiskSizeSpec {
+            size: "4x8",
+            min_gb: 2,
+            max_gb: 20,
+            default_gb: 20,
+        },
+        DiskSizeSpec {
+            size: "4x16",
+            min_gb: 2,
+            max_gb: 40,
+            default_gb: 40,
+        },
+        DiskSizeSpec {
+            size: "4x32",
+            min_gb: 2,
+            max_gb: 80,
+            default_gb: 40,
+        },
+    ],
+};
+const VM_DISK: DiskSpec = DiskSpec {
+    min_gb: 2,
+    max_gb: 100,
+    default_gb: VM_DISK_GB,
+    sizes: &[
+        DiskSizeSpec {
+            size: "2x4",
+            min_gb: 2,
+            max_gb: 60,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "2x8",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x8",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x16",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x32",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "8x32",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "8x64",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+    ],
+};
+const PERFORMANCE_DISK: DiskSpec = DiskSpec {
+    min_gb: 2,
+    max_gb: 100,
+    default_gb: VM_DISK_GB,
+    sizes: &[
+        DiskSizeSpec {
+            size: "2x4",
+            min_gb: 2,
+            max_gb: 60,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x8",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x16",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "4x32",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+        DiskSizeSpec {
+            size: "8x64",
+            min_gb: 2,
+            max_gb: 100,
+            default_gb: VM_DISK_GB,
+        },
+    ],
+};
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
 const ANDROID_RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; mkdir -p \"$b\"; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null &";
 const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null &";
@@ -205,7 +325,7 @@ impl Agent37 {
         let memory = resources["memory"].as_u64().map(|v| v as u32);
         let current_disk = resources["disk"].as_u64().map(|v| v as u32);
         let want_memory = req.size.memory_gb;
-        let want_disk = instance_disk_gb(&req.kind, want_memory);
+        let want_disk = req.disk_gb;
         let disk = current_disk.map_or(want_disk, |d| d.max(want_disk));
         let needs = cpu != Some(req.size.cpu)
             || memory != Some(want_memory)
@@ -281,21 +401,14 @@ impl Agent37 {
 }
 
 pub fn disk_gb(kind: &str, memory_gb: u32) -> u32 {
-    if kind != "container" {
-        return VM_DISK_GB;
-    }
-    match memory_gb {
-        0..=4 => 12,
-        5..=8 => 20,
+    match kind {
+        "android" => ANDROID_DISK_GB,
+        "container" => match memory_gb {
+            0..=4 => 12,
+            5..=8 => 20,
+            _ => VM_DISK_GB,
+        },
         _ => VM_DISK_GB,
-    }
-}
-
-fn instance_disk_gb(kind: &str, memory_gb: u32) -> u32 {
-    if kind == "android" {
-        ANDROID_DISK_GB
-    } else {
-        disk_gb(kind, memory_gb)
     }
 }
 
@@ -392,6 +505,7 @@ impl Provider for Agent37 {
                         cpus: VM_CPUS,
                         memory_gb: VM_MEMORY_GB,
                         sizes: VM_SHAPES,
+                        disk: Some(VM_DISK),
                     }),
                     sleeps: "It's stopped, and only its disk is billed.",
                     max_hours: None,
@@ -405,6 +519,21 @@ impl Provider for Agent37 {
                         cpus: CONTAINER_CPUS,
                         memory_gb: CONTAINER_MEMORY_GB,
                         sizes: CONTAINER_SHAPES,
+                        disk: Some(CONTAINER_DISK),
+                    }),
+                    sleeps: "It's stopped, and only its disk is billed.",
+                    max_hours: None,
+                }
+                .into(),
+                Kind {
+                    name: "performance",
+                    label: "Performance",
+                    about: "A VM whose cores are held for it alone, for builds and other sustained CPU work. Costs 4 times a container while awake.",
+                    limits: Some(Limits {
+                        cpus: PERFORMANCE_CPUS,
+                        memory_gb: PERFORMANCE_MEMORY_GB,
+                        sizes: PERFORMANCE_SHAPES,
+                        disk: Some(PERFORMANCE_DISK),
                     }),
                     sleeps: "It's stopped, and only its disk is billed.",
                     max_hours: None,
@@ -417,6 +546,10 @@ impl Provider for Agent37 {
 
     fn creates_machines(&self) -> bool {
         true
+    }
+
+    fn default_disk_gb(&self, kind: &str, size: Size) -> u32 {
+        disk_gb(kind, size.memory_gb)
     }
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
@@ -494,12 +627,13 @@ impl Provider for Agent37 {
         } else {
             self.base_image(hub).await?
         };
-        let instance_type = if req.kind == "container" {
-            "default"
-        } else {
-            "vm"
+        let instance_type = match req.kind.as_str() {
+            "container" => "default",
+            "vm" | "android" => "vm",
+            "performance" => "performance",
+            other => bail!("Agent37 doesn't have a machine kind called {other}"),
         };
-        let disk = instance_disk_gb(&req.kind, req.size.memory_gb);
+        let disk = req.disk_gb;
         let tag = hub_tag(hub).await;
         let suffix = format!("-{tag}");
         let name = format!(
@@ -710,64 +844,129 @@ impl Provider for Agent37 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::Size;
+    use crate::providers::{
+        Size, check_disk, check_limits, default_disk, disk_range, fit_disk, fit_limits,
+        resolve_disk,
+    };
     use corra_proto::SizeLimits;
 
+    fn kind_limits(name: &str) -> SizeLimits {
+        let kind = Agent37::new()
+            .describe()
+            .kinds
+            .into_iter()
+            .find(|k| k.name == name)
+            .unwrap();
+        assert!(!kind.label.is_empty(), "{name} has no label");
+        assert!(!kind.about.is_empty(), "{name} has no description");
+        kind.limits.unwrap()
+    }
+
     #[test]
-    fn every_size_asks_for_a_disk_agent37_allows() {
-        let limits = |cpus: &[u32], memory_gb: &[u32], sizes: &[&str]| SizeLimits {
-            cpus: cpus.to_vec(),
-            memory_gb: memory_gb.to_vec(),
-            sizes: Some(sizes.iter().map(|s| (*s).to_string()).collect()),
-        };
-        let container = limits(CONTAINER_CPUS, CONTAINER_MEMORY_GB, CONTAINER_SHAPES);
-        let vm = limits(VM_CPUS, VM_MEMORY_GB, VM_SHAPES);
-        let container_max = |memory_gb: u32| match memory_gb {
-            4 => 12,
-            8 => 20,
-            16 => 40,
-            32 => 80,
-            _ => 0,
-        };
+    fn agent37_offers_its_three_kinds_with_their_shapes() {
+        let container = kind_limits("container");
+        let vm = kind_limits("vm");
+        let performance = kind_limits("performance");
         for &shape in CONTAINER_SHAPES {
-            assert!(crate::providers::check_limits(&container, shape).is_ok());
-            let memory = Size::exact(shape).unwrap().memory_gb;
-            let d = disk_gb("container", memory);
-            assert!(
-                (2..=container_max(memory)).contains(&d),
-                "{shape} asks for {d} GB"
-            );
+            assert!(check_limits(&container, shape).is_ok(), "{shape}");
         }
         for &shape in VM_SHAPES {
-            assert!(crate::providers::check_limits(&vm, shape).is_ok());
-            assert_eq!(
-                disk_gb("vm", Size::exact(shape).unwrap().memory_gb),
-                VM_DISK_GB
-            );
+            assert!(check_limits(&vm, shape).is_ok(), "{shape}");
+        }
+        for &shape in PERFORMANCE_SHAPES {
+            assert!(check_limits(&performance, shape).is_ok(), "{shape}");
         }
         for bad in ["2x8", "2x16", "4x4", "8x8", "8x16", "8x64", "lots"] {
             assert!(
-                crate::providers::check_limits(&container, bad).is_err(),
+                check_limits(&container, bad).is_err(),
                 "container accepted {bad}"
             );
         }
         for bad in [
             "2x16", "2x32", "2x64", "4x4", "4x64", "8x4", "8x8", "8x16", "lots",
         ] {
+            assert!(check_limits(&vm, bad).is_err(), "vm accepted {bad}");
+        }
+        for bad in [
+            "2x8", "2x16", "2x32", "2x64", "4x4", "4x64", "8x8", "8x16", "8x32", "lots",
+        ] {
             assert!(
-                crate::providers::check_limits(&vm, bad).is_err(),
-                "vm accepted {bad}"
+                check_limits(&performance, bad).is_err(),
+                "performance accepted {bad}"
             );
         }
-        assert_eq!(crate::providers::fit_limits(&container, "2x6"), "4x8");
-        assert_eq!(crate::providers::fit_limits(&vm, "8x8"), "8x32");
+        assert_eq!(fit_limits(&container, "2x6"), "4x8");
+        assert_eq!(fit_limits(&vm, "8x8"), "8x32");
+        assert_eq!(fit_limits(&performance, "8x8"), "8x64");
         for &(cpu, memory) in ANDROID_SIZES {
             assert!(android_size_ok(&format!("{cpu}x{memory}")));
         }
-        assert_eq!(ANDROID_DISK_GB, 20);
         assert!(!android_size_ok("2x8"));
         assert!(!android_size_ok("2x4"));
         assert!(!android_size_ok("lots"));
+    }
+
+    type ShapeDisk = (&'static str, u32, u32, u32);
+    type KindDisks = (&'static str, &'static [ShapeDisk]);
+
+    #[test]
+    fn agent37_disk_ranges_and_defaults_follow_each_kind_and_shape() {
+        let cases: [KindDisks; 3] = [
+            (
+                "container",
+                &[
+                    ("2x4", 2, 12, 12),
+                    ("4x8", 2, 20, 20),
+                    ("4x16", 2, 40, 40),
+                    ("4x32", 2, 80, 40),
+                ],
+            ),
+            (
+                "vm",
+                &[
+                    ("2x4", 2, 60, 40),
+                    ("2x8", 2, 100, 40),
+                    ("4x8", 2, 100, 40),
+                    ("4x16", 2, 100, 40),
+                    ("4x32", 2, 100, 40),
+                    ("8x32", 2, 100, 40),
+                    ("8x64", 2, 100, 40),
+                ],
+            ),
+            (
+                "performance",
+                &[
+                    ("2x4", 2, 60, 40),
+                    ("4x8", 2, 100, 40),
+                    ("4x16", 2, 100, 40),
+                    ("4x32", 2, 100, 40),
+                    ("8x64", 2, 100, 40),
+                ],
+            ),
+        ];
+        for (kind, shapes) in cases {
+            let limits = kind_limits(kind);
+            for &(shape, min, max, default) in shapes {
+                let range = disk_range(&limits, shape).unwrap();
+                assert_eq!(
+                    (range.min_gb, range.max_gb, range.default_gb),
+                    (min, max, default),
+                    "{kind} {shape}"
+                );
+                let memory = Size::exact(shape).unwrap().memory_gb;
+                assert_eq!(disk_gb(kind, memory), default, "{kind} {shape}");
+                assert_eq!(default_disk(&limits, shape), Some(default));
+                assert_eq!(resolve_disk(&limits, shape, None), Some(default));
+                assert!(check_disk(&limits, shape, min).is_ok());
+                assert!(check_disk(&limits, shape, max).is_ok());
+                assert!(check_disk(&limits, shape, min - 1).is_err());
+                assert!(check_disk(&limits, shape, max + 1).is_err());
+                assert_eq!(fit_disk(&limits, shape, 1), Some(min));
+                assert_eq!(fit_disk(&limits, shape, max + 1), Some(max));
+            }
+        }
+        assert_eq!(ANDROID_DISK_GB, 20);
+        assert_eq!(disk_gb("android", 8), 20);
     }
 
     #[test]

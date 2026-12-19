@@ -29,6 +29,7 @@ pub struct CreateRequest {
     pub machine: MachineId,
     pub kind: String,
     pub size: Size,
+    pub disk_gb: u32,
     pub env: Vec<(String, String)>,
 }
 
@@ -55,6 +56,21 @@ pub struct Limits {
     pub cpus: &'static [u32],
     pub memory_gb: &'static [u32],
     pub sizes: &'static [&'static str],
+    pub disk: Option<DiskSpec>,
+}
+
+pub struct DiskSpec {
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
+    pub sizes: &'static [DiskSizeSpec],
+}
+
+pub struct DiskSizeSpec {
+    pub size: &'static str,
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
 }
 
 pub struct Kind {
@@ -77,6 +93,22 @@ impl From<Kind> for KindInfo {
                 memory_gb: l.memory_gb.to_vec(),
                 sizes: (!l.sizes.is_empty())
                     .then(|| l.sizes.iter().map(|s| (*s).to_string()).collect()),
+                disk: l.disk.map(|d| DiskLimits {
+                    min_gb: d.min_gb,
+                    max_gb: d.max_gb,
+                    default_gb: d.default_gb,
+                    sizes: (!d.sizes.is_empty()).then(|| {
+                        d.sizes
+                            .iter()
+                            .map(|s| DiskSizeLimits {
+                                size: s.size.into(),
+                                min_gb: s.min_gb,
+                                max_gb: s.max_gb,
+                                default_gb: s.default_gb,
+                            })
+                            .collect()
+                    }),
+                }),
             }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
@@ -142,6 +174,66 @@ pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
             list(&limits.cpus),
             list(&limits.memory_gb)
         ),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskRange {
+    pub min_gb: u32,
+    pub max_gb: u32,
+    pub default_gb: u32,
+}
+
+pub fn disk_range(limits: &SizeLimits, size: &str) -> Option<DiskRange> {
+    let disk = limits.disk.as_ref()?;
+    let wanted = Size::exact(size);
+    let special = disk.sizes.as_deref().and_then(|sizes| {
+        sizes
+            .iter()
+            .find(|s| wanted.is_some() && Size::exact(&s.size) == wanted)
+    });
+    Some(match special {
+        Some(s) => DiskRange {
+            min_gb: s.min_gb,
+            max_gb: s.max_gb,
+            default_gb: s.default_gb,
+        },
+        None => DiskRange {
+            min_gb: disk.min_gb,
+            max_gb: disk.max_gb,
+            default_gb: disk.default_gb,
+        },
+    })
+}
+
+pub fn check_disk(limits: &SizeLimits, size: &str, disk_gb: u32) -> Result<()> {
+    let Some(range) = disk_range(limits, size) else {
+        bail!("{size} has no disk size to choose");
+    };
+    if disk_gb < range.min_gb || disk_gb > range.max_gb {
+        bail!(
+            "{disk_gb} GB isn't a disk size for {size}: give {} to {} GB",
+            range.min_gb,
+            range.max_gb
+        );
+    }
+    Ok(())
+}
+
+pub fn fit_disk(limits: &SizeLimits, size: &str, disk_gb: u32) -> Option<u32> {
+    let range = disk_range(limits, size)?;
+    Some(disk_gb.clamp(range.min_gb, range.max_gb))
+}
+
+pub fn default_disk(limits: &SizeLimits, size: &str) -> Option<u32> {
+    let range = disk_range(limits, size)?;
+    Some(range.default_gb.clamp(range.min_gb, range.max_gb))
+}
+
+pub fn resolve_disk(limits: &SizeLimits, size: &str, disk_gb: Option<u32>) -> Option<u32> {
+    match disk_gb {
+        Some(gb) => fit_disk(limits, size, gb),
+        None => default_disk(limits, size),
     }
 }
 
@@ -219,6 +311,9 @@ pub trait Provider: Send + Sync {
     fn creates_machines(&self) -> bool;
     fn max_lifetime(&self) -> Option<Duration> {
         None
+    }
+    fn default_disk_gb(&self, _kind: &str, _size: Size) -> u32 {
+        0
     }
     async fn base_image(&self, _hub: &Hub) -> Result<String> {
         bail!("{} has no images", self.name())
@@ -861,11 +956,23 @@ impl Providers {
         m: &Machine,
         woke: bool,
     ) -> Result<String> {
+        let kind = self.kind_name(&m.provider, m.kind.as_deref());
+        let size = Size::parse(&m.size);
+        let chosen = match m.project {
+            Some(id) => hub.db().project(id).await?.and_then(|p| p.disk_gb),
+            None => None,
+        };
+        let disk_gb = self
+            .kind(&m.provider, Some(&kind))
+            .and_then(|k| k.limits)
+            .and_then(|l| resolve_disk(&l, &m.size, chosen))
+            .unwrap_or_else(|| provider.default_disk_gb(&kind, size));
         let req = CreateRequest {
             name: m.name.clone(),
             machine: m.id,
-            kind: self.kind_name(&m.provider, m.kind.as_deref()),
-            size: Size::parse(&m.size),
+            kind,
+            size,
+            disk_gb,
             env: self.machine_env(hub, m.id).await?,
         };
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;

@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use corra_hub::hub::HubRef;
-use corra_hub::providers::agent37::{Agent37, Waits};
+use corra_hub::providers::agent37::{Agent37, Waits, disk_gb};
 use corra_hub::providers::{CreateRequest, Provider, ProviderStatus, Size, hub_tag};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -391,6 +391,7 @@ fn req(kind: &str, size: &str) -> CreateRequest {
         machine: new_id(),
         kind: kind.into(),
         size: Size::parse(size),
+        disk_gb: disk_gb(kind, Size::parse(size).memory_gb),
         env: vec![
             ("CORRA_HUB".into(), "https://hub.example".into()),
             ("CORRA_TOKEN".into(), "it's-secret".into()),
@@ -464,6 +465,86 @@ async fn a_cloud_machine_is_made_from_the_base_slept_woken_and_deleted() {
     p.destroy(&hub, &woke).await.unwrap();
     p.destroy(&hub, &woke).await.unwrap();
     assert_eq!(p.status(&hub, &woke).await.unwrap(), ProviderStatus::Gone);
+}
+
+#[tokio::test]
+async fn agent37_performance_creates_with_its_type_and_chosen_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let mut performance = req("performance", "8x64");
+    performance.disk_gb = 100;
+    p.create(&hub, performance).await.unwrap();
+    let log = take(&cloud);
+    assert!(
+        log[3].starts_with("create corra-base-test performance 8x64 disk=100 name="),
+        "{log:?}"
+    );
+    let mut container = req("container", "4x32");
+    container.disk_gb = 80;
+    p.create(&hub, container).await.unwrap();
+    let log = take(&cloud);
+    assert!(
+        log[0].starts_with("create corra-base-test default 4x32 disk=80 name="),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn raising_disk_resizes_up_and_lowering_never_shrinks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let mut raised = req("vm", "4x8");
+    raised.disk_gb = 100;
+    p.wake(&hub, &id, raised).await.unwrap();
+    let log = take(&cloud);
+    assert_eq!(
+        &log[..2],
+        [format!("restart {id}"), format!("resize {id} 4x8 disk=100")],
+        "{log:?}"
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        100
+    );
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let mut lowered = req("vm", "4x8");
+    lowered.disk_gb = 40;
+    p.wake(&hub, &id, lowered).await.unwrap();
+    assert_eq!(
+        take(&cloud),
+        [format!("start {id}")],
+        "a lower disk must not shrink the machine"
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        100
+    );
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let mut bigger = req("vm", "8x32");
+    bigger.disk_gb = 30;
+    p.wake(&hub, &id, bigger).await.unwrap();
+    let log = take(&cloud);
+    assert_eq!(
+        &log[..2],
+        [
+            format!("restart {id}"),
+            format!("resize {id} 8x32 disk=100")
+        ],
+        "{log:?}"
+    );
+    assert_eq!(
+        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
+        100
+    );
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, fitSize, makers, paired, parseSize } from '../lib/catalog'
+import { cpuLabel, diskLimits, fitSize, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -148,6 +148,43 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
         <p class="basis-full text-[12.5px] text-mute">{LIMIT_TIP}</p>
       </Show>
     </>
+  )
+}
+
+export function DiskPicker(props: {
+  limits: SizeLimits
+  size: string
+  diskGb: number | null | undefined
+  onChange: (diskGb: number) => void
+  pill?: string
+}) {
+  const range = () => diskLimits(props.limits, props.size)
+  const current = () => {
+    const r = range()
+    if (!r) return 0
+    return Math.min(r.max_gb, Math.max(r.min_gb, props.diskGb ?? r.default_gb))
+  }
+  const options = () => {
+    const r = range()
+    if (!r) return []
+    return Array.from({ length: r.max_gb - r.min_gb + 1 }, (_, i) => r.min_gb + i)
+  }
+  return (
+    <Show when={range()}>
+      <Menu
+        label="Disk"
+        class={props.pill ?? placePill}
+        items={options().map((gb) => ({
+          label: `${gb} GB`,
+          checked: gb === current(),
+          onSelect: () => props.onChange(gb),
+        }))}
+      >
+        <span class="text-faint">Disk</span>
+        <span class="num">{current()} GB</span>
+        <ChevronDown size={13} class="text-faint" />
+      </Menu>
+    </Show>
   )
 }
 

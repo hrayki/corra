@@ -116,6 +116,7 @@ fn req(name: &str, size: &str) -> CreateRequest {
         machine: new_id(),
         kind: "sandbox".into(),
         size: Size::parse(size),
+        disk_gb: 256,
         env: vec![
             ("CORRA_HUB".into(), "https://hub.example".into()),
             ("CORRA_TOKEN".into(), "cm_secret".into()),
@@ -403,6 +404,14 @@ async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
     assert_eq!(reqs[1].query["continuation_token"], "page2");
 }
 
+#[test]
+fn a_daytona_create_asks_for_the_chosen_disk_in_mib() {
+    let mut r = req("corra-web-a1b2c3", "4x8");
+    r.disk_gb = 20;
+    let made = corra_hub::providers::daytona::create_request("img_1", &r, "hub");
+    assert_eq!(made["disk_max_mib"], 20 * 1024);
+}
+
 fn quick_waits() -> Waits {
     Waits {
         poll: Duration::from_millis(5),
@@ -540,6 +549,7 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     assert_eq!(made["persistent"], true);
     assert_eq!(made["cores_max"], 2.0);
     assert_eq!(made["memory_max_mib"], 8192);
+    assert!(made.get("disk_max_mib").is_none());
     assert_eq!(
         made["labels"],
         json!({ "corra-hub": hub_tag(&hub).await, "corra-machine": machine.to_string() })

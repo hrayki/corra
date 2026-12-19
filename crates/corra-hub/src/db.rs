@@ -511,7 +511,7 @@ impl Db {
         let id = p.id;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -531,7 +531,8 @@ impl Db {
                     json(&p.tools),
                     json(&p.packages),
                     p.script,
-                    p.computer.map(|m| m.to_string())
+                    p.computer.map(|m| m.to_string()),
+                    p.disk_gb
                 ],
             )?;
             changes::note(c, ChangeKind::Project, id)?;
@@ -559,7 +560,7 @@ impl Db {
                 return Ok(None);
             };
             c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17 WHERE id = ?1",
+                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18 WHERE id = ?1",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -577,7 +578,8 @@ impl Db {
                     json(&p.tools),
                     json(&p.packages),
                     p.script,
-                    p.icon
+                    p.icon,
+                    p.disk_gb
                 ],
             )?;
             changes::note(c, ChangeKind::Project, p.id)?;
@@ -1817,7 +1819,7 @@ fn record_usage(
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb";
 
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
 
@@ -1848,6 +1850,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         default_machine: opt_uuid(r.get(4)?),
         provider: r.get(5)?,
         size: r.get(6)?,
+        disk_gb: r.get(19)?,
         settings: parse(r.get(7)?),
         path: r.get(9)?,
         rules: r.get(10)?,

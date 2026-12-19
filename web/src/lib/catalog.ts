@@ -57,4 +57,24 @@ export function fitSize(limits: SizeLimits, want: string) {
   return `${pick(limits.cpus, wanted.cpu)}x${pick(limits.memory_gb, wanted.memory_gb)}`
 }
 
+export function diskLimits(limits: SizeLimits, size: string) {
+  const disk = limits.disk
+  if (!disk) return undefined
+  const fitted = fitSize(limits, size)
+  const special = disk.sizes?.find((s) => s.size === fitted)
+  return {
+    min_gb: special?.min_gb ?? disk.min_gb,
+    max_gb: special?.max_gb ?? disk.max_gb,
+    default_gb: special?.default_gb ?? disk.default_gb,
+  }
+}
+
+export function fitDisk(limits: SizeLimits | undefined, size: string, disk: number | null | undefined) {
+  if (!limits) return undefined
+  const range = diskLimits(limits, size)
+  if (!range) return undefined
+  const value = disk ?? range.default_gb
+  return Math.min(range.max_gb, Math.max(range.min_gb, value))
+}
+
 export const cpuLabel = (n: number) => (n === 1 ? '1 CPU' : `${n} CPUs`)

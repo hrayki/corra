@@ -397,6 +397,19 @@ async fn fixture_image(hub: &HubRef, lead: &Thread) {
     .unwrap();
 }
 
+async fn fixture_disk_project(hub: &HubRef) {
+    hub.create_project(NewProject {
+        name: "performance".into(),
+        provider: Some("agent37".into()),
+        kind: Some("performance".into()),
+        size: Some("8x64".into()),
+        disk_gb: Some(100),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -404,6 +417,7 @@ async fn make_the_schema_fixture() {
     std::fs::copy(old().join("master.key"), dir.path().join("master.key")).unwrap();
     let hub = migrate(dir.path()).await;
     let p = fixture_project(&hub).await;
+    fixture_disk_project(&hub).await;
     let (laptop, sleeper) = fixture_machines(&hub, p.id).await;
     let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work").await;
     let worker = nested_thread(&hub, p.id, Some(sleeper.id), "build the fixture", lead.id).await;

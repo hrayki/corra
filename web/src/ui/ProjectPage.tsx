@@ -15,7 +15,7 @@ import { putProject } from '../lib/model'
 import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
 import { agoText } from '../lib/format'
-import { kindOf, providerLabel, providerOf } from '../lib/catalog'
+import { fitDisk, kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn } from './controls'
 import { Menu } from './menus'
@@ -26,7 +26,7 @@ import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
-import { LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
+import { DiskPicker, LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
@@ -82,6 +82,10 @@ export function ProjectPage(props: { id: string }) {
   const placeKey = () => (makes() ? p()?.provider : `machine:${p()?.default_machine}`)
   const kinds = () => providerOf(p()?.provider)?.kinds ?? []
   const kind = () => kindOf(p()?.provider, p()?.kind)
+  const disk = () => {
+    const project = p()
+    return project ? fitDisk(kind()?.limits, project.size, project.disk_gb) : undefined
+  }
   const canWake = () => makes() && (!machine() || machine()!.status === 'asleep' || machine()!.status === 'failed')
   const canSleep = () => makes() && awake()
 
@@ -204,7 +208,18 @@ export function ProjectPage(props: { id: string }) {
                     </Menu>
                   </Show>
                   <Show when={makes() && kind()?.limits}>
-                    {(l) => <LimitPicker limits={l()} size={p()!.size} pill={pickBtn} onChange={(size) => void update({ size })} />}
+                    {(l) => (
+                      <>
+                        <LimitPicker limits={l()} size={p()!.size} pill={pickBtn} onChange={(size) => void update({ size })} />
+                        <DiskPicker
+                          limits={l()}
+                          size={p()!.size}
+                          diskGb={disk()}
+                          pill={pickBtn}
+                          onChange={(disk_gb) => void update({ disk_gb })}
+                        />
+                      </>
+                    )}
                   </Show>
                 </div>
                 <div
