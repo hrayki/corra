@@ -114,6 +114,10 @@ impl AcpAgent for Opencode {
         true
     }
 
+    fn trusts_session_cost(&self) -> bool {
+        false
+    }
+
     fn session_ready(&self, ctx: &SessionCtx, session: &str) {
         remember_session(ctx, session);
     }

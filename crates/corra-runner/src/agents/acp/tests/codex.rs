@@ -57,6 +57,64 @@ async fn the_shared_rules_then_the_projects_follow_corras_context_in_the_system_
     );
 }
 
+fn codex_turn_cost(out: &[AgentOut]) -> Option<f64> {
+    events(out).into_iter().find_map(|e| {
+        if let Event::TurnCompleted { usage: Some(u), .. } = e {
+            u.cost_usd
+        } else {
+            None
+        }
+    })
+}
+
+async fn spend_codex(
+    cx: &mut Agy,
+    rx: &mut mpsc::UnboundedReceiver<AgentOut>,
+    total: f64,
+    cmd: &mpsc::UnboundedSender<SessionCmd>,
+    again: bool,
+) -> Option<f64> {
+    if again {
+        cmd.send(SessionCmd::Send {
+            input: vec![InputPart::Text {
+                text: "again".into(),
+            }],
+            settings: None,
+        })
+        .unwrap();
+    }
+    let p = cx.expect("session/prompt").await;
+    cx.send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "cx1", "update": { "sessionUpdate": "usage_update", "used": 30, "size": 200000, "cost": { "amount": total, "currency": "USD" } } } }))
+        .await;
+    cx.answer(&p, json!({"stopReason":"end_turn","usage":{"totalTokens":30,"inputTokens":20,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":10,"thoughtTokens":4}}))
+        .await;
+    let out = drain(rx, ended).await;
+    codex_turn_cost(&out)
+}
+
+#[tokio::test]
+async fn codex_turns_cost_what_codex_says_the_session_spent_since_the_last() {
+    let (mut cx, mut rx, cmd) = launch(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+    });
+    let init = cx.expect("initialize").await;
+    cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
+        .await;
+    let auth = cx.expect("authenticate").await;
+    cx.answer(&auth, json!({})).await;
+    let new = cx.expect("session/new").await;
+    cx.answer(&new, codex_session()).await;
+    assert_eq!(
+        spend_codex(&mut cx, &mut rx, 0.25, &cmd, false).await,
+        Some(0.25)
+    );
+    let second = spend_codex(&mut cx, &mut rx, 0.4, &cmd, true).await;
+    assert!(
+        (second.unwrap() - 0.15).abs() < 1e-9,
+        "the second turn costs the increase since the first: {second:?}"
+    );
+}
+
 #[tokio::test]
 async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_child_sessions() {
     let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {

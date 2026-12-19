@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    opencode_turn_costs,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1656,6 +1657,23 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn opencode_turn_costs(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE usage_turns SET cost_usd = NULL, estimate_usd = NULL
+          WHERE agent = 'opencode'
+            AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0
+            AND COALESCE(cost_usd, estimate_usd, 0) * 4 < COALESCE((
+              SELECT MIN((usage_turns.input_tokens * mp.input + usage_turns.output_tokens * mp.output
+                          + usage_turns.cache_read_tokens * mp.cache_read + usage_turns.cache_write_tokens * mp.cache_write) / 1000000.0)
+                FROM model_prices mp
+               WHERE (instr(usage_turns.model, '/') > 0
+                        AND mp.provider = substr(usage_turns.model, 1, instr(usage_turns.model, '/') - 1)
+                        AND mp.model = substr(usage_turns.model, instr(usage_turns.model, '/') + 1))
+                  OR (instr(usage_turns.model, '/') = 0 AND mp.model = usage_turns.model)), 0);",
     )?;
     Ok(())
 }
