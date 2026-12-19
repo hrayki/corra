@@ -143,6 +143,42 @@ test('reconnecting the hub does not wake the phone while the panel stays open', 
   }
 })
 
+test('reconnecting the hub reopens the phone screen while the panel stays open', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    class FakeVideoDecoder {
+      state = 'unconfigured'
+      static isConfigSupported() {
+        return Promise.resolve({ supported: true })
+      }
+      close() {
+        this.state = 'closed'
+      }
+      configure() {
+        this.state = 'configured'
+      }
+      decode() {}
+    }
+    Object.defineProperty(window, 'VideoDecoder', { value: FakeVideoDecoder, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html`)
+    await page.getByRole('application').waitFor()
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_open'))
+    await page.evaluate(() => {
+      window.phoneCalls.length = 0
+      window.phoneFixture.setConnection(false)
+    })
+    await page.getByText('The phone runs through a hub').waitFor()
+    await page.evaluate(() => window.phoneFixture.setConnection(true))
+    await page.getByRole('application').waitFor()
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_open'))
+  } finally {
+    await context.close()
+  }
+})
+
 test('closing the phone panel while it starts never opens the phone', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   await context.addInitScript(() => {

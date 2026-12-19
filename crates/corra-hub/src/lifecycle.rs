@@ -280,6 +280,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             hub.touch_machine(m.id);
         }
         let held = phone == Some(m.id) && crate::phone::held_by_thread(hub).await;
+        let shown = phone == Some(m.id) && hub.phone_shown();
         let since = hub.db().machine_since(m.id).await?;
         let last = hub
             .last_activity(m.id)
@@ -303,13 +304,14 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 let age = Duration::from_millis((now - awake).max(0) as u64);
                 let ends_within =
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
-                if !held && ends_within(Duration::from_secs(5 * 60)) {
+                if !held && !shown && ends_within(Duration::from_secs(5 * 60)) {
                     tracing::info!(machine = %m.name, "the machine's time is nearly up");
                     if let Err(e) = rest(hub, &m, Some("This machine reached its provider's time limit, so Corra put it to sleep. Send a message to wake it."), true).await {
                         tracing::warn!("couldn't put {} to sleep: {e:#}", m.name);
                     }
                 } else if !running
                     && !held
+                    && !shown
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");

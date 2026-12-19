@@ -129,6 +129,7 @@ pub struct Hub {
     slept: tokio::sync::Notify,
     phone_generation: watch::Sender<u64>,
     watching: Mutex<HashMap<ThreadId, usize>>,
+    phone_viewers: Mutex<HashSet<u64>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
@@ -312,6 +313,7 @@ impl Hub {
             slept: tokio::sync::Notify::new(),
             phone_generation: watch::channel(0).0,
             watching: Mutex::new(HashMap::new()),
+            phone_viewers: Mutex::new(HashSet::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         })
@@ -1130,6 +1132,32 @@ impl Hub {
                 w.remove(&thread);
             }
         }
+    }
+
+    pub(crate) fn watch_phone(&self, viewer: u64, on: bool) -> bool {
+        let mut v = self.phone_viewers.lock().unwrap();
+        if on {
+            v.insert(viewer)
+        } else {
+            v.remove(&viewer)
+        }
+    }
+
+    pub(crate) fn unwatch_any_phone(&self) -> bool {
+        let mut v = self.phone_viewers.lock().unwrap();
+        let Some(viewer) = v.iter().next().copied() else {
+            return false;
+        };
+        v.remove(&viewer);
+        true
+    }
+
+    pub(crate) fn clear_phone_viewers(&self) {
+        self.phone_viewers.lock().unwrap().clear();
+    }
+
+    pub(crate) fn phone_shown(&self) -> bool {
+        !self.phone_viewers.lock().unwrap().is_empty()
     }
 
     pub async fn set_live_status(&self, thread: ThreadId, status: Value) {

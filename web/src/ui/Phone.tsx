@@ -245,6 +245,12 @@ export function PhonePanel() {
       .catch((e) => setError(errorText(e)))
   })
   createEffect(
+    on(hubConnected, (up, was) => {
+      if (up && was === false && opened && status() === 'connected')
+        void call({ op: 'phone_open' }).catch((e) => console.warn("couldn't reopen the phone's screen", e))
+    }),
+  )
+  createEffect(
     on(
       () => [status(), phone()?.id] as const,
       ([s]) => {
