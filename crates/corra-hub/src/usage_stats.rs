@@ -162,12 +162,15 @@ fn estimate(prices: &Prices, m: &ModelUsage) -> Option<f64> {
         return None;
     }
     let p = prices.of(&m.model)?;
-    Some(p.cost(
-        m.input_tokens,
-        m.output_tokens,
-        m.cache_read_tokens,
-        m.cache_write_tokens,
-    ))
+    Some(
+        p.cost(
+            m.input_tokens,
+            m.output_tokens
+                .saturating_add(m.reasoning_tokens.unwrap_or(0)),
+            m.cache_read_tokens,
+            m.cache_write_tokens,
+        ),
+    )
 }
 
 fn whole_turn(usage: &Usage, model: String) -> ModelUsage {

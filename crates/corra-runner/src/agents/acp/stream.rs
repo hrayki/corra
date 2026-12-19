@@ -8,6 +8,9 @@ use super::{AcpAgent, Slot, State, announce};
 use crate::agents::SessionCtx;
 
 fn add_session_cost(st: &mut State, u: &Value) {
+    if !st.agent.session_cost_is_model_price() {
+        return;
+    }
     let Some(spent) = u["cost"]["amount"]
         .as_f64()
         .filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"] == "USD")

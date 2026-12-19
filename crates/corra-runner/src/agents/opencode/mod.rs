@@ -185,6 +185,10 @@ impl AcpAgent for Opencode {
         let t = title.trim();
         t.is_empty() || t.starts_with("New session - ")
     }
+
+    fn session_cost_is_model_price(&self) -> bool {
+        false
+    }
 }
 
 const SIGN_IN: &str = "OpenCode has no key for this model's provider: add an OpenCode, Anthropic, OpenAI or Gemini API key in Settings → Agents, or pick a free model.";

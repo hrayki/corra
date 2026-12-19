@@ -36,6 +36,16 @@ fn opencode_session() -> Value {
     ] })
 }
 
+fn opencode_go_session() -> Value {
+    let mut session = opencode_session();
+    session["configOptions"][0]["currentValue"] = json!("opencode-go/deepseek-v4.1-flash");
+    session["configOptions"][0]["options"][0] = json!({
+        "value": "opencode-go/deepseek-v4.1-flash",
+        "name": "OpenCode Go / DeepSeek V4.1 Flash 1214"
+    });
+    session
+}
+
 fn corra_server() -> Vec<Value> {
     vec![json!({ "name": "corra", "command": "corra-runner", "args": [], "env": [] })]
 }
@@ -377,12 +387,26 @@ async fn spend(
     drain(rx, ended).await
 }
 
+fn turn_usage(out: &[AgentOut]) -> Usage {
+    events(out)
+        .into_iter()
+        .find_map(|e| {
+            if let Event::TurnCompleted { usage: Some(u), .. } = e {
+                Some(u)
+            } else {
+                None
+            }
+        })
+        .expect("no turn usage")
+        .clone()
+}
+
 #[tokio::test]
-async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
+async fn opencode_reported_session_cost_does_not_set_a_turns_cost() {
     let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
     open_opencode(&mut oc, opencode_session()).await;
     let first = spend(&mut oc, &mut rx, 0.25).await;
-    assert_eq!(turn_cost(&first), (Some(0.25), Some(12)));
+    assert_eq!(turn_cost(&first), (None, Some(12)));
     cmd.send(SessionCmd::Send {
         input: vec![InputPart::Text {
             text: "again".into(),
@@ -391,8 +415,7 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
     })
     .unwrap();
     let second = spend(&mut oc, &mut rx, 0.4).await;
-    let (cost, _) = turn_cost(&second);
-    assert!((cost.unwrap() - 0.15).abs() < 1e-9, "{cost:?}");
+    assert_eq!(turn_cost(&second), (None, Some(12)));
 
     let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |spec| {
         spec.resume_session = Some("ses_root".into());
@@ -402,12 +425,8 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
         .await;
     let resume = oc.expect("session/resume").await;
     oc.answer(&resume, opencode_session()).await;
-    let unknown = spend(&mut oc, &mut rx, 3.0).await;
-    assert_eq!(
-        turn_cost(&unknown).0,
-        None,
-        "the resumed session's earlier spend isn't this turn's"
-    );
+    let before = spend(&mut oc, &mut rx, 3.0).await;
+    assert_eq!(turn_cost(&before).0, None);
     cmd.send(SessionCmd::Send {
         input: vec![InputPart::Text {
             text: "again".into(),
@@ -415,8 +434,75 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
         settings: None,
     })
     .unwrap();
-    let known = spend(&mut oc, &mut rx, 3.5).await;
-    assert_eq!(turn_cost(&known).0, Some(0.5));
+    let after = spend(&mut oc, &mut rx, 3.5).await;
+    assert_eq!(
+        turn_cost(&after).0,
+        None,
+        "a resumed session's later report isn't this turn's cost either"
+    );
+}
+
+#[tokio::test]
+async fn an_opencode_go_turn_keeps_its_tokens_and_leaves_its_cost_to_the_hub() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_go_session()).await;
+    let p = oc.expect("session/prompt").await;
+    oc.send(up(json!({
+        "sessionUpdate": "usage_update",
+        "used": 9481,
+        "size": 1000000,
+        "cost": { "amount": 0, "currency": "USD" }
+    })))
+    .await;
+    oc.answer(
+        &p,
+        json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 7420,
+                "outputTokens": 119,
+                "totalTokens": 9481,
+                "thoughtTokens": 22,
+                "cachedReadTokens": 1920,
+                "cachedWriteTokens": 0
+            }
+        }),
+    )
+    .await;
+    let out = drain(&mut rx, ended).await;
+    let usage = turn_usage(&out);
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+            usage.reasoning_tokens,
+            usage.cost_usd,
+        ),
+        (7420, 119, 1920, 0, Some(22), None)
+    );
+    let model = &usage.models[0];
+    assert_eq!(
+        (
+            model.model.as_str(),
+            model.input_tokens,
+            model.output_tokens,
+            model.cache_read_tokens,
+            model.cache_write_tokens,
+            model.reasoning_tokens,
+            model.cost_usd,
+        ),
+        (
+            "opencode-go/deepseek-v4.1-flash",
+            7420,
+            119,
+            1920,
+            0,
+            Some(22),
+            None,
+        )
+    );
 }
 
 #[tokio::test]

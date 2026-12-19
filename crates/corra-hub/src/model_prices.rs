@@ -204,7 +204,7 @@ pub fn estimate_unpriced(c: &Connection) -> rusqlite::Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     let mut put = c.prepare(
         "UPDATE usage_turns
-            SET estimate_usd = (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+            SET estimate_usd = (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
           WHERE model = ?5 AND cost_usd IS NULL AND estimate_usd IS NULL",
     )?;
     let mut n = 0;

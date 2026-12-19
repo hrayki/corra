@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    opencode_costs,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1656,6 +1657,24 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn opencode_costs(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE usage_turns
+         SET cost_usd = NULL, estimate_usd = NULL
+         WHERE agent = 'opencode'
+           AND cost_usd IS NOT NULL
+           AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0
+           AND (
+             cost_usd <= 0
+             OR cost_usd < (input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens) * 0.000000001
+           );
+         UPDATE usage_turns
+         SET estimate_usd = NULL
+         WHERE agent = 'opencode' AND cost_usd IS NULL AND estimate_usd IS NOT NULL AND reasoning_tokens > 0;",
     )?;
     Ok(())
 }
