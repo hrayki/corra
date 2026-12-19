@@ -40,7 +40,7 @@ async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
@@ -1014,11 +1014,14 @@ async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_
     );
 }
 
-#[tokio::test]
-async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued() {
-    use corra_proto::runner::HubMsg;
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path()).await;
+async fn idle_with_runner(
+    dir: &std::path::Path,
+) -> (
+    HubRef,
+    ThreadId,
+    tokio::sync::mpsc::UnboundedReceiver<corra_proto::runner::HubMsg>,
+) {
+    let (hub, thread) = setup(dir).await;
     let machine = hub
         .db()
         .insert_machine(corra_hub::db::NewMachine {
@@ -1044,9 +1047,36 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
         })
         .await
         .unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, Default::default()).await;
     hub.mark_prepared(machine, project);
+    (hub, thread, rx)
+}
+
+async fn poll_while_blocked(
+    future: &mut futures_util::future::BoxFuture<'_, anyhow::Result<bool>>,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<anyhow::Result<bool>> {
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let blocker = tokio::task::spawn_blocking(move || {
+        ready_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+    });
+    ready_rx.await.unwrap();
+    let polled = future.as_mut().poll(cx);
+    let marker = tokio::task::spawn_blocking(|| {});
+    go_tx.send(()).unwrap();
+    blocker.await.unwrap();
+    marker.await.unwrap();
+    polled
+}
+
+#[tokio::test]
+async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued() {
+    use corra_proto::runner::HubMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, mut rx) = idle_with_runner(dir.path()).await;
 
     let (a, b) = tokio::join!(
         hub.send_once(thread, text("first"), None, true, None),
@@ -1061,4 +1091,54 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
         .expect("nothing reached the runner")
         .unwrap();
     assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
+}
+
+#[test]
+fn a_send_whose_earlier_check_went_stale_still_waits_for_the_one_going_now() {
+    use corra_proto::runner::HubMsg;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, thread, mut rx) = idle_with_runner(dir.path()).await;
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut second = hub.send_once(thread, text("second"), None, true, None);
+            for _ in 0..8 {
+                assert!(
+                    poll_while_blocked(&mut second, &mut cx).await.is_pending(),
+                    "the second send finished its checks too soon"
+                );
+            }
+            let first = hub
+                .send_once(thread, text("first"), None, true, None)
+                .await
+                .unwrap();
+            if !first {
+                let sent = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("nothing reached the runner")
+                    .unwrap();
+                assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
+            }
+            let second = loop {
+                match poll_while_blocked(&mut second, &mut cx).await {
+                    std::task::Poll::Pending => {}
+                    std::task::Poll::Ready(result) => break result.unwrap(),
+                }
+            };
+            let mut queued = [first, second];
+            queued.sort();
+            assert_eq!(queued, [false, true]);
+            assert_eq!(waiting(&hub, thread).await, ["first"]);
+            if first {
+                let sent = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("nothing reached the runner")
+                    .unwrap();
+                assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
+            }
+        });
 }

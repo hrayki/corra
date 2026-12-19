@@ -200,20 +200,23 @@ impl Hub {
 
     pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
-            || self
-                .db
-                .read(move |c| {
-                    c.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
-                        [thread.to_string()],
-                        |r| r.get(0),
-                    )
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
-                    false
-                })
+            || self.delivery_on_its_way(thread).await
+    }
+
+    async fn delivery_on_its_way(&self, thread: ThreadId) -> bool {
+        self.db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
+                false
+            })
             || self.taken_unshown(thread)
     }
 
@@ -948,11 +951,26 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
-            if (queue && (self.busy(thread).await || self.delivering(thread).await))
-                || !self.claim_delivery(thread, queue)
-            {
-                self.enqueue_checked(thread, input, client_id, approved, None)
-                    .await?;
+            let mut held = false;
+            let claim = if queue {
+                if self.claim_delivery(thread, true) {
+                    held = true;
+                    !(self.busy(thread).await || self.delivery_on_its_way(thread).await)
+                } else {
+                    false
+                }
+            } else {
+                self.claim_delivery(thread, false);
+                true
+            };
+            if !claim {
+                let queued = self
+                    .enqueue_checked(thread, input, client_id, approved, None)
+                    .await;
+                if held {
+                    self.release_delivery(thread);
+                }
+                queued?;
                 return Ok(true);
             }
             let first = self.unstarted(thread, &input).await.then(|| input.clone());
