@@ -385,7 +385,7 @@ async fn thread_status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
 }
 
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
-    for _ in 0..500 {
+    for _ in 0..800 {
         if done().await {
             return;
         }

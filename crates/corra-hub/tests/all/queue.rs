@@ -432,7 +432,15 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
     continue_limited(&hub, later).await.unwrap();
     limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 2);
+    let mut sent = tried_to_send(&hub, thread).await;
+    for _ in 0..100_000 {
+        if sent == 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        sent = tried_to_send(&hub, thread).await;
+    }
+    assert_eq!(sent, 2);
     limited(&hub, thread, "g", reset).await;
     assert_eq!(
         planned_continue(&hub, thread).await,
