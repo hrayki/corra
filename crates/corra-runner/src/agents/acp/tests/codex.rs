@@ -334,6 +334,58 @@ async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() 
     );
 }
 
+#[tokio::test]
+async fn codex_quota_snapshots_and_updates_become_usage_readings() {
+    let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+    });
+    let init = cx.expect("initialize").await;
+    let mut offered: Value = serde_json::from_str(CODEX_INIT).unwrap();
+    offered["agentCapabilities"]["quota"] = json!({});
+    cx.answer(&init, offered).await;
+    let auth = cx.expect("authenticate").await;
+    cx.answer(&auth, json!({})).await;
+    let new = cx.expect("session/new").await;
+    cx.answer(&new, codex_session()).await;
+    let asked = cx.expect("quota/status").await;
+    cx.answer(&asked, json!({ "pools": [] })).await;
+    let p = cx.expect("session/prompt").await;
+    let snapshot = |used: f64, state: &str, status: &str| {
+        json!({ "pools": [{ "poolId": "codex", "state": state, "meters": [
+            { "meterId": "primary", "usedPercent": used, "window": "PT5H", "label": "5h limit", "resetsAt": "2026-12-20T18:00:00Z", "status": status },
+            { "meterId": "secondary", "usedPercent": 10, "window": "P7D", "label": "Weekly limit", "resetsAt": "2026-12-26T18:00:00Z", "status": "ok" } ] }] })
+    };
+    cx.send(json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": snapshot(30.0, "available", "ok") }))
+        .await;
+    cx.send(json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": snapshot(100.0, "exhausted", "exceeded") }))
+        .await;
+    cx.answer(&p, json!({"stopReason":"end_turn"})).await;
+    let out = drain(&mut rx, ended).await;
+    let readings: Vec<(String, Option<f64>, bool, bool)> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Usage(u) = o {
+                assert!(
+                    u.account.is_some(),
+                    "the reading is tagged with its account"
+                );
+                let w = &u.windows[0];
+                Some((w.key.clone(), w.used_pct, w.blocked, u.complete))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            ("codex.primary".into(), Some(30.0), false, true),
+            ("codex.primary".into(), Some(100.0), true, true),
+        ],
+        "an empty quota answer reports nothing, then each update shows live"
+    );
+}
+
 const CODEX_INIT: &str = r#"{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","title":"Codex","version":"2.13.0"},"agentCapabilities":{"auth":{"logout":{},"status":{}},"providers":{},"loadSession":true,"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"resume":{},"list":{},"close":{},"delete":{},"fork":{},"options":{},"title":{},"additionalDirectories":{},"systemPrompt":{}},"mcpCapabilities":{"acp":true,"http":true,"sse":false},"_meta":{"authStatus":{}}},"authMethods":[{"id":"api-key","name":"API Key","description":"Use an API key to authenticate","_meta":{"api-key":{"provider":"openai"}}},{"id":"chat-gpt","name":"ChatGPT","description":"Use ChatGPT to authenticate"}],"_meta":{"steering":{"supported":true},"sessionRead":{"supported":true}}}"#;
 
 #[tokio::test]

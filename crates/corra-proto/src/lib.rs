@@ -705,6 +705,27 @@ pub struct AgentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub account: Option<String>,
+}
+
+pub fn usage_account(parts: &[(String, String)]) -> Option<String> {
+    if parts.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<&(String, String)> = parts.iter().collect();
+    parts.sort();
+    let mut joined = String::new();
+    for (name, value) in parts {
+        joined.push_str(name);
+        joined.push('=');
+        joined.push_str(value);
+        joined.push('\n');
+    }
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(joined.as_bytes());
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

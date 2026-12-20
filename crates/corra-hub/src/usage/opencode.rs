@@ -45,6 +45,7 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
                         &hub,
                         AgentUsage {
                             source: Some("opencode-go".into()),
+                            account: None,
                             agent: AgentKind::Opencode,
                             updated_at: now_ms(),
                             windows,

@@ -177,6 +177,19 @@ impl Chatgpt<'_> {
             .await
     }
 
+    pub async fn account_part(&self) -> Option<String> {
+        let record = self.stored().await?;
+        let tokens = record.tokens?;
+        if tokens.ended || !tokens.plan() {
+            return None;
+        }
+        record
+            .subject
+            .filter(|s| !s.is_empty())
+            .or_else(|| record.email.filter(|e| !e.is_empty()))
+            .or_else(|| Some("account".to_string()))
+    }
+
     pub async fn usable(&self) -> bool {
         self.stored()
             .await

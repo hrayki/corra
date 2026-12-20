@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
+use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms, usage_account};
 use tokio::sync::oneshot;
 
 use crate::agents::session::Out;
@@ -114,8 +114,13 @@ async fn forward(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     };
     let windows = parse_rate_limit_headers(resp.headers());
     if !windows.is_empty() {
+        let credential = header_str(&parts.headers, "authorization")
+            .or_else(|| header_str(&parts.headers, "x-api-key"));
+        let account = credential
+            .and_then(|value| usage_account(&[("authorization".to_string(), value.to_string())]));
         st.out.usage(AgentUsage {
             source: None,
+            account,
             agent: AgentKind::Claude,
             updated_at: now_ms(),
             windows,

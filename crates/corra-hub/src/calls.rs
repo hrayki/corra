@@ -309,13 +309,21 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
 async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
     let chatgpt = hub.chatgpt();
     if let AppCall::ChatgptFinishSignIn { url } = &call {
-        return chatgpt.finish(url).await;
+        let done = chatgpt.finish(url).await?;
+        hub.reset_usage_check(AgentKind::Codex);
+        crate::usage::clear(hub.db(), AgentKind::Codex).await;
+        crate::usage::publish_current(hub, AgentKind::Codex).await;
+        return Ok(done);
     }
     if matches!(call, AppCall::ChatgptSignIn) {
         return chatgpt.start().await;
     }
     if matches!(call, AppCall::ChatgptSignOut) {
-        return chatgpt.sign_out().await;
+        let done = chatgpt.sign_out().await?;
+        hub.reset_usage_check(AgentKind::Codex);
+        crate::usage::clear(hub.db(), AgentKind::Codex).await;
+        crate::usage::publish_current(hub, AgentKind::Codex).await;
+        return Ok(done);
     }
     if matches!(call, AppCall::ChatgptCancelSignIn) {
         chatgpt.cancel().await;

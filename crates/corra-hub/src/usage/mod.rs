@@ -52,6 +52,13 @@ impl UsageTracker {
     }
 }
 
+fn other_account(stored: &Option<String>, current: &Option<String>) -> bool {
+    match (stored, current) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
 async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     let raw: String = hub
         .db()
@@ -91,6 +98,7 @@ async fn change_stored(
                 .and_then(|raw| serde_json::from_str::<AgentUsage>(&raw).ok())
                 .unwrap_or(AgentUsage {
                     source: None,
+                    account: None,
                     agent,
                     updated_at: now,
                     windows: vec![],
@@ -120,6 +128,13 @@ async fn change_stored(
 
 pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
     let mut u = load_stored(hub, agent).await?;
+    let current = hub
+        .secrets()
+        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
+        .await;
+    if other_account(&u.account, &current) {
+        return None;
+    }
     prune_expired(&mut u.windows, now);
     u.refreshable = false;
     u.error = None;
@@ -150,6 +165,7 @@ pub async fn publish_current(hub: &Hub, agent: AgentKind) {
     let now = now_ms();
     let usage = load(hub, agent, now).await.unwrap_or(AgentUsage {
         source: None,
+        account: None,
         agent,
         updated_at: 0,
         windows: vec![],
@@ -160,10 +176,34 @@ pub async fn publish_current(hub: &Hub, agent: AgentKind) {
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
+pub async fn clear(db: &Db, agent: AgentKind) {
+    change_stored(db, agent, Why::Reading, |current| {
+        if current.windows.is_empty() && current.account.is_none() {
+            return false;
+        }
+        current.windows.clear();
+        current.account = None;
+        current.updated_at = now_ms();
+        true
+    })
+    .await;
+}
+
 pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let agent = incoming.agent;
     let fallback = incoming.clone();
+    let account = hub
+        .secrets()
+        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
+        .await
+        .or(incoming.account.clone());
     let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
+        if other_account(&current.account, &account) {
+            current.windows.clear();
+        }
+        if account.is_some() {
+            current.account = account.clone();
+        }
         let now = now_ms();
         let source = incoming.source.as_deref().unwrap_or("reading");
         let reading = if incoming.complete {
@@ -207,7 +247,17 @@ pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Opti
     if incoming.is_empty() {
         return None;
     }
+    let account = hub
+        .secrets()
+        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
+        .await;
     let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
+        if other_account(&current.account, &account) {
+            current.windows.clear();
+        }
+        if account.is_some() {
+            current.account = account.clone();
+        }
         let now = now_ms();
         merge_windows(
             &mut current.windows,
@@ -238,7 +288,17 @@ pub async fn record_limit_hit(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, 140));
+    let account = hub
+        .secrets()
+        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
+        .await;
     let changed = change_stored(hub.db(), agent, Why::Hit(thread), move |current| {
+        if other_account(&current.account, &account) {
+            return false;
+        }
+        if account.is_some() {
+            current.account = account.clone();
+        }
         let now = now_ms();
         let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
         prune_expired(&mut current.windows, now);
@@ -322,6 +382,7 @@ pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::R
     let now = now_ms();
     Ok(load(hub, agent, now).await.unwrap_or(AgentUsage {
         source: None,
+        account: None,
         agent,
         updated_at: 0,
         windows: vec![],

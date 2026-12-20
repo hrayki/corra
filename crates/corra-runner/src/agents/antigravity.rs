@@ -345,6 +345,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
     }
     Ok(AgentUsage {
         source: Some("antigravity".into()),
+        account: None,
         agent: AgentKind::Antigravity,
         updated_at: now_ms(),
         windows,

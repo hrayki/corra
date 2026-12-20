@@ -577,6 +577,10 @@ impl Hub {
         self.usage.claim(agent, now, gap)
     }
 
+    pub(crate) fn reset_usage_check(&self, agent: AgentKind) {
+        self.usage.reset(agent);
+    }
+
     pub(crate) fn cached_pr(
         &self,
         key: &(String, String),

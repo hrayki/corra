@@ -143,6 +143,7 @@ impl Hub {
     async fn credential_changed(&self, name: &str) {
         for agent in crate::keys::agents_signing_in_with(name) {
             self.usage.reset(agent);
+            crate::usage::clear(self.db(), agent).await;
             crate::usage::publish_current(self, agent).await;
         }
         if name == crate::keys::EXA {

@@ -41,6 +41,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
         &dir,
         &AgentUsage {
             source: None,
+            account: None,
             agent: AgentKind::Claude,
             updated_at: now - 60_000,
             windows: vec![],
@@ -56,6 +57,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
         &hub,
         AgentUsage {
             source: None,
+            account: None,
             agent: AgentKind::Claude,
             updated_at: now,
             windows: vec![
@@ -104,6 +106,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
         &dir,
         &AgentUsage {
             source: None,
+            account: None,
             agent: AgentKind::Antigravity,
             updated_at: now - 30_000,
             windows: vec![UsageWindow {
@@ -258,6 +261,7 @@ fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
 fn reading(windows: Vec<UsageWindow>) -> AgentUsage {
     AgentUsage {
         source: None,
+        account: None,
         agent: AgentKind::Claude,
         updated_at: now_ms(),
         windows,
@@ -735,6 +739,7 @@ async fn opencode_thread(hub: &HubRef) -> corra_proto::ThreadId {
 fn complete(source: &str, windows: Vec<UsageWindow>) -> AgentUsage {
     AgentUsage {
         source: Some(source.into()),
+        account: None,
         agent: AgentKind::Opencode,
         complete: true,
         ..reading(windows)
@@ -764,6 +769,7 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
         &hub,
         AgentUsage {
             source: Some("hit".into()),
+            account: None,
             agent: AgentKind::Opencode,
             ..reading(vec![meter(100.0, true)])
         },
@@ -798,6 +804,7 @@ async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
         &hub,
         AgentUsage {
             source: Some("codex".into()),
+            account: None,
             agent: AgentKind::Codex,
             updated_at: now,
             windows: vec![window("primary", "5-hour", 39.0, reset)],
@@ -811,6 +818,7 @@ async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
         &hub,
         AgentUsage {
             source: Some("codex".into()),
+            account: None,
             agent: AgentKind::Codex,
             updated_at: now + 1000,
             windows: vec![],
@@ -1349,4 +1357,114 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
         )
         .unwrap();
     assert_eq!(triggers, 11);
+}
+
+#[tokio::test]
+async fn changing_a_login_key_clears_the_stored_usage_for_its_agents() {
+    let (_dir, hub) = test_hub().await;
+    let now = now_ms();
+    let mut blocked_window = window("five_hour", "5-hour", 100.0, now + 3_600_000);
+    blocked_window.blocked = true;
+    let blocked_reading = || AgentUsage {
+        agent: AgentKind::Claude,
+        windows: vec![blocked_window.clone()],
+        ..reading(vec![])
+    };
+    usage::ingest_usage(&hub, blocked_reading()).await;
+    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
+    hub.set_credential("anthropic.api_key", "sk-one")
+        .await
+        .unwrap();
+    assert!(
+        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
+        "putting the first key in clears the machine account's windows"
+    );
+    usage::ingest_usage(&hub, blocked_reading()).await;
+    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
+    hub.set_credential("anthropic.api_key", "sk-two")
+        .await
+        .unwrap();
+    assert!(
+        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
+        "changing the key clears the old key's windows"
+    );
+    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
+    usage::ingest_usage(&hub, blocked_reading()).await;
+    hub.delete_credential("anthropic.api_key").await.unwrap();
+    assert!(
+        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
+        "removing the key clears its windows too"
+    );
+}
+
+#[tokio::test]
+async fn a_reading_from_another_account_clears_the_previous_accounts_windows() {
+    let (_dir, hub) = test_hub().await;
+    let now = now_ms();
+    let mut blocked_window = window("five_hour", "5-hour", 100.0, now + 3_600_000);
+    blocked_window.blocked = true;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("acp-quota".into()),
+            account: Some("old-account".into()),
+            agent: AgentKind::Claude,
+            updated_at: now,
+            windows: vec![blocked_window],
+            error: None,
+            refreshable: false,
+            complete: true,
+        },
+    )
+    .await;
+    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
+    let shown = usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("acp-quota".into()),
+            account: Some("new-account".into()),
+            agent: AgentKind::Claude,
+            updated_at: now + 1,
+            windows: vec![window("five_hour", "5-hour", 10.0, now + 3_600_000)],
+            error: None,
+            refreshable: false,
+            complete: true,
+        },
+    )
+    .await;
+    assert_eq!(shown.account.as_deref(), Some("new-account"));
+    let loaded = usage::load(&hub, AgentKind::Claude, now).await.unwrap();
+    assert_eq!(loaded.windows.len(), 1);
+    assert_eq!(loaded.windows[0].used_pct, Some(10.0));
+    assert!(!loaded.windows[0].blocked);
+    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
+}
+
+#[tokio::test]
+async fn stored_usage_stops_showing_when_the_hub_login_changes_under_it() {
+    let (_dir, hub) = test_hub().await;
+    let now = now_ms();
+    hub.secrets()
+        .set("anthropic.api_key", "sk-one")
+        .await
+        .unwrap();
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            agent: AgentKind::Claude,
+            windows: vec![window("five_hour", "5-hour", 42.0, now + 3_600_000)],
+            ..reading(vec![])
+        },
+    )
+    .await;
+    assert!(usage::load(&hub, AgentKind::Claude, now).await.is_some());
+    hub.secrets()
+        .set("anthropic.api_key", "sk-two")
+        .await
+        .unwrap();
+    assert!(
+        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
+        "readings kept under the old key stop showing once the login changes"
+    );
+    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
 }

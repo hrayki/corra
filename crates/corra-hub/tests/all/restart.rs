@@ -790,6 +790,7 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     };
     let usage = AgentUsage {
         source: None,
+        account: None,
         agent: AgentKind::Antigravity,
         updated_at: now_ms(),
         windows: vec![UsageWindow {

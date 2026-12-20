@@ -1,4 +1,4 @@
-use corra_proto::{AgentUsage, UsageWindow, now_ms};
+use corra_proto::{AgentUsage, UsageWindow, now_ms, usage_account};
 use serde_json::Value;
 
 use super::{Acp, State};
@@ -22,15 +22,38 @@ pub(super) async fn ask(ctx: &SessionCtx, acp: &mut Acp, st: &State) {
 }
 
 pub(super) fn show(ctx: &SessionCtx, st: &State, snapshot: &Value) {
+    let windows = windows(snapshot);
+    if windows.is_empty() {
+        return;
+    }
     ctx.out.usage(AgentUsage {
         source: Some("acp-quota".into()),
+        account: account_of(ctx),
         agent: st.agent.kind(),
         updated_at: now_ms(),
-        windows: windows(snapshot),
+        windows,
         error: None,
         refreshable: false,
         complete: true,
     });
+}
+
+fn account_of(ctx: &SessionCtx) -> Option<String> {
+    let vars: Vec<String> = ctx
+        .spec
+        .agent
+        .logins()
+        .iter()
+        .flat_map(|group| group.iter().map(|key| key.var.to_string()))
+        .collect();
+    let parts: Vec<(String, String)> = ctx
+        .spec
+        .agent_env
+        .iter()
+        .filter(|(name, value)| vars.contains(name) && !value.trim().is_empty())
+        .cloned()
+        .collect();
+    usage_account(&parts)
 }
 
 pub(super) fn resets_at(error: &Value) -> Option<i64> {
