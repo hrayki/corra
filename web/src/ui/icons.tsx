@@ -1,9 +1,11 @@
-import { For, Show, createUniqueId, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
+import { authVersion } from '../lib/auth'
 import { paired } from '../lib/catalog'
+import { hubConnected } from '../lib/state'
 import { blobSrc } from '../lib/upload'
 import type { Project } from '../proto/Project'
 
@@ -239,18 +241,70 @@ const BRAND_ICONS: Record<string, (props: MarkProps) => JSX.Element> = {
 
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {
   const size = () => props.size ?? 16
+  const [attempt, setAttempt] = createSignal(0)
+  const [failed, setFailed] = createSignal(false)
+  const [online, setOnline] = createSignal(0)
+  let lastIcon: string | null | undefined
+  let seenConnected = untrack(hubConnected)
+  let seenAuth = untrack(authVersion)
+  let seenOnline = 0
+  let generation = 0
+  let requestedGeneration = 0
+  const retry = () => {
+    setFailed(false)
+    setAttempt((n) => n + 1)
+  }
+  createEffect(() => {
+    const icon = props.project?.icon
+    if (icon === lastIcon) return
+    lastIcon = icon
+    setFailed(false)
+    setAttempt(0)
+  })
+  createEffect(() => {
+    const connected = hubConnected()
+    const auth = authVersion()
+    const onlineNow = online()
+    const reopened = connected && !seenConnected
+    const authChanged = auth !== seenAuth
+    const backOnline = onlineNow !== seenOnline
+    seenConnected = connected
+    seenAuth = auth
+    seenOnline = onlineNow
+    if (!reopened && !authChanged && !backOnline) return
+    generation += 1
+    if (failed()) retry()
+  })
+  onMount(() => {
+    const back = () => setOnline((n) => n + 1)
+    window.addEventListener('online', back)
+    onCleanup(() => window.removeEventListener('online', back))
+  })
+  const src = (icon: string) => {
+    requestedGeneration = generation
+    const base = blobSrc(icon, 'image/png')
+    const n = attempt()
+    return n ? `${base}&retry=${n}` : base
+  }
   return (
     <Show when={props.project?.icon}>
       {(icon) => (
         <img
           data-ui="project-icon"
-          src={blobSrc(icon(), 'image/png')}
+          src={src(icon())}
           alt=""
           width={size()}
           height={size()}
           draggable={false}
           class={`shrink-0 rounded-sm object-contain ${props.class ?? ''}`}
           style={{ width: `${size()}px`, height: `${size()}px` }}
+          onError={() => {
+            if (generation !== requestedGeneration) {
+              retry()
+              return
+            }
+            setFailed(true)
+          }}
         />
       )}
     </Show>

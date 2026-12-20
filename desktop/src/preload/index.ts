@@ -26,6 +26,9 @@ const api: CorraDesktopApi = {
     switch: invoke("corra:hubs:switch"),
     remove: invoke("corra:hubs:remove"),
   },
+  auth: {
+    setToken: invoke("corra:auth:set-token"),
+  },
   local: {
     state: invoke("corra:local:state"),
     open: invoke("corra:local:open"),

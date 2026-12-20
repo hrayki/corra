@@ -70,6 +70,7 @@ export type Invokes = {
   "corra:hubs:add": (input: { name: string; url: string }) => HubProfile;
   "corra:hubs:switch": (id: string) => HubProfile;
   "corra:hubs:remove": (id: string) => boolean;
+  "corra:auth:set-token": (hubUrl: string, token: string | null) => boolean;
   "corra:local:state": () => LocalState | null;
   "corra:local:open": (pipe: number) => void;
   "corra:local:send": (pipe: number, line: string) => void;
@@ -115,6 +116,9 @@ export type CorraDesktopApi = {
     add: Invoke<"corra:hubs:add">;
     switch: Invoke<"corra:hubs:switch">;
     remove: Invoke<"corra:hubs:remove">;
+  };
+  auth: {
+    setToken: Invoke<"corra:auth:set-token">;
   };
   local: {
     state: Invoke<"corra:local:state">;

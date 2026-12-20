@@ -22,6 +22,7 @@ import {
   handleCorraAppRequest,
   resolveStartTarget,
   resolveStaticAsset,
+  setHubAuthToken,
 } from "../src/main/protocol.ts";
 import { pairRunner, runnerPaths } from "../src/main/runner.ts";
 import {
@@ -278,6 +279,147 @@ test("corra-app protocol serves bundled UI safely and proxies hub auth requests"
     assert.equal(offline.status, 502);
   } finally {
     fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("Desktop signs proxied blob requests with the shared token, forgets refused tokens, and never caches failures", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-blob-"));
+  const webDir = path.join(home, "web");
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+  const png = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+  ]);
+  const sha = crypto.createHash("sha256").update(png).digest("hex");
+  const seen: Array<{ url: string; auth: string | undefined }> = [];
+  let accepted = "Bearer saved";
+  const server = http.createServer((req, res) => {
+    seen.push({ url: req.url ?? "", auth: req.headers.authorization });
+    if (req.url === "/auth/logout") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    if (req.headers.authorization !== accepted) {
+      res.writeHead(401, {
+        "content-type": "text/plain",
+        "cache-control": "public, max-age=600",
+      });
+      res.end("unauthorized");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "image/png",
+      "cache-control": "private, max-age=31536000, immutable",
+    });
+    res.end(png);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const hubUrl = `http://127.0.0.1:${port}`;
+  const otherHub = "https://other-hub.example.test";
+  const opts = { webDir: () => webDir, activeHubUrl: () => hubUrl };
+  const fetchBlob = () =>
+    handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}${blobSrc(sha, "image/png")}`),
+      opts,
+    );
+  let closed = false;
+  try {
+    setHubAuthToken(otherHub, "other");
+    const notShared = await fetchBlob();
+    assert.equal(notShared.status, 401);
+    await notShared.text();
+    assert.equal(seen.at(-1)?.auth, undefined);
+    setHubAuthToken(otherHub, null);
+
+    setHubAuthToken(`${hubUrl}/`, "saved");
+    const first = await fetchBlob();
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await first.arrayBuffer()), png);
+    assert.equal(seen.at(-1)?.auth, "Bearer saved");
+
+    accepted = "Bearer rotated";
+    setHubAuthToken(hubUrl, "rotated");
+    const rotated = await fetchBlob();
+    assert.equal(rotated.status, 200);
+    await rotated.arrayBuffer();
+    assert.equal(seen.at(-1)?.auth, "Bearer rotated");
+
+    setHubAuthToken(hubUrl, "stale");
+    const denied = await fetchBlob();
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get("cache-control"), "no-store");
+    await denied.text();
+    assert.equal(seen.at(-1)?.auth, "Bearer stale");
+    const afterDenied = await fetchBlob();
+    assert.equal(afterDenied.status, 401);
+    assert.equal(afterDenied.headers.get("cache-control"), "no-store");
+    await afterDenied.text();
+    assert.equal(seen.at(-1)?.auth, undefined);
+
+    setHubAuthToken(hubUrl, "saved");
+    accepted = "Bearer saved";
+    const logout = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/logout`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer saved",
+        },
+        body: "{}",
+      }),
+      opts,
+    );
+    assert.equal(logout.status, 200);
+    await logout.text();
+    assert.equal(seen.at(-1)?.url, "/auth/logout");
+    assert.equal(seen.at(-1)?.auth, "Bearer saved");
+    const afterLogout = await fetchBlob();
+    assert.equal(afterLogout.status, 401);
+    assert.equal(afterLogout.headers.get("cache-control"), "no-store");
+    await afterLogout.text();
+    assert.equal(seen.at(-1)?.auth, undefined);
+
+    setHubAuthToken(hubUrl, "saved");
+    const loggedOutRemembered = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/logout`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+      opts,
+    );
+    assert.equal(loggedOutRemembered.status, 200);
+    await loggedOutRemembered.text();
+    assert.equal(seen.at(-1)?.url, "/auth/logout");
+    assert.equal(seen.at(-1)?.auth, "Bearer saved");
+    const afterRemembered = await fetchBlob();
+    assert.equal(afterRemembered.status, 401);
+    await afterRemembered.text();
+    assert.equal(seen.at(-1)?.auth, undefined);
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    closed = true;
+    const unreachable = await fetchBlob();
+    assert.equal(unreachable.status, 502);
+    assert.equal(unreachable.headers.get("cache-control"), "no-store");
+    await unreachable.text();
+    const noHub = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}${blobSrc(sha, "image/png")}`),
+      { ...opts, activeHubUrl: () => null },
+    );
+    assert.equal(noHub.status, 503);
+    assert.equal(noHub.headers.get("cache-control"), "no-store");
+    await noHub.text();
+  } finally {
+    setHubAuthToken(otherHub, null);
+    setHubAuthToken(hubUrl, null);
+    if (!closed) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

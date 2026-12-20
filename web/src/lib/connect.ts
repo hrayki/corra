@@ -1,7 +1,7 @@
 import { produce } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import type { LocalState } from '../proto/LocalState'
-import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
+import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin, syncDeviceToken } from './auth'
 import { desktop } from './bridge'
 import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCachedSnapshot, type SnapshotMessage } from './cache'
 import { Conn, deviceQuery, type ConnSocket } from './conn'
@@ -242,7 +242,7 @@ function startConn(opts: StartConn): number {
   const signedOut = () => {
     clearTimeout(snapSaveTimer)
     clearDownNotice()
-    clearDeviceToken()
+    void clearDeviceToken()
     void clearCache(scope)
     setHub('signin')
   }
@@ -454,11 +454,13 @@ export async function boot() {
       }
       setState('connection', 'runner-linked')
       setHubOrigin(choice.hubUrl)
+      await syncDeviceToken()
       connectRunner(true)
       return
     case 'hub':
       setState('connection', 'hub')
       setHubOrigin(choice.hubUrl)
+      await syncDeviceToken()
       connectHub(choice.hubUrl, true)
       return
     case 'none':

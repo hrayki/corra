@@ -231,3 +231,63 @@ test('Desktop boot picks the linked runner, the local-only runner, or the hub', 
   })
   assert.deepEqual(chooseConnection(null, null), { kind: 'none' })
 })
+
+test('Desktop links the runner across loopback aliases of the same hub', () => {
+  const runner = (hub_url: string) => ({ hub_url })
+  const linked = (active: string, reported: string) =>
+    assert.deepEqual(chooseConnection(active, runner(reported)), {
+      kind: 'runner',
+      linked: true,
+      hubUrl: active,
+    })
+  const separate = (active: string, reported: string) =>
+    assert.deepEqual(chooseConnection(active, runner(reported)), {
+      kind: 'hub',
+      hubUrl: active,
+    })
+  const aliases = ['http://localhost:7830', 'http://127.0.0.1:7830', 'http://[::1]:7830']
+  for (const active of aliases) {
+    for (const reported of aliases) linked(active, reported)
+  }
+  linked('http://localhost:7830', 'HTTP://LOCALHOST:7830/')
+  linked('http://127.0.0.1:7830', 'http://localhost:7830//')
+  linked('http://localhost:7830', 'http://[0:0:0:0:0:0:0:1]:7830')
+  linked('http://localhost', 'http://127.0.0.1:80/')
+  linked('http://127.0.0.1:80', 'http://[::1]')
+  linked('https://localhost:443', 'https://127.0.0.1')
+  linked('https://[::1]', 'https://localhost:443/')
+  linked('http://localhost:7830', '  http://127.0.0.1:7830/  ')
+
+  separate('http://127.0.0.1:7830', 'http://localhost:7831')
+  separate('http://localhost:7830', 'http://localhost:7831')
+  separate('http://localhost:80', 'http://127.0.0.1:8080')
+  separate('http://localhost:7830', 'https://localhost:7830')
+  separate('https://127.0.0.1:7830', 'http://localhost:7830')
+  separate('http://localhost:7830', 'https://[::1]:7830')
+  separate('http://localhost:7830', 'http://192.168.1.10:7830')
+  separate('http://localhost:7830', 'http://127.0.0.2:7830')
+  separate('http://localhost:7830', 'http://0.0.0.0:7830')
+})
+
+test('Desktop links non-loopback hubs by their normalized scheme, host, and port', () => {
+  const runner = (hub_url: string) => ({ hub_url })
+  const linked = (active: string, reported: string) =>
+    assert.deepEqual(chooseConnection(active, runner(reported)), {
+      kind: 'runner',
+      linked: true,
+      hubUrl: active,
+    })
+  const separate = (active: string, reported: string) =>
+    assert.deepEqual(chooseConnection(active, runner(reported)), {
+      kind: 'hub',
+      hubUrl: active,
+    })
+  linked('https://hub.test', 'https://hub.test/')
+  linked('https://hub.test', 'https://HUB.TEST:443')
+  linked('https://hub.test:8443', 'https://hub.test:8443/')
+  linked('http://hub.test', 'http://hub.test:80/')
+  separate('https://hub.test', 'https://hub.test:8443')
+  separate('https://hub.test', 'http://hub.test')
+  separate('https://hub.test:443', 'https://hub.test:8443')
+  separate('https://hub.test', 'https://other.test')
+})

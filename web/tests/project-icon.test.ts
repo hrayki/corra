@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -12,6 +12,10 @@ const fakeTransport = path.join(web, 'tests', 'project-icon', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
+const blobRequests: string[] = []
+const failingBlobs = new Set<string>()
+type BlobHold = { started: () => void; released: Promise<void> }
+const blobHolds = new Map<string, BlobHold>()
 
 const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
@@ -27,8 +31,23 @@ before(async () => {
         name: 'project-icon-hub',
         enforce: 'pre',
         configureServer(server) {
-          server.middlewares.use((req, res, next) => {
+          server.middlewares.use(async (req, res, next) => {
             if (req.url?.startsWith('/blob/')) {
+              blobRequests.push(req.url)
+              const sha = req.url.slice('/blob/'.length).split('?')[0]
+              const failing = failingBlobs.has(sha)
+              const hold = blobHolds.get(sha)
+              if (hold) {
+                hold.started()
+                await hold.released
+                blobHolds.delete(sha)
+              }
+              if (failing) {
+                res.statusCode = 401
+                res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+                res.end('missing')
+                return
+              }
               res.statusCode = 200
               res.setHeader('content-type', 'image/png')
               res.end(Buffer.from(photo, 'base64'))
@@ -116,6 +135,131 @@ test('an icon file over 2 MB is rejected before it is read', async () => {
     const calls = await page.evaluate(() => window.iconCalls.filter((c) => c.op === 'set_project_icon'))
     assert.equal(calls.length, 0)
   } finally {
+    await context.close()
+  }
+})
+
+const svgIcon = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#d9480f"/></svg>',
+)
+
+const chooseIcon = (page: Page) =>
+  page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svgIcon })
+
+const allIconsFailed = (page: Page) =>
+  page.waitForFunction(() => {
+    const images = [...document.querySelectorAll('img[src^="/blob/"]')]
+    return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 0)
+  })
+
+const allIconsLoaded = (page: Page) =>
+  page.waitForFunction(() => {
+    const images = [...document.querySelectorAll('img[src^="/blob/"]')]
+    return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
+  })
+
+test('a project icon that failed retries once the hub connects again', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  const sha = '1'.repeat(64)
+  blobRequests.length = 0
+  failingBlobs.add(sha)
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await page.evaluate(() => window.setHubConnection(false))
+    await chooseIcon(page)
+    await allIconsFailed(page)
+    const failed = [...blobRequests]
+    assert.ok(failed.length > 0)
+    assert.ok(failed.every((url) => url === `/blob/${sha}?type=image%2Fpng`))
+
+    failingBlobs.delete(sha)
+    await page.evaluate(() => window.setHubConnection(true))
+    await allIconsLoaded(page)
+    const retried = blobRequests.slice(failed.length)
+    assert.ok(retried.length > 0)
+    assert.ok(retried.every((url) => url === `/blob/${sha}?type=image%2Fpng&retry=1`))
+  } finally {
+    failingBlobs.delete(sha)
+    await context.close()
+  }
+})
+
+test('a failed icon retries when the connection reopens before its error arrives', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  const sha = '1'.repeat(64)
+  blobRequests.length = 0
+  failingBlobs.add(sha)
+  let started!: () => void
+  const requestStarted = new Promise<void>((resolve) => (started = resolve))
+  let release!: () => void
+  const released = new Promise<void>((resolve) => (release = resolve))
+  blobHolds.set(sha, { started, released })
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await page.evaluate(() => window.setHubConnection(false))
+    await chooseIcon(page)
+    await requestStarted
+    await page.evaluate(() => window.setHubConnection(true))
+    failingBlobs.delete(sha)
+    release()
+    await allIconsLoaded(page)
+    assert.deepEqual(blobRequests, [`/blob/${sha}?type=image%2Fpng`, `/blob/${sha}?type=image%2Fpng&retry=1`])
+  } finally {
+    blobHolds.delete(sha)
+    failingBlobs.delete(sha)
+    release()
+    await context.close()
+  }
+})
+
+test('a failed icon retries when the browser comes back online', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  const sha = '1'.repeat(64)
+  blobRequests.length = 0
+  failingBlobs.add(sha)
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await chooseIcon(page)
+    await allIconsFailed(page)
+    const failed = [...blobRequests]
+    assert.deepEqual(failed, [`/blob/${sha}?type=image%2Fpng`])
+
+    failingBlobs.delete(sha)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await allIconsLoaded(page)
+    assert.deepEqual(blobRequests.slice(failed.length), [`/blob/${sha}?type=image%2Fpng&retry=1`])
+  } finally {
+    failingBlobs.delete(sha)
+    await context.close()
+  }
+})
+
+test('a failed icon retries after its sign-in is synced again', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  const sha = '1'.repeat(64)
+  blobRequests.length = 0
+  failingBlobs.add(sha)
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await chooseIcon(page)
+    await allIconsFailed(page)
+    const failed = [...blobRequests]
+    assert.deepEqual(failed, [`/blob/${sha}?type=image%2Fpng`])
+
+    failingBlobs.delete(sha)
+    await page.evaluate(() => window.syncAuth())
+    await allIconsLoaded(page)
+    assert.deepEqual(blobRequests.slice(failed.length), [`/blob/${sha}?type=image%2Fpng&retry=1`])
+  } finally {
+    failingBlobs.delete(sha)
     await context.close()
   }
 })

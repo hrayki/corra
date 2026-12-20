@@ -17,10 +17,28 @@ export type ConnectionChoice =
   | { kind: 'hub'; hubUrl: string }
   | { kind: 'none' }
 
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1'
+}
+
+function sameHub(a: string, b: string): boolean {
+  let x: URL
+  let y: URL
+  try {
+    x = new URL(a.trim())
+    y = new URL(b.trim())
+  } catch {
+    return hostOf(a.trim()) === hostOf(b.trim())
+  }
+  if (x.protocol !== y.protocol || x.port !== y.port) return false
+  return x.hostname === y.hostname || (isLoopback(x.hostname) && isLoopback(y.hostname))
+}
+
 export function chooseConnection(activeUrl: string | null | undefined, runner: Pick<LocalState, 'hub_url'> | null): ConnectionChoice {
   const active = activeUrl?.trim() || null
   if (active) {
-    if (runner && runner.hub_url.trim() && hostOf(runner.hub_url) === hostOf(active)) {
+    if (runner && runner.hub_url.trim() && sameHub(runner.hub_url, active)) {
       return { kind: 'runner', linked: true, hubUrl: active }
     }
     return { kind: 'hub', hubUrl: active }
