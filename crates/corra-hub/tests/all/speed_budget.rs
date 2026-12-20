@@ -2,7 +2,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 
 use corra_hub::hub::{HubRef, NewProject};
-use corra_proto::app::HubToApp;
+use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::*;
 use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
@@ -625,16 +625,19 @@ async fn subscribe_catches_live_events_committed_during_window() {
     .await
     .unwrap();
     let mut got: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    let mut blocks: Vec<corra_proto::FoldBlock> = vec![];
     let mut from_seq = 0_i64;
     let sub_last = loop {
         let (_, _, msg) = next_app_msg(&mut ws).await;
         if let HubToApp::Window {
             events,
             from_seq: f,
+            folds,
             ..
         } = msg
         {
             from_seq = f;
+            blocks.extend(folds.unwrap_or_default());
             for e in events {
                 got.insert(e.seq);
             }
@@ -658,12 +661,49 @@ async fn subscribe_catches_live_events_committed_during_window() {
         }
     }
     assert!(sub_last >= from_seq && from_seq > 0);
+    assert!(
+        !blocks.is_empty(),
+        "a huge folded turn should come back folded"
+    );
+    let folded = folded_seqs(&blocks);
+    assert!(
+        got.is_disjoint(&folded),
+        "the window sent folded events it also marked folded"
+    );
     for seq in from_seq..=db_last {
         assert!(
-            got.contains(&seq),
+            got.contains(&seq) || folded.contains(&seq),
             "lost seq {seq} in [{from_seq}..={db_last}]"
         );
     }
+    let ranges: Vec<corra_proto::FoldRange> = blocks
+        .iter()
+        .flat_map(|b| b.ranges.iter().cloned())
+        .collect();
+    let fetched = corra_hub::calls::exec_call(
+        &hub,
+        AppCall::FoldEvents {
+            thread: heavy,
+            ranges,
+        },
+    )
+    .await
+    .unwrap();
+    let fetched: Vec<StoredEvent> = serde_json::from_value(fetched).unwrap();
+    let fetched: std::collections::BTreeSet<i64> = fetched.into_iter().map(|e| e.seq).collect();
+    assert_eq!(fetched, folded, "folding lost or duplicated events");
+}
+
+fn folded_seqs(blocks: &[corra_proto::FoldBlock]) -> std::collections::BTreeSet<i64> {
+    let mut folded = std::collections::BTreeSet::new();
+    for b in blocks {
+        for r in &b.ranges {
+            for seq in r.from_seq..=r.to_seq {
+                folded.insert(seq);
+            }
+        }
+    }
+    folded
 }
 
 #[tokio::test]

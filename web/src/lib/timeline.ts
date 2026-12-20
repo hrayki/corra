@@ -11,6 +11,8 @@ import type { NoticeLevel } from '../proto/NoticeLevel'
 import type { RepoCheckpoint } from '../proto/RepoCheckpoint'
 import type { Choice } from '../proto/Choice'
 import type { HarnessInfo } from '../proto/HarnessInfo'
+import type { FoldBlock } from '../proto/FoldBlock'
+import type { FoldRange } from '../proto/FoldRange'
 
 export type ItemView = {
   id: string
@@ -31,11 +33,20 @@ export type RequestView = {
   response?: RequestResponse
 }
 
+export type FoldView = {
+  turn: string
+  steps: number
+  ranges: FoldRange[]
+}
+
+export type FoldEntry = { type: 'fold'; fold: FoldView }
+
 export type Entry =
   | { type: 'item'; item: ItemView }
   | { type: 'request'; request: RequestView }
   | { type: 'notice'; level: NoticeLevel; text: string; ts: number }
   | { type: 'compacted'; trigger?: string; pre_tokens?: number; duration_ms?: number }
+  | FoldEntry
 
 export type TurnView = {
   id: string
@@ -72,7 +83,13 @@ export type ThreadView = {
 
 export const isWork = (e: Entry) =>
   (e.type === 'item' && (e.item.body.type === 'tool_call' || e.item.body.type === 'reasoning' || e.item.body.type === 'todos')) ||
-  (e.type === 'request' && !!e.request.response)
+  (e.type === 'request' && !!e.request.response) ||
+  e.type === 'fold'
+
+export const foldKey = (fold: { turn: string; ranges: FoldRange[] }) =>
+  `${fold.turn}:${fold.ranges.map((r) => `${r.from_seq}-${r.to_seq}`).join(',')}`
+
+export const foldHasSeq = (fold: { ranges: FoldRange[] }, seq: number) => fold.ranges.some((r) => seq >= r.from_seq && seq <= r.to_seq)
 
 const isThought = (e: Entry) => e.type === 'item' && e.item.body.type === 'reasoning'
 
@@ -143,10 +160,37 @@ function turnOf(v: ThreadView, id: string, ts: number): TurnView | undefined {
   return v.partial ? findTurn(v, id) : ensureTurn(v, id, ts)
 }
 
-export function buildView(events: StoredEvent[], partial: boolean): ThreadView {
+function insertFold(t: TurnView, entry: FoldEntry, at: number) {
+  let seen = 0
+  let index = t.entries.length
+  for (let i = 0; i < t.entries.length; i++) {
+    const e = t.entries[i]
+    if (e.type === 'fold') continue
+    if (e.type === 'item' && e.item.parent) continue
+    if (seen === at) {
+      index = i
+      break
+    }
+    seen++
+  }
+  t.entries.splice(index, 0, entry)
+}
+
+export function buildView(events: StoredEvent[], partial: boolean, folds: FoldBlock[] = []): ThreadView {
   const v = emptyView()
   v.partial = partial
   for (const e of events) apply(v, e)
+  if (folds.length) {
+    const ordered = folds
+      .map((f) => ({ f, turn: v.turns.findIndex((t) => t.id === f.turn), at: f.at }))
+      .filter((x) => x.turn >= 0)
+      .sort((a, b) => a.turn - b.turn || a.at - b.at)
+    for (const { f } of ordered) {
+      const t = v.turns.find((x) => x.id === f.turn)
+      if (!t) continue
+      insertFold(t, { type: 'fold', fold: { turn: f.turn, steps: f.steps, ranges: f.ranges } }, f.at)
+    }
+  }
   return v
 }
 

@@ -5,6 +5,24 @@ use ts_rs::TS;
 
 use crate::{AgentSettings, InputPart, ThreadId};
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FoldRange {
+    pub from_seq: i64,
+    pub to_seq: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FoldBlock {
+    pub turn: String,
+    pub at: u32,
+    pub steps: u32,
+    pub ranges: Vec<FoldRange>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]

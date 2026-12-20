@@ -3,7 +3,7 @@ import Search from 'lucide-solid/icons/search'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import X from 'lucide-solid/icons/x'
-import { eventsOf, findIn, loadEarlier, loadingEarlier } from '../lib/feed'
+import { ensureEvent, eventsOf, findIn, foldAt, loadEarlier, loadingEarlier } from '../lib/feed'
 import { state } from '../lib/state'
 import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
 import type { FindHit } from '../proto/FindHit'
@@ -60,11 +60,18 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   let input: HTMLInputElement | undefined
   let moves = 0
 
+  const atOf = (seq: number) => {
+    const at = itemAt(eventsOf(thread), seq)
+    if (at) return at
+    const fold = foldAt(thread, seq)
+    return fold ? { turn: fold.turn, item: '' } : undefined
+  }
+
   const spot = () => {
     const r = result()
     const s = r && spotAt(r.hits, index())
     if (!r || !s) return null
-    const at = itemAt(eventsOf(thread), r.hits[s.hit].seq)
+    const at = atOf(r.hits[s.hit].seq)
     return at ? { ...at, at: s.at } : null
   }
 
@@ -106,7 +113,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
 
   const anchorOf = (seq: number) => {
     const sc = opts.scroller()
-    const at = itemAt(eventsOf(thread), seq)
+    const at = atOf(seq)
     if (!sc || !at) return null
     return messageEl(sc, at.item) ?? sc.querySelector(`[data-turn="${CSS.escape(at.turn)}"]`)
   }
@@ -159,11 +166,21 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     if (!r || !s) return paint()
     const seq = r.hits[s.hit].seq
     let at = itemAt(eventsOf(thread), seq)
+    if (!at) {
+      await ensureEvent(thread, seq).catch(() => {})
+      if (g !== moves) return
+      at = itemAt(eventsOf(thread), seq)
+    }
     if ((!at || !shows(state.views[thread], at.item)) && state.earlier[thread] != null) {
       opts.unstick()
       await loadEarlier(thread, seq).catch(() => {})
       if (g !== moves) return
       at = itemAt(eventsOf(thread), seq)
+      if (!at) {
+        await ensureEvent(thread, seq).catch(() => {})
+        if (g !== moves) return
+        at = itemAt(eventsOf(thread), seq)
+      }
     }
     if (!at) return paint()
     const sc = opts.scroller()

@@ -412,3 +412,24 @@ test('a slimmed window with stubbed item_started keeps the exact order and start
   assert.ok(ag && ag.type === 'item')
   assert.equal((ag.item.ended ?? 0) - (ag.item.at ?? 0), 90_000)
 })
+
+test('a folded block keeps its place as one work item with its step count', () => {
+  seq = 0
+  const v = buildView(
+    [
+      ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
+      said('t1', 't1:input', 1000, 'go'),
+      answer('t1', 'm', 5000, 'Done.'),
+      ev(6000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+    ],
+    false,
+    [{ turn: 't1', at: 0, steps: 12, ranges: [{ from_seq: 3, to_seq: 4 }] }],
+  )
+  const entries = v.turns[0].entries
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].type, 'fold')
+  assert.ok(entries[0].type === 'fold' && entries[0].fold.steps === 12)
+  assert.ok(entries[1].type === 'item' && entries[1].item.id === 'm')
+  const [part] = folds('t1', entries)
+  assert.deepEqual([part.work.map((e) => e.type), part.rest.map((e) => (e.type === 'item' ? e.item.id : e.type))], [['fold'], ['m']])
+})

@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use corra_proto::reply::History;
 use corra_proto::*;
 
-use crate::events::EventSource;
+use crate::events::{EventHeader, EventSource};
 
 pub const TAIL_MAX_EVENTS: i64 = 600;
 pub const EARLIER_TURNS: i64 = 6;
@@ -213,7 +213,13 @@ pub fn tail_window_if_needed<S: EventSource>(
     if after > 0 && (!earlier || after >= from - 1) {
         return Ok(None);
     }
-    Ok(Some(load_window(source, thread, from, i64::MAX, earlier)?))
+    Ok(Some(load_tail_window(
+        source,
+        thread,
+        from,
+        i64::MAX,
+        earlier,
+    )?))
 }
 
 fn load_window<S: EventSource>(
@@ -234,7 +240,706 @@ fn load_window<S: EventSource>(
         events,
         from_seq: from,
         earlier,
+        folds: None,
     })
+}
+
+fn load_tail_window<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    from: i64,
+    before: i64,
+    earlier: bool,
+) -> rusqlite::Result<History> {
+    let Ok(headers) = source.event_headers_between(thread, from, before) else {
+        return load_window(source, thread, from, before, earlier);
+    };
+    let plan = plan_folds(&headers, earlier);
+    let mut events = if plan.hidden.is_empty() {
+        source.events_between(thread, from, before)?
+    } else {
+        let seqs: Vec<i64> = headers
+            .iter()
+            .filter(|h| !plan.hidden.contains(&h.seq))
+            .map(|h| h.seq)
+            .collect();
+        source.events_at_seqs(thread, &seqs)?
+    };
+    if earlier
+        && before == i64::MAX
+        && let Some(s) = source.last_of_kind_before(thread, "session", from)?
+    {
+        events.insert(0, s);
+    }
+    Ok(History {
+        events,
+        from_seq: from,
+        earlier,
+        folds: (!plan.folds.is_empty()).then_some(plan.folds),
+    })
+}
+
+struct FoldPlan {
+    hidden: HashSet<i64>,
+    folds: Vec<FoldBlock>,
+}
+
+#[derive(Clone)]
+enum PlanKind {
+    Item {
+        id: String,
+        parent: Option<String>,
+        ty: String,
+        name: Option<String>,
+        done: bool,
+    },
+    Request {
+        id: String,
+        resolved: bool,
+    },
+    Notice,
+    Compacted,
+}
+
+struct PlanEntry {
+    kind: PlanKind,
+    seqs: Vec<i64>,
+}
+
+struct PlanTurn {
+    id: String,
+    input_nonempty: bool,
+    entries: Vec<PlanEntry>,
+    done: bool,
+}
+
+fn find_turn(turns: &[PlanTurn], id: &str) -> Option<usize> {
+    turns.iter().rposition(|t| t.id == id)
+}
+
+fn ensure_turn(turns: &mut Vec<PlanTurn>, id: &str) -> usize {
+    if let Some(i) = find_turn(turns, id) {
+        return i;
+    }
+    turns.push(PlanTurn {
+        id: id.to_string(),
+        input_nonempty: false,
+        entries: Vec::new(),
+        done: false,
+    });
+    turns.len() - 1
+}
+
+fn turn_of(turns: &mut Vec<PlanTurn>, id: &str, partial: bool) -> Option<usize> {
+    if partial {
+        find_turn(turns, id)
+    } else {
+        Some(ensure_turn(turns, id))
+    }
+}
+
+fn apply_started(turns: &mut Vec<PlanTurn>, h: &EventHeader) {
+    if let Some(turn) = h.turn.as_deref() {
+        let i = ensure_turn(turns, turn);
+        turns[i].input_nonempty = h.input_nonempty;
+    }
+}
+
+fn add_item(turns: &mut [PlanTurn], ti: usize, h: &EventHeader, id: &str, ty: String, done: bool) {
+    turns[ti].entries.push(PlanEntry {
+        kind: PlanKind::Item {
+            id: id.to_string(),
+            parent: h.parent.clone(),
+            ty,
+            name: h.name.clone(),
+            done,
+        },
+        seqs: vec![h.seq],
+    });
+}
+
+fn update_item(
+    turns: &mut [PlanTurn],
+    ti: usize,
+    pos: usize,
+    h: &EventHeader,
+    ty: String,
+    done: bool,
+) {
+    if let PlanKind::Item {
+        ty: ety,
+        name,
+        done: edone,
+        ..
+    } = &mut turns[ti].entries[pos].kind
+    {
+        *ety = ty;
+        *name = h.name.clone();
+        *edone = done;
+    }
+    if !turns[ti].entries[pos].seqs.contains(&h.seq) {
+        turns[ti].entries[pos].seqs.push(h.seq);
+    }
+    let thought = matches!(
+        &turns[ti].entries[pos].kind,
+        PlanKind::Item { ty, .. } if ty == "agent_message" || ty == "reasoning"
+    );
+    if done && thought {
+        let entry = turns[ti].entries.remove(pos);
+        turns[ti].entries.push(entry);
+    }
+}
+
+fn apply_item(turns: &mut Vec<PlanTurn>, h: &EventHeader, partial: bool) {
+    let (Some(turn), Some(id)) = (h.turn.as_deref(), h.item_id.as_ref()) else {
+        return;
+    };
+    let Some(ti) = turn_of(turns, turn, partial) else {
+        return;
+    };
+    let ty = h.item_type.clone().unwrap_or_default();
+    if ty == "user_message" && id == &format!("{turn}:input") && turns[ti].input_nonempty {
+        return;
+    }
+    let done = h.kind == "item_completed";
+    let existing = turns[ti]
+        .entries
+        .iter()
+        .rposition(|e| matches!(&e.kind, PlanKind::Item { id: x, .. } if x == id));
+    if let Some(pos) = existing {
+        update_item(turns, ti, pos, h, ty, done);
+    } else {
+        add_item(turns, ti, h, id, ty, done);
+    }
+}
+
+fn apply_request(turns: &mut Vec<PlanTurn>, h: &EventHeader, partial: bool) {
+    let (Some(turn), Some(id)) = (h.turn.as_deref(), h.request_id.as_ref()) else {
+        return;
+    };
+    if let Some(ti) = turn_of(turns, turn, partial) {
+        turns[ti].entries.push(PlanEntry {
+            kind: PlanKind::Request {
+                id: id.clone(),
+                resolved: false,
+            },
+            seqs: vec![h.seq],
+        });
+    }
+}
+
+fn resolve_request(turns: &mut [PlanTurn], h: &EventHeader) {
+    let Some(id) = h.request_id.as_deref() else {
+        return;
+    };
+    'turns: for t in turns.iter_mut().rev() {
+        for e in t.entries.iter_mut() {
+            if let PlanKind::Request { id: rid, resolved } = &mut e.kind
+                && rid == id
+            {
+                *resolved = true;
+                break 'turns;
+            }
+        }
+    }
+}
+
+fn apply_header(turns: &mut Vec<PlanTurn>, h: &EventHeader, partial: bool) {
+    match h.kind.as_str() {
+        "turn_started" => apply_started(turns, h),
+        "item_started" | "item_completed" => apply_item(turns, h, partial),
+        "request" => apply_request(turns, h, partial),
+        "request_resolved" => resolve_request(turns, h),
+        "turn_completed" => {
+            if let Some(turn) = h.turn.as_deref()
+                && let Some(ti) = turn_of(turns, turn, partial)
+            {
+                turns[ti].done = true;
+            }
+        }
+        "notice" => {
+            if let Some(t) = turns.last_mut()
+                && !t.done
+            {
+                t.entries.push(PlanEntry {
+                    kind: PlanKind::Notice,
+                    seqs: vec![h.seq],
+                });
+            }
+        }
+        "compacted" => {
+            if let Some(t) = turns.last_mut() {
+                t.entries.push(PlanEntry {
+                    kind: PlanKind::Compacted,
+                    seqs: vec![h.seq],
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn simulate(headers: &[EventHeader], partial: bool) -> Vec<PlanTurn> {
+    let mut turns: Vec<PlanTurn> = Vec::new();
+    for h in headers {
+        apply_header(&mut turns, h, partial);
+    }
+    turns
+}
+
+fn is_top(e: &PlanEntry) -> bool {
+    match &e.kind {
+        PlanKind::Item { parent, .. } => parent.is_none(),
+        PlanKind::Request { .. } | PlanKind::Notice | PlanKind::Compacted => true,
+    }
+}
+
+fn is_work(e: &PlanEntry) -> bool {
+    match &e.kind {
+        PlanKind::Item { ty, .. } => ty == "tool_call" || ty == "reasoning" || ty == "todos",
+        PlanKind::Request { resolved, .. } => *resolved,
+        PlanKind::Notice | PlanKind::Compacted => false,
+    }
+}
+
+struct Group {
+    lead: Option<usize>,
+    work: Vec<usize>,
+    rest: Vec<usize>,
+}
+
+fn close_group(entries: &[PlanEntry], lead: Option<usize>, cur: Vec<usize>) -> Group {
+    let mut end = cur.len();
+    while end > 0
+        && matches!(&entries[cur[end - 1]].kind, PlanKind::Item { ty, .. } if ty == "reasoning")
+    {
+        end -= 1;
+    }
+    let body = &cur[..end];
+    let trailing = &cur[end..];
+    let last = body.iter().rposition(|&i| is_work(&entries[i]));
+    let (work, rest) = match last {
+        Some(last) => {
+            let mut work = body[..=last].to_vec();
+            work.extend_from_slice(trailing);
+            (work, body[last + 1..].to_vec())
+        }
+        None => (trailing.to_vec(), body.to_vec()),
+    };
+    Group { lead, work, rest }
+}
+
+fn count_steps(entries: &[PlanEntry], work: &[usize]) -> u32 {
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        if let PlanKind::Item {
+            parent: Some(parent),
+            ..
+        } = &e.kind
+        {
+            children.entry(parent.as_str()).or_default().push(i);
+        }
+    }
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut count = 0_u32;
+    fn walk(
+        entries: &[PlanEntry],
+        children: &HashMap<&str, Vec<usize>>,
+        indices: &[usize],
+        visited: &mut HashSet<usize>,
+        count: &mut u32,
+    ) {
+        for &i in indices {
+            if !visited.insert(i) {
+                continue;
+            }
+            if let PlanKind::Item { ty, id, .. } = &entries[i].kind {
+                if ty == "tool_call" {
+                    *count += 1;
+                }
+                if let Some(kids) = children.get(id.as_str()) {
+                    walk(entries, children, kids, visited, count);
+                }
+            }
+        }
+    }
+    walk(entries, &children, work, &mut visited, &mut count);
+    count
+}
+
+fn coalesce_ranges(mut seqs: Vec<i64>) -> Vec<FoldRange> {
+    seqs.sort_unstable();
+    seqs.dedup();
+    let mut out: Vec<FoldRange> = Vec::new();
+    for seq in seqs {
+        match out.last_mut() {
+            Some(last) if seq == last.to_seq + 1 => last.to_seq = seq,
+            _ => out.push(FoldRange {
+                from_seq: seq,
+                to_seq: seq,
+            }),
+        }
+    }
+    out
+}
+
+struct PendingFold {
+    group: Option<Group>,
+    anchor: Option<usize>,
+    steps: u32,
+    hidden: Vec<i64>,
+}
+
+fn turn_parents(entries: &[PlanEntry]) -> HashMap<String, Option<String>> {
+    let mut parents: HashMap<String, Option<String>> = HashMap::new();
+    for e in entries {
+        if let PlanKind::Item { id, parent, .. } = &e.kind {
+            parents.entry(id.clone()).or_insert_with(|| parent.clone());
+        }
+    }
+    parents
+}
+
+fn under_hidden(
+    id: &str,
+    roots: &HashSet<String>,
+    parents: &HashMap<String, Option<String>>,
+) -> bool {
+    let mut cur = id.to_string();
+    for _ in 0..=parents.len() {
+        if roots.contains(&cur) {
+            return true;
+        }
+        match parents.get(&cur).and_then(|p| p.as_ref()) {
+            Some(p) => cur = p.clone(),
+            None => return false,
+        }
+    }
+    false
+}
+
+fn completed_groups(entries: &[PlanEntry], top: &[usize], turn_id: &str) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut lead: Option<usize> = None;
+    let mut cur: Vec<usize> = Vec::new();
+    for &ei in top {
+        let is_lead = match &entries[ei].kind {
+            PlanKind::Item { ty, id, .. } => {
+                (ty == "user_message" && id != &format!("{turn_id}:input")) || ty == "compaction"
+            }
+            PlanKind::Compacted => true,
+            PlanKind::Request { .. } | PlanKind::Notice => false,
+        };
+        if is_lead {
+            groups.push(close_group(entries, lead, std::mem::take(&mut cur)));
+            lead = Some(ei);
+        } else {
+            cur.push(ei);
+        }
+    }
+    groups.push(close_group(entries, lead, cur));
+    groups
+}
+
+fn group_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
+    work.iter().any(|&ei| match &entries[ei].kind {
+        PlanKind::Item { ty, name, .. } => {
+            ty == "download"
+                || (ty == "tool_call" && name.as_deref() == Some("corra.threads_start"))
+        }
+        PlanKind::Request { .. } | PlanKind::Notice | PlanKind::Compacted => false,
+    })
+}
+
+fn group_hidden_seqs(
+    entries: &[PlanEntry],
+    work: &[usize],
+    parents: &HashMap<String, Option<String>>,
+) -> Vec<i64> {
+    let mut roots: HashSet<String> = HashSet::new();
+    let mut direct: HashSet<i64> = HashSet::new();
+    for &ei in work {
+        match &entries[ei].kind {
+            PlanKind::Item { id, .. } => {
+                roots.insert(id.clone());
+            }
+            PlanKind::Notice => {
+                direct.extend(entries[ei].seqs.iter().copied());
+            }
+            PlanKind::Request { .. } | PlanKind::Compacted => {}
+        }
+    }
+    if roots.is_empty() && direct.is_empty() {
+        return vec![];
+    }
+    let mut seqs: Vec<i64> = Vec::new();
+    for e in entries {
+        match &e.kind {
+            PlanKind::Item { id, .. } => {
+                if under_hidden(id, &roots, parents) {
+                    seqs.extend(e.seqs.iter().copied());
+                }
+            }
+            PlanKind::Notice => {
+                if e.seqs.iter().any(|s| direct.contains(s)) {
+                    seqs.extend(e.seqs.iter().copied());
+                }
+            }
+            PlanKind::Request { .. } | PlanKind::Compacted => {}
+        }
+    }
+    seqs.extend(direct);
+    seqs.sort_unstable();
+    seqs.dedup();
+    seqs
+}
+
+fn last_seq_is_hidden(seqs: &[i64], last_seq: Option<i64>) -> bool {
+    last_seq.is_some_and(|last| seqs.binary_search(&last).is_ok())
+}
+
+fn completed_pending(
+    entries: &[PlanEntry],
+    top: &[usize],
+    turn_id: &str,
+    parents: &HashMap<String, Option<String>>,
+    last_seq: Option<i64>,
+) -> Vec<PendingFold> {
+    let mut pending = Vec::new();
+    for g in completed_groups(entries, top, turn_id) {
+        if g.work.is_empty() || group_is_lifted(entries, &g.work) {
+            continue;
+        }
+        let seqs = group_hidden_seqs(entries, &g.work, parents);
+        if seqs.is_empty() || last_seq_is_hidden(&seqs, last_seq) {
+            continue;
+        }
+        pending.push(PendingFold {
+            steps: count_steps(entries, &g.work),
+            hidden: seqs,
+            group: Some(Group {
+                lead: g.lead,
+                work: g.work,
+                rest: g.rest,
+            }),
+            anchor: None,
+        });
+    }
+    pending
+}
+
+fn work_runs(entries: &[PlanEntry], top: &[usize]) -> Vec<(bool, Vec<usize>)> {
+    let mut runs: Vec<(bool, Vec<usize>)> = Vec::new();
+    for &ei in top {
+        if is_work(&entries[ei]) {
+            match runs.last_mut() {
+                Some((true, run)) => run.push(ei),
+                _ => runs.push((true, vec![ei])),
+            }
+        } else {
+            runs.push((false, vec![ei]));
+        }
+    }
+    runs
+}
+
+fn running_fold(
+    entries: &[PlanEntry],
+    folded: &[usize],
+    has_children: &HashSet<String>,
+    last_seq: Option<i64>,
+) -> Option<(u32, Vec<i64>)> {
+    let mut steps = 0_u32;
+    let mut seqs: Vec<i64> = Vec::new();
+    for &ei in folded {
+        let PlanKind::Item {
+            id, ty, name, done, ..
+        } = &entries[ei].kind
+        else {
+            return None;
+        };
+        if !*done
+            || has_children.contains(id)
+            || ty == "download"
+            || (ty == "tool_call"
+                && name.as_deref().is_some_and(|n| {
+                    matches!(
+                        n,
+                        "Agent" | "Task" | "invoke_subagent" | "subagent" | "corra.threads_start"
+                    )
+                }))
+        {
+            return None;
+        }
+        if ty == "tool_call" {
+            steps += 1;
+        }
+        seqs.extend(entries[ei].seqs.iter().copied());
+    }
+    seqs.sort_unstable();
+    seqs.dedup();
+    if seqs.is_empty() || last_seq_is_hidden(&seqs, last_seq) {
+        return None;
+    }
+    Some((steps, seqs))
+}
+
+fn running_pending(
+    entries: &[PlanEntry],
+    top: &[usize],
+    top_pos: &HashMap<usize, usize>,
+    last_seq: Option<i64>,
+) -> Vec<PendingFold> {
+    let mut has_children: HashSet<String> = HashSet::new();
+    for e in entries {
+        if let PlanKind::Item {
+            parent: Some(parent),
+            ..
+        } = &e.kind
+        {
+            has_children.insert(parent.clone());
+        }
+    }
+    let runs = work_runs(entries, top);
+    let run_count = runs.len();
+    let mut pending = Vec::new();
+    for (ri, (is_run, run)) in runs.iter().enumerate() {
+        if !*is_run {
+            continue;
+        }
+        let current = ri + 1 == run_count;
+        let folded = if current {
+            &run[..run.len().saturating_sub(1)]
+        } else {
+            run.as_slice()
+        };
+        if folded.is_empty() {
+            continue;
+        }
+        let Some((steps, hidden)) = running_fold(entries, folded, &has_children, last_seq) else {
+            continue;
+        };
+        let anchor = top_pos.get(&folded[0]).copied().unwrap_or(0);
+        pending.push(PendingFold {
+            group: None,
+            anchor: Some(anchor),
+            steps,
+            hidden,
+        });
+    }
+    pending
+}
+
+fn completed_anchor(group: &Group, top_pos: &HashMap<usize, usize>) -> usize {
+    let rest_pos = group
+        .rest
+        .iter()
+        .filter_map(|ei| top_pos.get(ei).copied())
+        .min();
+    let lead_pos = group.lead.and_then(|ei| top_pos.get(&ei).copied());
+    let group_start = lead_pos
+        .into_iter()
+        .chain(
+            group
+                .work
+                .iter()
+                .chain(group.rest.iter())
+                .filter_map(|ei| top_pos.get(ei).copied()),
+        )
+        .min()
+        .unwrap_or(0);
+    let group_end = lead_pos
+        .map(|x| x + 1)
+        .into_iter()
+        .chain(
+            group
+                .work
+                .iter()
+                .chain(group.rest.iter())
+                .map(|ei| top_pos.get(ei).copied().unwrap_or(0) + 1),
+        )
+        .max()
+        .unwrap_or(group_start);
+    rest_pos.unwrap_or(group_end)
+}
+
+fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
+    let turns = simulate(headers, partial);
+    let last_seq = headers.last().map(|h| h.seq);
+    let mut hidden: HashSet<i64> = HashSet::new();
+    let mut folds: Vec<FoldBlock> = Vec::new();
+    for turn in &turns {
+        let entries = &turn.entries;
+        let top: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| is_top(e).then_some(i))
+            .collect();
+        let mut top_pos: HashMap<usize, usize> = HashMap::new();
+        for (pos, &ei) in top.iter().enumerate() {
+            top_pos.insert(ei, pos);
+        }
+        let parents = turn_parents(entries);
+        let pending = if turn.done {
+            completed_pending(entries, &top, &turn.id, &parents, last_seq)
+        } else {
+            running_pending(entries, &top, &top_pos, last_seq)
+        };
+        let pending_hidden: HashSet<i64> = pending
+            .iter()
+            .flat_map(|p| p.hidden.iter().copied())
+            .collect();
+        let hidden_top: Vec<bool> = top
+            .iter()
+            .map(|&ei| {
+                let e = &entries[ei];
+                match &e.kind {
+                    PlanKind::Request { .. } | PlanKind::Compacted => false,
+                    PlanKind::Item { .. } | PlanKind::Notice => {
+                        e.seqs.iter().any(|s| pending_hidden.contains(s))
+                    }
+                }
+            })
+            .collect();
+        for p in pending {
+            let anchor = p.anchor.unwrap_or_else(|| {
+                completed_anchor(
+                    p.group.as_ref().expect("completed fold has a group"),
+                    &top_pos,
+                )
+            });
+            let at = (0..anchor.min(top.len()))
+                .filter(|&pos| !hidden_top[pos])
+                .count() as u32;
+            let ranges = coalesce_ranges(p.hidden.clone());
+            hidden.extend(p.hidden);
+            folds.push(FoldBlock {
+                turn: turn.id.clone(),
+                at,
+                steps: p.steps,
+                ranges,
+            });
+        }
+    }
+    FoldPlan { hidden, folds }
+}
+
+pub fn fold_events<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    ranges: &[FoldRange],
+) -> rusqlite::Result<Vec<StoredEvent>> {
+    let mut out: Vec<StoredEvent> = Vec::new();
+    for range in ranges {
+        out.extend(source.events_between(
+            thread,
+            range.from_seq,
+            range.to_seq.saturating_add(1),
+        )?);
+    }
+    out.sort_by_key(|e| e.seq);
+    out.dedup_by_key(|e| e.seq);
+    Ok(out)
 }
 
 pub fn earlier<S: EventSource>(
@@ -291,5 +996,144 @@ pub fn slim_events(events: &mut [StoredEvent]) {
         {
             slim_tool_call(name, input, output);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::MemorySource;
+    use serde_json::json;
+
+    fn stored(seq: i64, value: serde_json::Value) -> StoredEvent {
+        StoredEvent {
+            seq,
+            ts: seq,
+            event: serde_json::from_value(value).unwrap(),
+        }
+    }
+
+    fn turn_prefix() -> Vec<StoredEvent> {
+        vec![
+            stored(
+                1,
+                json!({ "kind": "session", "session_id": "s", "cwd": "~", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
+            ),
+            stored(
+                2,
+                json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] }),
+            ),
+            stored(
+                3,
+                json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_offline_window_folds_completed_steps_and_fetches_them_on_demand() {
+        let mut events = turn_prefix();
+        events.truncate(2);
+        events.push(stored(
+            3,
+            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "output": { "text": "src", "is_error": false }, "status": "completed" } }),
+        ));
+        events.push(stored(
+            4,
+            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "a.rs" }, "output": { "text": "fn main() {}", "is_error": false }, "status": "completed" } }),
+        ));
+        events.push(stored(
+            5,
+            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "answer", "type": "agent_message", "text": "Done." } }),
+        ));
+        events.push(stored(
+            6,
+            json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
+        ));
+        let last = 6;
+        let source = MemorySource::new(events, last);
+        let id = new_id();
+        let window = tail_window_if_needed(&source, id, 0, last, 4)
+            .unwrap()
+            .unwrap();
+        let folds = window.folds.expect("completed steps should fold");
+        assert_eq!(folds.len(), 1);
+        assert_eq!((folds[0].at, folds[0].steps), (0, 2));
+        assert_eq!(
+            window.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 5, 6]
+        );
+        let fetched = fold_events(&source, id, &folds[0].ranges).unwrap();
+        assert_eq!(
+            fetched.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn mid_turn_messages_and_trailing_thoughts_keep_their_fold_positions() {
+        let events = vec![
+            stored(
+                1,
+                json!({ "kind": "session", "session_id": "s", "cwd": "~", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
+            ),
+            stored(
+                2,
+                json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] }),
+            ),
+            stored(
+                3,
+                json!({ "kind": "item_started", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "status": "running" } }),
+            ),
+            stored(
+                4,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "output": { "text": "src", "is_error": false }, "status": "completed" } }),
+            ),
+            stored(
+                5,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "other:input", "type": "user_message", "content": [{ "type": "text", "text": "wait" }] } }),
+            ),
+            stored(
+                6,
+                json!({ "kind": "item_started", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "a.rs" }, "status": "running" } }),
+            ),
+            stored(
+                7,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "a.rs" }, "output": { "text": "x", "is_error": false }, "status": "completed" } }),
+            ),
+            stored(
+                8,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "answer", "type": "agent_message", "text": "Done." } }),
+            ),
+            stored(
+                9,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "thought", "type": "reasoning", "text": "hmm" } }),
+            ),
+            stored(
+                10,
+                json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
+            ),
+        ];
+        let source = MemorySource::new(events, 10);
+        let id = new_id();
+        let window = tail_window_if_needed(&source, id, 0, 10, 4)
+            .unwrap()
+            .unwrap();
+        let folds = window.folds.expect("both groups should fold");
+        assert_eq!(folds.len(), 2);
+        assert_eq!(
+            folds.iter().map(|f| (f.at, f.steps)).collect::<Vec<_>>(),
+            vec![(0, 1), (1, 1)]
+        );
+        assert_eq!(
+            window.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 5, 8, 10]
+        );
+        let ranges: Vec<FoldRange> = folds.into_iter().flat_map(|f| f.ranges).collect();
+        let fetched = fold_events(&source, id, &ranges).unwrap();
+        assert_eq!(
+            fetched.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![3, 4, 6, 7, 9]
+        );
     }
 }

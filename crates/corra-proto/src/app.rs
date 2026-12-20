@@ -4,8 +4,9 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, AgentPick, AgentSettings, AgentUsage, InputPart, LiveDelta, Machine, MachineId,
-    Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent, Thread, ThreadId,
+    AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart, LiveDelta,
+    Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent,
+    Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +47,10 @@ pub enum AppCall {
     EventDetail {
         thread: ThreadId,
         seq: i64,
+    },
+    FoldEvents {
+        thread: ThreadId,
+        ranges: Vec<FoldRange>,
     },
     Unsubscribe {
         thread: ThreadId,
@@ -1061,6 +1066,9 @@ pub enum HubToApp {
         events: Vec<StoredEvent>,
         from_seq: i64,
         earlier: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        folds: Option<Vec<FoldBlock>>,
     },
     Delta {
         delta: LiveDelta,
