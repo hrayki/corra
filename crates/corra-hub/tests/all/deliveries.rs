@@ -431,6 +431,173 @@ async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped
     );
 }
 
+#[derive(Clone, Copy)]
+enum Through {
+    App,
+    ThreadsSend,
+}
+
+async fn send_via(hub: &HubRef, thread: ThreadId, s: &str, queue: bool, through: Through) -> bool {
+    match through {
+        Through::App => {
+            let v = corra_hub::calls::exec_call(
+                hub,
+                corra_proto::app::AppCall::Send {
+                    thread,
+                    input: text(s),
+                    settings: None,
+                    queue,
+                    client_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            serde_json::from_value::<corra_proto::reply::Sent>(v)
+                .unwrap()
+                .queued
+        }
+        Through::ThreadsSend => {
+            hub.send_checked(thread, text(s), queue, None)
+                .await
+                .unwrap();
+            !hub.queued(thread).await.is_empty()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_now_after_a_stop_waits_for_the_stopped_turn() {
+    for through in [Through::App, Through::ThreadsSend] {
+        for queue in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+            assert!(
+                !hub.send_once(thread, text("first"), None, false, None)
+                    .await
+                    .unwrap()
+            );
+            let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+            hub.took(&first).await;
+            report(&hub, machine, turn_event(thread, 1, None)).await;
+            assert!(hub.interrupt(thread).await.unwrap().is_empty());
+            assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+            assert!(
+                send_via(&hub, thread, "second", queue, through).await,
+                "a message sent after a stop while the turn ends must be queued"
+            );
+            assert_eq!(hub.queued(thread).await.len(), 1);
+            assert!(rx.try_recv().is_err(), "a prompt went to the stopping turn");
+            report(
+                &hub,
+                machine,
+                turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+            )
+            .await;
+            let next = got(&mut rx).await;
+            assert!(
+                matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+                "{next:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
+    for through in [Through::App, Through::ThreadsSend] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+        assert!(
+            !hub.send_once(thread, text("first"), None, false, None)
+                .await
+                .unwrap()
+        );
+        let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+        hub.took(&first).await;
+
+        assert!(
+            send_via(&hub, thread, "second", false, through).await,
+            "a message sent while the first turn starts must be queued"
+        );
+        assert_eq!(hub.queued(thread).await.len(), 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "a prompt slipped into the starting turn"
+        );
+        report(&hub, machine, turn_event(thread, 2, None)).await;
+        report(
+            &hub,
+            machine,
+            turn_event(thread, 3, Some(TurnOutcome::Completed)),
+        )
+        .await;
+        let next = got(&mut rx).await;
+        assert!(
+            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+            "{next:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(
+        !hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap()
+    );
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+    assert!(
+        send_via(&hub, thread, "second", false, Through::App).await,
+        "a message sent after a stop must wait"
+    );
+    assert!(rx.try_recv().is_err());
+    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
+    for through in [Through::App, Through::ThreadsSend] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+        hub.set_thread_status(thread, ThreadStatus::Starting)
+            .await
+            .unwrap();
+        assert!(
+            send_via(&hub, thread, "second", false, through).await,
+            "a message sent while the thread is starting must be queued"
+        );
+        assert_eq!(hub.queued(thread).await.len(), 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "a prompt went out while the thread was starting"
+        );
+        report(&hub, machine, turn_event(thread, 1, None)).await;
+        report(
+            &hub,
+            machine,
+            turn_event(thread, 2, Some(TurnOutcome::Completed)),
+        )
+        .await;
+        let next = got(&mut rx).await;
+        assert!(
+            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+            "{next:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_its_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -465,4 +632,221 @@ async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_it
         "a runner that never reports holds the thread for good"
     );
     assert!(!queued(&hub, thread, "third").await);
+}
+
+#[tokio::test]
+async fn retry_after_failed_queue_write_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _) = setup(dir.path()).await;
+    let c = crate::db_file(dir.path());
+    c.execute_batch("CREATE TRIGGER unavailable BEFORE INSERT ON queue BEGIN SELECT RAISE(ABORT, 'queue offline'); END;").unwrap();
+    let send = |hub: HubRef| async move {
+        hub.send_once(thread, text("retry this"), None, true, Some("train".into()))
+            .await
+    };
+    assert!(
+        send(hub.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("queue offline")
+    );
+    c.execute_batch("DROP TRIGGER unavailable").unwrap();
+    drop(c);
+    drop(hub);
+    let hub = open(dir.path()).await;
+    assert!(send(hub.clone()).await.unwrap());
+    assert!(send(hub.clone()).await.unwrap());
+    let saved = hub.queued(thread).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, "train");
+}
+
+#[tokio::test]
+async fn retry_after_failed_delivery_write_reaches_the_runner_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _, mut rx) = idle_and_connected(dir.path()).await;
+    let c = crate::db_file(dir.path());
+    c.execute_batch("CREATE TRIGGER unavailable BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'delivery offline'); END;").unwrap();
+    let send = || {
+        hub.send_once(
+            thread,
+            text("retry this"),
+            None,
+            false,
+            Some("direct".into()),
+        )
+    };
+    assert!(
+        send()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("delivery offline")
+    );
+    c.execute_batch("DROP TRIGGER unavailable").unwrap();
+    assert!(!send().await.unwrap());
+    let id = delivery_of(&got(&mut rx).await).unwrap();
+    assert!(!send().await.unwrap());
+    assert_eq!(
+        hub.deliveries()
+            .await
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>(),
+        [id]
+    );
+}
+
+#[tokio::test]
+async fn creating_a_thread_cannot_commit_without_its_first_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, _rx) = idle_and_connected(dir.path()).await;
+    let project = hub.db().thread(thread).await.unwrap().unwrap().project;
+    let c = crate::db_file(dir.path());
+    c.execute_batch("CREATE TRIGGER unavailable BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'delivery offline'); END;").unwrap();
+    let id = uuid::Uuid::now_v7();
+    let create = || {
+        hub.create_thread_once(
+            corra_hub::hub::NewThread {
+                machine: Some(machine),
+                ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
+            },
+            text("first prompt"),
+            Some(id.to_string()),
+        )
+    };
+    assert!(create().await.is_err());
+    assert!(hub.db().thread(id).await.unwrap().is_none());
+    c.execute_batch("DROP TRIGGER unavailable").unwrap();
+    assert_eq!(create().await.unwrap().id, id);
+    assert_eq!(create().await.unwrap().id, id);
+    let waiting = hub.deliveries().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1.thread, id);
+}
+
+#[tokio::test]
+async fn a_failed_queue_promotion_keeps_the_message_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    assert!(queued(&hub, thread, "next").await);
+    let c = crate::db_file(dir.path());
+    c.execute_batch("CREATE TRIGGER unavailable BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'delivery offline'); END;").unwrap();
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    assert_eq!(hub.queued(thread).await.len(), 1);
+    assert!(hub.deliveries().await.is_empty());
+    c.execute_batch("DROP TRIGGER unavailable").unwrap();
+    hub.settle_strays(now_ms() + 61_000).await.unwrap();
+    let next = got(&mut rx).await;
+    assert!(matches!(&next, HubMsg::Prompt { input, .. } if *input == text("next")));
+    assert!(hub.queued(thread).await.is_empty());
+    assert_eq!(hub.deliveries().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_queued_send_to_an_idle_thread_with_an_in_flight_delivery_waits_in_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(
+        !hub.send_once(thread, text("first"), None, true, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        hub.send_once(thread, text("second"), None, true, None)
+            .await
+            .unwrap(),
+        "a second queued send raced an in-flight delivery to an idle thread"
+    );
+    let first = got(&mut rx).await;
+    assert!(matches!(&first, HubMsg::Prompt { input, .. } if *input == text("first")));
+    assert_eq!(hub.deliveries().await.len(), 1);
+    assert_eq!(hub.queued(thread).await.len(), 1);
+}
+
+#[tokio::test]
+async fn promoting_a_queue_does_not_dispatch_over_an_in_flight_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(
+        !hub.send_once(thread, text("first"), None, false, None)
+            .await
+            .unwrap()
+    );
+    hub.enqueue(thread, text("queued"), None).await.unwrap();
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 1, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    let first = got(&mut rx).await;
+    assert!(matches!(&first, HubMsg::Prompt { input, .. } if *input == text("first")));
+    assert_eq!(
+        hub.queued(thread).await.len(),
+        1,
+        "promote_queued popped a queued message while another delivery was already in flight"
+    );
+    assert_eq!(hub.deliveries().await.len(), 1);
+}
+
+#[tokio::test]
+async fn resolving_a_post_turn_request_clears_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    report(
+        &hub,
+        machine,
+        corra_proto::runner::RunnerMsg::Event {
+            thread,
+            seq: 1,
+            ts: now_ms(),
+            event: Event::Request {
+                id: "req-1".into(),
+                turn: "t0".into(),
+                request: AgentRequest::HubAction {
+                    action: "git.push".into(),
+                    input: serde_json::json!({}),
+                },
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        hub.db().thread(thread).await.unwrap().unwrap().status,
+        ThreadStatus::Waiting
+    );
+    hub.interrupt(thread).await.unwrap();
+    let _ = got(&mut rx).await;
+    report(
+        &hub,
+        machine,
+        corra_proto::runner::RunnerMsg::Event {
+            thread,
+            seq: 2,
+            ts: now_ms(),
+            event: Event::RequestResolved {
+                id: "req-1".into(),
+                response: RequestResponse::Deny { message: None },
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        hub.db().thread(thread).await.unwrap().unwrap().status,
+        ThreadStatus::Idle
+    );
+    assert!(
+        !hub.send_once(thread, text("after"), None, false, None)
+            .await
+            .unwrap(),
+        "stopping stayed stuck after RequestResolved returned the thread to Idle"
+    );
 }

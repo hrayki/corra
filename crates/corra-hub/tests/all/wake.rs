@@ -808,6 +808,61 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
 }
 
 #[tokio::test]
+async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let t = thread(&hub, &p, m).await;
+    let dying = fresh_runner(&url, &token).await;
+    until("the runner", async || hub.runner_connected(m)).await;
+    let (dying, _prompted) = answering(dying, t);
+    hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
+    let sweep = {
+        let hub = hub.clone();
+        tokio::spawn(async move { corra_hub::lifecycle::sweep(&hub).await })
+    };
+    until("the snapshot", async || {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "sleep box-0")
+    })
+    .await;
+    hub.send(t, text("never mind"), None, false).await.unwrap();
+    until("the thread starting", async || {
+        thread_status(&hub, t).await == ThreadStatus::Starting
+    })
+    .await;
+    hub.change_thread(
+        t,
+        corra_hub::hub::ThreadChange {
+            settled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    dying.abort();
+    until("the runner gone", async || !hub.runner_connected(m)).await;
+    fake.release.notify_one();
+    fake.nap.notify_one();
+    sweep.await.unwrap().unwrap();
+    until("reverted to idle", async || {
+        thread_status(&hub, t).await == ThreadStatus::Idle
+    })
+    .await;
+    assert!(
+        fake.token.lock().unwrap().is_none(),
+        "a settled delivery woke a sleeping machine anyway"
+    );
+    assert!(hub.deliveries().await.is_empty());
+}
+
+#[tokio::test]
 async fn changes_made_while_a_thread_waits_for_its_machine_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;

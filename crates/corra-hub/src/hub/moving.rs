@@ -392,7 +392,7 @@ impl Hub {
     }
 }
 
-async fn thread_lock(
+pub(super) async fn thread_lock(
     locks: &std::sync::Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     thread: ThreadId,
 ) -> OwnedMutexGuard<()> {

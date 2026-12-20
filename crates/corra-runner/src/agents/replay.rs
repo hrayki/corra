@@ -1809,8 +1809,6 @@ async fn a_stop_pressed_while_idle_doesnt_hide_the_next_compactions_failure() {
         [
             json!({ "from": "idle" }),
             json!({ "from": "app", "cmd": "interrupt" }),
-            json!({ "from": "runner", "msg": { "type": "control_request", "request_id": "corra-2", "request": { "subtype": "interrupt", "cancel_queued": true } } }),
-            json!({ "from": "claude", "msg": { "type": "control_response", "response": { "subtype": "success", "request_id": "corra-2", "response": { "cancelled": [], "still_queued": [] } } } }),
         ],
     );
     let out = replay_entries("compact", entries, Duration::ZERO).await;

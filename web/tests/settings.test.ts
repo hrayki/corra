@@ -236,3 +236,63 @@ test('the Android phone switch turns the hub phone on and offers its size', asyn
     await context.close()
   }
 })
+
+test('shared rules keep unsaved text across tab switches and hub reconnects', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    const rules = page.getByLabel('Shared rules')
+    await rules.waitFor({ timeout: 5000 })
+    await rules.fill('unsaved shared rules')
+    await page.getByRole('link', { name: 'General', exact: true }).first().click()
+    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 2000 })
+    await page.getByRole('link', { name: 'Agents', exact: true }).first().click()
+    await rules.waitFor({ timeout: 2000 })
+    assert.equal(await rules.inputValue(), 'unsaved shared rules')
+    await rules.locator('..').getByRole('button', { name: 'Save' }).waitFor({ timeout: 1000 })
+    await page.evaluate(() => window.settingsFixture.setConn(false))
+    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 2000 })
+    await page.evaluate(() => window.settingsFixture.setConn(true))
+    await rules.waitFor({ timeout: 2000 })
+    assert.equal(await rules.inputValue(), 'unsaved shared rules')
+  } finally {
+    await context.close()
+  }
+})
+
+test('finishing a shared rules save does not overwrite newer edits', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    const rules = page.getByLabel('Shared rules')
+    await rules.waitFor({ timeout: 5000 })
+    const save = rules.locator('..').getByRole('button', { name: 'Save' })
+    await page.evaluate(() => {
+      window.settingsRules.hold = true
+    })
+    await rules.fill('first rules')
+    await save.click()
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { agent_rules?: string })?.agent_rules === 'first rules'),
+    )
+    await rules.fill('second rules')
+    await page.evaluate(async () => {
+      window.settingsRules.release()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    assert.equal(await rules.inputValue(), 'second rules')
+    await save.waitFor({ timeout: 1000 })
+    await page.evaluate(() => {
+      window.settingsRules.hold = false
+    })
+    await save.click()
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { agent_rules?: string })?.agent_rules === 'second rules'),
+    )
+    await save.waitFor({ state: 'hidden', timeout: 2000 })
+  } finally {
+    await context.close()
+  }
+})

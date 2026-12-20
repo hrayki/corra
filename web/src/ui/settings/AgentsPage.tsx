@@ -76,7 +76,16 @@ function Rules() {
   const save = (text: string) => run(() => updateSettings({ agent_rules: text }))
   return (
     <Section title="Rules" hint="Every agent reads these in every project, before the project's own.">
-      <TextBox label="Shared rules" mono rows={8} value={shared().rules} placeholder="# Working with me" busy={busy()} onSave={save} />
+      <TextBox
+        label="Shared rules"
+        mono
+        rows={8}
+        scope="settings:agents:rules"
+        value={shared().rules}
+        placeholder="# Working with me"
+        busy={busy()}
+        onSave={save}
+      />
       <Problem text={error()} />
     </Section>
   )

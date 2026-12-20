@@ -1018,6 +1018,8 @@ pub enum HubToApp {
     NotSent {
         thread: ThreadId,
         client_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        input: Vec<InputPart>,
     },
     Usage {
         usage: AgentUsage,

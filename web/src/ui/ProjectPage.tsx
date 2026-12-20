@@ -450,6 +450,7 @@ export function ProjectPage(props: { id: string }) {
                   label="Rules"
                   mono
                   rows={5}
+                  scope={`project:${props.id}:rules`}
                   value={p()!.rules}
                   busy={busy()}
                   placeholder="# How to work on this project"
@@ -495,6 +496,7 @@ export function ProjectPage(props: { id: string }) {
                   mono
                   code
                   rows={4}
+                  scope={`project:${props.id}:script`}
                   value={p()!.script}
                   busy={busy()}
                   placeholder="For what tools and packages can't do"

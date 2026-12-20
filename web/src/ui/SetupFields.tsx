@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from 'solid-js'
+import { For, Show, createEffect, createSignal, on, untrack } from 'solid-js'
 import X from 'lucide-solid/icons/x'
 import { Btn } from './controls'
 
@@ -68,6 +68,8 @@ export function NamesInput(props: {
   )
 }
 
+const unsavedText = new Map<string, string>()
+
 export function TextBox(props: {
   value: string
   label: string
@@ -76,18 +78,52 @@ export function TextBox(props: {
   mono?: boolean
   code?: boolean
   busy?: boolean
+  scope?: string
   onInput?: (text: string) => void
   onSave?: (text: string) => Promise<boolean>
 }) {
-  const [draft, setDraft] = createSignal(props.value)
-  const [editing, setEditing] = createSignal(false)
-  createEffect(() => {
-    const v = props.value
-    if (!editing()) setDraft(v)
-  })
+  const [draft, setDraft] = createSignal(props.scope ? (unsavedText.get(props.scope) ?? props.value) : props.value)
+  const remember = (scope: string | undefined, text: string, saved: string) => {
+    if (!scope) return
+    if (text !== saved) unsavedText.set(scope, text)
+    else unsavedText.delete(scope)
+  }
+  createEffect(
+    on(
+      () => [props.scope, props.value] as const,
+      ([scope, value], prev) => {
+        if (!prev) {
+          if (scope && unsavedText.get(scope) === value) unsavedText.delete(scope)
+          return
+        }
+        const [oldScope, oldValue] = prev
+        if (scope !== oldScope) {
+          if (oldScope) remember(oldScope, untrack(draft), oldValue)
+          const stored = scope ? unsavedText.get(scope) : undefined
+          if (scope && stored !== undefined && stored !== value) setDraft(stored)
+          else {
+            remember(scope, value, value)
+            setDraft(value)
+          }
+          return
+        }
+        if (untrack(draft) === oldValue) setDraft(value)
+        if (scope && untrack(draft) === value) unsavedText.delete(scope)
+      },
+      { defer: true },
+    ),
+  )
   const dirty = () => !!props.onSave && draft() !== props.value
   const save = async () => {
-    if (await props.onSave?.(draft())) setEditing(false)
+    if (!props.onSave) return
+    const text = draft()
+    const scope = props.scope
+    if (!(await props.onSave(text))) return
+    if (draft() === text) {
+      if (scope && props.scope === scope && props.value === text) unsavedText.delete(scope)
+    } else if (scope && props.scope === scope) {
+      remember(scope, draft(), props.value)
+    }
   }
   return (
     <div>
@@ -102,9 +138,10 @@ export function TextBox(props: {
         placeholder={props.placeholder}
         value={draft()}
         onInput={(e) => {
-          setEditing(true)
-          setDraft(e.currentTarget.value)
-          props.onInput?.(e.currentTarget.value)
+          const text = e.currentTarget.value
+          setDraft(text)
+          remember(props.scope, text, props.value)
+          props.onInput?.(text)
         }}
       />
       <Show when={dirty()}>
@@ -118,7 +155,7 @@ export function TextBox(props: {
             disabled={props.busy}
             onClick={() => {
               setDraft(props.value)
-              setEditing(false)
+              if (props.scope) unsavedText.delete(props.scope)
             }}
           >
             Discard

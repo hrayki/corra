@@ -145,7 +145,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let threads: Vec<Thread> = ready.iter().map(|(t, _)| t.clone()).collect();
     arrange_wake(hub, caller, req.wake, &threads).await?;
     for (t, input) in ready {
-        hub.start_thread(&t, input, placed.approved.clone());
+        hub.start_thread(&t, input, placed.approved.clone()).await?;
     }
     Ok(json!({
         "threads": out,

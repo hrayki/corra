@@ -382,6 +382,7 @@ function SkillDetail(props: { name: string; file?: string; onBack: () => void; o
                 {(file) => (
                   <FileEditor
                     file={file()}
+                    scope={`skill:${props.name}:${file().path}`}
                     busy={busy()}
                     onBack={() => props.onFile(undefined)}
                     onSave={(text) => saveText(file().path, text)}
@@ -473,7 +474,13 @@ function FileRow(props: {
   )
 }
 
-function FileEditor(props: { file: SkillFileView; busy: boolean; onBack: () => void; onSave: (text: string) => Promise<boolean> }) {
+function FileEditor(props: {
+  file: SkillFileView
+  scope: string
+  busy: boolean
+  onBack: () => void
+  onSave: (text: string) => Promise<boolean>
+}) {
   return (
     <>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2 bg-panel px-4 py-3">
@@ -497,6 +504,7 @@ function FileEditor(props: { file: SkillFileView; busy: boolean; onBack: () => v
             label={props.file.path}
             mono
             rows={16}
+            scope={props.scope}
             value={props.file.text ?? ''}
             placeholder=""
             busy={props.busy}

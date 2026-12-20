@@ -1284,25 +1284,32 @@ impl Db {
     }
 
     pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
+        self.insert_thread_with(t, |_| Ok(())).await
+    }
+
+    pub(crate) async fn insert_thread_with<T: Send + 'static>(
+        &self,
+        t: &Thread,
+        save: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
         let t = t.clone();
-        let agent = t.agent;
-        let added = match self
-            .write(move |c| corra_core::threads::insert_thread(c, &t))
-            .await
-        {
-            Ok(added) => added,
+        let added = self
+            .write(move |c| -> Result<_> {
+                if corra_core::threads::insert_thread(c, &t)? == 0 {
+                    anyhow::bail!(
+                        "another thread already carries on this {} session",
+                        t.agent.name()
+                    );
+                }
+                Ok(save(c)?)
+            })
+            .await;
+        match added {
             Err(e) if e.chain().any(|c| c.is::<corra_core::threads::ThreadGone>()) => {
                 anyhow::bail!("that thread was deleted and can't come back");
             }
-            Err(e) => return Err(e),
-        };
-        if added == 0 {
-            anyhow::bail!(
-                "another thread already carries on this {} session",
-                agent.name()
-            );
+            other => other,
         }
-        Ok(())
     }
 
     pub async fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
@@ -1556,8 +1563,18 @@ impl Db {
         let now = now_ms();
         let at = at.unwrap_or_else(|| self.clock.now(now));
         let change = change.clone();
-        self.write(move |tx| corra_core::threads::apply_change(tx, thread, &change, &at, now))
-            .await
+        self.write(move |tx| -> rusqlite::Result<_> {
+            let applied = corra_core::threads::apply_change(tx, thread, &change, &at, now)?;
+            if change.settled == Some(true) && applied.fields().iter().any(|s| s == "settled") {
+                tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
+                tx.execute(
+                    "DELETE FROM deliveries WHERE thread = ?1",
+                    [thread.to_string()],
+                )?;
+            }
+            rusqlite::Result::Ok(applied)
+        })
+        .await
     }
 
     pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {

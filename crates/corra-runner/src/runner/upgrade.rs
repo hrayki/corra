@@ -160,21 +160,17 @@ impl AgentWatch {
 impl Runner {
     fn ready_to_update(&self) -> bool {
         if self.upgrade.soon {
-            let busy = self.sessions.values().any(|s| {
-                matches!(
-                    s.status,
-                    ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-                )
-            });
+            let busy = self.sessions.values().any(|s| s.busy());
             return self.upgrade.newer.is_some() && !busy;
         }
         self.upgrade.newer.is_some()
             && self.terms.is_empty()
             && !self.agents.busy()
-            && self
-                .sessions
-                .values()
-                .all(|s| s.parking || settled(s.background, s.idle_since, Duration::from_secs(120)))
+            && self.sessions.values().all(|s| {
+                s.pending.is_empty()
+                    && s.held.is_empty()
+                    && (s.parking || settled(s.background, s.idle_since, Duration::from_secs(120)))
+            })
     }
 
     pub(super) fn update(&mut self) {

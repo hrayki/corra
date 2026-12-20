@@ -6,7 +6,8 @@ import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { newUuidV7 } from '../lib/conn'
-import { addPending } from '../lib/feed'
+import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
+import { textOf } from '../lib/model'
 import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
@@ -35,38 +36,81 @@ const [uploading, setUploading] = createSignal<string | null>(null)
 
 export function NewThread(props: { project?: string }) {
   const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
-  const [name, setName] = createSignal<string | undefined>(props.project ?? prefs.lastProject.get())
-  createEffect(() => {
-    if (props.project) setName(props.project)
-  })
-
-  const recent = () => {
+  const [wantedName, setWantedName] = createSignal<string | undefined>(props.project ?? prefs.lastProject.get())
+  const [selectedId, setSelectedId] = createSignal<string>()
+  const [pinned, setPinned] = createSignal(false)
+  const recentProject = () => {
     const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
-    return t ? state.projects[t.project]?.name : undefined
+    return t ? state.projects[t.project] : undefined
   }
+  createEffect(() => {
+    if (pinned() || !loaded()) return
+    const list = projects()
+    if (!list.length) return
+    const wanted = wantedName()
+    const target = (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
+    if (!target) return
+    setSelectedId(target.id)
+    setPinned(true)
+  })
+  createEffect(
+    on(
+      () => props.project,
+      (projectName) => {
+        if (!projectName) return
+        setWantedName(projectName)
+        const found = projects().find((p) => p.name === projectName)
+        if (found) {
+          setSelectedId(found.id)
+          setPinned(true)
+        } else if (loaded()) {
+          setSelectedId(undefined)
+          setPinned(true)
+        } else {
+          setSelectedId(undefined)
+          setPinned(false)
+        }
+      },
+      { defer: true },
+    ),
+  )
   const project = createMemo<Project | undefined>(() => {
     const list = projects()
-    const wanted = name() ?? recent()
-    return list.find((p) => p.name === wanted) ?? list.find((p) => p.name === recent()) ?? list[0]
+    if (pinned()) {
+      const id = selectedId()
+      return id ? list.find((p) => p.id === id) : undefined
+    }
+    const wanted = wantedName()
+    return (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
   })
   const machine = () => (project() ? projectMachine(project()!) : undefined)
   const makes = () => !!providerOf(project()?.provider)?.creates_machines
   const home = () => (project() ? projectFolder(project()!) : '~')
 
   const [folder, setFolder] = createSignal('')
+  const [manualFolders, setManualFolders] = createSignal<Record<string, string>>({})
   const [browsing, setBrowsing] = createSignal(false)
   const [browsePath, setBrowsePath] = createSignal('')
+  const setManualFolder = (path: string) => {
+    setFolder(path)
+    const id = project()?.id
+    if (id) setManualFolders((folders) => ({ ...folders, [id]: path }))
+  }
   createEffect(
     on(
       () => project()?.id,
       (id) => {
-        setFolder((id && prefs.lastFolder(id).get()) || home())
+        if (!id) {
+          setBrowsing(false)
+          setBrowsePath('')
+          return
+        }
+        setFolder(manualFolders()[id] ?? prefs.lastFolder(id).get() ?? home())
         setBrowsing(false)
         setBrowsePath('')
       },
     ),
   )
-
   const [dirList] = createResource(
     () => {
       const m = machine()
@@ -128,32 +172,43 @@ export function NewThread(props: { project?: string }) {
       const pendingImages = input.images()
       if (pendingFiles.length || pendingImages.length) {
         const thread = await call(createOpts([]))
+        const dropEmpty = () =>
+          call({ op: 'update_thread', thread: thread.id, hidden: true })
+            .then(() => call({ op: 'delete_thread', thread: thread.id }))
+            .catch(() => {})
         const sent = { images: pendingImages, files: pendingFiles }
         setUploading(thread.id)
         const saved = await upload(thread.id, outgoing(sent.images, sent.files))
           .catch(async (e: unknown) => {
-            await call({ op: 'update_thread', thread: thread.id, hidden: true })
-              .then(() => call({ op: 'delete_thread', thread: thread.id }))
-              .catch(() => {})
+            await dropEmpty()
             throw e
           })
           .finally(() => setUploading(null))
         const parts = input.parts(saved)
         showSent(sent.images, saved)
-        addPending(thread.id, parts, false)
-        input.clear(sent)
-        if (route().kind === 'new') go({ kind: 'thread', id: thread.id })
-        await call({
-          op: 'send',
-          thread: thread.id,
-          input: parts,
-          queue: false,
-          client_id: crypto.randomUUID(),
-        })
+        const client = crypto.randomUUID()
+        const pending = addPending(thread.id, parts, false, client)
+        try {
+          const sentReply = await call({
+            op: 'send',
+            thread: thread.id,
+            input: parts,
+            queue: false,
+            client_id: client,
+          })
+          settlePending(thread.id, pending, sentReply.queued)
+          input.clear(sent)
+          if (route().kind === 'new') go({ kind: 'thread', id: thread.id })
+        } catch (e) {
+          dropPending(thread.id, pending)
+          if (route().kind === 'new') await dropEmpty()
+          else restoreDraft(thread.id, [textOf(parts)])
+          throw e
+        }
       } else {
         const parts = input.parts()
         const thread = await call(createOpts(parts))
-        addPending(thread.id, parts, false)
+        addPending(thread.id, parts, false, createId)
         input.clear()
         go({ kind: 'thread', id: thread.id })
       }
@@ -175,7 +230,11 @@ export function NewThread(props: { project?: string }) {
         </Show>
       ),
       checked: project()?.id === p.id,
-      onSelect: () => setName(p.name),
+      onSelect: () => {
+        setWantedName(p.name)
+        setSelectedId(p.id)
+        setPinned(true)
+      },
     }))
     if (awake().length)
       items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
@@ -305,7 +364,7 @@ export function NewThread(props: { project?: string }) {
                         class="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-ink placeholder:text-faint"
                         placeholder={home()}
                         value={folder()}
-                        onInput={(e) => setFolder(e.currentTarget.value)}
+                        onInput={(e) => setManualFolder(e.currentTarget.value)}
                       />
                       <Show when={machine()?.status === 'connected'}>
                         <button
@@ -330,7 +389,7 @@ export function NewThread(props: { project?: string }) {
                               data-ui="button"
                               type="button"
                               title={path}
-                              onClick={() => setFolder(path)}
+                              onClick={() => setManualFolder(path)}
                               class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px]"
                               classList={{
                                 'border-accent/40 bg-accent/10 font-medium text-accent': folder().trim() === path,
@@ -370,7 +429,7 @@ export function NewThread(props: { project?: string }) {
                                 data-ui="button"
                                 type="button"
                                 onClick={() => {
-                                  setFolder(cur())
+                                  setManualFolder(cur())
                                   setBrowsing(false)
                                 }}
                                 class="shrink-0 rounded-md bg-ink/[0.07] px-2 py-0.5 text-[11.5px] font-medium text-ink hover:bg-ink/[0.12]"
@@ -405,7 +464,7 @@ export function NewThread(props: { project?: string }) {
                                       data-ui="button"
                                       type="button"
                                       onClick={() => {
-                                        setFolder(entry.path)
+                                        setManualFolder(entry.path)
                                         setBrowsing(false)
                                       }}
                                       class="shrink-0 rounded-sm px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"

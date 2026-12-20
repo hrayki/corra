@@ -1,26 +1,8 @@
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
 
-use super::{OutTx, Runner, tell};
+use super::{HeldPrompt, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
-use crate::files;
-
-fn spec_mark(tools: &[ToolDef], env: &[(String, String)]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(serde_json::to_vec(&(tools, env)).unwrap_or_default());
-    h.finalize().into()
-}
-
-fn spec_changed(cur: &StartSpec, next: &StartSpec) -> bool {
-    cur.agent != next.agent
-        || files::expand(&cur.cwd) != files::expand(&next.cwd)
-        || next.resume_at.is_some()
-        || cur.context != next.context
-        || cur.shared != next.shared
-        || cur.rules != next.rules
-        || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
-}
 
 pub(super) struct Send {
     pub(super) thread: ThreadId,
@@ -70,26 +52,65 @@ impl Runner {
             return true;
         };
         let changed = spec.as_ref().is_some_and(|next| {
-            matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error)
-                && spec_changed(&s.spec, next)
+            matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) && s.spec_changed(next)
         });
+        let starting = s.status == ThreadStatus::Starting;
         if s.parking || s.stopping {
-            s.held.push((input, settings, delivery));
-            if spec.is_some() {
-                s.restart = spec;
+            if s.held.is_empty() && spec.is_some() {
+                s.restart = spec.clone();
             }
+            s.held.push(HeldPrompt {
+                spec,
+                input,
+                settings,
+                delivery,
+            });
+        } else if s.interrupting
+            || starting
+            || !s.pending.is_empty()
+            || !s.held.is_empty()
+            || s.cmds.is_closed()
+        {
+            s.held.push(HeldPrompt {
+                spec,
+                input,
+                settings,
+                delivery,
+            });
         } else if changed {
             s.stopping = true;
             s.parking = false;
-            s.held.push((input, settings, delivery));
-            s.restart = spec;
+            s.restart = spec.clone();
+            s.held.push(HeldPrompt {
+                spec,
+                input,
+                settings,
+                delivery,
+            });
             tell(&s.cmds, SessionCmd::Stop);
         } else {
-            s.idle_since = None;
-            tell(&s.cmds, SessionCmd::Send { input, settings });
-            self.took(delivery, out);
+            self.send_to_session(thread, spec, input, settings, delivery, out);
         }
         true
+    }
+
+    pub(super) fn interrupt(&mut self, thread: ThreadId) {
+        let active = if let Some(s) = self.sessions.get_mut(&thread) {
+            if matches!(
+                s.status,
+                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+            ) {
+                s.interrupting = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if active {
+            self.cmd(thread, SessionCmd::Interrupt);
+        }
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {
@@ -147,7 +168,7 @@ impl Runner {
         };
         self.sessions
             .get(&thread)
-            .is_some_and(|s| s.held.iter().any(|(_, _, h)| h.as_deref() == Some(d)))
+            .is_some_and(|s| s.held.iter().any(|h| h.delivery.as_deref() == Some(d)))
     }
 
     fn seen(&self, delivery: &Option<String>, out: Option<&OutTx>) -> bool {

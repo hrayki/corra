@@ -104,6 +104,9 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         background: (0, 0),
         parking: true,
         stopping: false,
+        interrupting: false,
+        pending: Default::default(),
+        persist_attempts: 0,
         held: vec![],
         restart: None,
     }
@@ -242,7 +245,7 @@ async fn the_desktop_keeps_events_the_hub_acked() {
         level: NoticeLevel::Info,
         text: "kept".into(),
     };
-    r.log.append(thread, 1, now_ms(), &event);
+    r.log.append(thread, 1, now_ms(), &event).unwrap();
     r.log.acked(thread, 1);
     assert!(r.log.unsent().is_empty());
     let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
@@ -268,7 +271,7 @@ fn a_session_started_while_the_hub_lacks_some_events_numbers_its_own_after_them(
         level: NoticeLevel::Info,
         text: "from before the restart".into(),
     };
-    log.append(thread, 5, now_ms(), &event);
+    log.append(thread, 5, now_ms(), &event).unwrap();
     assert_eq!(
         log.next_seq(thread, 3),
         6,
@@ -654,5 +657,601 @@ fn a_gapped_ack_stays_visible_to_the_client_until_the_copy_has_it() {
             level: NoticeLevel::Info,
             text: "gapped".into(),
         }
+    );
+}
+
+fn say(text: &str) -> Vec<InputPart> {
+    vec![InputPart::Text { text: text.into() }]
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harness() {
+    use corra_proto::runner::{HubMsg, RunnerMsg};
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.status = ThreadStatus::Running;
+        s.parking = false;
+        r.sessions.insert(thread, s);
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+
+        r.on_hub(HubMsg::Interrupt { thread }, &tx);
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)),
+            "{agent:?} wasn't interrupted"
+        );
+        let send = |text: &str, delivery: &str| commands::Send {
+            thread,
+            spec: None,
+            input: say(text),
+            settings: None,
+            delivery: Some(delivery.into()),
+        };
+        assert!(r.send(send("first", "d1"), Some(&tx)));
+        assert!(r.send(send("second", "d2"), Some(&tx)));
+        assert!(
+            sent.try_recv().is_err(),
+            "a message went into the stopping {agent:?} turn"
+        );
+        assert_eq!(r.sessions[&thread].held.len(), 2);
+
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("first")),
+            "{agent:?} didn't start the first kept message after the stop"
+        );
+        assert_eq!(r.sessions[&thread].held.len(), 1);
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("second")),
+            "{agent:?} didn't start the second kept message"
+        );
+        assert!(r.sessions[&thread].held.is_empty());
+        let took: Vec<String> = std::iter::from_fn(|| out.try_recv().ok())
+            .filter_map(|(m, _)| {
+                if let RunnerMsg::Took { delivery } = m {
+                    Some(delivery)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            took,
+            ["d1", "d2"],
+            "{agent:?} acknowledged a held message too soon"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_every_harness() {
+    use corra_proto::runner::RunnerMsg;
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.status = ThreadStatus::Starting;
+        s.parking = false;
+        r.sessions.insert(thread, s);
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+
+        assert!(r.send(
+            commands::Send {
+                thread,
+                spec: None,
+                input: say("sent while starting"),
+                settings: None,
+                delivery: Some("d1".into()),
+            },
+            Some(&tx)
+        ));
+        assert!(
+            sent.try_recv().is_err(),
+            "a message went into the starting {agent:?} session"
+        );
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Running), Some(&tx));
+        assert!(sent.try_recv().is_err());
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        assert!(
+            matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("sent while starting")),
+            "{agent:?} didn't start the message kept for its next turn"
+        );
+        assert!(
+            std::iter::from_fn(|| out.try_recv().ok()).any(|(m, _)| matches!(
+                m,
+                RunnerMsg::Took { delivery } if delivery == "d1"
+            ))
+        );
+    }
+}
+
+fn notice_event(text: &str) -> Event {
+    Event::Notice {
+        level: NoticeLevel::Info,
+        text: text.into(),
+    }
+}
+
+fn notice_text(event: &Event) -> String {
+    if let Event::Notice { text, .. } = event {
+        text.clone()
+    } else {
+        String::new()
+    }
+}
+
+fn fail_seq(db: &std::path::Path, seq: i64, on: bool) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    if on {
+        conn.execute(
+            &format!(
+                "CREATE TRIGGER corra_fail_test BEFORE INSERT ON event_queue WHEN NEW.seq = {seq} BEGIN SELECT RAISE(ABORT, 'held back for the test'); END"
+            ),
+            [],
+        )
+        .unwrap();
+    } else {
+        conn.execute("DROP TRIGGER IF EXISTS corra_fail_test", [])
+            .unwrap();
+    }
+}
+
+fn hub_events(out: &mut mpsc::UnboundedReceiver<term::OutItem>) -> Vec<(i64, String)> {
+    std::iter::from_fn(|| out.try_recv().ok())
+        .filter_map(|(m, _)| {
+            if let RunnerMsg::Event { seq, event, .. } = m {
+                Some((seq, notice_text(&event)))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn local_events(replies: &mut mpsc::UnboundedReceiver<String>) -> Vec<(i64, String)> {
+    std::iter::from_fn(|| replies.try_recv().ok())
+        .filter_map(|line| serde_json::from_str::<HubToApp>(&line).ok())
+        .flat_map(|m| {
+            if let HubToApp::Events { events, .. } = m {
+                events
+            } else {
+                vec![]
+            }
+        })
+        .map(|e| (e.seq, notice_text(&e.event)))
+        .collect()
+}
+
+fn unsent_seqs(r: &Runner, thread: ThreadId) -> Vec<i64> {
+    r.log
+        .unsent()
+        .into_iter()
+        .filter(|(t, _, _, _)| *t == thread)
+        .map(|(_, seq, _, _)| seq)
+        .collect()
+}
+
+#[test]
+fn append_reports_a_store_error_and_the_same_event_stores_once_it_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = EventLog::open(Some(dir.path()), false).unwrap();
+    let thread = new_id();
+    fail_seq(&dir.path().join("events.db"), 2, true);
+    log.append(thread, 1, 1, &notice_event("one")).unwrap();
+    assert!(
+        log.append(thread, 2, 2, &notice_event("two")).is_err(),
+        "a failed append must be reported, not noted and forgotten"
+    );
+    fail_seq(&dir.path().join("events.db"), 2, false);
+    log.append(thread, 2, 2, &notice_event("two")).unwrap();
+    log.append(thread, 3, 3, &notice_event("three")).unwrap();
+    let stored: Vec<(i64, String)> = log
+        .queue_events_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .map(|(seq, _, event)| (seq, notice_text(&event)))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            (1, "one".to_string()),
+            (2, "two".to_string()),
+            (3, "three".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_transient_store_error_never_skips_or_delivers_past_the_failed_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    {
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+        let (cmds, _sent) = mpsc::unbounded_channel();
+        r.sessions.insert(thread, closing_session(thread, cmds));
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+        fail_seq(&dir.path().join("events.db"), 2, true);
+        r.on_agent(thread, AgentOut::Event(notice_event("one")), Some(&tx));
+        assert_eq!(hub_events(&mut out), [(1, "one".to_string())]);
+        r.on_agent(thread, AgentOut::Event(notice_event("two")), Some(&tx));
+        assert!(
+            hub_events(&mut out).is_empty(),
+            "an event that isn't stored was delivered"
+        );
+        assert_eq!(unsent_seqs(&r, thread), [1]);
+        assert_eq!(
+            r.hello_threads()
+                .iter()
+                .find(|t| t.thread == thread)
+                .map(|t| t.last_seq),
+            Some(1),
+            "the hub was told about an event that isn't stored"
+        );
+        r.on_agent(thread, AgentOut::Event(notice_event("three")), Some(&tx));
+        assert!(
+            hub_events(&mut out).is_empty(),
+            "a later event was delivered past the unstored one"
+        );
+        assert_eq!(unsent_seqs(&r, thread), [1]);
+        fail_seq(&dir.path().join("events.db"), 2, false);
+        r.on_agent(thread, AgentOut::RetryPersist, Some(&tx));
+        assert_eq!(
+            hub_events(&mut out),
+            [(2, "two".to_string()), (3, "three".to_string())]
+        );
+        r.on_agent(thread, AgentOut::Event(notice_event("four")), Some(&tx));
+        assert_eq!(hub_events(&mut out), [(4, "four".to_string())]);
+        assert_eq!(unsent_seqs(&r, thread), [1, 2, 3, 4]);
+    }
+    let r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    assert_eq!(unsent_seqs(&r, thread), [1, 2, 3, 4]);
+    assert_eq!(r.log.next_seq(thread, 1), 5);
+}
+
+#[tokio::test]
+async fn a_failed_event_is_not_shown_locally_until_it_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    let mut r = test_runner(dir.path());
+    r.log
+        .copy()
+        .unwrap()
+        .seed_thread(&local_thread(thread))
+        .unwrap();
+    let copy = r.log.copy().unwrap().clone();
+    r.copy = Some(crate::copy::Sync::with_copy(copy));
+    let (client_tx, mut replies) = mpsc::unbounded_channel();
+    let subs = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+        thread,
+    ])));
+    r.on_local(
+        LocalCommand::Connected {
+            client_id: 1,
+            client_tx: client_tx.clone(),
+            subs: subs.clone(),
+        },
+        None,
+    );
+    let _ = local_events(&mut replies);
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    r.sessions.insert(thread, closing_session(thread, cmds));
+    fail_seq(&dir.path().join("copy.db"), 2, true);
+    r.on_agent(thread, AgentOut::Event(notice_event("one")), None);
+    assert_eq!(local_events(&mut replies), [(1, "one".to_string())]);
+    r.on_agent(thread, AgentOut::Event(notice_event("two")), None);
+    assert!(
+        local_events(&mut replies).is_empty(),
+        "an unstored event was shown to the local client"
+    );
+    r.on_agent(thread, AgentOut::Event(notice_event("three")), None);
+    assert!(
+        local_events(&mut replies).is_empty(),
+        "a later event was shown past the unstored one"
+    );
+    assert_eq!(unsent_seqs(&r, thread), [1]);
+    fail_seq(&dir.path().join("copy.db"), 2, false);
+    r.on_agent(thread, AgentOut::RetryPersist, None);
+    r.on_agent(thread, AgentOut::Event(notice_event("four")), None);
+    assert_eq!(
+        local_events(&mut replies),
+        [
+            (2, "two".to_string()),
+            (3, "three".to_string()),
+            (4, "four".to_string())
+        ]
+    );
+    assert_eq!(unsent_seqs(&r, thread), [1, 2, 3, 4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_event_retries_without_more_output_before_the_session_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("events.db");
+    let thread = new_id();
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    r.sessions.insert(thread, s);
+    let (agent_tx, mut agent_rx) = mpsc::unbounded_channel();
+    r.agent_tx = agent_tx;
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    fail_seq(&db, 1, true);
+    r.on_agent(thread, AgentOut::Event(notice_event("last")), Some(&tx));
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+    assert!(out.try_recv().is_err());
+    fail_seq(&db, 1, false);
+    let (id, retry) = tokio::time::timeout(std::time::Duration::from_secs(5), agent_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    r.on_agent(id, retry, Some(&tx));
+    assert!(
+        matches!(out.try_recv().unwrap().0, RunnerMsg::Event {seq: 1, event, ..} if notice_text(&event) == "last")
+    );
+    assert!(
+        matches!(out.try_recv().unwrap().0, RunnerMsg::ThreadEnded {thread: id, error: None} if id == thread)
+    );
+    assert_eq!(unsent_seqs(&r, thread), [1]);
+}
+
+#[tokio::test]
+async fn an_idle_session_accepts_a_held_prompt_after_storage_recovers_and_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("events.db");
+    let thread = new_id();
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    r.sessions.insert(thread, s);
+    fail_seq(&db, 1, true);
+    r.on_agent(thread, AgentOut::Event(notice_event("earlier")), None);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: None,
+            input: say("next"),
+            settings: None,
+            delivery: Some("d".into())
+        },
+        None
+    ));
+    assert!(sent.try_recv().is_err());
+    fail_seq(&db, 1, false);
+    r.on_agent(thread, AgentOut::RetryPersist, None);
+    r.interrupt(thread);
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("next")));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
+}
+
+#[tokio::test]
+async fn a_session_stopped_by_persist_failures_restarts_its_held_prompt_instead_of_sending_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("events.db");
+    let thread = new_id();
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.status = ThreadStatus::Running;
+    r.sessions.insert(thread, s);
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    fail_seq(&db, 1, true);
+    r.on_agent(thread, AgentOut::Event(notice_event("one")), Some(&tx));
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: None,
+            input: say("after recovery"),
+            settings: None,
+            delivery: Some("d1".into()),
+        },
+        Some(&tx)
+    ));
+    for _ in 0..3 {
+        r.on_agent(thread, AgentOut::RetryPersist, Some(&tx));
+    }
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Stop)));
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    fail_seq(&db, 1, false);
+    r.on_agent(thread, AgentOut::RetryPersist, Some(&tx));
+    assert!(
+        sent.try_recv().is_err(),
+        "a held prompt was sent to a session already stopped for persistence failures"
+    );
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+    assert!(
+        r.sessions.contains_key(&thread),
+        "the held prompt did not restart a fresh session"
+    );
+    assert!(
+        std::iter::from_fn(|| out.try_recv().ok())
+            .any(|(m, _)| matches!(m, RunnerMsg::Took { delivery } if delivery == "d1"))
+    );
+}
+
+#[tokio::test]
+async fn a_held_prompt_is_released_when_a_turn_ends_in_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.status = ThreadStatus::Starting;
+    r.sessions.insert(thread, s);
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: None,
+            input: say("after error"),
+            settings: None,
+            delivery: Some("d1".into()),
+        },
+        Some(&tx)
+    ));
+    assert!(sent.try_recv().is_err());
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Error), Some(&tx));
+    assert!(
+        matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("after error")),
+        "a held prompt stayed stranded after the turn ended in error"
+    );
+    assert!(
+        std::iter::from_fn(|| out.try_recv().ok())
+            .any(|(m, _)| matches!(m, RunnerMsg::Took { delivery } if delivery == "d1"))
+    );
+}
+
+#[tokio::test]
+async fn a_new_prompt_waits_behind_already_held_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.status = ThreadStatus::Starting;
+    r.sessions.insert(thread, s);
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    for (msg, d) in [("m1", "d1"), ("m2", "d2")] {
+        assert!(r.send(
+            commands::Send {
+                thread,
+                spec: None,
+                input: say(msg),
+                settings: None,
+                delivery: Some(d.into()),
+            },
+            Some(&tx)
+        ));
+    }
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("m1")));
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Running), Some(&tx));
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: None,
+            input: say("m3"),
+            settings: None,
+            delivery: Some("d3".into()),
+        },
+        Some(&tx)
+    ));
+    assert!(
+        sent.try_recv().is_err(),
+        "a later prompt jumped ahead of an already held prompt"
+    );
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("m2")));
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("m3")));
+}
+
+#[tokio::test]
+async fn a_held_prompt_with_a_changed_spec_restarts_the_session_on_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.status = ThreadStatus::Running;
+    s.interrupting = true;
+    s.spec.tools = tools_named(&["github.pr.list"]);
+    let mut next = s.spec.clone();
+    next.tools = tools_named(&["github.list"]);
+    r.sessions.insert(thread, s);
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: Some(next),
+            input: say("with new tools"),
+            settings: None,
+            delivery: Some("d1".into()),
+        },
+        Some(&tx)
+    ));
+    assert!(sent.try_recv().is_err());
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    assert!(
+        matches!(sent.try_recv(), Ok(SessionCmd::Stop)),
+        "a held prompt with a changed spec didn't restart the session"
+    );
+    assert_eq!(
+        r.sessions[&thread]
+            .restart
+            .as_ref()
+            .map(|n| n.tools.clone()),
+        Some(tools_named(&["github.list"]))
+    );
+}
+
+#[tokio::test]
+async fn pending_events_hold_off_parking_and_runner_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("events.db");
+    let thread = new_id();
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.status = ThreadStatus::Idle;
+    s.idle_since = Some(std::time::Instant::now() - Duration::from_secs(3600));
+    r.sessions.insert(thread, s);
+    r.upgrade = Upgrade::new(true);
+    r.upgrade.offered(Some("other-build".into()));
+    fail_seq(&db, 1, true);
+    r.on_agent(thread, AgentOut::Event(notice_event("held")), None);
+    r.park_idle();
+    assert!(
+        !r.sessions[&thread].parking && sent.try_recv().is_err(),
+        "park_idle stopped a session with unpersisted events"
+    );
+    r.update();
+    assert!(
+        !r.upgrade.fetching() && !r.upgrade.switching(),
+        "runner started updating while events were only in memory"
+    );
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    r.on_hub(
+        corra_proto::runner::HubMsg::Request {
+            id: 42,
+            body: corra_proto::runner::RunnerRequest::UpdateRunner,
+        },
+        &tx,
+    );
+    let reply = out.try_recv().unwrap().0;
+    assert!(
+        matches!(
+            reply,
+            RunnerMsg::Reply {
+                id: 42,
+                err: Some(_),
+                ..
+            }
+        ),
+        "update_on_request accepted an update while events were unpersisted: {reply:?}"
     );
 }

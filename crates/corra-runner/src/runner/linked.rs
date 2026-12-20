@@ -780,6 +780,7 @@ impl Runner {
                 &HubToApp::NotSent {
                     thread,
                     client_id: reply_id,
+                    input: vec![],
                 },
             );
         }

@@ -295,6 +295,7 @@ pub enum SessionCmd {
 
 #[derive(Debug)]
 pub enum AgentOut {
+    RetryPersist,
     Event(Event),
     Delta {
         turn: String,
@@ -375,11 +376,34 @@ pub async fn prepare_input(
     agent: AgentKind,
     model: Option<&str>,
 ) -> Vec<InputPart> {
+    prepare_input_with(input, out, shelf, agent, model, true).await
+}
+
+async fn prepare_initial_input(
+    input: Vec<InputPart>,
+    out: &session::Out,
+    shelf: &crate::images::Shelf,
+    agent: AgentKind,
+    model: Option<&str>,
+) -> Vec<InputPart> {
+    prepare_input_with(input, out, shelf, agent, model, false).await
+}
+
+async fn prepare_input_with(
+    input: Vec<InputPart>,
+    out: &session::Out,
+    shelf: &crate::images::Shelf,
+    agent: AgentKind,
+    model: Option<&str>,
+    mark_running: bool,
+) -> Vec<InputPart> {
     let mut remaining = input.iter().filter(|p| crate::images::is_image(p)).count();
     if remaining == 0 {
         return input;
     }
-    out.status(ThreadStatus::Running);
+    if mark_running {
+        out.status(ThreadStatus::Running);
+    }
     let harness = HarnessInfo::of(agent);
     let limits = harness.images.of(model).clone();
     let mut held = out.held();
@@ -445,7 +469,15 @@ fn prepare_sends(ctx: &mut SessionCtx) {
     let mut model = ctx.spec.settings.model.clone();
     let shelf = crate::images::Shelf::here();
     tokio::spawn(async move {
-        while let Some(cmd) = upstream.recv().await {
+        loop {
+            let cmd = tokio::select! {
+                biased;
+                _ = tx.closed() => break,
+                cmd = upstream.recv() => match cmd {
+                    Some(cmd) => cmd,
+                    None => break,
+                },
+            };
             let cmd = match cmd {
                 SessionCmd::Send { input, settings } => {
                     if let Some(m) = settings.as_ref().and_then(|s| s.model.clone()) {
@@ -472,7 +504,8 @@ pub fn spawn(mut ctx: SessionCtx) {
             let model = ctx.spec.settings.model.clone();
             let shelf = crate::images::Shelf::here();
             ctx.initial = Some(
-                prepare_input(input, &ctx.out, &shelf, ctx.spec.agent, model.as_deref()).await,
+                prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent, model.as_deref())
+                    .await,
             );
         }
         for p in crate::git::ensure_repos_with_proxy(
@@ -677,6 +710,69 @@ mod tests {
             said.iter()
                 .any(|n| n.contains("late.png") && n.contains("Compacting")),
             "{said:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_sends_closes_upstream_when_the_session_drops_its_receiver() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
+        let mut ctx = SessionCtx {
+            baseline: Default::default(),
+            hub_url: String::new(),
+            git_token: String::new(),
+            git_proxy: None,
+            hub: hub_tx,
+            sync: None,
+            spec: StartSpec {
+                thread: new_id(),
+                agent: AgentKind::Claude,
+                cwd: "/tmp".into(),
+                extra_dirs: vec![],
+                resume_session: None,
+                settings: AgentSettings::default(),
+                next_seq: 1,
+                tools: vec![],
+                repos: vec![],
+                agent_env: vec![],
+                resume_at: None,
+                fork_of: None,
+                context: None,
+                shared: None,
+                rules: String::new(),
+                github_sign_in: false,
+                images: Default::default(),
+                project: None,
+            },
+            cwd: PathBuf::from("/tmp"),
+            extra_dirs: vec![],
+            out: session::Out::new(out_tx),
+            cmds: rx,
+            initial: None,
+        };
+        prepare_sends(&mut ctx);
+        drop(ctx.cmds);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), tx.closed())
+                .await
+                .is_ok(),
+            "upstream command channel stayed open after the session exited"
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_image_preparation_keeps_a_starting_session_out_of_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::images::Shelf::at(dir.path().join("shelf"));
+        let shot = image_file(dir.path(), "first.png", 64, 64);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let out = session::Out::new(tx);
+        let got = prepare_initial_input(vec![shot], &out, &shelf, AgentKind::Claude, None).await;
+        assert!(matches!(&got[..], [InputPart::StoredImage(_)]));
+        assert!(
+            rx.try_recv().is_err(),
+            "initial image preparation flipped status to Running during startup"
         );
     }
 }

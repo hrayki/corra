@@ -35,7 +35,7 @@ pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use threads::Landing;
-pub use threads::{Approved, Cwd, Fresh, NewThread};
+pub use threads::{Approved, Cwd, Delivery, Fresh, NewThread};
 
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
@@ -47,15 +47,6 @@ pub enum Outbound {
     Thread(ThreadId, HubToApp),
     Session(String, HubToApp),
     SignedOut(String),
-}
-
-#[derive(Clone)]
-pub struct Delivery {
-    pub thread: ThreadId,
-    pub input: Vec<InputPart>,
-    pub settings: Option<AgentSettings>,
-    pub at: i64,
-    pub approved: Option<Approved>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -132,6 +123,8 @@ pub struct Hub {
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
+    stopping: Mutex<HashSet<ThreadId>>,
+    sends: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     taken: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
     presence: Mutex<HashMap<u64, Instant>>,
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
@@ -231,6 +224,8 @@ impl Hub {
             github_out: tokio::sync::Mutex::new(()),
             github_due: std::sync::atomic::AtomicBool::new(false),
             delivering: Mutex::new(HashMap::new()),
+            stopping: Mutex::new(HashSet::new()),
+            sends: Mutex::default(),
             taken: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),

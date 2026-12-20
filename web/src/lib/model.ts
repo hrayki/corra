@@ -345,9 +345,12 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'not_sent': {
       const p = s.pending[m.thread]?.find((x) => x.client === m.client_id)
-      if (!p) return
-      dropPending(s, m.thread, p.id)
-      restoreDraft(s, m.thread, [textOf(p.parts)])
+      const q = s.queues[m.thread]?.find((x) => x.id === m.client_id)
+      const parts = p?.parts ?? q?.input ?? (m.input?.length ? m.input : undefined)
+      if (!parts) return
+      if (p) dropPending(s, m.thread, p.id)
+      if (q) s.queues[m.thread] = (s.queues[m.thread] ?? []).filter((x) => x.id !== m.client_id)
+      restoreDraft(s, m.thread, [textOf(parts)])
       return
     }
   }

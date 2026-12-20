@@ -785,17 +785,21 @@ async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
         .unwrap();
     let failed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Outbound::Thread(t, corra_proto::app::HubToApp::NotSent { client_id, .. }) =
-                &*apps.recv().await.unwrap()
+            if let Outbound::Thread(
+                t,
+                corra_proto::app::HubToApp::NotSent {
+                    client_id, input, ..
+                },
+            ) = &*apps.recv().await.unwrap()
                 && *t == thread
             {
-                return client_id.clone();
+                return (client_id.clone(), input.clone());
             }
         }
     })
     .await
     .expect("the app was never told");
-    assert_eq!(failed, "mine");
+    assert_eq!(failed, ("mine".into(), text("hello")));
 }
 
 #[tokio::test]
@@ -1061,4 +1065,57 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
         .expect("nothing reached the runner")
         .unwrap();
     assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_sends_to_idle_threads_never_deliver_more_than_one_now() {
+    use corra_proto::runner::HubMsg;
+    use futures_util::stream::{FuturesOrdered, StreamExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, original) = setup(dir.path()).await;
+    let machine = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "box-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let template = hub.db().thread(original).await.unwrap().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    hub.mark_prepared(machine, template.project);
+    for round in 0..32 {
+        let mut fresh = template.clone();
+        fresh.id = new_id();
+        fresh.machine = Some(machine);
+        let thread = fresh.id;
+        hub.db().insert_thread(&fresh).await.unwrap();
+        let sent: Vec<bool> = (0..8)
+            .map(|i| {
+                let input = text(&format!("m{i}"));
+                hub.send_once(thread, input, None, true, None)
+            })
+            .collect::<FuturesOrdered<_>>()
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|sent| sent.unwrap())
+            .collect();
+        let now = sent.iter().filter(|queued| !**queued).count();
+        assert_eq!(now, 1, "round {round}: {sent:?}");
+        assert_eq!(waiting(&hub, thread).await.len(), 7);
+        let prompt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("nothing reached the runner")
+            .unwrap();
+        assert!(matches!(prompt, HubMsg::Prompt { .. }), "{prompt:?}");
+    }
 }

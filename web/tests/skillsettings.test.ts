@@ -133,3 +133,29 @@ test('a file inside a skill can be deleted', async () => {
     await context.close()
   }
 })
+
+test('unsaved skill file text stays with its own file across file switches', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByTitle('Open review').click()
+    await page.getByTitle('Open SKILL.md').click()
+    const skill = page.getByLabel('SKILL.md')
+    await skill.waitFor()
+    await skill.fill('draft for SKILL.md')
+    await page.getByRole('button', { name: 'Files', exact: true }).click()
+    await page.getByTitle('Open notes.md').click()
+    const notes = page.getByLabel('notes.md')
+    await notes.waitFor()
+    assert.equal(await notes.inputValue(), 'Keep notes short.\n')
+    await notes.fill('draft for notes.md')
+    await page.getByRole('button', { name: 'Files', exact: true }).click()
+    await page.getByTitle('Open SKILL.md').click()
+    await skill.waitFor()
+    assert.equal(await skill.inputValue(), 'draft for SKILL.md')
+    await skill.locator('..').getByRole('button', { name: 'Save' }).waitFor({ timeout: 1000 })
+  } finally {
+    await context.close()
+  }
+})

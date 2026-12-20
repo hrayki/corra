@@ -260,7 +260,7 @@ impl Runner {
 
     pub(super) fn thread_call(&mut self, client: &Client, call: AppCall) {
         if let AppCall::Interrupt { thread } = call {
-            self.cmd(thread, SessionCmd::Interrupt);
+            self.interrupt(thread);
             client.answer(Ok(Interrupted { unsent: vec![] }));
         } else if let AppCall::StopAgent { thread, tool } = call {
             self.cmd(thread, SessionCmd::StopTask { tool });
@@ -402,6 +402,14 @@ impl Runner {
         settings: Option<AgentSettings>,
         tx: Option<&OutTx>,
     ) {
+        if self
+            .sessions
+            .get(&thread)
+            .is_some_and(|s| !s.pending.is_empty())
+        {
+            client.err("Local history could not be saved. Try again when storage is available.");
+            return;
+        }
         self.name_from_first(thread, &input, tx);
         let settings = settings.map(|s| {
             let mut merged = self

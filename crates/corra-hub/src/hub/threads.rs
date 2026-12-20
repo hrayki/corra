@@ -9,18 +9,22 @@ use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::moving::thread_lock;
 use super::runner::Session;
-use super::{Delivery, Hub, Outbound, title_from};
+use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
-use corra_core::{Readable, from_json, json, opt_uuid, uuid};
+use corra_core::{Readable, from_json, opt_uuid, uuid};
 
 mod landing;
+mod messages;
 mod titles;
 mod window;
 
 pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
+use messages::Accepted;
+pub use messages::Delivery;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
@@ -200,20 +204,23 @@ impl Hub {
 
     pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
-            || self
-                .db
-                .read(move |c| {
-                    c.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
-                        [thread.to_string()],
-                        |r| r.get(0),
-                    )
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
-                    false
-                })
+            || self.delivery_recorded(thread).await
+    }
+
+    async fn delivery_recorded(&self, thread: ThreadId) -> bool {
+        self.db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
+                true
+            })
             || self.taken_unshown(thread)
     }
 
@@ -230,6 +237,18 @@ impl Hub {
 
     pub(crate) fn status_moved(&self, thread: ThreadId) {
         self.taken.lock().unwrap().remove(&thread);
+    }
+
+    pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().contains(&thread)
+    }
+
+    pub(crate) fn clear_stopping(&self, thread: ThreadId) {
+        self.stopping.lock().unwrap().remove(&thread);
+    }
+
+    pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
+        self.stopping.lock().unwrap().remove(&thread)
     }
 
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -439,6 +458,9 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_stopping(thread);
+            }
             self.status_moved(thread);
             self.publish_thread(&t);
         }
@@ -458,6 +480,9 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_stopping(thread);
+            }
             self.status_moved(thread);
             self.publish_thread(&t);
         }
@@ -479,9 +504,7 @@ impl Hub {
         n: NewThread,
         input: Vec<InputPart>,
     ) -> Result<Thread> {
-        let t = self.add_thread(n, &input).await?;
-        self.start_thread(&t, input, None);
-        Ok(t)
+        self.create_with_input(n, input, None).await
     }
 
     pub async fn create_thread_once(
@@ -524,7 +547,7 @@ impl Hub {
                 .ok_or_else(|| anyhow!("no such thread"));
         }
         n.id = tid;
-        let t = match self.add_thread(n, &input).await {
+        let t = match self.create_with_input(n, input, Some(key)).await {
             Ok(t) => t,
             Err(e) if Self::is_pk_conflict(&e) => {
                 if let Some(existing) = self.db.thread(tid).await? {
@@ -534,14 +557,34 @@ impl Hub {
             }
             Err(e) => return Err(e),
         };
-        if !self.first_send(&key).await {
-            tracing::debug!(%tid, "duplicate create_thread client key");
-        }
-        self.start_thread(&t, input, None);
         Ok(t)
     }
 
+    async fn create_with_input(
+        self: &Arc<Self>,
+        n: NewThread,
+        input: Vec<InputPart>,
+        key: Option<String>,
+    ) -> Result<Thread> {
+        let fresh = n.fresh;
+        let t = self.new_thread_row(n, &input).await?;
+        let initial = Delivery {
+            thread: t.id,
+            input,
+            settings: None,
+            approved: None,
+            at: t.created_at,
+        };
+        self.admit_with(t, fresh, Some(initial), key).await
+    }
+
     pub async fn add_thread(self: &Arc<Self>, n: NewThread, input: &[InputPart]) -> Result<Thread> {
+        let fresh = n.fresh;
+        self.admit_thread(self.new_thread_row(n, input).await?, fresh)
+            .await
+    }
+
+    async fn new_thread_row(&self, n: NewThread, input: &[InputPart]) -> Result<Thread> {
         let p = self
             .db
             .project(n.project)
@@ -586,10 +629,24 @@ impl Hub {
             nested: n.nested,
             worktree: n.worktree,
         };
-        self.admit_thread(t, n.fresh).await
+        Ok(t)
     }
 
-    pub(crate) async fn admit_thread(&self, mut t: Thread, fresh: Option<Fresh>) -> Result<Thread> {
+    pub(crate) async fn admit_thread(
+        self: &Arc<Self>,
+        t: Thread,
+        fresh: Option<Fresh>,
+    ) -> Result<Thread> {
+        self.admit_with(t, fresh, None, None).await
+    }
+
+    async fn admit_with(
+        self: &Arc<Self>,
+        mut t: Thread,
+        fresh: Option<Fresh>,
+        initial: Option<Delivery>,
+        key: Option<String>,
+    ) -> Result<Thread> {
         let p = self
             .db
             .project(t.project)
@@ -612,129 +669,83 @@ impl Hub {
                 None
             }
         };
-        if let Err(e) = self.db.insert_thread(&t).await {
-            if fresh.is_some()
-                && let Some(m) = t.machine
-                && let Err(e) = self
-                    .db
-                    .retire_machine(m, &super::hash_token(&super::new_token("removed")))
-                    .await
-            {
-                tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
+        let waits_for = if initial.is_some() && fresh.is_none() {
+            match self.landing(t.machine).await? {
+                Landing::Own(m) if self.offline_paired(&m) => Some(m.id),
+                Landing::Own(_) | Landing::Fresh(_) | Landing::Project => None,
             }
-            return Err(e);
+        } else {
+            None
+        };
+        if waits_for.is_some() || initial.as_ref().is_some_and(|d| d.input.is_empty()) {
+            t.status = ThreadStatus::Idle;
         }
+        let saved = self
+            .db
+            .insert_thread_with(&t, move |tx| {
+                if let Some(key) = key {
+                    tx.execute(
+                        "INSERT INTO client_sends (id, at) VALUES (?1, ?2)",
+                        params![key, now_ms()],
+                    )?;
+                }
+                initial
+                    .filter(|d| !d.input.is_empty())
+                    .map(|d| d.accept(tx, None, waits_for.is_some(), waits_for))
+                    .transpose()
+            })
+            .await;
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(e) => {
+                if fresh.is_some()
+                    && let Some(m) = t.machine
+                    && let Err(e) = self
+                        .db
+                        .retire_machine(m, &super::hash_token(&super::new_token("removed")))
+                        .await
+                {
+                    tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
+                }
+                return Err(e);
+            }
+        };
         self.publish_thread(&t);
+        if let Some(saved) = saved {
+            self.accepted(t.id, saved);
+        }
         self.github_recheck().await;
         Ok(t)
     }
 
-    pub fn start_thread(
+    pub async fn start_thread(
         self: &Arc<Self>,
         t: &Thread,
         input: Vec<InputPart>,
         approved: Option<Approved>,
-    ) {
-        let hub = self.clone();
-        let id = t.id;
-        tokio::spawn(async move {
-            if input.is_empty() {
-                if let Err(e) = hub.set_thread_status(id, ThreadStatus::Idle).await {
-                    tracing::warn!(%id, "couldn't leave the new thread idle: {e:#}");
-                }
-                return;
-            }
-            match hub.offline_computer(id).await {
-                Ok(Some(m)) => {
-                    let queued = hub
-                        .enqueue_checked(id, input, None, approved, Some(m.id))
-                        .await;
-                    if let Err(e) = queued.and(hub.set_thread_status(id, ThreadStatus::Idle).await)
-                    {
-                        tracing::warn!(%id, "couldn't keep the new thread's message for its computer: {e:#}");
-                    }
-                    return;
-                }
-                Ok(None) => {}
-                Err(e) => tracing::warn!(%id, "couldn't check the new thread's computer: {e:#}"),
-            }
-            let first = input.clone();
-            match hub.deliver(id, input, None, approved).await {
-                Ok(()) => hub.name_thread(id, &first).await,
-                Err(e) => {
-                    hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"))
-                        .await;
-                    let _ = hub.set_thread_status(id, ThreadStatus::Error).await;
-                    hub.tell_follower_text(id, &format!("couldn't start: {e:#}"))
-                        .await;
-                }
-            }
-        });
+    ) -> Result<()> {
+        let thread = t.id;
+        let _guard = thread_lock(&self.sends, thread).await;
+        let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
+        let d = Delivery {
+            thread,
+            input,
+            settings: None,
+            approved,
+            at: now_ms(),
+        };
+        let saved = self
+            .db
+            .write(move |tx| d.accept(tx, None, waits_for.is_some(), waits_for))
+            .await?;
+        if self.accepted(thread, saved) {
+            self.set_thread_status(thread, ThreadStatus::Idle).await?;
+        }
+        Ok(())
     }
 }
 
 impl Hub {
-    pub async fn queued(&self, thread: ThreadId) -> Vec<Queued> {
-        self.db
-            .read(move |c| queue_of(c, thread))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(%thread, "couldn't read the queue: {e:#}");
-                vec![]
-            })
-    }
-
-    fn publish_queue(&self, thread: ThreadId, items: Vec<Queued>) {
-        self.publish(Outbound::Thread(thread, HubToApp::Queue { thread, items }));
-    }
-
-    pub(crate) async fn take_queue(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let items = self
-            .db
-            .write(move |tx| -> rusqlite::Result<_> {
-                let items = queue_of(tx, thread)?;
-                tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
-                Ok(items)
-            })
-            .await?;
-        if !items.is_empty() {
-            self.publish_queue(thread, vec![]);
-        }
-        Ok(items)
-    }
-
-    async fn take_queued(
-        &self,
-        thread: ThreadId,
-        id: Option<&str>,
-    ) -> Result<Option<(Queued, Option<Approved>)>> {
-        let id = id.map(str::to_string);
-        let taken = self
-            .db
-            .write(move |tx| -> rusqlite::Result<_> {
-                let mut items = queue_of(tx, thread)?;
-                let Some(at) = items
-                    .iter()
-                    .position(|q| id.as_deref().is_none_or(|id| q.id == id))
-                else {
-                    return Ok(None);
-                };
-                let item = items.remove(at);
-                let approved: Option<String> = tx.query_row(
-                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2 RETURNING approved",
-                    params![thread.to_string(), item.id],
-                    |r| r.get(0),
-                )?;
-                let approved = approved.map(|a| from_json(0, a)).transpose()?;
-                Ok(Some((item, approved, items)))
-            })
-            .await?;
-        Ok(taken.map(|(item, approved, items)| {
-            self.publish_queue(thread, items);
-            (item, approved)
-        }))
-    }
-
     pub async fn busy(&self, thread: ThreadId) -> bool {
         matches!(
             self.db.thread(thread).await,
@@ -743,50 +754,6 @@ impl Hub {
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
             )
         )
-    }
-
-    pub async fn enqueue(
-        &self,
-        thread: ThreadId,
-        input: Vec<InputPart>,
-        id: Option<String>,
-    ) -> Result<Queued> {
-        self.enqueue_checked(thread, input, id, None, None).await
-    }
-
-    async fn enqueue_checked(
-        &self,
-        thread: ThreadId,
-        input: Vec<InputPart>,
-        id: Option<String>,
-        approved: Option<Approved>,
-        waits_for: Option<MachineId>,
-    ) -> Result<Queued> {
-        let approved = approved.as_ref().map(json);
-        let item = Queued {
-            id: id.unwrap_or_else(|| new_id().to_string()),
-            input,
-            at: now_ms(),
-            waits_for,
-        };
-        let row = (
-            item.id.clone(),
-            json(&item.input),
-            item.at,
-            waits_for.map(|m| m.to_string()),
-        );
-        let items = self
-            .db
-            .write(move |tx| {
-                tx.execute(
-                    "INSERT INTO queue (thread, id, input, at, approved, waits_for) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![thread.to_string(), row.0, row.1, row.2, approved, row.3],
-                )?;
-                queue_of(tx, thread)
-            })
-            .await?;
-        self.publish_queue(thread, items);
-        Ok(item)
     }
 
     pub(crate) async fn waiting_on(&self, machine: MachineId) -> Result<Vec<(ThreadId, String)>> {
@@ -824,7 +791,7 @@ impl Hub {
             }
         }
         for (thread, id) in first {
-            if let Err(e) = self.send_waited(thread, &id).await {
+            if let Err(e) = self.promote_queued(thread, Some(&id)).await {
                 tracing::warn!(%thread, "couldn't send a message that waited for the computer: {e:#}");
             }
         }
@@ -842,10 +809,27 @@ impl Hub {
             .await
     }
 
-    async fn send_waited(self: &Arc<Self>, thread: ThreadId, id: &str) -> Result<()> {
-        if let Some((next, approved)) = self.take_queued(thread, Some(id)).await? {
-            self.send_inner(thread, next.input, None, false, None, approved)
-                .await?;
+    async fn promote_queued(self: &Arc<Self>, thread: ThreadId, id: Option<&str>) -> Result<()> {
+        let _guard = thread_lock(&self.sends, thread).await;
+        if self.offline_computer(thread).await?.is_some()
+            || self.removed_computer(thread).await?.is_some()
+            || self.busy(thread).await
+            || self.delivering(thread).await
+            || self.is_stopping(thread)
+        {
+            return Ok(());
+        }
+        let delivery = new_id().to_string();
+        if let Some((next, approved)) = self.take_queued(thread, id, Some(delivery.clone())).await?
+        {
+            let d = Delivery {
+                thread,
+                input: next.input,
+                settings: None,
+                at: now_ms(),
+                approved,
+            };
+            self.dispatch(delivery, d, Some(next.id));
         }
         Ok(())
     }
@@ -855,31 +839,43 @@ impl Hub {
     }
 
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
-        Ok(self.take_queued(thread, Some(id)).await?.map(|(q, _)| q))
+        Ok(self
+            .take_queued(thread, Some(id), None)
+            .await?
+            .map(|(q, _)| q))
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
-        if matches!(self.offline_computer(thread).await, Ok(Some(_)))
-            || matches!(self.removed_computer(thread).await, Ok(Some(_)))
+        if let Some(hub) = self.me.upgrade()
+            && let Err(e) = hub.promote_queued(thread, None).await
         {
-            return;
+            tracing::warn!(%thread, "couldn't deliver a queued message: {e:#}");
         }
-        let (next, approved) = match self.take_queued(thread, None).await {
-            Ok(Some(next)) => next,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(%thread, "couldn't take the next queued message: {e:#}");
-                return;
+    }
+
+    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let _guard = thread_lock(&self.sends, thread).await;
+        let t = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+        let active = matches!(
+            t.status,
+            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+        ) || self.delivering(thread).await
+            || self.db.open_turn(thread).await?.is_some();
+        if active {
+            self.stopping.lock().unwrap().insert(thread);
+        }
+        if let Err(e) = self.send_runner(m, HubMsg::Interrupt { thread }) {
+            if active {
+                self.stopping.lock().unwrap().remove(&thread);
             }
-        };
-        let Some(hub) = self.me.upgrade() else {
-            return;
-        };
-        tokio::spawn(async move {
-            let _ = hub
-                .send_inner(thread, next.input, None, false, None, approved)
-                .await;
-        });
+            return Err(e);
+        }
+        self.take_queue(thread).await
     }
 
     pub async fn send(
@@ -927,11 +923,7 @@ impl Hub {
         approved: Option<Approved>,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
-            if let Some(id) = &client_id
-                && !self.first_send(id).await
-            {
-                return Ok(self.queued(thread).await.iter().any(|q| q.id == *id));
-            }
+            let _guard = thread_lock(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
                 && let Some(m) = self.machine_of(thread).await
             {
@@ -943,37 +935,80 @@ impl Hub {
                     m.name
                 );
             }
-            if let Some(m) = self.offline_computer(thread).await? {
-                self.enqueue_checked(thread, input, client_id, approved, Some(m.id))
-                    .await?;
-                return Ok(true);
-            }
-            if (queue && (self.busy(thread).await || self.delivering(thread).await))
-                || !self.claim_delivery(thread, queue)
-            {
-                self.enqueue_checked(thread, input, client_id, approved, None)
-                    .await?;
-                return Ok(true);
-            }
-            let first = self.unstarted(thread, &input).await.then(|| input.clone());
-            let hub = self.clone();
-            tokio::spawn(async move {
-                if let Some(first) = &first {
-                    hub.title_from_first(thread, first).await;
-                }
-                let delivered = hub.deliver_claimed(thread, input, settings, approved).await;
-                if let (Ok(()), Some(first)) = (&delivered, &first) {
-                    hub.name_thread(thread, first).await;
-                }
-                if let Err(e) = delivered {
-                    hub.not_delivered(thread, client_id, &e).await;
-                }
-            });
-            Ok(false)
+            let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
+            let status = self
+                .db
+                .thread(thread)
+                .await?
+                .ok_or_else(|| anyhow!("no such thread"))?
+                .status;
+            let active = matches!(status, ThreadStatus::Running | ThreadStatus::Waiting);
+            let hold = waits_for.is_some()
+                || self.is_stopping(thread)
+                || status == ThreadStatus::Starting
+                || (queue && (active || self.delivering(thread).await))
+                || (!active && self.taken_unshown(thread));
+            let d = Delivery {
+                thread,
+                input,
+                settings,
+                at: now_ms(),
+                approved,
+            };
+            let saved = self
+                .db
+                .write(move |tx| d.accept(tx, client_id, hold, waits_for))
+                .await?;
+            Ok(self.accepted(thread, saved))
         })
     }
 
-    async fn not_delivered(&self, thread: ThreadId, client_id: Option<String>, e: &anyhow::Error) {
+    fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {
+        match saved {
+            Accepted::Duplicate(queued) => queued,
+            Accepted::Queued(items) => {
+                self.publish_queue(thread, items);
+                true
+            }
+            Accepted::Now(id, d, client_id) => {
+                self.dispatch(id, d, client_id);
+                false
+            }
+        }
+    }
+
+    fn dispatch(self: &Arc<Self>, id: String, d: Delivery, client_id: Option<String>) {
+        let hub = self.clone();
+        let thread = d.thread;
+        self.claim_delivery(thread);
+        tokio::spawn(async move {
+            let input = d.input.clone();
+            let first = hub
+                .unstarted(thread, &d.input)
+                .await
+                .then(|| d.input.clone());
+            if let Some(first) = &first {
+                hub.title_from_first(thread, first).await;
+            }
+            match hub.deliver_tracked_claimed(id, d).await {
+                Ok(true) => {
+                    if let Some(first) = first {
+                        hub.name_thread(thread, &first).await;
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => hub.not_delivered(thread, client_id, input, &e).await,
+            }
+        });
+    }
+
+    async fn not_delivered(
+        &self,
+        thread: ThreadId,
+        client_id: Option<String>,
+        input: Vec<InputPart>,
+        e: &anyhow::Error,
+    ) {
         self.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
             .await;
         let _ = self.set_thread_status(thread, ThreadStatus::Error).await;
@@ -982,19 +1017,17 @@ impl Hub {
         if let Some(client_id) = client_id {
             self.publish(Outbound::Thread(
                 thread,
-                HubToApp::NotSent { thread, client_id },
+                HubToApp::NotSent {
+                    thread,
+                    client_id,
+                    input,
+                },
             ));
         }
     }
 
-    fn claim_delivery(&self, thread: ThreadId, only_if_free: bool) -> bool {
-        let mut d = self.delivering.lock().unwrap();
-        let n = d.entry(thread).or_default();
-        if only_if_free && *n > 0 {
-            return false;
-        }
-        *n += 1;
-        true
+    fn claim_delivery(&self, thread: ThreadId) {
+        *self.delivering.lock().unwrap().entry(thread).or_default() += 1;
     }
 
     fn release_delivery(&self, thread: ThreadId) {
@@ -1007,59 +1040,12 @@ impl Hub {
         }
     }
 
-    async fn deliver(
-        self: &Arc<Self>,
-        thread: ThreadId,
-        input: Vec<InputPart>,
-        settings: Option<AgentSettings>,
-        approved: Option<Approved>,
-    ) -> Result<()> {
-        self.claim_delivery(thread, false);
-        self.deliver_claimed(thread, input, settings, approved)
-            .await
-    }
-
-    async fn deliver_claimed(
-        self: &Arc<Self>,
-        thread: ThreadId,
-        input: Vec<InputPart>,
-        settings: Option<AgentSettings>,
-        approved: Option<Approved>,
-    ) -> Result<()> {
-        let id = new_id().to_string();
-        let d = Delivery {
-            thread,
-            input,
-            settings,
-            at: now_ms(),
-            approved,
-        };
-        let row = (
-            id.clone(),
-            json(&d.input),
-            d.settings.as_ref().map(json),
-            d.at,
-            d.approved.as_ref().map(json),
-        );
-        let saved = self.db.write(move |c| {
-            c.execute(
-                "INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![row.0, thread.to_string(), row.1, row.2, row.3, row.4],
-            )
-        }).await;
-        if let Err(e) = saved {
-            self.release_delivery(thread);
-            return Err(e);
-        }
-        self.deliver_tracked_claimed(id, d).await
-    }
-
     async fn deliver_tracked(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
-        self.claim_delivery(d.thread, false);
-        self.deliver_tracked_claimed(id, d).await
+        self.claim_delivery(d.thread);
+        self.deliver_tracked_claimed(id, d).await.map(|_| ())
     }
 
-    async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
+    async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<bool> {
         let thread = d.thread;
         let r = self
             .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
@@ -1074,6 +1060,18 @@ impl Hub {
         }
         self.release_delivery(thread);
         r
+    }
+
+    async fn pending_delivery(&self, id: Option<String>) -> Result<bool> {
+        self.db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id = ?1)",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .await
     }
 
     async fn reopen_to_deliver(
@@ -1112,6 +1110,64 @@ impl Hub {
         }
     }
 
+    async fn still_delivering(&self, thread: ThreadId, delivery: &Option<String>) -> Result<bool> {
+        if self.pending_delivery(delivery.clone()).await? {
+            return Ok(true);
+        }
+        let sole = self
+            .delivering
+            .lock()
+            .unwrap()
+            .get(&thread)
+            .copied()
+            .unwrap_or(0)
+            <= 1;
+        if sole && !self.delivery_recorded(thread).await {
+            self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
+                .await?;
+        }
+        Ok(false)
+    }
+
+    async fn build_start_spec(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        machine: MachineId,
+        t: &Thread,
+    ) -> Result<StartSpec> {
+        let p = self
+            .db
+            .project(t.project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let tools = crate::tools::defs_for_async(self, &p).await;
+        let given = self.project_env(&p).await;
+        let context = self.runtime_context(&p, &given);
+        let mut agent_env = self.agent_env_for_machine(t.agent, machine).await?;
+        agent_env.extend(given);
+        let notes = self.launch_notes(thread).await?;
+        Ok(StartSpec {
+            thread,
+            project: Some(t.project),
+            agent: t.agent,
+            cwd: t.cwd.clone(),
+            extra_dirs: vec![],
+            resume_session: t.session_id.clone(),
+            settings: t.settings.clone(),
+            next_seq: self.db.runner_seq(thread).await? + 1,
+            tools,
+            repos: p.repos.clone(),
+            agent_env,
+            fork_of: notes.fork_of,
+            resume_at: notes.resume_at,
+            context: Some(context),
+            shared: Some(self.shared_session()),
+            rules: p.rules.clone(),
+            github_sign_in: p.trusted,
+            images: self.db.held_images(thread).await?,
+        })
+    }
+
     async fn deliver_now(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -1119,14 +1175,23 @@ impl Hub {
         settings: Option<AgentSettings>,
         delivery: Option<String>,
         approved: Option<Approved>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let guard = thread_lock(&self.sends, thread).await;
+        if !self.pending_delivery(delivery.clone()).await? {
+            return Ok(false);
+        }
         let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
+        drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
         {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
             self.wait_for_sleep(m).await;
+            let _guard = thread_lock(&self.sends, thread).await;
+            if !self.still_delivering(thread, &delivery).await? {
+                return Ok(false);
+            }
         }
         if !t
             .machine
@@ -1147,40 +1212,11 @@ impl Hub {
                 format!("The machine's setup failed, so it may be missing tools. The end of its log:\n\n```\n{log}\n```"),
             ).await;
         }
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
-        let tools = crate::tools::defs_for_async(self, &p).await;
-        let given = self.project_env(&p).await;
-        let context = self.runtime_context(&p, &given);
-        let agent_env = {
-            let mut env = self.agent_env_for_machine(t.agent, machine).await?;
-            env.extend(given);
-            env
-        };
-        let notes = self.launch_notes(thread).await?;
-        let spec = StartSpec {
-            thread,
-            project: Some(t.project),
-            agent: t.agent,
-            cwd: t.cwd.clone(),
-            extra_dirs: vec![],
-            resume_session: t.session_id.clone(),
-            settings: t.settings.clone(),
-            next_seq: self.db.runner_seq(thread).await? + 1,
-            tools,
-            repos: p.repos.clone(),
-            agent_env,
-            fork_of: notes.fork_of,
-            resume_at: notes.resume_at,
-            context: Some(context),
-            shared: Some(self.shared_session()),
-            rules: p.rules.clone(),
-            github_sign_in: p.trusted,
-            images: self.db.held_images(thread).await?,
-        };
+        let spec = self.build_start_spec(thread, machine, &t).await?;
+        let _guard = thread_lock(&self.sends, thread).await;
+        if !self.still_delivering(thread, &delivery).await? {
+            return Ok(false);
+        }
         self.send_runner(
             machine,
             HubMsg::Prompt {
@@ -1191,7 +1227,7 @@ impl Hub {
             },
         )?;
         self.now_live(machine, thread);
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) async fn prepare_paired(
@@ -1238,11 +1274,19 @@ impl Hub {
         }
         let settings = c.settings.take();
         if c.title.is_some() || c.pinned.is_some() || c.settled.is_some() || c.hidden.is_some() {
+            let guard = thread_lock(&self.sends, thread).await;
             let t = match self.db.apply_thread_change(thread, &c, at.clone()).await? {
                 Applied::Changed { thread: t, fields } => Some((t, fields)),
                 Applied::Unchanged(_) => None,
                 Applied::Gone | Applied::Missing => bail!("no such thread"),
             };
+            if let Some((_, fields)) = &t
+                && c.settled == Some(true)
+                && fields.iter().any(|s| s == "settled")
+            {
+                self.publish_queue(thread, vec![]);
+            }
+            drop(guard);
             if let Some((t, fields)) = t {
                 self.after_thread_change(thread, &c, &t, &fields).await;
             }
@@ -1533,9 +1577,11 @@ impl Hub {
         }
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
+        self.clear_stopping(thread);
         self.db.delete_thread_at(thread, at).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
+        self.sends.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
         self.github_recheck().await;
         Ok(())
@@ -1749,19 +1795,4 @@ impl Hub {
             )
         })
     }
-}
-
-fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
-    Ok(Queued {
-        id: r.get(0)?,
-        input: from_json(1, r.get(1)?)?,
-        at: r.get(2)?,
-        waits_for: opt_uuid(r.get(3)?),
-    })
-}
-
-fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<Queued>> {
-    c.prepare("SELECT id, input, at, waits_for FROM queue WHERE thread = ?1 ORDER BY seq")?
-        .query_map([thread.to_string()], row_queued)?
-        .readable("a thread's queue")
 }

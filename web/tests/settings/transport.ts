@@ -7,6 +7,7 @@ export type Call = { op: string; settings?: unknown }
 declare global {
   interface Window {
     settingsCalls: Call[]
+    settingsRules: { hold: boolean; release: () => void }
   }
 }
 
@@ -38,13 +39,51 @@ export function initialSettings(): HubSettings {
   return current
 }
 
+let heldRules: (() => void) | null = null
+
+window.settingsRules = {
+  hold: false,
+  release() {
+    const run = heldRules
+    heldRules = null
+    run?.()
+  },
+}
+
+function applySettings(change: Partial<HubSettings> & Record<string, unknown>): HubSettings {
+  if ('agent_rules' in change) {
+    current = { ...current, agents: { ...current.agents, rules: String(change.agent_rules ?? '') } }
+  } else if ('agent_memory' in change || 'ai_attribution' in change || 'agent_telemetry' in change) {
+    current = {
+      ...current,
+      agents: {
+        ...current.agents,
+        ...('agent_memory' in change ? { memory: !!change.agent_memory } : {}),
+        ...('ai_attribution' in change ? { attribution: !!change.ai_attribution } : {}),
+        ...('agent_telemetry' in change ? { telemetry: !!change.agent_telemetry } : {}),
+      },
+    }
+  } else if ('git_identity' in change) {
+    const id = change.git_identity as { name: string; email: string }
+    current = { ...current, agents: { ...current.agents, git_name: id.name, git_email: id.email } }
+  } else {
+    current = { ...current, ...change } as HubSettings
+  }
+  return current
+}
+
 export function call(c: Call): Promise<unknown> {
   calls.push(c)
   if (c.op === 'hub_version') return new Promise(() => {})
   if (c.op === 'sessions' || c.op === 'list_secrets') return Promise.resolve([])
   if (c.op === 'set_settings') {
-    current = { ...current, ...(c.settings as Partial<HubSettings>) }
-    return Promise.resolve(current)
+    const change = (c.settings ?? {}) as Partial<HubSettings> & Record<string, unknown>
+    if ('agent_rules' in change && window.settingsRules.hold) {
+      return new Promise((resolve) => {
+        heldRules = () => resolve(applySettings(change))
+      })
+    }
+    return Promise.resolve(applySettings(change))
   }
   if (c.op === 'get_settings') return Promise.resolve(current)
   if (c.op === 'create_pairing_code') {

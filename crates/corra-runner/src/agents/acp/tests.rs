@@ -808,6 +808,93 @@ async fn bypass_mode_auto_approves_tools_but_still_surfaces_questions_and_toggle
 }
 
 #[tokio::test]
+async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let first = agy.expect("session/prompt").await;
+    agy.answer(&first, json!({ "stopReason": "end_turn" }))
+        .await;
+    drain(&mut rx, |o| {
+        matches!(o, AgentOut::Status(ThreadStatus::Idle))
+    })
+    .await;
+
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "next after idle stop".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let next = agy.next().await;
+    assert_eq!(
+        next["method"], "session/prompt",
+        "the idle stop reached the agent: {next}"
+    );
+    assert_eq!(next["params"]["prompt"][0]["text"], "next after idle stop");
+    agy.answer(&next, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let completed = events(&out).into_iter().any(|e| {
+        matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        )
+    });
+    assert!(completed, "{out:?}");
+}
+
+#[tokio::test]
+async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let first = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "cancelled steer".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let second = agy.expect("session/prompt").await;
+    cmd.send(SessionCmd::Interrupt).unwrap();
+    agy.expect("session/cancel").await;
+    agy.answer(&second, json!({ "stopReason": "cancelled" }))
+        .await;
+    agy.answer(&first, json!({ "stopReason": "cancelled" }))
+        .await;
+    let out = drain(&mut rx, ended).await;
+    let shown = out
+        .iter()
+        .find_map(|o| {
+            if let AgentOut::Event(Event::ItemCompleted {
+                item:
+                    Item {
+                        id,
+                        body: ItemBody::UserMessage { content },
+                        ..
+                    },
+                ..
+            }) = o
+                && matches!(&content[..], [InputPart::Text { text }] if text == "cancelled steer")
+            {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .expect("the steer wasn't shown");
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Unread { item }) if *item == shown)),
+        "the cancelled steer wasn't marked unread"
+    );
+}
+
+#[tokio::test]
 async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_prompts() {
     let (mut agy, mut rx, cmd) = start(AgentSettings::default());
     open(&mut agy).await;
@@ -1324,5 +1411,245 @@ async fn a_fork_asks_the_agent_to_fork_the_parent_session() {
         events(&out)
             .iter()
             .any(|e| matches!(e, Event::Session { session_id, .. } if session_id == "forked-sid"))
+    );
+}
+
+fn launch_with_bin(
+    agent: &'static dyn AcpAgent,
+    bin: PathBuf,
+    edit: impl FnOnce(&mut StartSpec),
+) -> (
+    Agy,
+    mpsc::UnboundedReceiver<AgentOut>,
+    mpsc::UnboundedSender<SessionCmd>,
+) {
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (our_r, our_w) = tokio::io::split(ours);
+    let (their_r, their_w) = tokio::io::split(theirs);
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
+    let mut ctx = SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub: hub_tx,
+        sync: None,
+        spec: StartSpec {
+            thread: new_id(),
+            agent: agent.kind(),
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env: vec![],
+            resume_at: None,
+            fork_of: None,
+            context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+            project: None,
+        },
+        cwd: "/tmp".into(),
+        extra_dirs: vec![],
+        out: crate::agents::session::Out::new(out_tx),
+        cmds: cmd_rx,
+        initial: Some(vec![InputPart::Text {
+            text: "fix the build".into(),
+        }]),
+    };
+    edit(&mut ctx.spec);
+    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
+    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
+    let exit = ctx.out.clone();
+    tokio::spawn(async move {
+        let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
+        let r = talk(&mut ctx, &mut acp, agent, &bin, vec![], Default::default()).await;
+        exit.exited(r.err().map(|e| format!("{e:#}")));
+    });
+    (
+        Agy {
+            lines: BufReader::new(their_r).lines(),
+            out: their_w,
+        },
+        out_rx,
+        cmd_tx,
+    )
+}
+
+fn fake_login_bin(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-agy");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho 'Open https://example.test/login'\nread -r _code\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_login_bin(dir.path());
+    let (mut agy, mut rx, cmd) = launch_with_bin(&Antigravity, bin, |_| {});
+    let init = agy.expect("initialize").await;
+    agy.answer(&init, serde_json::from_str(AGY_INIT).unwrap())
+        .await;
+    let auth = agy.expect("authenticate").await;
+    agy.send(json!({
+        "jsonrpc": "2.0",
+        "id": auth["id"],
+        "error": { "code": -32000, "message": "sign in required" }
+    }))
+    .await;
+    let waiting = drain(&mut rx, |o| {
+        matches!(o, AgentOut::Status(ThreadStatus::Waiting))
+    })
+    .await;
+    let waiting_events = events(&waiting);
+    let started_pos = waiting_events
+        .iter()
+        .position(|e| matches!(e, Event::TurnStarted { .. }))
+        .expect("sign-in asked before opening a turn");
+    let request_pos = waiting_events
+        .iter()
+        .position(|e| matches!(e, Event::Request { .. }))
+        .expect("no sign-in request was emitted");
+    assert!(
+        started_pos < request_pos,
+        "TurnStarted must precede Event::Request: {waiting_events:?}"
+    );
+    let Event::Request {
+        id: req_id,
+        turn: req_turn,
+        ..
+    } = waiting_events[request_pos]
+    else {
+        unreachable!()
+    };
+    let Event::TurnStarted {
+        turn: started_turn, ..
+    } = waiting_events[started_pos]
+    else {
+        unreachable!()
+    };
+    let (req_id, req_turn, started_turn) = (req_id.clone(), req_turn.clone(), started_turn.clone());
+    assert_eq!(req_turn, started_turn);
+
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "queued during sign in".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    cmd.send(SessionCmd::Respond {
+        request: req_id.clone(),
+        response: RequestResponse::Deny { message: None },
+    })
+    .unwrap();
+    let rest = drain(&mut rx, ended).await;
+    let rest_events = events(&rest);
+    assert!(
+        !rest_events
+            .iter()
+            .any(|e| matches!(e, Event::TurnStarted { .. })),
+        "turn was started twice: {rest_events:?}"
+    );
+    let user_msg_pos = rest_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::ItemCompleted {
+                    item: Item {
+                        body: ItemBody::UserMessage { .. },
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+        .expect("held prompt while waiting for sign-in was never shown");
+    let resolved_pos = rest_events
+        .iter()
+        .position(|e| matches!(e, Event::RequestResolved { id, .. } if *id == req_id))
+        .expect("sign-in request wasn't resolved");
+    let completed_pos = rest_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::TurnCompleted {
+                    outcome: TurnOutcome::Interrupted,
+                    ..
+                }
+            )
+        })
+        .expect("turn wasn't completed as interrupted");
+    assert!(user_msg_pos < resolved_pos && resolved_pos < completed_pos);
+}
+
+#[tokio::test]
+async fn a_session_failure_after_sign_in_still_finishes_the_open_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_login_bin(dir.path());
+    let (mut agy, mut rx, cmd) = launch_with_bin(&Antigravity, bin, |_| {});
+    let init = agy.expect("initialize").await;
+    agy.answer(&init, serde_json::from_str(AGY_INIT).unwrap())
+        .await;
+    let auth1 = agy.expect("authenticate").await;
+    agy.send(json!({
+        "jsonrpc": "2.0",
+        "id": auth1["id"],
+        "error": { "code": -32000, "message": "sign in required" }
+    }))
+    .await;
+    let waiting = drain(&mut rx, |o| {
+        matches!(o, AgentOut::Status(ThreadStatus::Waiting))
+    })
+    .await;
+    let req_id = events(&waiting)
+        .into_iter()
+        .find_map(|e| {
+            if let Event::Request { id, .. } = e {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .expect("no sign-in request");
+    cmd.send(SessionCmd::SignIn {
+        request: req_id,
+        code: "ok".into(),
+    })
+    .unwrap();
+    let auth2 = agy.expect("authenticate").await;
+    agy.answer(&auth2, json!({})).await;
+    let new_sess = agy.expect("session/new").await;
+    agy.send(json!({
+        "jsonrpc": "2.0",
+        "id": new_sess["id"],
+        "error": { "code": -32000, "message": "workspace unavailable" }
+    }))
+    .await;
+    let rest = drain(&mut rx, ended).await;
+    assert!(
+        events(&rest).into_iter().any(|e| matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                ..
+            }
+        )),
+        "open turn wasn't finished after session/new failed post-sign-in: {rest:?}"
     );
 }

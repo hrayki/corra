@@ -53,6 +53,13 @@ impl OutTx {
     }
 }
 
+struct HeldPrompt {
+    spec: Option<StartSpec>,
+    input: Vec<InputPart>,
+    settings: Option<AgentSettings>,
+    delivery: Option<String>,
+}
+
 struct Session {
     cmds: mpsc::UnboundedSender<SessionCmd>,
     status: ThreadStatus,
@@ -66,8 +73,22 @@ struct Session {
     background: (u32, u32),
     parking: bool,
     stopping: bool,
-    held: Vec<(Vec<InputPart>, Option<AgentSettings>, Option<String>)>,
+    interrupting: bool,
+    pending: std::collections::VecDeque<(i64, AgentOut)>,
+    persist_attempts: u8,
+    held: Vec<HeldPrompt>,
     restart: Option<StartSpec>,
+}
+
+impl Session {
+    fn busy(&self) -> bool {
+        !self.pending.is_empty()
+            || !self.held.is_empty()
+            || matches!(
+                self.status,
+                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+            )
+    }
 }
 
 fn settled(

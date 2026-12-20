@@ -126,12 +126,11 @@ impl EventLog {
         }
     }
 
-    pub(super) fn append(&self, thread: ThreadId, seq: i64, ts: i64, event: &Event) {
-        let r = match &self.storage {
+    pub(super) fn append(&self, thread: ThreadId, seq: i64, ts: i64, event: &Event) -> Result<()> {
+        match &self.storage {
             Storage::Copy { local, .. } => local.append_event(thread, seq, ts, event),
             Storage::Queue(queue) => queue.append(thread, seq, ts, event),
-        };
-        noted(r, "save an event");
+        }
     }
 
     pub(super) fn acked(&self, thread: ThreadId, seq: i64) {

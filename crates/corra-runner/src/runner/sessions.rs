@@ -6,9 +6,29 @@ use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
 use tokio::sync::mpsc;
 
-use super::{OutTx, Runner, Session, settled, tell};
+use super::{HeldPrompt, OutTx, Runner, Session, settled, tell};
 use crate::agents::{AgentOut, SessionCmd, SessionCtx};
 use crate::{agents, files, git, secrets};
+
+fn spec_mark(tools: &[ToolDef], env: &[(String, String)]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(serde_json::to_vec(&(tools, env)).unwrap_or_default());
+    h.finalize().into()
+}
+
+impl Session {
+    pub(super) fn spec_changed(&self, next: &StartSpec) -> bool {
+        let cur = &self.spec;
+        cur.agent != next.agent
+            || files::expand(&cur.cwd) != files::expand(&next.cwd)
+            || next.resume_at.is_some()
+            || cur.context != next.context
+            || cur.shared != next.shared
+            || cur.rules != next.rules
+            || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
+    }
+}
 
 fn park_after() -> Duration {
     let minutes = std::env::var("CORRA_PARK_MINUTES")
@@ -90,6 +110,9 @@ impl Runner {
                 background: (0, 0),
                 parking: false,
                 stopping: false,
+                interrupting: false,
+                pending: Default::default(),
+                persist_attempts: 0,
                 held: vec![],
                 restart: None,
             },
@@ -240,7 +263,12 @@ impl Runner {
         }
         let limit = park_after();
         for s in self.sessions.values_mut() {
-            if !s.parking && settled(s.background, s.idle_since, limit) {
+            if !s.parking
+                && !s.stopping
+                && s.pending.is_empty()
+                && s.held.is_empty()
+                && settled(s.background, s.idle_since, limit)
+            {
                 s.parking = true;
                 tell(&s.cmds, SessionCmd::Stop);
             }
@@ -248,9 +276,41 @@ impl Runner {
     }
 
     pub(super) fn on_agent(&mut self, thread: ThreadId, out: AgentOut, tx: Option<&OutTx>) {
+        if matches!(out, AgentOut::RetryPersist) {
+            if let Some(s) = self.sessions.get_mut(&thread) {
+                let pending = std::mem::take(&mut s.pending);
+                for (ts, held) in pending {
+                    self.process_output(thread, held, ts, tx);
+                }
+                self.release_held(thread, tx);
+            }
+        } else {
+            let ready = matches!(
+                out,
+                AgentOut::Status(ThreadStatus::Idle | ThreadStatus::Error)
+            );
+            self.process_output(thread, out, now_ms(), tx);
+            if ready {
+                self.release_held(thread, tx);
+            }
+        }
+    }
+
+    fn process_output(&mut self, thread: ThreadId, out: AgentOut, ts: i64, tx: Option<&OutTx>) {
+        if let Some(s) = self.sessions.get_mut(&thread)
+            && !s.pending.is_empty()
+        {
+            if !matches!(&out, AgentOut::Delta { .. })
+                && !matches!(&out, AgentOut::Event(e) if e.is_transient())
+            {
+                s.pending.push_back((ts, out));
+            }
+            return;
+        }
         match out {
+            AgentOut::RetryPersist => {}
             AgentOut::Event(event) if event.is_transient() => self.on_status(thread, event, tx),
-            AgentOut::Event(event) => self.on_event(thread, event, tx),
+            AgentOut::Event(event) => self.on_event(thread, event, ts, tx),
             AgentOut::Delta {
                 turn,
                 item,
@@ -280,6 +340,9 @@ impl Runner {
                     s.status = status;
                     s.idle_since = matches!(status, ThreadStatus::Idle | ThreadStatus::Error)
                         .then(std::time::Instant::now);
+                    if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                        s.interrupting = false;
+                    }
                 }
                 self.log.status(thread, status);
                 self.publish_local_thread(thread);
@@ -324,23 +387,42 @@ impl Runner {
         }
     }
 
-    fn on_event(&mut self, thread: ThreadId, event: Event, tx: Option<&OutTx>) {
+    fn on_event(&mut self, thread: ThreadId, event: Event, ts: i64, tx: Option<&OutTx>) {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
         let event = super::fit::fit_event(thread, event);
-        if let Event::Session { session_id, .. } = &event {
-            if !valid_session_id(session_id) {
-                tracing::warn!(%thread, "ignoring a session with an invalid id");
-                return;
+        if let Event::Session { session_id, .. } = &event
+            && !valid_session_id(session_id)
+        {
+            tracing::warn!(%thread, "ignoring a session with an invalid id");
+            return;
+        }
+        let seq = s.next_seq;
+        if let Err(e) = self.log.append(thread, seq, ts, &event) {
+            tracing::warn!(%thread, seq, "couldn't save an event, holding this thread's output: {e:#}");
+            s.pending.push_back((ts, AgentOut::Event(event)));
+            let wait = Duration::from_millis(250 << s.persist_attempts.min(4));
+            s.persist_attempts = s.persist_attempts.saturating_add(1);
+            if s.persist_attempts == 4 {
+                s.stopping = true;
+                tell(&s.cmds, SessionCmd::Stop);
             }
+            let tx = self.agent_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                if tx.send((thread, AgentOut::RetryPersist)).is_err() {
+                    tracing::debug!(%thread, "runner ended before the event could be saved");
+                }
+            });
+            return;
+        }
+        s.persist_attempts = 0;
+        s.next_seq += 1;
+        if let Event::Session { session_id, .. } = &event {
             s.session_id = Some(session_id.clone());
             self.log.session(thread, session_id);
         }
-        let seq = s.next_seq;
-        s.next_seq += 1;
-        let ts = now_ms();
-        self.log.append(thread, seq, ts, &event);
         let turn_done = if let Event::TurnCompleted { turn, .. } = &event {
             Some(turn.clone())
         } else {
@@ -400,39 +482,119 @@ impl Runner {
         }
     }
 
-    fn restart(&mut self, thread: ThreadId, s: Session, tx: Option<&OutTx>) -> bool {
-        let mut spec = match s.restart {
+    fn next_spec(
+        next: Option<StartSpec>,
+        fallback: StartSpec,
+        session_id: Option<String>,
+        next_seq: i64,
+    ) -> StartSpec {
+        match next {
             Some(mut next) => {
                 if next.resume_session.is_none() {
-                    next.resume_session = s.session_id;
+                    next.resume_session = session_id;
                 }
-                next.next_seq = next.next_seq.max(s.next_seq);
+                next.next_seq = next.next_seq.max(next_seq);
                 next
             }
             None => {
-                let mut spec = s.spec;
-                spec.resume_session = s.session_id;
-                spec.next_seq = s.next_seq;
+                let mut spec = fallback;
+                spec.resume_session = session_id;
+                spec.next_seq = next_seq;
                 spec.fork_of = None;
                 spec.resume_at = None;
                 spec
             }
-        };
+        }
+    }
+
+    fn restart(&mut self, thread: ThreadId, s: Session, tx: Option<&OutTx>) -> bool {
         let mut held = s.held.into_iter();
-        let Some((input, settings, delivery)) = held.next() else {
+        let Some(first) = held.next() else {
+            let spec = Self::next_spec(s.restart, s.spec, s.session_id, s.next_seq);
             self.parked.insert(thread, spec);
             return false;
         };
-        if let Some(settings) = settings {
+        let mut spec = Self::next_spec(first.spec.or(s.restart), s.spec, s.session_id, s.next_seq);
+        if let Some(settings) = first.settings {
             spec.settings = settings;
         }
+        let rest: Vec<_> = held.collect();
         let out = OutTx(self.bg_tx.clone());
-        self.start(spec, Some(input), Some(&out));
-        self.took(delivery, tx);
-        for (input, settings, delivery) in held {
-            self.cmd(thread, SessionCmd::Send { input, settings });
-            self.took(delivery, tx);
+        self.start(spec, Some(first.input), Some(&out));
+        if let Some(session) = self.sessions.get_mut(&thread) {
+            session.held = rest;
         }
+        self.took(first.delivery, tx);
         true
+    }
+
+    fn release_held(&mut self, thread: ThreadId, tx: Option<&OutTx>) {
+        let Some(s) = self.sessions.get_mut(&thread) else {
+            return;
+        };
+        if !matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error)
+            || s.parking
+            || s.stopping
+            || s.interrupting
+            || !s.pending.is_empty()
+            || s.held.is_empty()
+            || s.cmds.is_closed()
+        {
+            return;
+        }
+        if let Some(next) = s.held[0]
+            .spec
+            .as_ref()
+            .filter(|next| s.spec_changed(next))
+            .cloned()
+        {
+            s.stopping = true;
+            s.parking = false;
+            s.restart = Some(next);
+            tell(&s.cmds, SessionCmd::Stop);
+            return;
+        }
+        let next = s.held.remove(0);
+        self.send_to_session(
+            thread,
+            next.spec,
+            next.input,
+            next.settings,
+            next.delivery,
+            tx,
+        );
+    }
+
+    pub(super) fn send_to_session(
+        &mut self,
+        thread: ThreadId,
+        spec: Option<StartSpec>,
+        input: Vec<InputPart>,
+        settings: Option<AgentSettings>,
+        delivery: Option<String>,
+        tx: Option<&OutTx>,
+    ) {
+        let Some(s) = self.sessions.get_mut(&thread) else {
+            return;
+        };
+        if let Err(e) = s.cmds.send(SessionCmd::Send { input, settings }) {
+            if let SessionCmd::Send { input, settings } = e.0 {
+                s.held.insert(
+                    0,
+                    HeldPrompt {
+                        spec,
+                        input,
+                        settings,
+                        delivery,
+                    },
+                );
+            }
+            return;
+        }
+        s.idle_since = None;
+        if matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) {
+            s.status = ThreadStatus::Starting;
+        }
+        self.took(delivery, tx);
     }
 }

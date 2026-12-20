@@ -144,6 +144,12 @@ const machines = [
   }),
 ]
 
+declare global {
+  interface Window {
+    settingsFixture: { setConn: (open: boolean) => void }
+  }
+}
+
 const offline = new URLSearchParams(location.search).has('offline')
 
 setState({
@@ -166,6 +172,12 @@ setState({
   machines: Object.fromEntries(machines.map((m) => [m.id, m])),
   threads: { 't-alpha': thread('t-alpha', 'p-alpha') },
 })
+
+window.settingsFixture = {
+  setConn(open) {
+    setState('conn', open ? 'open' : 'closed')
+  },
+}
 
 render(
   () => (

@@ -267,6 +267,15 @@ test('a message the hub could not deliver comes back to the draft', () => {
   assert.deepEqual(s.pending['t'], [])
 })
 
+test('a queued offline message the hub rejects comes back to the draft even after the queue clears', () => {
+  const s = initialState()
+  s.queues['t'] = [{ id: 'offline', input: [{ type: 'text', text: 'saved offline' }], at: 1 }]
+  reduce(s, { t: 'queue', thread: 't', items: [] })
+  reduce(s, { t: 'not_sent', thread: 't', client_id: 'offline', input: [{ type: 'text', text: 'saved offline' }] })
+  assert.deepEqual(s.queues['t'], [])
+  assert.deepEqual(s.restore['t'], { texts: ['saved offline'], replace: false })
+})
+
 test('a user message arriving settles the oldest message still sending', () => {
   const s = initialState()
   s.pending['t'] = [
