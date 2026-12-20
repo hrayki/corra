@@ -1414,6 +1414,71 @@ async fn a_fork_asks_the_agent_to_fork_the_parent_session() {
     );
 }
 
+async fn assert_no_more_acp_messages(agy: &mut Agy) {
+    let read =
+        tokio::time::timeout(std::time::Duration::from_millis(250), agy.lines.next_line()).await;
+    assert!(
+        read.is_err() || matches!(&read, Ok(Ok(None))),
+        "the runner sent another ACP message: {read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_resume_fails_the_turn_without_starting_a_new_conversation() {
+    let (mut agy, mut rx, _cmd) = start_with(AgentSettings::default(), Some("old-sid".into()));
+    sign_in(&mut agy).await;
+    for method in ["session/resume", "session/resume", "session/load"] {
+        let req = agy.expect(method).await;
+        assert_eq!(req["params"]["sessionId"], "old-sid");
+        agy.send(json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "error": { "code": -32603, "message": "session old-sid is gone" }
+        }))
+        .await;
+    }
+    let out = drain(&mut rx, |o| matches!(o, AgentOut::Exited { .. })).await;
+    let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
+        panic!("the session should end with an error: {out:?}")
+    };
+    assert!(e.contains("couldn't reopen this conversation"), "{e}");
+    assert!(e.contains("session old-sid is gone"), "{e}");
+    assert!(e.contains("kept"), "{e}");
+    assert!(events(&out).iter().any(|ev| matches!(ev,
+        Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
+    assert_no_more_acp_messages(&mut agy).await;
+}
+
+#[tokio::test]
+async fn a_failed_fork_fails_the_turn_without_starting_a_new_conversation() {
+    let (mut agy, mut rx, _cmd) = launch(&Antigravity, vec![], |spec| {
+        spec.fork_of = Some(ForkSource {
+            session: "parent-sid".into(),
+            at_message: None,
+            thread: None,
+        });
+    });
+    sign_in(&mut agy).await;
+    let fork = agy.expect("session/fork").await;
+    assert_eq!(fork["params"]["sessionId"], "parent-sid");
+    agy.send(json!({
+        "jsonrpc": "2.0",
+        "id": fork["id"],
+        "error": { "code": -32603, "message": "fork unavailable" }
+    }))
+    .await;
+    let out = drain(&mut rx, |o| matches!(o, AgentOut::Exited { .. })).await;
+    let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
+        panic!("the session should end with an error: {out:?}")
+    };
+    assert!(e.contains("couldn't fork that conversation"), "{e}");
+    assert!(e.contains("fork unavailable"), "{e}");
+    assert!(e.contains("kept"), "{e}");
+    assert!(events(&out).iter().any(|ev| matches!(ev,
+        Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
+    assert_no_more_acp_messages(&mut agy).await;
+}
+
 fn launch_with_bin(
     agent: &'static dyn AcpAgent,
     bin: PathBuf,

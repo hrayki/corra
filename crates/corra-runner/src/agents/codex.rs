@@ -110,13 +110,14 @@ impl AcpAgent for Codex {
                 chatgpt: chatgpt.as_ref(),
                 compact_at,
             };
-            match with_config(given_var(ctx, CONFIG).as_deref(), &made) {
-                Some(config) => {
-                    cmd.env(CONFIG, config);
-                }
-                None => tracing::warn!(
-                    "{CONFIG} isn't a JSON object, so Codex runs without Corra's sign-in and shared agent settings"
-                ),
+            let (config, ignored) = with_config(given_var(ctx, CONFIG).as_deref(), &made);
+            cmd.env(CONFIG, config);
+            if ignored {
+                let text = format!(
+                    "{CONFIG} isn't a JSON object, so it was ignored. Corra's sign-in, memory and compaction settings were still applied."
+                );
+                tracing::warn!("{text}");
+                ctx.out.notice(NoticeLevel::Warning, text);
             }
         }
         let Some(s) = shared else { return };
@@ -188,15 +189,22 @@ struct Made<'a> {
     compact_at: Option<u64>,
 }
 
-fn with_config(existing: Option<&str>, made: &Made) -> Option<String> {
-    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
-        None => serde_json::json!({}),
-        Some(e) => serde_json::from_str::<serde_json::Value>(e)
+fn with_config(existing: Option<&str>, made: &Made) -> (String, bool) {
+    let (mut config, ignored) = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => (serde_json::json!({}), false),
+        Some(e) => match serde_json::from_str::<serde_json::Value>(e)
             .ok()
-            .filter(serde_json::Value::is_object)?,
+            .filter(serde_json::Value::is_object)
+        {
+            Some(v) => (v, false),
+            None => (serde_json::json!({}), true),
+        },
     };
     if let Some(n) = made.compact_at {
         config["model_auto_compact_token_limit"] = n.into();
+        if n > 244_800 && config.get("model_context_window").is_none() {
+            config["model_context_window"] = ((n * 10).div_ceil(9)).min(872_000).into();
+        }
     }
     if let Some(s) = made.shared {
         if !config["features"].is_object() {
@@ -205,6 +213,11 @@ fn with_config(existing: Option<&str>, made: &Made) -> Option<String> {
         config["features"]["memories"] = s.memory.into();
     }
     if let Some(plan) = made.chatgpt {
+        if !config["features"].is_object() {
+            config["features"] = serde_json::json!({});
+        }
+        config["features"]["multi_agent"] = false.into();
+        config["features"]["multi_agent_v2"] = false.into();
         if !config["model_providers"].is_object() {
             config["model_providers"] = serde_json::json!({});
         }
@@ -222,7 +235,7 @@ fn with_config(existing: Option<&str>, made: &Made) -> Option<String> {
             },
         });
     }
-    Some(config.to_string())
+    (config.to_string(), ignored)
 }
 
 fn bundled_codex(acp: &Path) -> Option<PathBuf> {
@@ -465,7 +478,7 @@ mod tests {
                     ..Made::default()
                 },
             )
-            .unwrap(),
+            .0,
         )
         .unwrap();
         assert_eq!(merged["model"], "gpt-5.5");
@@ -485,20 +498,38 @@ mod tests {
                     ..Made::default()
                 },
             )
-            .unwrap(),
+            .0,
         )
         .unwrap();
         assert_eq!(mine, json!({ "features": { "memories": true } }));
-        assert_eq!(
-            with_config(
-                Some("[1]"),
-                &Made {
-                    shared: Some(&on),
-                    ..Made::default()
-                }
-            ),
-            None
+        let (kept, ignored) = with_config(
+            Some("[1]"),
+            &Made {
+                shared: Some(&on),
+                ..Made::default()
+            },
         );
+        assert!(ignored);
+        assert_eq!(
+            serde_json::from_str::<Value>(&kept).unwrap(),
+            json!({ "features": { "memories": true } })
+        );
+        let (_, ignored) = with_config(
+            Some("not json"),
+            &Made {
+                shared: Some(&on),
+                ..Made::default()
+            },
+        );
+        assert!(ignored);
+        let (_, kept_given) = with_config(
+            Some(theirs),
+            &Made {
+                shared: Some(&on),
+                ..Made::default()
+            },
+        );
+        assert!(!kept_given);
     }
 
     #[test]
@@ -522,11 +553,39 @@ mod tests {
                     ..Made::default()
                 },
             )
-            .unwrap(),
+            .0,
         )
         .unwrap();
         assert_eq!(config["model"], "gpt-6");
         assert_eq!(config["model_auto_compact_token_limit"], 300_000);
+        assert_eq!(config["model_context_window"], 333_334);
+        assert_eq!(config["features"]["multi_agent"], false);
+        assert_eq!(config["features"]["multi_agent_v2"], false);
+        let wide: Value = serde_json::from_str(
+            &with_config(
+                Some(r#"{"model_context_window":272000}"#),
+                &Made {
+                    compact_at: Some(600_000),
+                    ..Made::default()
+                },
+            )
+            .0,
+        )
+        .unwrap();
+        assert_eq!(wide["model_context_window"], 272_000);
+        assert_eq!(wide["model_auto_compact_token_limit"], 600_000);
+        let raised: Value = serde_json::from_str(
+            &with_config(
+                None,
+                &Made {
+                    compact_at: Some(600_000),
+                    ..Made::default()
+                },
+            )
+            .0,
+        )
+        .unwrap();
+        assert_eq!(raised["model_context_window"], 666_667);
         assert_eq!(config["model_provider"], PROVIDER);
         assert_eq!(config["model_providers"]["other"]["name"], "Other");
         let p = &config["model_providers"][PROVIDER];

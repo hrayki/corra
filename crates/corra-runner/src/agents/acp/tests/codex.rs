@@ -34,10 +34,17 @@ fn codex_session() -> Value {
     })
 }
 
+fn api_key_env() -> Vec<(String, String)> {
+    vec![
+        ("OPENAI_API_KEY".into(), "sk-test".into()),
+        ("CORRA_CHATGPT_API".into(), "".into()),
+    ]
+}
+
 #[tokio::test]
 async fn the_shared_rules_then_the_projects_follow_corras_context_in_the_system_prompt() {
     let (mut cx, _rx, _cmd) = launch(&Codex, vec![], |spec| {
-        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+        spec.agent_env = api_key_env();
         spec.context = Some("Corra runtime for this thread:\n- Project: web.\n".into());
         spec.shared = Some(corra_proto::SharedSession {
             rules: "Answer plainly.\n".into(),
@@ -60,7 +67,7 @@ async fn the_shared_rules_then_the_projects_follow_corras_context_in_the_system_
 #[tokio::test]
 async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_child_sessions() {
     let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {
-        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+        spec.agent_env = api_key_env();
         spec.context = Some("Corra runtime for this thread:\n- Project: web.\n".into());
     });
     let init = cx.expect("initialize").await;
@@ -165,7 +172,9 @@ async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_chil
 
 #[tokio::test]
 async fn codex_without_a_key_skips_authenticate_and_explains_a_missing_sign_in() {
-    let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |_| {});
+    let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("CORRA_CHATGPT_API".into(), "".into())];
+    });
     let init = cx.expect("initialize").await;
     cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
         .await;
@@ -190,6 +199,7 @@ async fn codex_without_a_key_skips_authenticate_and_explains_a_missing_sign_in()
 #[tokio::test]
 async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() {
     let (mut cx, mut rx, cmd) = launch(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("CORRA_CHATGPT_API".into(), "".into())];
         spec.settings.permission_mode = Some("plan".into());
     });
     let init = cx.expect("initialize").await;
@@ -271,7 +281,7 @@ const CODEX_INIT: &str = r#"{"protocolVersion":1,"agentInfo":{"name":"@agentclie
 #[tokio::test]
 async fn an_image_a_corra_tool_fetched_rides_on_its_tool_call_where_the_hub_counts_it() {
     let (mut cx, mut rx, _cmd, out) = launch_out(&Codex, vec![], |spec| {
-        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+        spec.agent_env = api_key_env();
     });
     let init = cx.expect("initialize").await;
     cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())

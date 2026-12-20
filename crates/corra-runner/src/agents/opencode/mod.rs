@@ -243,22 +243,6 @@ fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> O
     Some(config.to_string())
 }
 
-fn project_context(ctx: &SessionCtx) -> String {
-    let mut out = String::from("You are working in a Corra thread on this machine.");
-    if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
-        out.push_str("\n\n");
-        out.push_str(given.trim_end());
-    }
-    let shared = ctx.spec.shared.as_ref().map_or("", |s| s.rules.trim());
-    for rules in [shared, ctx.spec.rules.trim()] {
-        if !rules.is_empty() {
-            out.push_str("\n\n");
-            out.push_str(rules);
-        }
-    }
-    out
-}
-
 fn context_path(ctx: &SessionCtx, content: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     let scope = match ctx.spec.project {
@@ -275,7 +259,7 @@ fn context_path(ctx: &SessionCtx, content: &str) -> PathBuf {
 }
 
 fn context(cmd: &mut Command, ctx: &SessionCtx) {
-    let content = project_context(ctx);
+    let content = crate::agents::runtime_context(ctx);
     let path = context_path(ctx, &content);
     let written = path
         .parent()
@@ -677,18 +661,23 @@ mod context_tests {
     }
 
     #[test]
-    fn every_thread_of_a_project_shares_one_opencode_instructions_file() {
+    fn opencode_context_includes_the_project_folder_and_extra_folders() {
         let project = new_id();
         let a = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
+        let same = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
         let b = ctx(project, new_id(), "/tmp/b", "/tmp/up-b", "Run tests.");
         let other_project = ctx(new_id(), new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
         let other_rules = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Push freely.");
-        let path = |ctx: &SessionCtx| context_path(ctx, &project_context(ctx));
-        assert_eq!(path(&a), path(&b));
+        let path = |ctx: &SessionCtx| context_path(ctx, &crate::agents::runtime_context(ctx));
+        assert_eq!(path(&a), path(&same));
+        assert_ne!(path(&a), path(&b));
         assert_ne!(path(&a), path(&other_project));
         assert_ne!(path(&a), path(&other_rules));
-        assert_eq!(project_context(&a), project_context(&b));
-        assert!(!project_context(&a).contains("/tmp/a"));
-        assert!(project_context(&a).contains("Run tests."));
+        let text = crate::agents::runtime_context(&a);
+        assert!(text.contains("The project folder is /tmp/a."), "{text}");
+        assert!(text.contains("/tmp/up-a"), "{text}");
+        assert!(text.contains("Corra runtime for this thread:"), "{text}");
+        assert!(text.contains("Be plain."), "{text}");
+        assert!(text.contains("Run tests."), "{text}");
     }
 }

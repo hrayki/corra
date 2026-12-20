@@ -280,12 +280,9 @@ pub(super) async fn open_session(
                 absorb_choice_updates(acp, st);
                 return Ok(());
             }
-            Err((_, m)) => ctx.out.event(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: format!(
-                    "{label} couldn't reopen this conversation ({m}), so it starts a new one."
-                ),
-            }),
+            Err((_, m)) => bail!(
+                "{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
+            ),
         }
     } else if let Some(fork) = &ctx.spec.fork_of {
         let params = session_params(ctx, st, servers, Some(&fork.session));
@@ -296,12 +293,12 @@ pub(super) async fn open_session(
                 absorb_choice_updates(acp, st);
                 return Ok(());
             }
-            Ok(_) | Err(_) => ctx.out.event(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: format!(
-                    "{label} couldn't fork that conversation, so this thread starts a new one."
-                ),
-            }),
+            Ok(_) => bail!(
+                "{label} couldn't fork that conversation: the agent returned it without a session id. Your saved conversation was kept, so its history isn't lost. Try sending your message again."
+            ),
+            Err((_, m)) => bail!(
+                "{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
+            ),
         }
     }
     let params = session_params(ctx, st, servers, None);
