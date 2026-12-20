@@ -164,11 +164,22 @@ async fn stale_welcome_does_not_mark_a_gone_runner_connected() {
     assert!(!hub.runner_connected(m.id));
 }
 
+async fn attach_paired_machine(hub: &HubRef) -> (Machine, mpsc::UnboundedReceiver<HubMsg>) {
+    let m = paired_machine(hub, MachineStatus::Offline).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.attach_runner(m.id, tx, HashSet::new()).await;
+    hub.db()
+        .move_machine(m.id, MachineStatus::Connected)
+        .await
+        .unwrap();
+    (m, rx)
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn concurrent_wake_project_runs_setup_once_for_a_paired_machine() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
-    let m = paired_machine(&hub, MachineStatus::Connected).await;
+    let (m, mut rx) = attach_paired_machine(&hub).await;
     let p = hub
         .create_project(NewProject {
             name: "paired-project".into(),
@@ -177,8 +188,6 @@ async fn concurrent_wake_project_runs_setup_once_for_a_paired_machine() {
         })
         .await
         .unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(m.id, tx, HashSet::new()).await;
 
     let first_hub = hub.clone();
     let first = tokio::spawn(async move { first_hub.wake_project(p.id).await });
@@ -227,4 +236,98 @@ async fn concurrent_wake_project_runs_setup_once_for_a_paired_machine() {
             "setup ran more than once"
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (m, mut rx) = attach_paired_machine(&hub).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "paired-disconnect".into(),
+            machine: Some(m.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let first_hub = hub.clone();
+    let first = tokio::spawn(async move { first_hub.rerun_setup(p.id).await });
+    let _first_id = next_prepare(&mut rx).await;
+
+    hub.detach_runner(m.id);
+    let setup = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .expect("setup hung after runner disconnected")
+        .unwrap()
+        .unwrap();
+    assert!(!setup.ok);
+    assert!(setup.log.contains("machine disconnected"), "{}", setup.log);
+
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    hub.attach_runner(m.id, tx2, HashSet::new()).await;
+    let second_hub = hub.clone();
+    let second = tokio::spawn(async move { second_hub.rerun_setup(p.id).await });
+    let second_id = next_prepare(&mut rx2).await;
+    hub.resolve_pending(
+        m.id,
+        second_id,
+        Ok(serde_json::json!({ "ok": true, "log": "done" })),
+    );
+    let done = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("rerun_setup stayed blocked after disconnect")
+        .unwrap()
+        .unwrap();
+    assert!(done.ok);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rerun_setup_waits_for_an_in_flight_prepare_on_the_same_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (m, mut rx) = attach_paired_machine(&hub).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "paired-rerun".into(),
+            machine: Some(m.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let first_hub = hub.clone();
+    let first = tokio::spawn(async move { first_hub.wake_project(p.id).await });
+    let first_id = next_prepare(&mut rx).await;
+
+    let rerun_hub = hub.clone();
+    let entered = Arc::new(Notify::new());
+    let rerun_entered = entered.clone();
+    let rerun = tokio::spawn(async move {
+        rerun_entered.notify_one();
+        rerun_hub.rerun_setup(p.id).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let early = tokio::time::timeout(Duration::from_millis(300), next_prepare(&mut rx)).await;
+    assert!(
+        early.is_err(),
+        "rerun_setup ran concurrently with an in-flight prepare"
+    );
+
+    hub.resolve_pending(
+        m.id,
+        first_id,
+        Ok(serde_json::json!({ "ok": true, "log": "first" })),
+    );
+    let second_id = next_prepare(&mut rx).await;
+    hub.resolve_pending(
+        m.id,
+        second_id,
+        Ok(serde_json::json!({ "ok": true, "log": "second" })),
+    );
+    assert!(first.await.unwrap().is_ok());
+    assert!(rerun.await.unwrap().unwrap().ok);
 }

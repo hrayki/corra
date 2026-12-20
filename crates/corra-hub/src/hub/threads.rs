@@ -1241,13 +1241,7 @@ impl Hub {
         if self.makes_machine(machine).await || self.prepared(machine, project) {
             return Ok(());
         }
-        let lock = self
-            .setup_locks
-            .lock()
-            .unwrap()
-            .entry((machine, project))
-            .or_default()
-            .clone();
+        let lock = self.setup_lock(machine, project);
         let _setup = lock.lock().await;
         if self.makes_machine(machine).await || self.prepared(machine, project) {
             return Ok(());
@@ -1257,7 +1251,7 @@ impl Hub {
             .project(project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        self.prepare_setup(&p, machine).await?;
+        self.prepare_setup_locked(&p, machine, false).await?;
         self.mark_prepared(machine, project);
         Ok(())
     }

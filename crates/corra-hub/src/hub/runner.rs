@@ -1117,6 +1117,7 @@ impl Hub {
 
     pub fn detach_runner(&self, machine: MachineId) {
         self.runners.lock().unwrap().remove(&machine);
+        self.requests.drop_machine(machine);
     }
 
     fn claim_runner(
@@ -1588,8 +1589,8 @@ impl Hub {
 }
 
 pub(crate) struct NextStatus {
-    status: ThreadStatus,
-    drain: bool,
+    pub(super) status: ThreadStatus,
+    pub(super) drain: bool,
 }
 
 pub(crate) fn status_after(
@@ -1629,82 +1630,6 @@ pub(crate) fn status_after(
 pub(crate) fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
     if tx.send(msg).is_err() {
         tracing::debug!("a runner went away before the hub's answer reached it");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn completed(outcome: TurnOutcome) -> Event {
-        Event::TurnCompleted {
-            turn: "t".into(),
-            outcome,
-            usage: None,
-            error: None,
-            anchor: None,
-            resets_at: None,
-            summary: None,
-        }
-    }
-
-    fn resolved() -> Event {
-        Event::RequestResolved {
-            id: "r".into(),
-            response: RequestResponse::Cancelled,
-        }
-    }
-
-    #[test]
-    fn a_thread_moves_through_its_turns_by_its_events() {
-        let next =
-            |now, e: &Event, settled| status_after(now, e, settled).map(|n| (n.status, n.drain));
-        let started = Event::TurnStarted {
-            turn: "t".into(),
-            input: vec![],
-            settings: AgentSettings::default(),
-            cause: None,
-        };
-        assert_eq!(
-            next(ThreadStatus::Starting, &started, None),
-            Some((ThreadStatus::Running, false))
-        );
-        assert_eq!(
-            next(ThreadStatus::Running, &completed(TurnOutcome::Failed), None),
-            Some((ThreadStatus::Error, false))
-        );
-        assert_eq!(
-            next(
-                ThreadStatus::Running,
-                &completed(TurnOutcome::Interrupted),
-                None
-            ),
-            Some((ThreadStatus::Idle, false))
-        );
-        let idle = Some((ThreadStatus::Idle, Some(TurnOutcome::Completed)));
-        assert_eq!(
-            next(ThreadStatus::Waiting, &resolved(), idle),
-            Some((ThreadStatus::Idle, true))
-        );
-        assert_eq!(
-            next(ThreadStatus::Starting, &resolved(), idle),
-            Some((ThreadStatus::Starting, false))
-        );
-        let failed = Some((ThreadStatus::Idle, Some(TurnOutcome::Failed)));
-        assert_eq!(
-            next(ThreadStatus::Waiting, &resolved(), failed),
-            Some((ThreadStatus::Idle, false))
-        );
-        let waiting = Some((ThreadStatus::Waiting, None));
-        assert_eq!(
-            next(ThreadStatus::Waiting, &resolved(), waiting),
-            Some((ThreadStatus::Waiting, false))
-        );
-        let notice = Event::Notice {
-            level: NoticeLevel::Info,
-            text: "hi".into(),
-        };
-        assert_eq!(next(ThreadStatus::Running, &notice, None), None);
     }
 }
 

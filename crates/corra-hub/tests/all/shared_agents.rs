@@ -47,16 +47,25 @@ async fn awake(
     (m.id, rx)
 }
 
-async fn next_setup(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> Option<MachineSetup> {
+async fn next_setup(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+) -> Option<MachineSetup> {
     loop {
         let msg = tokio::time::timeout(Duration::from_millis(1500), rx.recv())
             .await
             .ok()??;
         if let HubMsg::Request {
+            id,
             body: RunnerRequest::Prepare { setup, .. },
-            ..
         } = msg
         {
+            hub.resolve_pending(
+                machine,
+                id,
+                Ok(serde_json::json!({ "ok": true, "log": "" })),
+            );
             return Some(*setup);
         }
     }
@@ -82,7 +91,7 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
         })
         .await
         .unwrap();
-    let (_, mut cloud) = awake(&hub, "cloud", "modal", Some(p.id)).await;
+    let (cloud_id, mut cloud) = awake(&hub, "cloud", "modal", Some(p.id)).await;
     let (laptop, mut computer) = awake(&hub, "laptop", EXISTING_PROVIDER, None).await;
 
     hub.set_skill(
@@ -94,25 +103,38 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
     )
     .await
     .unwrap();
-    let skills = next_setup(&mut cloud).await.unwrap().skills.unwrap();
+    let skills = next_setup(&hub, cloud_id, &mut cloud)
+        .await
+        .unwrap()
+        .skills
+        .unwrap();
     assert_eq!(skills.len(), 1);
     let paths: Vec<&str> = skills[0].files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["SKILL.md", "refs/style.md"]);
-    assert!(next_setup(&mut computer).await.is_none());
+    assert!(next_setup(&hub, laptop, &mut computer).await.is_none());
 
     hub.change_machine(laptop, None, None, Some(true))
         .await
         .unwrap();
-    let on = next_setup(&mut computer).await.unwrap();
+    let on = next_setup(&hub, laptop, &mut computer).await.unwrap();
     assert_eq!(on.name, "laptop");
     assert_eq!(on.skills.unwrap()[0].name, "review");
     hub.change_machine(laptop, None, None, Some(false))
         .await
         .unwrap();
-    assert_eq!(next_setup(&mut computer).await.unwrap().skills, None);
+    assert_eq!(
+        next_setup(&hub, laptop, &mut computer)
+            .await
+            .unwrap()
+            .skills,
+        None
+    );
 
     hub.delete_skill("review").await.unwrap();
-    assert_eq!(next_setup(&mut cloud).await.unwrap().skills, Some(vec![]));
+    assert_eq!(
+        next_setup(&hub, cloud_id, &mut cloud).await.unwrap().skills,
+        Some(vec![])
+    );
     assert!(hub.settings().agents.skills.is_empty());
 }
 

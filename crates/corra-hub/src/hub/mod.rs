@@ -1015,18 +1015,31 @@ impl Hub {
         false
     }
 
+    pub(super) fn setup_lock(
+        &self,
+        machine: MachineId,
+        project: ProjectId,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        self.setup_locks
+            .lock()
+            .unwrap()
+            .entry((machine, project))
+            .or_default()
+            .clone()
+    }
+
     pub(crate) fn forget_setup_locks_for_machine(&self, machine: MachineId) {
         self.setup_locks
             .lock()
             .unwrap()
-            .retain(|(m, _), _| *m != machine);
+            .retain(|(m, _), lock| *m != machine || Arc::strong_count(lock) > 1);
     }
 
     pub(crate) fn forget_setup_locks_for_project(&self, project: ProjectId) {
         self.setup_locks
             .lock()
             .unwrap()
-            .retain(|(_, p), _| *p != project);
+            .retain(|(_, p), lock| *p != project || Arc::strong_count(lock) > 1);
     }
 
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
@@ -1038,6 +1051,7 @@ impl Hub {
             self.machine_log.dropped(machine, error);
             self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
             self.release_runner(machine, conn_id);
+            self.requests.drop_machine(machine);
             match self.offline_if_gone_locked(machine).await {
                 Ok(offline) => offline,
                 Err(e) => {
@@ -1818,4 +1832,81 @@ pub fn new_token(prefix: &str) -> String {
         "{prefix}_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed(outcome: TurnOutcome) -> Event {
+        Event::TurnCompleted {
+            turn: "t".into(),
+            outcome,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        }
+    }
+
+    fn resolved() -> Event {
+        Event::RequestResolved {
+            id: "r".into(),
+            response: RequestResponse::Cancelled,
+        }
+    }
+
+    #[test]
+    fn a_thread_moves_through_its_turns_by_its_events() {
+        let next = |now, e: &Event, settled| {
+            runner::status_after(now, e, settled).map(|n| (n.status, n.drain))
+        };
+        let started = Event::TurnStarted {
+            turn: "t".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        assert_eq!(
+            next(ThreadStatus::Starting, &started, None),
+            Some((ThreadStatus::Running, false))
+        );
+        assert_eq!(
+            next(ThreadStatus::Running, &completed(TurnOutcome::Failed), None),
+            Some((ThreadStatus::Error, false))
+        );
+        assert_eq!(
+            next(
+                ThreadStatus::Running,
+                &completed(TurnOutcome::Interrupted),
+                None
+            ),
+            Some((ThreadStatus::Idle, false))
+        );
+        let idle = Some((ThreadStatus::Idle, Some(TurnOutcome::Completed)));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), idle),
+            Some((ThreadStatus::Idle, true))
+        );
+        assert_eq!(
+            next(ThreadStatus::Starting, &resolved(), idle),
+            Some((ThreadStatus::Starting, false))
+        );
+        let failed = Some((ThreadStatus::Idle, Some(TurnOutcome::Failed)));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), failed),
+            Some((ThreadStatus::Idle, false))
+        );
+        let waiting = Some((ThreadStatus::Waiting, None));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), waiting),
+            Some((ThreadStatus::Waiting, false))
+        );
+        let notice = Event::Notice {
+            level: NoticeLevel::Info,
+            text: "hi".into(),
+        };
+        assert_eq!(next(ThreadStatus::Running, &notice, None), None);
+    }
 }

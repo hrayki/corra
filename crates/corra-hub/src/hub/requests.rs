@@ -269,6 +269,13 @@ impl Requests {
         self.runner.lock().unwrap().remove(&id);
     }
 
+    pub(super) fn drop_machine(&self, machine: MachineId) {
+        self.runner
+            .lock()
+            .unwrap()
+            .retain(|_, (m, _)| *m != machine);
+    }
+
     pub(super) fn runner_answered(&self, machine: MachineId, id: u64) -> Option<RunnerReply> {
         let mut waiting = self.runner.lock().unwrap();
         match waiting.get(&id) {

@@ -878,6 +878,17 @@ impl Hub {
         machine: MachineId,
         force: bool,
     ) -> Result<SetupLog> {
+        let lock = self.setup_lock(machine, p.id);
+        let _setup = lock.lock().await;
+        self.prepare_setup_locked(p, machine, force).await
+    }
+
+    pub(super) async fn prepare_setup_locked(
+        &self,
+        p: &Project,
+        machine: MachineId,
+        force: bool,
+    ) -> Result<SetupLog> {
         let hub = self;
         hub.current_runner(machine, p.id).await?;
         hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()))
