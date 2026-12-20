@@ -58,7 +58,7 @@ const AGENT_ROWS: Record<AgentKind, () => JSX.Element> = {
 
 function AgentSignIns() {
   const kinds = () => {
-    const known = state.harnesses.map((h) => h.kind)
+    const known = state.harnesses.map((h) => h.kind).filter((k) => k in AGENT_ROWS)
     return known.length ? known : (Object.keys(AGENT_ROWS) as AgentKind[])
   }
   return (

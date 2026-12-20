@@ -126,6 +126,18 @@ export function NewThread(props: { project?: string }) {
   const lastAgent = prefs.lastAgent.get()
   const agent = (): AgentKind => defaultAgent(chosen(), lastAgent, state.harnesses, machine())
   const agents = createMemo(() => offers(state.harnesses, machine()))
+  createEffect(
+    on(
+      () => [project()?.id, machine()?.id, agents()] as const,
+      () => {
+        const pick = chosen()
+        if (pick && agents().some((o) => o.harness.kind === pick && !o.ready)) {
+          setAgentRaw(undefined)
+          setPicked({})
+        }
+      },
+    ),
+  )
   const offered = () => agents().find((o) => o.harness.kind === agent()) ?? agents()[0]
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {

@@ -201,9 +201,12 @@ fn with_config(existing: Option<&str>, made: &Made) -> (String, bool) {
         },
     };
     if let Some(n) = made.compact_at {
-        config["model_auto_compact_token_limit"] = n.into();
         if n > 244_800 && config.get("model_context_window").is_none() {
-            config["model_context_window"] = ((n * 10).div_ceil(9)).min(872_000).into();
+            let window = n.saturating_mul(10).div_ceil(9).min(872_000);
+            config["model_context_window"] = window.into();
+            config["model_auto_compact_token_limit"] = n.min(784_800).into();
+        } else {
+            config["model_auto_compact_token_limit"] = n.into();
         }
     }
     if let Some(s) = made.shared {
@@ -586,6 +589,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(raised["model_context_window"], 666_667);
+        assert_eq!(raised["model_auto_compact_token_limit"], 600_000);
+        let capped: serde_json::Value = serde_json::from_str(
+            &with_config(
+                None,
+                &Made {
+                    compact_at: Some(1_000_000),
+                    ..Default::default()
+                },
+            )
+            .0,
+        )
+        .unwrap();
+        assert_eq!(capped["model_context_window"], 872_000);
+        assert_eq!(capped["model_auto_compact_token_limit"], 784_800);
+        let huge: serde_json::Value = serde_json::from_str(
+            &with_config(
+                None,
+                &Made {
+                    compact_at: Some(u64::MAX),
+                    ..Default::default()
+                },
+            )
+            .0,
+        )
+        .unwrap();
+        assert_eq!(huge["model_context_window"], 872_000);
+        assert_eq!(huge["model_auto_compact_token_limit"], 784_800);
         assert_eq!(config["model_provider"], PROVIDER);
         assert_eq!(config["model_providers"]["other"]["name"], "Other");
         let p = &config["model_providers"][PROVIDER];

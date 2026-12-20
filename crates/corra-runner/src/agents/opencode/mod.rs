@@ -258,6 +258,28 @@ fn context_path(ctx: &SessionCtx, content: &str) -> PathBuf {
     super::updates::Places::here(false).opencode_context(&key)
 }
 
+fn prune_old_context(dir: &Path, keep: &Path) {
+    let cutoff = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p == keep {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > cutoff);
+        if stale && let Err(e) = std::fs::remove_file(&p) {
+            tracing::debug!("couldn't remove old OpenCode context {}: {e}", p.display());
+        }
+    }
+}
+
 fn context(cmd: &mut Command, ctx: &SessionCtx) {
     let content = crate::agents::runtime_context(ctx);
     let path = context_path(ctx, &content);
@@ -272,6 +294,9 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
     if let Err(e) = written {
         tracing::warn!("couldn't write OpenCode's Corra context: {e}");
         return;
+    }
+    if let Some(dir) = path.parent() {
+        prune_old_context(dir, &path);
     }
     let existing = ctx
         .spec
