@@ -1,4 +1,5 @@
 import { ago } from './format.ts'
+import type { AgentKind } from '../proto/AgentKind.ts'
 import type { AgentUsage } from '../proto/AgentUsage.ts'
 import type { UsageWindow } from '../proto/UsageWindow.ts'
 
@@ -12,10 +13,42 @@ export type UsagePace = {
   text?: string
 }
 
-export function windowDurationMs(key: string, resetsAt: number): number | undefined {
-  if (key === 'five_hour' || key.startsWith('five_hour_') || key.endsWith('-5h') || key === '5h') return 5 * HOUR_MS
-  if (key === 'seven_day' || key.startsWith('seven_day_') || key.endsWith('-weekly') || key === '7d') return 7 * DAY_MS
-  if (key === 'monthly' || key.endsWith('-monthly')) return resetsAt - monthBefore(resetsAt)
+export type UsageHarness = {
+  kind: AgentKind
+  name: string
+  supports_usage: boolean
+}
+
+export type UsageThread = {
+  agent: AgentKind
+  hidden_at?: number
+}
+
+function durationFromText(text: string, resetsAt: number): number | undefined {
+  const s = text.toLowerCase()
+  if (/(?:^|[^a-z0-9])(?:monthly|month)(?=$|[^a-z0-9])/.test(s)) return resetsAt - monthBefore(resetsAt)
+  const measured = s.match(/(?:^|[^a-z0-9])(\d+)[ _-]?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)(?=$|[^a-z0-9])/)
+  if (measured) {
+    const count = Number(measured[1])
+    const unit = measured[2][0]
+    if (unit === 's') return count * 1000
+    if (unit === 'm') return count * 60_000
+    if (unit === 'h') return count * HOUR_MS
+    if (unit === 'd') return count * DAY_MS
+    if (unit === 'w') return count * 7 * DAY_MS
+  }
+  if (/(?:^|[^a-z0-9])five[ _-]?hours?(?=$|[^a-z0-9])/.test(s)) return 5 * HOUR_MS
+  if (/(?:^|[^a-z0-9])(?:seven[ _-]?days?|weekly|week)(?=$|[^a-z0-9])/.test(s)) return 7 * DAY_MS
+  if (/(?:^|[^a-z0-9])daily(?=$|[^a-z0-9])/.test(s)) return DAY_MS
+  return undefined
+}
+
+export function windowDurationMs(key: string, resetsAt: number, label = ''): number | undefined {
+  const duration = durationFromText(key, resetsAt) ?? durationFromText(label, resetsAt)
+  if (duration !== undefined) return duration
+  const s = key.toLowerCase()
+  if (/(?:^|[^a-z0-9])primary(?=$|[^a-z0-9])/.test(s)) return 5 * HOUR_MS
+  if (/(?:^|[^a-z0-9])secondary(?=$|[^a-z0-9])/.test(s)) return 7 * DAY_MS
   return undefined
 }
 
@@ -44,7 +77,7 @@ export function within(ms: number): string {
 
 export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefined {
   if (w.resets_at === undefined || w.resets_at <= now || w.used_pct === undefined) return undefined
-  const duration = windowDurationMs(w.key, w.resets_at)
+  const duration = windowDurationMs(w.key, w.resets_at, w.label)
   if (!duration) return undefined
   const remaining = w.resets_at - now
   if (remaining > duration * 1.05) return undefined
@@ -54,7 +87,7 @@ export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefi
   const deltaPts = Math.round(used) - elapsedPct
   const status: UsagePace['status'] = Math.abs(deltaPts) <= 2 ? 'on_track' : deltaPts < 0 ? 'under' : 'over'
   const pace = { elapsedPct, deltaPts, status }
-  if (w.blocked || used < 1 || elapsedPct < 10) return pace
+  if (w.blocked || elapsed < 5 * 60_000 || (used < 1 && elapsedPct < 10)) return pace
   const projected = (used / elapsed) * duration
   if (projected < 100) return { ...pace, text: `On pace for ${Math.min(99, Math.round(projected))}% by the reset` }
   const left = ((100 - used) / used) * elapsed
@@ -78,6 +111,26 @@ export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): 
     out.push(w)
   }
   return out
+}
+
+export function usageProviders(
+  harnesses: UsageHarness[],
+  usage: Partial<Record<AgentKind, AgentUsage>>,
+  threads: Record<string, UsageThread>,
+  now = Date.now(),
+): { agent: AgentKind; name: string }[] {
+  const usedAgents = new Set(
+    Object.values(threads)
+      .filter((t) => t.hidden_at === undefined)
+      .map((t) => t.agent),
+  )
+  return harnesses
+    .filter((h) => {
+      if (!h.supports_usage) return false
+      const u = usage[h.kind]
+      return activeWindows(u, now).length > 0 || !!u?.error || u !== undefined || usedAgents.has(h.kind)
+    })
+    .map((h) => ({ agent: h.kind, name: h.name }))
 }
 
 export type WindowTone = 'bad' | 'warn' | 'plain'

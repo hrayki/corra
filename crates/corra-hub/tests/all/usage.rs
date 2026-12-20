@@ -788,6 +788,48 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
 }
 
 #[tokio::test]
+async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
+    let (_dir, hub) = test_hub().await;
+    let now = now_ms();
+    let reset = now + 3 * 3_600_000;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("codex".into()),
+            agent: AgentKind::Codex,
+            updated_at: now,
+            windows: vec![window("primary", "5-hour", 39.0, reset)],
+            error: None,
+            refreshable: false,
+            complete: true,
+        },
+    )
+    .await;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("codex".into()),
+            agent: AgentKind::Codex,
+            updated_at: now + 1000,
+            windows: vec![],
+            error: None,
+            refreshable: false,
+            complete: true,
+        },
+    )
+    .await;
+    let loaded = usage::load(&hub, AgentKind::Codex, now).await.unwrap();
+    assert_eq!(
+        loaded
+            .windows
+            .iter()
+            .map(|w| (w.key.as_str(), w.used_pct))
+            .collect::<Vec<_>>(),
+        [("primary", Some(39.0))]
+    );
+}
+
+#[tokio::test]
 async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_it_clears() {
     let (_dir, hub) = test_hub().await;
     let thread = opencode_thread(&hub).await;
@@ -802,15 +844,14 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
             ],
         )
     };
-    usage::ingest_usage(&hub, go(70.0)).await;
-    usage::ingest_usage(
-        &hub,
+    let quota = |used: f64| {
         complete(
             "acp-quota",
-            vec![window("plan.credits", "Plan · Credits", 10.0, week)],
-        ),
-    )
-    .await;
+            vec![window("plan.credits", "Plan · Credits", used, week)],
+        )
+    };
+    usage::ingest_usage(&hub, go(70.0)).await;
+    usage::ingest_usage(&hub, quota(10.0)).await;
     usage::ingest_usage(&hub, go(75.0)).await;
     assert_eq!(
         opencode_limits(&hub).await,
@@ -820,7 +861,6 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
             ("plan.credits".into(), Some(10.0), false),
         ]
     );
-
     usage::record_limit_hit(
         &hub,
         AgentKind::Opencode,
@@ -836,13 +876,13 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
         [
             ("five_hour".into(), Some(100.0), true),
             ("seven_day".into(), Some(40.0), false),
+            ("plan.credits".into(), Some(10.0), false),
         ],
-        "a reading at 100% doesn't clear the hit, and the quota's empty set leaves Go's windows"
+        "a reading at 100% doesn't clear the hit, and an empty quota reading keeps Go's windows"
     );
     assert!(usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
     usage::ingest_usage(&hub, go(20.0)).await;
     assert!(!usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
-
     usage::record_limit_hit(
         &hub,
         AgentKind::Opencode,
@@ -864,10 +904,17 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
         [
             ("five_hour".into(), Some(100.0), true),
             ("seven_day".into(), Some(41.0), false),
+            ("plan.credits".into(), Some(10.0), false),
         ],
         "a hit stays when its source's next reading leaves its window out"
     );
+}
 
+#[tokio::test]
+async fn a_hit_with_no_window_of_its_own_stays_through_a_full_reading() {
+    let (_dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+    let five = now_ms() + 3_600_000;
     usage::record_limit_hit(&hub, AgentKind::Antigravity, thread, None, Some("quota")).await;
     usage::ingest_usage(
         &hub,

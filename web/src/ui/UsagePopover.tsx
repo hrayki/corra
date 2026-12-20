@@ -3,7 +3,17 @@ import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
 import { loaded, state } from '../lib/state'
 import { refreshUsage } from '../lib/hub'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace, windowPct, windowTone, windowValue } from '../lib/usage'
+import {
+  activeWindows,
+  formatReset,
+  formatUpdatedAgo,
+  limitedNow,
+  usageProviders,
+  windowPace,
+  windowPct,
+  windowTone,
+  windowValue,
+} from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
@@ -17,9 +27,7 @@ export function UsageMeter() {
   let btn!: HTMLButtonElement
 
   const providers = createMemo((): { agent: AgentKind; name: string }[] =>
-    state.harnesses
-      .filter((h) => h.supports_usage && activeWindows(state.usage[h.kind], now()).length > 0)
-      .map((h) => ({ agent: h.kind, name: h.name })),
+    usageProviders(state.harnesses, state.usage, state.threads, now()),
   )
 
   const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
@@ -105,63 +113,69 @@ export function UsageMeter() {
                           </Show>
                         </div>
 
-                        <div class="mt-2.5 space-y-3">
-                          <For each={windows()}>
-                            {(w) => {
-                              const pct = () => windowPct(w)
-                              const pace = () => windowPace(w, now())
-                              return (
-                                <div>
-                                  <div class="flex items-baseline justify-between gap-2">
-                                    <span class="text-[13px] font-medium text-ink/90">{w.label}</span>
-                                    <span class={`num text-[12.5px] font-medium ${TEXT_TONE[windowTone(w)]}`}>{windowValue(w)}</span>
-                                  </div>
-                                  <div class="relative mt-1.5 h-1.5 w-full rounded-full bg-ink/[0.09]">
-                                    <div
-                                      class={`h-full rounded-full transition-[width] duration-200 ${barTone[windowTone(w)]}`}
-                                      style={{ width: `${pct()}%` }}
-                                    />
-                                    <Show when={pace()}>
-                                      {(pc) => (
-                                        <span
-                                          class="pointer-events-none absolute top-[-2px] h-[10px] w-[2px] -translate-x-1/2 rounded-full bg-ink/45"
-                                          style={{ left: `${pc().elapsedPct}%` }}
-                                          title={`${pc().elapsedPct}% of the window has passed`}
-                                        />
-                                      )}
-                                    </Show>
-                                  </div>
-                                  <Show when={pace()?.text || w.resets_at !== undefined || w.detail}>
-                                    <div class="mt-1.5 flex flex-col gap-0.5 text-[11.5px] leading-snug">
-                                      <Show when={pace()?.text ? pace() : undefined}>
+                        <Show when={usage()?.error}>{(err) => <p class="mt-2.5 text-[12.5px] leading-relaxed text-bad">{err()}</p>}</Show>
+                        <Show when={!windows().length && !usage()?.error}>
+                          <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">No live limit readings available yet.</p>
+                        </Show>
+                        <Show when={windows().length > 0}>
+                          <div class="mt-2.5 space-y-3">
+                            <For each={windows()}>
+                              {(w) => {
+                                const pct = () => windowPct(w)
+                                const pace = () => windowPace(w, now())
+                                return (
+                                  <div>
+                                    <div class="flex items-baseline justify-between gap-2">
+                                      <span class="text-[13px] font-medium text-ink/90">{w.label}</span>
+                                      <span class={`num text-[12.5px] font-medium ${TEXT_TONE[windowTone(w)]}`}>{windowValue(w)}</span>
+                                    </div>
+                                    <div class="relative mt-1.5 h-1.5 w-full rounded-full bg-ink/[0.09]">
+                                      <div
+                                        class={`h-full rounded-full transition-[width] duration-200 ${barTone[windowTone(w)]}`}
+                                        style={{ width: `${pct()}%` }}
+                                      />
+                                      <Show when={pace()}>
                                         {(pc) => (
                                           <span
-                                            class="num"
-                                            classList={{
-                                              'text-bad': w.blocked || pc().deltaPts >= 25,
-                                              'text-warn': !w.blocked && pc().deltaPts >= 10 && pc().deltaPts < 25,
-                                              'text-mute': !w.blocked && pc().deltaPts < 10,
-                                            }}
-                                          >
-                                            {pc().text}
-                                          </span>
+                                            class="pointer-events-none absolute top-[-2px] h-[10px] w-[2px] -translate-x-1/2 rounded-full bg-ink/45"
+                                            style={{ left: `${pc().elapsedPct}%` }}
+                                            title={`${pc().elapsedPct}% of the window has passed`}
+                                          />
                                         )}
                                       </Show>
-                                      <Show when={w.resets_at !== undefined}>
-                                        <span class="num text-faint">{formatReset(w.resets_at!, now())}</span>
-                                      </Show>
-                                      <Show when={w.detail}>
-                                        <span class="line-clamp-2 text-mute" title={w.detail}>
-                                          {w.detail}
-                                        </span>
-                                      </Show>
                                     </div>
-                                  </Show>
-                                </div>
-                              )
-                            }}
-                          </For>
-                        </div>
+                                    <Show when={pace()?.text || w.resets_at !== undefined || w.detail}>
+                                      <div class="mt-1.5 flex flex-col gap-0.5 text-[11.5px] leading-snug">
+                                        <Show when={pace()?.text ? pace() : undefined}>
+                                          {(pc) => (
+                                            <span
+                                              class="num"
+                                              classList={{
+                                                'text-bad': w.blocked || pc().deltaPts >= 25,
+                                                'text-warn': !w.blocked && pc().deltaPts >= 10 && pc().deltaPts < 25,
+                                                'text-mute': !w.blocked && pc().deltaPts < 10,
+                                              }}
+                                            >
+                                              {pc().text}
+                                            </span>
+                                          )}
+                                        </Show>
+                                        <Show when={w.resets_at !== undefined}>
+                                          <span class="num text-faint">{formatReset(w.resets_at!, now())}</span>
+                                        </Show>
+                                        <Show when={w.detail}>
+                                          <span class="line-clamp-2 text-mute" title={w.detail}>
+                                            {w.detail}
+                                          </span>
+                                        </Show>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                )
+                              }}
+                            </For>
+                          </div>
+                        </Show>
                       </section>
                     )
                   }}
