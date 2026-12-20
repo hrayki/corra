@@ -102,6 +102,9 @@ impl AgentKind {
     pub fn harness(&self) -> HarnessInfo {
         HarnessInfo::of(*self)
     }
+    pub fn reasoning_outside_output(&self) -> bool {
+        matches!(self, AgentKind::Opencode)
+    }
     pub fn logins(&self) -> &'static [&'static [LoginKey]] {
         const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
         const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");

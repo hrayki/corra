@@ -109,7 +109,7 @@ pub fn record(
                 if is_main { usage.duration_ms.unwrap_or(0) as i64 } else { 0 },
                 if is_main { compactions } else { 0 },
                 m.reasoning_tokens.unwrap_or(0) as i64,
-                estimate(&prices, m),
+                estimate(&prices, &agent, m),
             ],
         )?;
     }
@@ -150,27 +150,30 @@ pub fn record_aside(
                 m.cache_write_tokens as i64,
                 m.cost_usd,
                 m.reasoning_tokens.unwrap_or(0) as i64,
-                estimate(&prices, m),
+                estimate(&prices, agent.as_str(), m),
             ],
         )?;
     }
     Ok(())
 }
 
-fn estimate(prices: &Prices, m: &ModelUsage) -> Option<f64> {
+fn estimate(prices: &Prices, agent: &str, m: &ModelUsage) -> Option<f64> {
     if m.cost_usd.is_some() {
         return None;
     }
     let p = prices.of(&m.model)?;
-    Some(
-        p.cost(
-            m.input_tokens,
-            m.output_tokens
-                .saturating_add(m.reasoning_tokens.unwrap_or(0)),
-            m.cache_read_tokens,
-            m.cache_write_tokens,
-        ),
-    )
+    let output = if AgentKind::parse(agent).is_some_and(|k| k.reasoning_outside_output()) {
+        m.output_tokens
+            .saturating_add(m.reasoning_tokens.unwrap_or(0))
+    } else {
+        m.output_tokens
+    };
+    Some(p.cost(
+        m.input_tokens,
+        output,
+        m.cache_read_tokens,
+        m.cache_write_tokens,
+    ))
 }
 
 fn whole_turn(usage: &Usage, model: String) -> ModelUsage {

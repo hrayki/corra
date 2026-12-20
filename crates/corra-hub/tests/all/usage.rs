@@ -1228,3 +1228,74 @@ async fn opencode_turns_kept_with_a_clearly_wrong_cost_are_repriced_from_their_t
     assert_eq!(turn, "go-wrong");
     assert!(cost.is_none() && near(*estimate, 3.75), "{turns:?}");
 }
+
+#[tokio::test]
+async fn reasoning_tokens_are_only_added_to_output_for_opencode_estimates() {
+    let dir = fixture_of("corra-v58.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute(
+        "INSERT INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
+         VALUES ('openai', 'gpt-5-codex', 'GPT-5 Codex', 1.0, 10.0, 0.0, 0.0),
+                ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek', 1.0, 10.0, 0.0, 0.0)",
+        [],
+    )
+    .unwrap();
+    let project: String = c
+        .query_row("SELECT id FROM projects LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let codex_thread = corra_proto::ThreadId::now_v7();
+    c.execute(
+        "INSERT INTO threads(id, project, title, cwd, status, created_at, updated_at, agent)
+         VALUES (?1, ?2, 'c', '/tmp', 'idle', 0, 0, 'codex')",
+        [codex_thread.to_string(), project.clone()],
+    )
+    .unwrap();
+    let event = corra_proto::Event::TurnCompleted {
+        turn: "live-codex".into(),
+        outcome: corra_proto::TurnOutcome::Completed,
+        usage: Some(corra_proto::Usage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            reasoning_tokens: Some(500_000),
+            models: vec![corra_proto::ModelUsage {
+                model: "gpt-5-codex".into(),
+                input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                reasoning_tokens: Some(500_000),
+            }],
+            ..Default::default()
+        }),
+        error: None,
+        summary: None,
+        anchor: None,
+        resets_at: None,
+    };
+    corra_hub::usage_stats::record(&c, codex_thread, 1, 1, &event).unwrap();
+    c.execute(
+        "INSERT INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+         VALUES ('backfill-codex', 2, 'gpt-5-codex', ?1, ?2, 'codex', 1000000, 1000000, 0, 0, NULL, 1, 0, 0, 500000, NULL),
+                ('backfill-opencode', 3, 'opencode-go/deepseek-v4.1-flash', ?1, ?2, 'opencode', 1000000, 1000000, 0, 0, NULL, 1, 0, 0, 500000, NULL)",
+        [codex_thread.to_string(), project],
+    )
+    .unwrap();
+    corra_hub::model_prices::estimate_unpriced(&c).unwrap();
+    let rows: Vec<(String, f64)> = c
+        .prepare("SELECT turn, estimate_usd FROM usage_turns WHERE thread = ?1 ORDER BY turn")
+        .unwrap()
+        .query_map([codex_thread.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!((rows[0].1 - 11.0).abs() < 1e-9, "backfill-codex: {rows:?}");
+    assert!(
+        (rows[1].1 - 16.0).abs() < 1e-9,
+        "backfill-opencode: {rows:?}"
+    );
+    assert!((rows[2].1 - 11.0).abs() < 1e-9, "live-codex: {rows:?}");
+}

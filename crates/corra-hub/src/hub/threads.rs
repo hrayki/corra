@@ -654,6 +654,42 @@ impl Hub {
         self.admit_with(t, fresh, None, None, locked).await
     }
 
+    async fn assign_machine_for_admit<'a>(
+        self: &'a Arc<Self>,
+        t: &mut Thread,
+        p: &Project,
+        fresh: Option<Fresh>,
+        locked: bool,
+    ) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>> {
+        match fresh {
+            Some(f) => {
+                let (m, guard) = if locked {
+                    (
+                        self.providers
+                            .reserve_ephemeral_held(self, p, t.id, f.max_hours)
+                            .await?,
+                        None,
+                    )
+                } else {
+                    let (m, guard) = self
+                        .providers
+                        .reserve_ephemeral(self, p, t.id, f.max_hours)
+                        .await?;
+                    (m, Some(guard))
+                };
+                t.machine = Some(m.id);
+                Ok(guard)
+            }
+            None => {
+                t.machine = t.machine.or(p.default_machine);
+                if let Some(m) = t.machine {
+                    self.keep_apart(p.id, p.trusted, m).await?;
+                }
+                Ok(None)
+            }
+        }
+    }
+
     async fn admit_with(
         self: &Arc<Self>,
         mut t: Thread,
@@ -667,33 +703,9 @@ impl Hub {
             .project(t.project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let _reserving: Option<tokio::sync::MutexGuard<'_, ()>> = match fresh {
-            Some(f) => {
-                let (m, guard) = if locked {
-                    (
-                        self.providers
-                            .reserve_ephemeral_held(self, &p, t.id, f.max_hours)
-                            .await?,
-                        None,
-                    )
-                } else {
-                    let (m, guard) = self
-                        .providers
-                        .reserve_ephemeral(self, &p, t.id, f.max_hours)
-                        .await?;
-                    (m, Some(guard))
-                };
-                t.machine = Some(m.id);
-                guard
-            }
-            None => {
-                t.machine = t.machine.or(p.default_machine);
-                if let Some(m) = t.machine {
-                    self.keep_apart(p.id, p.trusted, m).await?;
-                }
-                None
-            }
-        };
+        let _reserving = self
+            .assign_machine_for_admit(&mut t, &p, fresh, locked)
+            .await?;
         let waits_for = if initial.is_some() && fresh.is_none() {
             match self.landing(t.machine).await? {
                 Landing::Own(m) if self.offline_paired(&m) => Some(m.id),

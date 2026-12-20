@@ -207,6 +207,14 @@ pub fn check_disk(limits: &SizeLimits, size: &str, disk_gb: u32) -> Result<()> {
     Ok(())
 }
 
+pub fn effective_wake_disk(current: Option<u32>, desired: Option<u32>) -> Option<u32> {
+    match (current, desired) {
+        (Some(cur), Some(want)) => Some(cur.max(want)),
+        (Some(cur), None) => Some(cur),
+        (None, want) => want,
+    }
+}
+
 pub async fn hub_id(hub: &Hub) -> String {
     hub.db()
         .read(|c| c.query_row("SELECT hub_id FROM hub", [], |r| r.get(0)))
@@ -842,13 +850,14 @@ impl Providers {
             }
         };
         let m = if woke {
+            let disk_gb = effective_wake_disk(m.disk_gb, p.disk_gb);
             hub.db()
-                .set_machine_kind_size(m.id, &kind, &p.size, p.disk_gb)
+                .set_machine_kind_size(m.id, &kind, &p.size, disk_gb)
                 .await?;
             Machine {
                 kind: Some(kind),
                 size: p.size.clone(),
-                disk_gb: p.disk_gb,
+                disk_gb,
                 ..m
             }
         } else {
@@ -1222,8 +1231,9 @@ impl Providers {
                         && m.status == MachineStatus::Asleep
                     {
                         let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
+                        let disk_gb = effective_wake_disk(m.disk_gb, owner.disk_gb);
                         hub.db()
-                            .set_machine_kind_size(m.id, &kind, &owner.size, owner.disk_gb)
+                            .set_machine_kind_size(m.id, &kind, &owner.size, disk_gb)
                             .await?;
                     }
                     return self.boot_or_wake(hub, Some(p), m.id, "").await;

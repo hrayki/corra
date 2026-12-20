@@ -269,6 +269,10 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
 
     let (tx2, mut rx2) = mpsc::unbounded_channel();
     hub.attach_runner(m.id, tx2, HashSet::new()).await;
+    hub.db()
+        .move_machine(m.id, MachineStatus::Connected)
+        .await
+        .unwrap();
     let second_hub = hub.clone();
     let second = tokio::spawn(async move { second_hub.rerun_setup(p.id).await });
     let second_id = next_prepare(&mut rx2).await;
