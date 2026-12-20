@@ -87,7 +87,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
               </div>
             </div>
             <Show when={info().state === 'running' && threadHarness(props.thread).supports_stop_task}>
-              <Btn small kind="danger" disabled={stopping()} onClick={stop}>
+              <Btn small kind="danger" class="max-md:h-9" disabled={stopping()} onClick={stop}>
                 {stopping() ? 'Stopping…' : 'Stop'}
               </Btn>
             </Show>

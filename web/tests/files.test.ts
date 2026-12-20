@@ -76,3 +76,19 @@ test('a complete file preview has no truncated notice', async () => {
     await context.close()
   }
 })
+
+test('an empty folder shows an explicit state instead of a blank panel', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/files/index.html`)
+    await page
+      .getByText(/start of big file/)
+      .first()
+      .waitFor()
+    await page.getByRole('button', { name: 'Back to the files' }).click()
+    await page.getByText('Empty folder').waitFor()
+  } finally {
+    await context.close()
+  }
+})

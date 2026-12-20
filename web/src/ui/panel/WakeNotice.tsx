@@ -25,7 +25,7 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
       box={
         props.compact
           ? 'flex items-center gap-2 border-b border-line bg-panel px-3 py-2 text-[12px]'
-          : 'm-4 rounded-xl border border-line bg-panel p-4 text-[13px]'
+          : 'm-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-panel p-4 text-[13px]'
       }
     />
   )
@@ -73,7 +73,7 @@ export function MachineNotice(props: { project?: Project; machine?: Machine; nam
             </Show>
           </div>
           <Show when={!stage() && !waking.busy()}>
-            <Btn kind="primary" onClick={wake}>
+            <Btn kind="primary" class="max-md:h-10" onClick={wake}>
               Wake machine
             </Btn>
           </Show>

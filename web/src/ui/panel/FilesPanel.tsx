@@ -171,7 +171,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
           name={`${folderBasename(state.threads[props.thread]?.cwd)}.zip`}
           label="Download folder as zip"
           size={14}
-          class="flex size-8 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
+          class="flex size-8 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-10"
         />
       </div>
       <Show when={props.q.trim()}>
@@ -269,19 +269,21 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
     async (p) => (await call({ op: 'list_dir', thread: props.thread, path: p || '.' })).entries,
   )
   return (
-    <Show when={!list.error} fallback={<p class="px-3 py-1 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
-      <For each={(list() ?? []).filter((e) => e.name !== '.git')}>
-        {(e) => (
-          <Node
-            thread={props.thread}
-            e={e}
-            path={props.path ? `${props.path}/${e.name}` : e.name}
-            depth={props.depth}
-            onOpen={props.onOpen}
-            selected={props.selected}
-          />
-        )}
-      </For>
+    <Show when={!list.error} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
+      <Show when={list()} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Loading</p>}>
+        <For each={list()!.filter((e) => e.name !== '.git')} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
+          {(e) => (
+            <Node
+              thread={props.thread}
+              e={e}
+              path={props.path ? `${props.path}/${e.name}` : e.name}
+              depth={props.depth}
+              onOpen={props.onOpen}
+              selected={props.selected}
+            />
+          )}
+        </For>
+      </Show>
     </Show>
   )
 }
@@ -301,7 +303,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
               if (props.selected === props.path) queueMicrotask(() => b.scrollIntoView({ block: 'nearest' }))
             })
           }
-          class="flex min-w-0 flex-1 items-center gap-1.5 py-[3px] pr-1 text-left text-[12.5px]"
+          class="flex min-w-0 flex-1 items-center gap-1.5 py-[3px] pr-1 text-left text-[12.5px] max-md:min-h-10"
           style={{ 'padding-left': `${10 + props.depth * 12}px` }}
           onClick={() => (props.e.dir ? setExpanded(!expanded()) : props.onOpen(props.path))}
         >
@@ -316,7 +318,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
           name={props.e.dir ? `${props.e.name}.zip` : props.e.name}
           label={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
           size={12}
-          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
+          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:size-9 max-md:opacity-70"
         />
       </div>
       <Show when={props.e.dir && expanded()}>
@@ -380,12 +382,12 @@ function FileView(props: {
   }
   return (
     <div>
-      <div class="sticky top-0 z-10 flex h-10 items-center gap-1 border-b border-line bg-bg pr-2 pl-1.5">
+      <div class="sticky top-0 z-10 flex h-10 items-center gap-1 border-b border-line bg-bg pr-2 pl-1.5 max-md:h-12">
         <button
           data-ui="button"
           aria-label="Back to the files"
           title="Back to the files"
-          class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
+          class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink max-md:size-10"
           onClick={() => props.onBack()}
         >
           <ArrowLeft size={15} />
@@ -397,13 +399,13 @@ function FileView(props: {
           name={path().split('/').pop() ?? path()}
           label="Download file"
           size={14}
-          class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
+          class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink max-md:size-10"
         />
       </div>
       <Show when={read()?.truncated}>
         <div
           role="status"
-          class="sticky top-10 z-10 flex flex-wrap items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink"
+          class="sticky top-10 z-10 flex flex-wrap items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink max-md:top-12"
         >
           <span class="min-w-0 flex-1">Only part of this file is shown. Download the full file to see all of it.</span>
           <Btn small disabled={downloadStarting(props.thread, path())} onClick={() => void download(props.thread, path())}>

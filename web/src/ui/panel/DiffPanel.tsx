@@ -112,7 +112,7 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
     <div ref={el} class="border-b border-line">
       <button
         data-ui="button"
-        class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel"
+        class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel max-md:min-h-11"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}
       >
@@ -151,7 +151,11 @@ function TurnDiff(props: { thread: string; turn: string; file?: string }) {
     <div data-ui="changes-panel">
       <div class="flex items-center gap-2 border-b border-line px-3 py-2 text-[12px] text-mute">
         <span class="min-w-0 flex-1">{state.views[props.thread]?.partial ? 'What this turn changed' : `What turn ${n()} changed`}</span>
-        <button data-ui="button" class="rounded-md px-1.5 py-0.5 text-ink hover:bg-ink/5" onClick={() => setPanel({ kind: 'diff' })}>
+        <button
+          data-ui="button"
+          class="shrink-0 rounded-lg px-2 py-1 font-medium text-mute hover:bg-ink/5 hover:text-ink max-md:min-h-10"
+          onClick={() => setPanel({ kind: 'diff' })}
+        >
           Show uncommitted changes
         </button>
       </div>
@@ -205,7 +209,7 @@ function FileDiffView(props: { f: FileDiff; focus: boolean }) {
     <div ref={el} class="border-b border-line">
       <button
         data-ui="button"
-        class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel"
+        class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel max-md:min-h-11"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}
       >

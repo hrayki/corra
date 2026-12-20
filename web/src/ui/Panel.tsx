@@ -12,7 +12,7 @@ import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { StartedPanel } from './panel/StartedPanel'
-import { LazyPane } from './controls'
+import { IconBtn, LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
@@ -44,9 +44,25 @@ export function SidePanel(props: { thread: string }) {
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
-        <div class="flex min-w-0 flex-1 items-center gap-1 no-scrollbar overflow-x-auto">
+        <div
+          role="tablist"
+          aria-label="Side panel views"
+          class="@container flex min-w-0 flex-1 items-center gap-1 no-scrollbar overflow-x-auto"
+          onKeyDown={(e) => {
+            const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+            if (!step && e.key !== 'Home' && e.key !== 'End') return
+            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')]
+            const i = all.indexOf(document.activeElement as HTMLElement)
+            if (i < 0) return
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (i + step + all.length) % all.length
+            all[next].focus()
+            all[next].click()
+            e.preventDefault()
+          }}
+        >
           <Show when={started().length}>
             <Tab
+              tab="threads"
               active={tab() === 'threads'}
               onClick={() => setPanel({ kind: 'threads' })}
               icon={<Network size={14} />}
@@ -55,46 +71,54 @@ export function SidePanel(props: { thread: string }) {
             />
           </Show>
           <Tab
+            tab="diff"
             active={tab() === 'diff'}
             onClick={() => setPanel({ kind: 'diff' })}
             icon={<FileDiff size={14} />}
             label="Changes"
             count={changed()}
           />
-          <Tab active={tab() === 'files'} onClick={() => setPanel({ kind: 'files' })} icon={<FolderTree size={14} />} label="Files" />
           <Tab
+            tab="files"
+            active={tab() === 'files'}
+            onClick={() => setPanel({ kind: 'files' })}
+            icon={<FolderTree size={14} />}
+            label="Files"
+          />
+          <Tab
+            tab="terminal"
             active={tab() === 'terminal'}
             onClick={() => setPanel({ kind: 'terminal' })}
             icon={<SquareTerminal size={14} />}
             label="Terminal"
           />
-          <Tab active={tab() === 'phone'} onClick={() => setPanel({ kind: 'phone' })} icon={<Smartphone size={14} />} label="Phone" />
+          <Tab
+            tab="phone"
+            active={tab() === 'phone'}
+            onClick={() => setPanel({ kind: 'phone' })}
+            icon={<Smartphone size={14} />}
+            label="Phone"
+          />
           <Show when={tab() === 'agent'}>
-            <Tab active onClick={() => {}} icon={<Bot size={14} />} label="Agent" />
+            <Tab tab="agent" active onClick={() => {}} icon={<Bot size={14} />} label="Agent" />
           </Show>
         </div>
         <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
-          <button
-            data-ui="button"
-            aria-label="Check for changes again"
-            title="Check again"
-            class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
-            onClick={() => void refreshChanges(props.thread)}
-          >
+          <IconBtn label="Check for changes again" class="max-md:size-10" onClick={() => void refreshChanges(props.thread)}>
             <RotateCw size={15} />
-          </button>
+          </IconBtn>
         </Show>
-        <button
-          data-ui="button"
-          aria-label="Close panel"
-          title="Close"
-          class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
-          onClick={() => setPanel(null)}
-        >
+        <IconBtn label="Close panel" class="max-md:size-10" onClick={() => setPanel(null)}>
           <X size={16} />
-        </button>
+        </IconBtn>
       </div>
-      <div class="min-h-0 flex-1 overflow-auto" classList={{ 'overflow-hidden': tab() === 'threads' }}>
+      <div
+        role="tabpanel"
+        id="side-panel-content"
+        aria-labelledby={tab() ? `side-panel-tab-${tab()}` : undefined}
+        class="min-h-0 flex-1 overflow-auto"
+        classList={{ 'overflow-hidden': tab() === 'threads' }}
+      >
         <Show when={tab() === 'threads'}>
           <StartedPanel parent={props.thread} threads={started()} />
         </Show>
@@ -130,18 +154,24 @@ export function SidePanel(props: { thread: string }) {
   )
 }
 
-function Tab(props: { active: boolean; onClick: () => void; icon: JSX.Element; label: string; count?: number }) {
+function Tab(props: { tab: string; active: boolean; onClick: () => void; icon: JSX.Element; label: string; count?: number }) {
   return (
     <button
       data-ui="button"
+      id={`side-panel-tab-${props.tab}`}
+      role="tab"
+      type="button"
+      aria-selected={props.active}
+      aria-controls="side-panel-content"
+      tabIndex={props.active ? 0 : -1}
       ref={(el) => props.active && queueMicrotask(() => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))}
       aria-label={props.label}
-      class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap"
+      class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap max-md:h-10"
       classList={{ 'bg-ink/[0.06] font-medium text-ink': props.active, 'text-mute hover:text-ink': !props.active }}
       onClick={props.onClick}
     >
       {props.icon}
-      <span classList={{ 'max-md:hidden': !props.active }}>{props.label}</span>
+      <span classList={{ '@max-[460px]:hidden': !props.active }}>{props.label}</span>
       <Show when={props.count}>
         <span class="num text-[11.5px] text-faint">{props.count}</span>
       </Show>
