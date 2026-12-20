@@ -42,6 +42,10 @@ pub trait AcpAgent: Harness {
         false
     }
 
+    fn trusts_session_cost(&self) -> bool {
+        true
+    }
+
     fn auth_method(&self, _ctx: &SessionCtx) -> Option<&'static str> {
         None
     }

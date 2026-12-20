@@ -170,6 +170,7 @@ const MIGRATIONS: &[Migration] = &[
     paired_computer_id,
     machine_sleep_and_temp_limits,
     machine_disks,
+    opencode_turn_costs,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1686,6 +1687,31 @@ fn machine_disks(tx: &Transaction) -> Result<()> {
         "ALTER TABLE projects ADD COLUMN disk_gb INTEGER;
          ALTER TABLE machines ADD COLUMN disk_gb INTEGER;
          ALTER TABLE machine_usage ADD COLUMN disk_gb INTEGER;",
+    )?;
+    Ok(())
+}
+
+fn opencode_turn_costs(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE usage_turns
+            SET cost_usd = NULL, estimate_usd = NULL
+          WHERE agent = 'opencode'
+            AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0
+            AND (
+              cost_usd <= 0
+              OR (cost_usd IS NULL AND estimate_usd IS NOT NULL AND reasoning_tokens > 0)
+              OR (cost_usd IS NOT NULL AND cost_usd < (input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens) * 0.000000001)
+              OR COALESCE(cost_usd, estimate_usd, 0) * 4 < COALESCE((
+                SELECT MIN((usage_turns.input_tokens * mp.input
+                            + (usage_turns.output_tokens + usage_turns.reasoning_tokens) * mp.output
+                            + usage_turns.cache_read_tokens * mp.cache_read
+                            + usage_turns.cache_write_tokens * mp.cache_write) / 1000000.0)
+                  FROM model_prices mp
+                 WHERE (instr(usage_turns.model, '/') > 0
+                          AND mp.provider = substr(usage_turns.model, 1, instr(usage_turns.model, '/') - 1)
+                          AND mp.model = substr(usage_turns.model, instr(usage_turns.model, '/') + 1))
+                    OR (instr(usage_turns.model, '/') = 0 AND mp.model = usage_turns.model)), 0)
+            );",
     )?;
     Ok(())
 }

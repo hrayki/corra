@@ -283,6 +283,9 @@ fn bring_forward(conn: &mut Connection, mut stepped: impl FnMut()) -> Result<()>
     if let Err(e) = crate::model_prices::estimate_unpriced(conn) {
         tracing::warn!("couldn't estimate the cost of turns that have no price yet: {e:#}");
     }
+    if let Err(e) = crate::model_prices::reprice_opencode(conn) {
+        tracing::warn!("couldn't reprice OpenCode turns kept at a wrong cost: {e:#}");
+    }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }

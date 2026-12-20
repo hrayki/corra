@@ -132,10 +132,10 @@ fn names(model: &str, id: &str) -> bool {
     let Some(rest) = model.strip_prefix(id) else {
         return false;
     };
-    let Some(rest) = rest.strip_prefix('-') else {
+    let Some(rest) = rest.strip_prefix('-').or_else(|| rest.strip_prefix('/')) else {
         return rest.is_empty();
     };
-    let first = rest.split('-').next().unwrap_or("");
+    let first = rest.split(['-', '/']).next().unwrap_or("");
     dated(first) || first.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
@@ -193,6 +193,7 @@ pub fn save(c: &Connection, listed: &[Listed], now: i64) -> rusqlite::Result<()>
     }
     c.execute("UPDATE hub SET prices_at = ?1", [now])?;
     estimate_unpriced(c)?;
+    reprice_opencode(c)?;
     Ok(())
 }
 
@@ -204,8 +205,40 @@ pub fn estimate_unpriced(c: &Connection) -> rusqlite::Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     let mut put = c.prepare(
         "UPDATE usage_turns
-            SET estimate_usd = (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+            SET estimate_usd = (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
           WHERE model = ?5 AND cost_usd IS NULL AND estimate_usd IS NULL",
+    )?;
+    let mut n = 0;
+    for model in models {
+        if let Some(p) = prices.of(&model) {
+            n += put.execute(params![
+                p.input,
+                p.output,
+                p.cache_read,
+                p.cache_write,
+                model
+            ])?;
+        }
+    }
+    Ok(n)
+}
+
+pub fn reprice_opencode(c: &Connection) -> rusqlite::Result<usize> {
+    let prices = Prices::load(c)?;
+    let models: Vec<String> = c
+        .prepare(
+            "SELECT DISTINCT model FROM usage_turns WHERE agent = 'opencode'
+              AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut put = c.prepare(
+        "UPDATE usage_turns
+            SET cost_usd = NULL,
+                estimate_usd = (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+          WHERE model = ?5 AND agent = 'opencode'
+            AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0
+            AND COALESCE(cost_usd, estimate_usd, 0) * 4 < (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0",
     )?;
     let mut n = 0;
     for model in models {
@@ -338,6 +371,59 @@ mod tests {
         assert_eq!(input("gpt-oss-120b-medium"), None);
         assert_eq!(input("opus"), None);
         assert_eq!(input("opencode/gone-model"), None);
+    }
+
+    #[test]
+    fn a_model_named_with_its_variant_after_a_slash_gets_its_providers_price() {
+        let mut prices = Prices::default();
+        for l in [
+            listed("opencode-go", "deepseek-v4.1-flash", 0.15),
+            listed("openai", "gpt-6.2-sol", 2.5),
+        ] {
+            prices.add(l);
+        }
+        let input = |m: &str| prices.of(m).map(|p| p.input);
+        assert_eq!(input("opencode-go/deepseek-v4.1-flash"), Some(0.15));
+        assert_eq!(input("opencode-go/deepseek-v4.1-flash/max"), Some(0.15));
+        assert_eq!(input("openai/gpt-6.2-sol/high"), Some(2.5));
+    }
+
+    #[test]
+    fn opencode_go_prices_are_read_as_models_dev_lists_them() {
+        let doc = r#"{
+            "opencode-go": { "models": {
+                "deepseek-v4.1-flash": { "name": "DeepSeek V4.1 Flash 1214", "cost": { "input": 0.15, "output": 0.6, "cache_read": 0.003 } },
+                "muse-ember-1.1-free": { "name": "Muse Ember 1.1 Free", "cost": { "input": 0, "output": 0, "cache_read": 0 } } } }
+        }"#;
+        let mut de = serde_json::Deserializer::from_str(doc);
+        let got = serde::Deserializer::deserialize_map(&mut de, Wanted).unwrap();
+        assert_eq!(
+            got,
+            [
+                Listed {
+                    provider: "opencode-go".into(),
+                    model: "deepseek-v4.1-flash".into(),
+                    name: Some("DeepSeek V4.1 Flash 1214".into()),
+                    price: Price {
+                        input: 0.15,
+                        output: 0.6,
+                        cache_read: 0.003,
+                        cache_write: 0.15
+                    },
+                },
+                Listed {
+                    provider: "opencode-go".into(),
+                    model: "muse-ember-1.1-free".into(),
+                    name: Some("Muse Ember 1.1 Free".into()),
+                    price: Price {
+                        input: 0.0,
+                        output: 0.0,
+                        cache_read: 0.0,
+                        cache_write: 0.0
+                    },
+                },
+            ]
+        );
     }
 
     #[test]

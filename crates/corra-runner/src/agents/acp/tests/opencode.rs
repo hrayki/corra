@@ -351,12 +351,22 @@ async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() 
     ));
 }
 
-fn turn_cost(out: &[AgentOut]) -> (Option<f64>, Option<u64>) {
+fn go_session() -> Value {
+    let mut v = opencode_session();
+    v["configOptions"][0]["currentValue"] = json!("opencode-go/deepseek-v4.1-flash");
+    v["configOptions"][0]["options"] = json!([
+        { "value": "opencode-go/deepseek-v4.1-flash", "name": "OpenCode Go / DeepSeek V4.1 Flash 1214" },
+        { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" }
+    ]);
+    v
+}
+
+fn turn_usage_of(out: &[AgentOut]) -> Usage {
     events(out)
         .into_iter()
         .find_map(|e| {
             if let Event::TurnCompleted { usage: Some(u), .. } = e {
-                Some((u.cost_usd, u.models[0].reasoning_tokens))
+                Some(u.clone())
             } else {
                 None
             }
@@ -364,25 +374,25 @@ fn turn_cost(out: &[AgentOut]) -> (Option<f64>, Option<u64>) {
         .expect("no turn usage")
 }
 
-async fn spend(
+async fn spend_like_opencode_go(
     oc: &mut Agy,
     rx: &mut mpsc::UnboundedReceiver<AgentOut>,
-    total: f64,
-) -> Vec<AgentOut> {
+    amount: Value,
+    prompt_usage: Value,
+) -> Usage {
     let p = oc.expect("session/prompt").await;
-    oc.send(up(json!({ "sessionUpdate": "usage_update", "used": 7800, "size": 200000, "cost": { "amount": total, "currency": "USD" } })))
+    oc.send(up(json!({ "sessionUpdate": "usage_update", "used": 7190, "size": 1000000, "cost": { "amount": amount, "currency": "USD" } })))
         .await;
-    oc.answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 } }))
-        .await;
-    drain(rx, ended).await
+    oc.answer(
+        &p,
+        json!({ "stopReason": "end_turn", "usage": prompt_usage }),
+    )
+    .await;
+    let out = drain(rx, ended).await;
+    turn_usage_of(&out)
 }
 
-#[tokio::test]
-async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
-    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
-    open_opencode(&mut oc, opencode_session()).await;
-    let first = spend(&mut oc, &mut rx, 0.25).await;
-    assert_eq!(turn_cost(&first), (Some(0.25), Some(12)));
+fn again(cmd: &mpsc::UnboundedSender<SessionCmd>) {
     cmd.send(SessionCmd::Send {
         input: vec![InputPart::Text {
             text: "again".into(),
@@ -390,9 +400,57 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
         settings: None,
     })
     .unwrap();
-    let second = spend(&mut oc, &mut rx, 0.4).await;
-    let (cost, _) = turn_cost(&second);
-    assert!((cost.unwrap() - 0.15).abs() < 1e-9, "{cost:?}");
+}
+
+#[tokio::test]
+async fn opencode_go_turns_are_left_for_the_hub_to_price_from_their_tokens() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, go_session()).await;
+    let first = spend_like_opencode_go(
+        &mut oc,
+        &mut rx,
+        json!(0),
+        json!({ "inputTokens": 4616, "outputTokens": 3, "thoughtTokens": 11, "cachedReadTokens": 2560, "totalTokens": 7190 }),
+    )
+    .await;
+    assert_eq!(
+        first.cost_usd, None,
+        "OpenCode Go reports $0 for the session"
+    );
+    assert_eq!(first.models[0].cost_usd, None);
+    assert_eq!(first.models[0].model, "opencode-go/deepseek-v4.1-flash");
+    assert_eq!(
+        (
+            first.input_tokens,
+            first.output_tokens,
+            first.cache_read_tokens,
+            first.cache_write_tokens,
+            first.reasoning_tokens
+        ),
+        (4616, 3, 2560, 0, Some(11))
+    );
+    again(&cmd);
+    let second = spend_like_opencode_go(
+        &mut oc,
+        &mut rx,
+        json!(0),
+        json!({ "inputTokens": 30, "outputTokens": 3, "cachedReadTokens": 7168, "totalTokens": 7201 }),
+    )
+    .await;
+    assert_eq!(second.cost_usd, None);
+    assert_eq!(second.cache_read_tokens, 7168);
+    again(&cmd);
+    let paid = spend_like_opencode_go(
+        &mut oc,
+        &mut rx,
+        json!(3.5),
+        json!({ "inputTokens": 30, "outputTokens": 3, "cachedReadTokens": 7168, "totalTokens": 7201 }),
+    )
+    .await;
+    assert_eq!(
+        paid.cost_usd, None,
+        "the session's cumulative cost isn't this turn's cost, whatever OpenCode says"
+    );
 
     let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |spec| {
         spec.resume_session = Some("ses_root".into());
@@ -401,34 +459,28 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
     oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
         .await;
     let resume = oc.expect("session/resume").await;
-    oc.answer(&resume, opencode_session()).await;
-    let unknown = spend(&mut oc, &mut rx, 3.0).await;
+    oc.answer(&resume, go_session()).await;
+    let restarted = spend_like_opencode_go(
+        &mut oc,
+        &mut rx,
+        json!(12.75),
+        json!({ "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 }),
+    )
+    .await;
     assert_eq!(
-        turn_cost(&unknown).0,
-        None,
-        "the resumed session's earlier spend isn't this turn's"
+        restarted.cost_usd, None,
+        "the first report after a restart carries the spend from before it"
     );
-    cmd.send(SessionCmd::Send {
-        input: vec![InputPart::Text {
-            text: "again".into(),
-        }],
-        settings: None,
-    })
-    .unwrap();
-    let known = spend(&mut oc, &mut rx, 3.5).await;
-    assert_eq!(turn_cost(&known).0, Some(0.5));
-}
-
-#[tokio::test]
-async fn a_turn_opencode_reports_as_free_is_left_for_the_hub_to_price() {
-    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
-    open_opencode(&mut oc, opencode_session()).await;
-    let go = spend(&mut oc, &mut rx, 0.0).await;
-    assert_eq!(
-        turn_cost(&go),
-        (None, Some(12)),
-        "a plan that bills nothing per turn reports $0, which isn't the turn's cost"
-    );
+    again(&cmd);
+    let following = spend_like_opencode_go(
+        &mut oc,
+        &mut rx,
+        json!(13.0),
+        json!({ "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 }),
+    )
+    .await;
+    assert_eq!(following.cost_usd, None);
+    assert_eq!(following.reasoning_tokens, Some(12));
 }
 
 #[tokio::test]

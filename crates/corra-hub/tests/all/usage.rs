@@ -9,6 +9,8 @@ use corra_proto::{
 };
 use serde_json::json;
 
+use super::schema::{fixture_of, migrate};
+
 async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(
@@ -1020,4 +1022,209 @@ async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work(
         .find(|a| a["agent"] == "claude")
         .unwrap();
     assert!(claude["windows"].as_array().unwrap().is_empty() && claude["note"].is_string());
+}
+
+#[tokio::test]
+async fn opencode_go_turns_are_priced_from_their_tokens_including_reasoning_and_cache() {
+    let doc = r#"{"opencode-go":{"models":{"deepseek-v4.1-flash":{"name":"DeepSeek V4.1 Flash 1214","cost":{"input":0.15,"output":0.6,"cache_read":0.003}}}}}"#;
+    let app =
+        axum::Router::new().route("/api.json", axum::routing::get(move || async move { doc }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api.json", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (_dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+    let listed = corra_hub::model_prices::fetch(hub.http(), &url)
+        .await
+        .unwrap();
+    let now = now_ms();
+    hub.db().save_prices(listed, now).await.unwrap();
+    hub.append(
+        thread,
+        None,
+        now,
+        Event::TurnCompleted {
+            turn: "go-1".into(),
+            outcome: TurnOutcome::Completed,
+            usage: Some(corra_proto::Usage {
+                input_tokens: 7420,
+                output_tokens: 119,
+                cache_read_tokens: 1920,
+                cache_write_tokens: 100,
+                cost_usd: None,
+                reasoning_tokens: Some(22),
+                models: vec![corra_proto::ModelUsage {
+                    model: "opencode-go/deepseek-v4.1-flash".into(),
+                    input_tokens: 7420,
+                    output_tokens: 119,
+                    cache_read_tokens: 1920,
+                    cache_write_tokens: 100,
+                    cost_usd: None,
+                    reasoning_tokens: Some(22),
+                }],
+                ..Default::default()
+            }),
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    )
+    .await
+    .unwrap();
+    let report = everything(&hub, None).await;
+    let model = report
+        .models
+        .iter()
+        .find(|m| m.key == "opencode-go/deepseek-v4.1-flash")
+        .expect("the OpenCode Go model is not listed");
+    let expected =
+        (7420.0 * 0.15 + (119.0 + 22.0) * 0.6 + 1920.0 * 0.003 + 100.0 * 0.15) / 1_000_000.0;
+    assert!(
+        (model.totals.estimated_usd - expected).abs() < 1e-12,
+        "{}",
+        model.totals.estimated_usd
+    );
+    assert_eq!(model.totals.reported_usd, 0.0);
+    assert_eq!(model.name.as_deref(), Some("DeepSeek V4.1 Flash 1214"));
+}
+
+#[tokio::test]
+async fn stored_opencode_turns_with_wrong_costs_are_repriced_from_their_tokens() {
+    let dir = fixture_of("corra-v57.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let (thread, project): (String, String) = c
+        .query_row("SELECT thread, project FROM usage_turns LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
+         VALUES ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1214', 0.15, 0.6, 0.003, 0.15)",
+        [],
+    )
+    .unwrap();
+    let insert = |turn: &str,
+                  model: &str,
+                  agent: &str,
+                  cost: Option<f64>,
+                  estimate: Option<f64>| {
+        c.execute(
+            "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+                 cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, 1000, 100, 2000, 50, ?6, 1, 0, 0, 30, ?7)",
+            rusqlite::params![turn, model, thread, project, agent, cost, estimate],
+        )
+        .unwrap();
+    };
+    insert(
+        "wrong",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode",
+        Some(0.0),
+        None,
+    );
+    insert(
+        "right",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode",
+        Some(0.5),
+        None,
+    );
+    insert(
+        "estimated",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode",
+        None,
+        Some(1.0),
+    );
+    insert(
+        "claude",
+        "opencode-go/deepseek-v4.1-flash",
+        "claude",
+        Some(0.0),
+        None,
+    );
+    drop(c);
+    migrate(dir.path()).await;
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let mut rows: Vec<(String, Option<f64>, Option<f64>)> = c
+        .prepare(
+            "SELECT turn, cost_usd, estimate_usd FROM usage_turns
+             WHERE turn IN ('wrong', 'right', 'estimated', 'claude') ORDER BY turn",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected =
+        (1_000.0 * 0.15 + (100.0 + 30.0) * 0.6 + 2_000.0 * 0.003 + 50.0 * 0.15) / 1_000_000.0;
+    let close = |v: Option<f64>| v.is_some_and(|v| (v - expected).abs() < 1e-12);
+    assert_eq!(
+        rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["claude", "estimated", "right", "wrong"]
+    );
+    assert_eq!(rows[0].1, Some(0.0));
+    assert_eq!(rows[0].2, None);
+    assert!(rows[1].1.is_none() && close(rows[1].2), "{:?}", rows[1]);
+    assert_eq!(rows[2].1, Some(0.5));
+    assert_eq!(rows[2].2, None);
+    assert!(rows[3].1.is_none() && close(rows[3].2), "{:?}", rows[3]);
+}
+
+#[tokio::test]
+async fn opencode_turns_kept_with_a_clearly_wrong_cost_are_repriced_from_their_tokens() {
+    let dir = fixture_of("corra-v57.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute(
+        "INSERT INTO model_prices (provider, model, name, input, output, cache_read, cache_write) VALUES
+           ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1214', 0.15, 0.6, 0.003, 0.15),
+           ('opencode', 'big-pickle', 'Big Pickle', 0, 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    let added = c.execute(
+        "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+         SELECT 'go-wrong', ts + 10, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 1000000, 1000000000, 0, 0.5, 1, 0, 0, 0, NULL FROM usage_turns
+         UNION ALL SELECT 'go-stuck-zero', ts + 11, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 0, 0, 0, NULL, 1, 0, 0, 0, 0.0 FROM usage_turns
+         UNION ALL SELECT 'go-accurate', ts + 12, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 0, 0, 0, 0.14, 1, 0, 0, 0, NULL FROM usage_turns
+         UNION ALL SELECT 'go-free', ts + 13, 'opencode/big-pickle', thread, project, 'opencode', 1000000, 0, 0, 0, 0.25, 1, 0, 0, 0, NULL FROM usage_turns
+         UNION ALL SELECT 'claude-wrong', ts + 14, 'claude-opus-5-5', thread, project, 'claude', 1000000, 0, 0, 0, 0.01, 1, 0, 0, 0, NULL FROM usage_turns",
+        [],
+    )
+    .unwrap();
+    assert_eq!(added, 5);
+    drop(c);
+    migrate(dir.path()).await;
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let mut turns: Vec<(String, Option<f64>, Option<f64>)> = c
+        .prepare("SELECT turn, cost_usd, estimate_usd FROM usage_turns ORDER BY turn")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    turns.retain(|(turn, _, _)| turn != "t1");
+    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-9);
+    assert_eq!(turns.len(), 5, "{turns:?}");
+    let (turn, cost, estimate) = &turns[0];
+    assert_eq!(turn, "claude-wrong");
+    assert!(near(*cost, 0.01) && estimate.is_none(), "{turns:?}");
+    let (turn, cost, estimate) = &turns[1];
+    assert_eq!(turn, "go-accurate");
+    assert!(near(*cost, 0.14) && estimate.is_none(), "{turns:?}");
+    let (turn, cost, estimate) = &turns[2];
+    assert_eq!(turn, "go-free");
+    assert!(near(*cost, 0.25) && estimate.is_none(), "{turns:?}");
+    let (turn, cost, estimate) = &turns[3];
+    assert_eq!(turn, "go-stuck-zero");
+    assert!(cost.is_none() && near(*estimate, 0.15), "{turns:?}");
+    let (turn, cost, estimate) = &turns[4];
+    assert_eq!(turn, "go-wrong");
+    assert!(cost.is_none() && near(*estimate, 3.75), "{turns:?}");
 }
