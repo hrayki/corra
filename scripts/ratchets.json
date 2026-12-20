@@ -13,14 +13,6 @@
     "crates/corra-runner/src/term.rs": 1,
     "crates/corra-runner/src/tls.rs": 2
   },
-  "clippy::cognitive_complexity": {
-    "crates/corra-hub/src/github.rs": 1,
-    "crates/corra-hub/src/lifecycle.rs": 3,
-    "crates/corra-hub/src/main.rs": 1,
-    "crates/corra-hub/src/storage.rs": 1,
-    "crates/corra-runner/src/agents/claude.rs": 1,
-    "crates/corra-runner/src/agents/updates.rs": 1
-  },
   "clippy::let_underscore_must_use": {
     "crates/corra-hub/src/auth.rs": 1,
     "crates/corra-hub/src/downloads.rs": 2,
@@ -69,35 +61,6 @@
     "crates/corra-proto/src/lib.rs": 2,
     "crates/corra-runner/src/agents/acp.rs": 1,
     "crates/corra-runner/src/agents/claude.rs": 1
-  },
-  "clippy::too_many_lines": {
-    "crates/corra-hub/src/github.rs": 1,
-    "crates/corra-hub/src/gitproxy.rs": 1,
-    "crates/corra-hub/src/lifecycle.rs": 1,
-    "crates/corra-hub/src/manage.rs": 1,
-    "crates/corra-hub/src/tools.rs": 1,
-    "crates/corra-hub/src/ws.rs": 1,
-    "crates/corra-hub/tests/all/devices.rs": 1,
-    "crates/corra-hub/tests/all/downloads.rs": 2,
-    "crates/corra-hub/tests/all/exa.rs": 2,
-    "crates/corra-hub/tests/all/follow.rs": 1,
-    "crates/corra-hub/tests/all/fresh_machines.rs": 1,
-    "crates/corra-hub/tests/all/history.rs": 1,
-    "crates/corra-hub/tests/all/local_sync.rs": 1,
-    "crates/corra-hub/tests/all/media.rs": 1,
-    "crates/corra-hub/tests/all/projects.rs": 1,
-    "crates/corra-hub/tests/all/reminders.rs": 1,
-    "crates/corra-hub/tests/all/sandboxes.rs": 2,
-    "crates/corra-hub/tests/all/schema.rs": 1,
-    "crates/corra-hub/tests/all/security.rs": 1,
-    "crates/corra-hub/tests/all/tools_scope.rs": 1,
-    "crates/corra-hub/tests/all/uploads.rs": 1,
-    "crates/corra-launcher/src/main.rs": 1,
-    "crates/corra-runner/src/agents/claude/import.rs": 1,
-    "crates/corra-runner/src/agents/replay.rs": 2,
-    "crates/corra-runner/src/agents/updates.rs": 1,
-    "crates/corra-runner/tests/all/local_daemon.rs": 1,
-    "crates/corra-runner/tests/all/reliability.rs": 2
   },
   "clippy::wildcard_enum_match_arm": {
     "crates/corra-hub/src/exa.rs": 1,

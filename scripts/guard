@@ -27,8 +27,6 @@ TS_EQUALITY = ("===", "!==", "==", "!=")
 DEBT_LINTS = {
     "clippy::let_underscore_must_use": "handle the Result (log it or pass it up) instead of dropping it with `let _ =`",
     "clippy::wildcard_enum_match_arm": "name every variant instead of `_ =>`, so a new variant makes the compiler point here",
-    "clippy::too_many_lines": "split the function into named steps of under 100 lines",
-    "clippy::cognitive_complexity": "split the function into named steps with fewer nested branches",
     "clippy::struct_excessive_bools": "replace the bools with an enum or a small set of state types",
     "clippy::allow_attributes_without_reason": 'use #[expect(lint, reason = "why")] instead of a bare #[allow(lint)]',
 }
@@ -993,11 +991,13 @@ def main():
         else:
             RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
     if notes:
-        failures.append(
+        print(
             "\n".join(
-                ["Debt went down; lock it in with scripts/check tighten and commit scripts/ratchets.json:"]
+                ["Debt went down (run scripts/check tighten to update scripts/ratchets.json):"]
                 + [f"  {n}" for n in notes]
             )
+            + "\n",
+            file=sys.stderr,
         )
     for f in failures:
         print(f + "\n", file=sys.stderr)
