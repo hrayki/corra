@@ -167,6 +167,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_exa_usage,
     phone_machines,
     sleep_cleanup_and_provider_env,
+    paired_computer_id,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1656,6 +1657,15 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn paired_computer_id(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE machines ADD COLUMN computer_id TEXT;
+         CREATE UNIQUE INDEX machines_by_computer_id ON machines(computer_id)
+           WHERE computer_id IS NOT NULL AND status NOT IN ('destroying', 'destroyed');",
     )?;
     Ok(())
 }

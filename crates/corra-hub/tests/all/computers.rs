@@ -100,6 +100,56 @@ async fn pair(hub: &HubRef, base_url: &str, name: &str) -> MachineId {
     paired["machine_id"].as_str().unwrap().parse().unwrap()
 }
 
+async fn pair_raw(
+    hub: &HubRef,
+    base_url: &str,
+    name: &str,
+    computer_id: Option<&str>,
+    previous_token_hash: Option<&str>,
+) -> (MachineId, String, String) {
+    let created = exec_call(
+        hub,
+        AppCall::CreatePairingCode {
+            name: Some(name.into()),
+        },
+    )
+    .await
+    .unwrap();
+    let code = created["code"].as_str().unwrap().to_string();
+    let mut body = serde_json::json!({ "code": code, "name": name });
+    if let Some(computer_id) = computer_id {
+        body["computer_id"] = serde_json::json!(computer_id);
+    }
+    if let Some(previous) = previous_token_hash {
+        body["previous_token_hash"] = serde_json::json!(previous);
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("{base_url}/pair/machine"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let paired: Value = resp.json().await.unwrap();
+    assert!(status.is_success(), "{paired}");
+    (
+        paired["machine_id"].as_str().unwrap().parse().unwrap(),
+        paired["token"].as_str().unwrap().to_string(),
+        paired["name"].as_str().unwrap().to_string(),
+    )
+}
+
+async fn pair_as(
+    hub: &HubRef,
+    base_url: &str,
+    name: &str,
+    computer_id: Option<&str>,
+    previous_token: Option<&str>,
+) -> (MachineId, String, String) {
+    let hashed = previous_token.map(corra_hub::hub::hash_token);
+    pair_raw(hub, base_url, name, computer_id, hashed.as_deref()).await
+}
+
 async fn own_project(hub: &HubRef, machine: MachineId) -> Project {
     hub.db()
         .projects()
@@ -356,4 +406,254 @@ async fn a_projects_rules_reach_its_threads_in_their_system_prompt() {
         "{context}"
     );
     assert_eq!(setup.repos.len(), 2);
+}
+
+#[tokio::test]
+async fn pairing_the_same_computer_again_reuses_its_machine_project_and_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let computer_id = "0123456789abcdef".repeat(4);
+    let (machine, token, name) = pair_as(&hub, &base_url, "os", Some(&computer_id), None).await;
+    assert_eq!(name, "os");
+    let project = own_project(&hub, machine).await;
+    assert_eq!(project.name, "os");
+    hub.change_machine(machine, Some("desk"), Some(true), Some(true))
+        .await
+        .unwrap();
+    hub.change_project(
+        project.id,
+        ProjectChange {
+            rules: Some("keep me".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut rx = connect_runner(&hub, machine).await;
+    let thread = start(&hub, project.id, None).await;
+    prompt_on(&hub, machine, &mut rx).await;
+    drop(rx);
+    let old_git = hub.git_token(machine).await.unwrap();
+    assert_eq!(
+        hub.auth_machine_token(&token).await.unwrap().map(|a| a.id),
+        Some(machine)
+    );
+    let (again, new_token, again_name) =
+        pair_as(&hub, &base_url, "os", Some(&computer_id), None).await;
+    assert_eq!(again, machine);
+    assert_eq!(again_name, "desk");
+    assert_ne!(new_token, token);
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_none());
+    assert_eq!(
+        hub.auth_machine_token(&new_token)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(machine)
+    );
+    assert!(hub.verify_git_token(&old_git).await.unwrap().is_none());
+    let new_git = hub.git_token(machine).await.unwrap();
+    assert_ne!(new_git, old_git);
+    assert_eq!(
+        hub.verify_git_token(&new_git).await.unwrap().map(|a| a.id),
+        Some(machine)
+    );
+    let kept = hub.db().machine(machine).await.unwrap().unwrap();
+    assert_eq!(kept.name, "desk");
+    assert_eq!(kept.status, MachineStatus::Offline);
+    assert!(kept.use_hub_logins && kept.apply_setup);
+    assert_eq!(hub.db().machines().await.unwrap().len(), 1);
+    assert_eq!(hub.db().projects().await.unwrap().len(), 1);
+    let own = own_project(&hub, machine).await;
+    assert_eq!(own.id, project.id);
+    assert_eq!(own.name, "os");
+    assert_eq!(own.rules, "keep me");
+    let kept_thread = hub.db().thread(thread.id).await.unwrap().unwrap();
+    assert_eq!(kept_thread.project, project.id);
+    assert_eq!(kept_thread.machine, Some(machine));
+    assert!(!hub.runner_attached(machine));
+    let mut rx = connect_runner(&hub, machine).await;
+    let next = start(&hub, project.id, None).await;
+    assert_eq!(next.machine, Some(machine));
+    prompt_on(&hub, machine, &mut rx).await;
+}
+
+#[tokio::test]
+async fn two_computers_with_the_same_name_get_separate_machines_and_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let first = "0123456789abcdef".repeat(4);
+    let second = "fedcba9876543210".repeat(4);
+    let (machine_a, token_a, _) = pair_as(&hub, &base_url, "os", Some(&first), None).await;
+    let (machine_b, token_b, _) = pair_as(&hub, &base_url, "os", Some(&second), None).await;
+    assert_ne!(machine_b, machine_a);
+    assert_eq!(own_project(&hub, machine_a).await.name, "os");
+    assert_eq!(own_project(&hub, machine_b).await.name, "os-2");
+    assert_eq!(
+        hub.auth_machine_token(&token_a)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(machine_a)
+    );
+    assert_eq!(
+        hub.auth_machine_token(&token_b)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(machine_b)
+    );
+    let (machine_c, _, _) = pair_as(&hub, &base_url, "os", None, None).await;
+    assert_ne!(machine_c, machine_a);
+    assert_ne!(machine_c, machine_b);
+    assert_eq!(own_project(&hub, machine_c).await.name, "os-3");
+    let (machine_d, _, _) = pair_as(&hub, &base_url, "os", Some("not-a-computer-hash"), None).await;
+    assert_ne!(machine_d, machine_a);
+    assert_ne!(machine_d, machine_b);
+    assert_ne!(machine_d, machine_c);
+    assert_eq!(hub.db().machines().await.unwrap().len(), 4);
+    assert_eq!(hub.db().projects().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn pairing_again_after_removing_a_computer_makes_a_fresh_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let computer_id = "0123456789abcdef".repeat(4);
+    let (machine, token, _) = pair_as(&hub, &base_url, "os", Some(&computer_id), None).await;
+    let project = own_project(&hub, machine).await;
+    corra_hub::lifecycle::remove_paired(&hub, machine)
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.db().machine(machine).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_none());
+    let (again, new_token, _) = pair_as(&hub, &base_url, "os", Some(&computer_id), None).await;
+    assert_ne!(again, machine);
+    assert_eq!(
+        hub.auth_machine_token(&new_token)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(again)
+    );
+    assert_eq!(own_project(&hub, again).await.name, "os-2");
+    assert_eq!(
+        hub.db().project(project.id).await.unwrap().unwrap().id,
+        project.id
+    );
+    assert_eq!(hub.db().machines().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_computer_paired_before_computer_ids_is_adopted_by_its_previous_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let computer_id = "0123456789abcdef".repeat(4);
+    let other = "fedcba9876543210".repeat(4);
+    let (machine, token, _) = pair_as(&hub, &base_url, "os", None, None).await;
+    let project = own_project(&hub, machine).await;
+    let (stranger, _, _) = pair_as(&hub, &base_url, "os", Some(&other), Some("cm_stranger")).await;
+    assert_ne!(stranger, machine);
+    assert_eq!(own_project(&hub, stranger).await.name, "os-2");
+    let (adopted, new_token, name) =
+        pair_as(&hub, &base_url, "os", Some(&computer_id), Some(&token)).await;
+    assert_eq!(adopted, machine);
+    assert_eq!(name, "os");
+    assert_ne!(new_token, token);
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_none());
+    let (again, _, _) = pair_as(&hub, &base_url, "os", Some(&computer_id), None).await;
+    assert_eq!(again, machine);
+    assert_eq!(own_project(&hub, machine).await.id, project.id);
+    assert_eq!(hub.db().machines().await.unwrap().len(), 2);
+    assert_eq!(hub.db().projects().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_computer_id_wins_over_a_previous_token_from_another_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let first_id = "0123456789abcdef".repeat(4);
+    let second_id = "fedcba9876543210".repeat(4);
+    let (first, first_token, _) = pair_as(&hub, &base_url, "os", Some(&first_id), None).await;
+    let (second, second_token, _) = pair_as(&hub, &base_url, "os", Some(&second_id), None).await;
+    let (again, new_token, _) =
+        pair_as(&hub, &base_url, "os", Some(&first_id), Some(&second_token)).await;
+    assert_eq!(again, first);
+    assert_ne!(new_token, first_token);
+    assert!(
+        hub.auth_machine_token(&first_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        hub.auth_machine_token(&second_token)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(second)
+    );
+    assert_eq!(own_project(&hub, second).await.name, "os-2");
+    assert_eq!(hub.db().machines().await.unwrap().len(), 2);
+    assert_eq!(hub.db().projects().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_removed_computer_is_not_resurrected_by_its_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let (machine, token, _) = pair_as(&hub, &base_url, "os", None, None).await;
+    corra_hub::lifecycle::remove_paired(&hub, machine)
+        .await
+        .unwrap();
+    let (again, new_token, _) = pair_as(&hub, &base_url, "os", None, Some(&token)).await;
+    assert_ne!(again, machine);
+    assert_eq!(
+        hub.auth_machine_token(&new_token)
+            .await
+            .unwrap()
+            .map(|a| a.id),
+        Some(again)
+    );
+    assert_eq!(
+        hub.db().machine(machine).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert_eq!(own_project(&hub, again).await.name, "os-2");
+    assert_eq!(hub.db().machines().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn malformed_identity_hashes_pair_as_fresh_computers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let (machine, token, _) = pair_as(&hub, &base_url, "os", None, None).await;
+    let (again, _, _) = pair_raw(
+        &hub,
+        &base_url,
+        "os",
+        Some(&"0".repeat(64)),
+        Some(&corra_hub::hub::hash_token(&token)),
+    )
+    .await;
+    assert_eq!(again, machine);
+    let (fresh, _, _) = pair_raw(&hub, &base_url, "os", Some("junk"), Some("also-junk")).await;
+    assert_ne!(fresh, machine);
+    assert_eq!(own_project(&hub, fresh).await.name, "os-2");
+    let (another, _, _) = pair_raw(
+        &hub,
+        &base_url,
+        "os",
+        Some(&"AB".repeat(32)),
+        Some("not-a-token-hash"),
+    )
+    .await;
+    assert_ne!(another, fresh);
+    assert_ne!(another, machine);
+    let (adopted, _, _) = pair_raw(&hub, &base_url, "os", Some(&"ab".repeat(32)), None).await;
+    assert_eq!(adopted, another);
+    assert_eq!(hub.db().machines().await.unwrap().len(), 3);
 }

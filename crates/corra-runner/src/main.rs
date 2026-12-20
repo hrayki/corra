@@ -98,12 +98,25 @@ fn default_hostname() -> Option<String> {
 async fn pair(cli: PairArgs) -> Result<()> {
     let hub = cli.hub.trim().trim_end_matches('/').to_string();
     let name = cli.name.or_else(default_hostname);
+    let token_path = cli
+        .token_file
+        .clone()
+        .unwrap_or_else(corra_runner::service::default_token_file);
+    let mut body = serde_json::json!({
+        "code": cli.code.trim(),
+        "name": name,
+    });
+    let computer_id = corra_runner::identity::computer_id()
+        .or_else(|| corra_runner::identity::persisted_computer_id(&token_path));
+    if let Some(computer_id) = computer_id {
+        body["computer_id"] = serde_json::json!(computer_id);
+    }
+    if let Some(previous) = corra_runner::identity::previous_token_hash(&token_path) {
+        body["previous_token_hash"] = serde_json::json!(previous);
+    }
     let resp = corra_runner::tls::hub_http_client(None)
         .post(format!("{hub}/pair/machine"))
-        .json(&serde_json::json!({
-            "code": cli.code.trim(),
-            "name": name,
-        }))
+        .json(&body)
         .send()
         .await
         .with_context(|| format!("reaching {hub}/pair/machine"))?;
@@ -116,9 +129,6 @@ async fn pair(cli: PairArgs) -> Result<()> {
     let token = body["token"]
         .as_str()
         .ok_or_else(|| anyhow!("missing token in pair response"))?;
-    let token_path = cli
-        .token_file
-        .unwrap_or_else(corra_runner::service::default_token_file);
     if let Some(parent) = token_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
