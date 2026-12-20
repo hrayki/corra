@@ -149,12 +149,13 @@ const phoneSizeLabel = (size: string) => {
 
 function Phone() {
   const { run, busy, error } = useAction()
-  const flash = useFlash()
+  const toggleFlash = useFlash()
+  const sizeFlash = useFlash()
   const on = () => state.settings?.phone ?? false
   const size = () => state.settings?.phone_size ?? '4x8'
-  const set = async (change: SettingChange) => {
+  const set = async (change: SettingChange, target: ReturnType<typeof useFlash>) => {
     const ok = await run(() => updateSettings(change))
-    if (ok) flash.flash()
+    if (ok) target.flash()
   }
   return (
     <Show when={hubConnected()}>
@@ -169,8 +170,8 @@ function Phone() {
             title="Android phone"
             detail="Turning it off deletes the phone machine and its apps."
           >
-            <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v })} />
-            <FlashNote show={flash.on()} />
+            <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v }, toggleFlash)} />
+            <FlashNote show={toggleFlash.on()} />
           </Row>
           <Show when={on()}>
             <Row title="Size" detail="An Android emulator needs at least 8 GB of memory. 4 CPUs and 8 GB is the default.">
@@ -180,13 +181,13 @@ function Phone() {
                 items={PHONE_SIZES.map((s) => ({
                   label: phoneSizeLabel(s),
                   checked: s === size(),
-                  onSelect: () => void set({ phone_size: s }),
+                  onSelect: () => void set({ phone_size: s }, sizeFlash),
                 }))}
               >
                 <span>{phoneSizeLabel(size())}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
-              <FlashNote show={flash.on()} />
+              <FlashNote show={sizeFlash.on()} />
             </Row>
           </Show>
         </Card>

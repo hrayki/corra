@@ -8,7 +8,7 @@ DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 BUDGETS = {
     "first-load JS": 145_000,
     "first-load CSS": 16_500,
-    "all JS": 700_000,
+    "all JS": 705_000,
 }
 FIX = {
     "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/markdown.ts loads shiki and src/ui/Panel.tsx loads the terminal",

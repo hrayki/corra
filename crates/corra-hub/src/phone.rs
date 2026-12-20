@@ -22,7 +22,7 @@ static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync
 
 fn enabled(hub: &Hub) -> Result<()> {
     if !hub.settings().phone {
-        bail!("The phone is off. Turn it on in Settings, under General.");
+        bail!("The phone is off. Turn it on in Settings, under Machines.");
     }
     Ok(())
 }

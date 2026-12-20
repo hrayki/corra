@@ -213,7 +213,11 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     assert!(waiting(&hub, thread).await.is_empty());
 
     turn(&hub, thread, "a", Some(TurnOutcome::Interrupted)).await;
-    while hub.delivering(thread).await {
+    for i in 0..5000 {
+        if !hub.delivering(thread).await {
+            break;
+        }
+        assert!(i < 4999, "delivery stayed in flight after stop");
         tokio::task::yield_now().await;
     }
     assert!(rx.try_recv().is_err(), "something was sent after the stop");

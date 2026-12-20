@@ -393,7 +393,7 @@ export function PhonePanel() {
       <Match when={!enabled()}>
         <Notice
           title="The phone is off"
-          text="Turn the Android phone on in Settings, under General. One phone is shared by every thread on the hub."
+          text="Turn the Android phone on in Settings, under Machines. One phone is shared by every thread on the hub."
         />
       </Match>
       <Match when={status() === 'failed'}>
