@@ -12,11 +12,11 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
   outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
 
-- **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
-  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It uses the
-  ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else `openai.api_key`, or on a
-  paired computer that keeps its own logins, the login Codex saved there. Codex lists only sessions made with the model
-  provider it runs with, so on the hub's ChatGPT sign-in it brings in only sessions made the same way.
+- **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner installs
+  `@openai/codex` with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm.
+  It uses the ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else
+  `codex.access_token`, else `openai.api_key`, or on a paired computer that keeps its own logins, the login Codex saved
+  there.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
@@ -27,17 +27,18 @@ Code on machines the hub made. One you installed yourself is used instead and le
 it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so they
 work in the machine's terminal.
 
-Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each
-one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
-Each harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort,
-permission modes, the images each of its models takes, and how it takes each shared agent setting), and the app shows
-only what the thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in
-account, Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex
-takes telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"`
-on its app-server, since it reads them only at start. Telemetry off also stops Claude Code fetching its feature flags,
-which a few of its features need. Forking a thread from Antigravity, Codex or OpenCode forks their whole session, so
-it's offered on the last turn only. Subagents, background commands and waits reach the app in one shape whichever
-harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
+Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
+own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`. Claude
+Code (`agents/claude/`) and Codex (`agents/codex/`) each have their own native driver. Each harness describes what it
+can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission modes, the images each of
+its models takes, and how it takes each shared agent setting), and the app shows only what the thread's harness
+supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity and OpenCode have
+no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes telemetry off as `-c
+analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed directly to `codex
+app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its features need. Forking
+a thread from Antigravity, Codex or OpenCode forks their whole session, so it's offered on the last turn only.
+Subagents, background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools
+are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
 ## Sandboxes
 

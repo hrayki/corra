@@ -1,6 +1,6 @@
 # Working on Corra
 
-`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Go, Node, pnpm, shellcheck and
+`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, Go, Node, pnpm, shellcheck and
 actionlint, at the versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the
 git hooks once per clone with `git config core.hooksPath .githooks`. pre-commit checks what's staged without changing
 files: Rust and Go formatting; for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard;
@@ -38,8 +38,9 @@ For a local hub:
     scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
     scripts/dev-hub down          # stops what up started
 
-`CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_API` point the hub's Sign in with ChatGPT at a stand-in for
-`https://auth.openai.com` and `https://api.openai.com/v1`; `scripts/dev-hub up` passes them on to its hub.
+`CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_BACKEND` point the hub's Sign in with ChatGPT and Codex usage polling at
+stand-ins for `https://auth.openai.com` and `https://chatgpt.com/backend-api`; `scripts/dev-hub up` passes them on to
+its hub.
 
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles
@@ -67,12 +68,11 @@ runner.
 ## Checks
 
 `scripts/check rust-lint` runs `cargo fmt --check` and `scripts/guard rust`. The guard fails on any compiler or Clippy
-warning and holds old debt to per-file counts in `scripts/ratchets.json`: six Clippy lints, code comments, `"existing"`
+warning and holds old debt to per-file counts in `scripts/ratchets.json`: four Clippy lints, code comments, `"existing"`
 literals outside `providers/`, checks of which agent a thread runs outside that agent's own files, `~/.corra` path
-literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, one
-dependency at two incompatible versions, and deslop-please findings. It holds the Modal helper's Go to the same counts
-for comments and deslop-please findings. A count can only go down: when yours does, the guard fails until `scripts/check
-tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
+literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, and one
+dependency at two incompatible versions. It holds the Modal helper's Go to the same count for comments. A count can only
+go down; when yours does, the guard prints a notice so you can lower it with `scripts/check tighten`.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
@@ -80,7 +80,7 @@ tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
 web's `vite.config.ts`), and hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage`
 outside `web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside
 `web/src/lib/keymap.ts`, `as any`, `as never` and `as unknown as`, empty catch blocks, comparisons with an agent's name,
-import cycles and deslop-please findings. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
+and import cycles. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
 of them, Rust and TypeScript, at once.
 
 `scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, and

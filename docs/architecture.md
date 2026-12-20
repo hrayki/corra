@@ -75,10 +75,11 @@ already-compressed assets such as `.woff2` fonts skip HTTP compression.
 ## Inside the runner
 
 `agents/` runs the harnesses. Each is a `Harness` (in `agents/mod.rs`): where it's installed, how it updates, where its
-session files are, and how it runs a session. Claude Code has its own driver in `agents/claude/`; Antigravity, Codex and
-OpenCode share the ACP driver in `agents/acp/` and add what's particular to each through `AcpAgent` in their own file or
-folder. Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's
-tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
+session files are, and how it runs a session. Claude Code (`agents/claude/`) and Codex (`agents/codex/`) each have their
+own native driver; Antigravity and OpenCode share the ACP driver in `agents/acp/` and add what's particular to each
+through `AcpAgent` in their own file or folder. All three drivers report turns, approvals, background work and output
+through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks
+to the hub and `desktop.rs` to Desktop's local
 socket; a message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a
 project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event waits
 in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A runner Desktop
@@ -230,8 +231,8 @@ lists the skills' files by SHA-256, and the runner fetches the ones it lacks fro
 5 MB each and 50 MB together. Claude Code loads them through `--add-dir`. Codex, OpenCode and Antigravity read skills
 only from folders in the home folder, so the runner links them into `~/.agents/skills` (Codex and OpenCode) and
 `~/.gemini/skills`, and leaves alone any skill there it didn't link. Codex reads its telemetry settings only when its
-app-server starts, so with telemetry off the runner starts it through codex-acp's `CODEX_PATH` with those settings as
-`-c` flags. What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
+app-server starts, so with telemetry off the runner passes those settings directly as `-c` flags to `codex app-server`.
+What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
 
 Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself.
 
@@ -254,25 +255,19 @@ login rechecks that agent's usage. The hub keeps no key outside the registry.
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
 pastes it in Settings → Agents, and the hub saves it as `claude.token`.
 
-Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex use
-the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a `urn:uuid:` host
-ID before the first sign-in and keeps it, registers Corra with `dynamic_agent_client` and the name hint "Corra", and
-keeps the issued client ID for later sign-ins. The browser comes back to `http://127.0.0.1:1455/auth/callback`, which
-doesn't load; the user pastes that address into Settings → Agents, and the hub checks its state, exchanges the code with
-its PKCE verifier, checks the ID token's signature against OpenAI's keys, its issuer, audience, expiry and nonce, and
-that the token response's scopes include the plan scope. The hub keeps the tokens and hands out access tokens with at
-least ten minutes left; below that it refreshes, one refresh at a time under a 15-second timeout, and saves each rotated
-pair in one write, while other callers get the stored token if it has a minute left. A background check also refreshes a
-sign-in whose tokens are more than seven days old or have expired, so an unused one stays alive. A refresh answered with
-401, with `invalid_client`, or with a code that says the refresh token is dead (read from `error`, `error.code` or a
-top-level `code`, as Codex does), ends the sign-in, and Settings asks to continue with ChatGPT again. A later sign-in
-sends the last ID token as `id_token_hint` and the saved email as `login_hint`. If it comes back as another account, the
-working sign-in stays and the next attempt registers anew, replacing it only once the new ID token checks out. Signing
-out ends the session at OpenAI and keeps the host and client IDs. The refresh token never leaves the hub: a machine that
-uses the hub's logins gets `CORRA_CHATGPT_API` instead of a key, and the runner starts Codex on a model provider whose
-`auth.command` is `corra-runner agent-token codex`, which asks the runner over `~/.corra/agent-token.sock`, which asks
-the hub. The hub answers only a machine that uses the hub's logins, and only for an agent with a sign-in on the hub
-(`Hub::agent_token`).
+Codex signs in once for every machine with Sign in with ChatGPT using OpenAI's device-code OAuth
+(`crates/corra-hub/src/chatgpt.rs`). Settings → Agents shows a short code and link to `auth.openai.com/codex/device`
+while the hub polls OpenAI in the background, exchanges the approved code with its PKCE verifier, extracts account and
+plan metadata from the token claims, and stores the tokens. The hub hands out access tokens with at least ten minutes
+left; below that (or on a forced refresh after a 401, deduplicated per token/recent refresh) it refreshes one at a time
+under a 15-second timeout and saves each rotated pair in one write. A background check also refreshes a sign-in whose
+tokens are more than seven days old or have expired, so an unused one stays alive. A refresh answered with 401 or a
+permanent token error ends the sign-in, and Settings asks to continue with ChatGPT again. The refresh token never leaves
+the hub: a machine that uses the hub's logins gets `CORRA_CHATGPT_AUTH=1`, and its Codex driver asks the runner
+in-process for fresh credentials (`Hub::agent_token`), passing them to `codex app-server` via `account/login/start`
+(`chatgptAuthTokens`) and serving `account/chatgptAuthTokens/refresh` callbacks on demand. When ChatGPT isn't signed in,
+`codex.access_token` (`CODEX_ACCESS_TOKEN`) uses the same `chatgptAuthTokens` login path before falling back to
+`openai.api_key`.
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
 channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or
@@ -329,8 +324,9 @@ any extra folders. The hub's `StartSpec.context` follows: whether its project is
 the default branch and merging wait for a yes, the names of the env vars Corra sets, never their values, and the
 project's repos when it has more than one. The shared rules from Settings → Agents come next, then the project's rules;
 Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
-`--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt`, and
-OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
+`--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
+`developerInstructions`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP
+server has no system prompt.
 A change to any of them restarts an idle thread's agent on the same session at its next message.
 
 The hub reaches GitHub only through its own GitHub sign-in, an OAuth App's device flow asking for the `repo`, `workflow`,
@@ -576,14 +572,15 @@ limit or a rate limit.
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With Auto-resume after usage limit off in Settings, the hub plans no continues and
 drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a
-local proxy in the runner, Antigravity's `agy /usage` and OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the
-OpenCode key) every five minutes while a thread of theirs works and when the Usage page opens, and the ACP quota
-extension from any agent that offers it: the runner asks `quota/status` when a session opens, shows each
-`quota/status_update`, and takes the reset time from a `-32003` error. Codex on a ChatGPT plan has no usage it can read:
-OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset time, which the next finished turn
-clears. Each window remembers which source it came from. Readings are tagged with a non-secret fingerprint of the active login
-credentials; switching credentials, signing out, or an ended ChatGPT sign-in clears the previous account's stored
-windows and active blocks. Empty ACP quota snapshots are ignored so unavailable quota does not overwrite or fake
+local proxy in the runner, Antigravity's `agy /usage`, OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the
+OpenCode key), and Codex's `https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five
+minutes while a thread of theirs works and when the Usage page opens, plus `account/rateLimits/read` and
+`account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN` logins) and the ACP quota
+extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset times from `-32003`
+errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same window keys
+so they merge instead of duplicating. Readings are tagged with a non-secret fingerprint of the active login credential;
+switching credentials, signing out, or an ended ChatGPT sign-in clears the previous account's stored windows and active
+blocks. Empty ACP quota snapshots are ignored so unavailable quota does not overwrite or fake
 freshness. A source that lists every window it has (the OpenCode Go and
 Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only the windows its
 request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked until its reset, or
