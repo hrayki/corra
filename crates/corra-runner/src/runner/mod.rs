@@ -156,6 +156,7 @@ struct Runner {
     hub_tx: mpsc::UnboundedSender<HubCall>,
     calls: calls::Calls,
     tokens: agent_token::Pending,
+    token_client: agent_token::Client,
     sync: Option<sync::SyncRef>,
     hub_url: String,
     hub_token: String,
@@ -210,14 +211,8 @@ pub async fn run(cli: Options) -> Result<()> {
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
     let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
+    let token_client = agent_token::Client::new(token_tx);
     let (link_tx, link_rx) = mpsc::unbounded_channel::<link::LinkEvent>();
-    let _token_server = if has_hub {
-        agent_token::serve(&crate::paths::agent_token_socket(), token_tx)
-            .inspect_err(|e| tracing::warn!("couldn't hand agents their hub sign-ins: {e:#}"))
-            .ok()
-    } else {
-        None
-    };
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
     let (phone, tunnels, phone_rx) = phone_parts();
     let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
@@ -251,6 +246,7 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_tx,
         calls: calls::Calls::default(),
         tokens: agent_token::Pending::default(),
+        token_client,
         sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token, transfers)),
         hub_url: cli.hub.clone(),
         hub_token: cli.token.clone(),
@@ -398,7 +394,7 @@ impl Runner {
                     out.send(RunnerMsg::AgentToken {
                         id,
                         agent: ask.agent,
-                        force_refresh: false,
+                        force_refresh: ask.force_refresh,
                     });
                 }
                 None => {

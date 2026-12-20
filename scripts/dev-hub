@@ -232,7 +232,7 @@ up() {
   echo "starting the hub on $hub_url"
   local standin=()
   [[ -n ${CORRA_CHATGPT_ISSUER:-} ]] && standin+=(CORRA_CHATGPT_ISSUER="$CORRA_CHATGPT_ISSUER")
-  [[ -n ${CORRA_CHATGPT_API:-} ]] && standin+=(CORRA_CHATGPT_API="$CORRA_CHATGPT_API")
+  [[ -n ${CORRA_CHATGPT_BACKEND:-} ]] && standin+=(CORRA_CHATGPT_BACKEND="$CORRA_CHATGPT_BACKEND")
   start hub "$state" "${base[@]}" PATH=/usr/bin:/bin HOME="$state/home-hub" RUST_LOG=corra_hub=info "${standin[@]}" \
     CORRA_RELEASES=http://127.0.0.1:9/no-releases \
     "$state/bin/corra-hub" --data "$state/data" serve --listen "127.0.0.1:$hub_port" --dev-no-auth

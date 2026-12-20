@@ -947,7 +947,10 @@ async fn stream_file_refuses_non_regular_files() {
 
 #[tokio::test]
 async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
-    let _env = crate::EnvGuard::lock().await;
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let payload: Vec<u8> = (0..131_072).map(|i| (i % 197) as u8).collect();
     let payload_srv = payload.clone();
     let app = axum::Router::new().route(

@@ -160,6 +160,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     let mut env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
     env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     let sock_path = dir.path().join("local.sock");
     let data_dir = dir.path().join("data");
     let work_dir = dir.path().join("work-repo");
@@ -455,6 +456,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
     let mut env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
     env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
     let data_dir = dir.path().join("data");
@@ -530,6 +532,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
     let mut env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
     env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1291,6 +1294,7 @@ async fn an_event_acked_through_welcome_stays_visible_until_the_copy_has_it() {
     let mut env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
     env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
     let data_dir = dir.path().join("data");

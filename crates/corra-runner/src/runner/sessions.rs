@@ -142,6 +142,7 @@ impl Runner {
             out: session_out,
             cmds: cmd_rx,
             initial: input,
+            tokens: Some(self.token_client.clone()),
         });
     }
 

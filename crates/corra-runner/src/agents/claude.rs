@@ -65,7 +65,11 @@ impl Harness for Claude {
         Box::pin(run(ctx))
     }
 
-    fn sessions(&'static self, _env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+    fn sessions(
+        &'static self,
+        _env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
         Box::pin(async { Ok(tokio::task::spawn_blocking(import::found).await?) })
     }
 
@@ -75,7 +79,12 @@ impl Harness for Claude {
         )
     }
 
-    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+    fn title(
+        &'static self,
+        prompt: String,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(async move { title::title(&prompt, env).await })
     }
 

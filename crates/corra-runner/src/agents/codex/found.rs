@@ -1,0 +1,249 @@
+use std::path::Path;
+
+use anyhow::{Result, anyhow, bail};
+use corra_proto::InputPart;
+use corra_proto::reply::FoundSession;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::super::session::Out;
+use super::super::{AgentOut, Brought, Env, SessionCtx, Wanted};
+use super::client;
+use super::stream::{self, State};
+use crate::agents::session::Turns;
+
+const MOST: usize = 500;
+
+fn ms_of(n: f64) -> i64 {
+    if n <= 0.0 {
+        0
+    } else if n > 1_000_000_000_000.0 {
+        n as i64
+    } else {
+        (n * 1000.0) as i64
+    }
+}
+
+fn found(s: &Value) -> Option<FoundSession> {
+    let id = s["id"].as_str()?;
+    let name = s["name"].as_str().unwrap_or_default().trim();
+    let preview = s["preview"].as_str().unwrap_or_default();
+    let title = if !name.is_empty() {
+        name.to_string()
+    } else {
+        preview
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(|l| l.chars().take(80).collect())
+            .unwrap_or_default()
+    };
+    Some(FoundSession {
+        agent: corra_proto::AgentKind::Codex,
+        id: id.to_string(),
+        cwd: s["cwd"].as_str().unwrap_or_default().to_string(),
+        title,
+        updated_at: s["updatedAt"].as_f64().map(ms_of).unwrap_or(0),
+        project: None,
+    })
+}
+
+pub async fn list(
+    env: Env,
+    tokens: Option<crate::agent_token::Client>,
+) -> Result<Vec<FoundSession>> {
+    let mut rpc = client::open(&env, tokens, &crate::paths::home(), false).await?;
+    let listed = list_in(&mut rpc).await;
+    rpc.kill().await;
+    listed
+}
+
+async fn list_in(rpc: &mut client::Rpc) -> Result<Vec<FoundSession>> {
+    let mut out = vec![];
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut params = json!({ "limit": MOST });
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let page = rpc
+            .call("thread/list", params)
+            .await?
+            .map_err(|(_, m)| anyhow!("Codex couldn't list its sessions: {m}"))?;
+        out.extend(
+            page["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(found),
+        );
+        cursor = page["nextCursor"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(String::from);
+        if cursor.is_none() || out.len() >= MOST {
+            return Ok(out);
+        }
+    }
+}
+
+pub async fn load(wanted: Wanted) -> Result<Brought> {
+    let Wanted {
+        session,
+        cwd,
+        env,
+        tokens,
+    } = wanted;
+    crate::agents::codex::install::ensure().await?;
+    let mut rpc = client::open(&env, tokens, &crate::paths::home(), false).await?;
+    let loaded = load_in(&mut rpc, session, cwd, &env).await;
+    rpc.kill().await;
+    loaded
+}
+
+async fn load_in(
+    rpc: &mut client::Rpc,
+    session: String,
+    cwd: Option<String>,
+    env: &[(String, String)],
+) -> Result<Brought> {
+    let listed = list_in(rpc).await?;
+    let s = listed
+        .into_iter()
+        .find(|s| s.id == session)
+        .ok_or_else(|| anyhow!("there's no Codex session {session} on this machine"))?;
+    let cwd = match cwd {
+        Some(c) => c,
+        None if !s.cwd.is_empty() && Path::new(&s.cwd).is_dir() => s.cwd.clone(),
+        None => bail!(
+            "the session's folder {} isn't on this machine; pick a project",
+            s.cwd
+        ),
+    };
+    let thread = rpc
+        .call(
+            "thread/read",
+            json!({ "threadId": session, "includeTurns": true }),
+        )
+        .await?
+        .map_err(|(_, m)| anyhow!("Codex couldn't open the session: {m}"))?;
+    let history = replay(&thread["thread"], env, s.updated_at);
+    let title = if s.title.is_empty() {
+        first_prompt(&history).unwrap_or_else(|| "Codex session".into())
+    } else {
+        s.title.clone()
+    };
+    Ok(Brought {
+        cwd,
+        title,
+        updated_at: s.updated_at,
+        history,
+    })
+}
+
+fn first_prompt(history: &[(i64, corra_proto::Event)]) -> Option<String> {
+    history.iter().find_map(|(_, e)| {
+        let corra_proto::Event::TurnStarted { input, .. } = e else {
+            return None;
+        };
+        input.iter().find_map(|p| {
+            if let InputPart::Text { text } = p {
+                text.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(|l| l.chars().take(80).collect())
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_proto::Event)> {
+    let (out_tx, mut seen) = mpsc::unbounded_channel::<AgentOut>();
+    let (hub_tx, _) = mpsc::unbounded_channel();
+    let (_, cmds) = mpsc::unbounded_channel();
+    let ctx = SessionCtx {
+        baseline: Default::default(),
+        tokens: None,
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub: hub_tx,
+        sync: None,
+        spec: corra_proto::StartSpec {
+            thread: corra_proto::new_id(),
+            project: None,
+            agent: corra_proto::AgentKind::Codex,
+            cwd: String::new(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: corra_proto::AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env: env.to_vec(),
+            resume_at: None,
+            fork_of: None,
+            context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+        },
+        cwd: std::path::PathBuf::new(),
+        extra_dirs: vec![],
+        out: Out::new(out_tx),
+        cmds,
+        initial: None,
+    };
+    let mut st = State::for_replay(&ctx);
+    for turn in thread["turns"].as_array().into_iter().flatten() {
+        let input = stream::input_of_turn(turn);
+        let turn_id = turn["id"].as_str().unwrap_or_default().to_string();
+        let turn_id = if turn_id.is_empty() {
+            uuid::Uuid::now_v7().to_string()
+        } else {
+            turn_id
+        };
+        Turns::start(
+            &mut st.turns,
+            &ctx.out,
+            turn_id.clone(),
+            input,
+            &st.settings,
+        );
+        for item in turn["items"].as_array().into_iter().flatten() {
+            stream::on_item_completed(&ctx, &mut st, item);
+        }
+        let failed = turn["status"] == "failed";
+        let error = turn["error"]["message"].as_str().map(String::from);
+        st.close_text(&ctx);
+        st.turns.end(
+            &ctx.out,
+            if failed {
+                corra_proto::TurnOutcome::Failed
+            } else {
+                corra_proto::TurnOutcome::Completed
+            },
+            Some(Default::default()),
+            error,
+            None,
+            None,
+        );
+    }
+    let mut history = vec![];
+    while let Ok(o) = seen.try_recv() {
+        if let AgentOut::Event(e) = o {
+            history.push((at, without_usage(e)));
+        }
+    }
+    history
+}
+
+fn without_usage(mut e: corra_proto::Event) -> corra_proto::Event {
+    if let corra_proto::Event::TurnCompleted { usage, .. } = &mut e {
+        *usage = None;
+    }
+    e
+}

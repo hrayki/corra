@@ -67,7 +67,11 @@ impl Harness for Opencode {
         Box::pin(super::acp::run(ctx, self))
     }
 
-    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+    fn sessions(
+        &'static self,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
         Box::pin(super::acp::found::list(self, env))
     }
 
@@ -75,7 +79,12 @@ impl Harness for Opencode {
         Box::pin(super::acp::found::load(self, wanted))
     }
 
-    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+    fn title(
+        &'static self,
+        prompt: String,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(super::acp::titled::title(self, prompt, env))
     }
 
@@ -653,6 +662,7 @@ mod context_tests {
         let (_, cmds) = mpsc::unbounded_channel();
         SessionCtx {
             baseline: Default::default(),
+            tokens: None,
             hub_url: String::new(),
             git_token: String::new(),
             git_proxy: None,

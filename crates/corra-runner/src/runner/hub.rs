@@ -469,11 +469,12 @@ impl Runner {
             }
             HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
             HubMsg::AgentToken {
-                id, token, error, ..
-            } => self.tokens.finish(
                 id,
-                token.ok_or_else(|| error.unwrap_or_else(|| "the hub gave no token".into())),
-            ),
+                token,
+                error,
+                account_id,
+                plan_type,
+            } => self.on_agent_token(id, token, error, account_id, plan_type),
             HubMsg::Github { sign_in } => apply_gh(sign_in),
             HubMsg::Pulled { items, last, more } => self.on_pulled(items, last, more, out),
             HubMsg::Fetched {
@@ -486,6 +487,27 @@ impl Runner {
             HubMsg::Changed { n } => self.on_changed(n, out),
             HubMsg::ChangeDone { id, error } => self.on_change_done(id, error),
         }
+    }
+
+    fn on_agent_token(
+        &mut self,
+        id: u64,
+        token: Option<String>,
+        error: Option<String>,
+        account_id: Option<String>,
+        plan_type: Option<String>,
+    ) {
+        self.tokens.finish(
+            id,
+            match token {
+                Some(token) => Ok(crate::agent_token::AgentCredentials {
+                    token,
+                    account_id,
+                    plan_type,
+                }),
+                None => Err(error.unwrap_or_else(|| "the hub gave no token".into())),
+            },
+        );
     }
 
     fn send_copy_msgs(&self, msgs: Vec<RunnerMsg>, out: &OutTx) {
@@ -686,6 +708,7 @@ impl Runner {
             self.git_token(),
             self.git_proxy_url().map(str::to_string),
         );
+        let self_token_client = self.token_client.clone();
         tokio::spawn(async move {
             let r = files::handle_with_git_proxy(
                 body,
@@ -693,6 +716,7 @@ impl Runner {
                 &token,
                 &git_token,
                 git_proxy.as_deref(),
+                Some(self_token_client),
             )
             .await;
             reply(&out, id, r.map_err(|e| format!("{e:#}")));

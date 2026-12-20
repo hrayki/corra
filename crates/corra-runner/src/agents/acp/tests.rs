@@ -8,7 +8,6 @@ use crate::agents::AgentOut;
 use crate::agents::antigravity::Antigravity;
 
 mod antigravity;
-mod codex;
 mod found;
 mod opencode;
 
@@ -179,6 +178,7 @@ fn launch_out(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
@@ -279,6 +279,7 @@ fn launch_shared(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
@@ -1496,6 +1497,7 @@ fn launch_with_bin(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,

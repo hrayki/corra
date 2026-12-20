@@ -382,6 +382,7 @@ async fn a_fresh_copy_fills_from_the_hub_and_follows_a_rename() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let own = add_thread(&rig, Some(rig.laptop), "own open").await;
     let own_settled = {
@@ -486,6 +487,7 @@ async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "before").await;
     let data_dir = home.path().join("data");
@@ -553,6 +555,7 @@ async fn an_older_offline_change_loses_to_the_hubs_rename() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "start").await;
     let data_dir = home.path().join("data");
@@ -607,6 +610,7 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "doomed").await;
     let other = add_thread(&rig, Some(rig.laptop), "other").await;
@@ -672,6 +676,7 @@ async fn a_seeded_copy_shows_old_threads_before_the_hub_and_then_takes_its_seqs(
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let dir = tempfile::tempdir().unwrap();
     let (listener, addr) = bind_addr().await;
     let token = new_token("cm");
@@ -757,6 +762,7 @@ async fn an_event_acked_with_a_hub_seq_is_placed_in_the_copy_at_that_seq() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "acked").await;
     append_notice(&rig.hub, thread.id, "hub first").await;
@@ -1007,6 +1013,10 @@ fn an_acked_event_replaces_a_stale_event_at_the_reused_hub_seq() {
 
 #[tokio::test]
 async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let token = new_token("cm");
     let cloud = rig
@@ -1302,6 +1312,7 @@ async fn an_old_cloud_events_db_upgrades_tool_names_and_inline_images() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let rig = rig().await;
     let token = new_token("cm");
     let cloud = rig

@@ -24,6 +24,7 @@ pub(super) fn detached(
     let (_, cmds) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,

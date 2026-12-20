@@ -1,0 +1,317 @@
+pub mod auth;
+pub mod client;
+mod found;
+mod install;
+mod session;
+mod stream;
+mod titled;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use corra_proto::{AgentKind, valid_session_id};
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+
+use super::updates::{Found, Places, Release};
+use super::{Brought, Env, Harness, SessionCtx, Titled, Wanted};
+use corra_proto::reply::FoundSession;
+
+pub struct Codex;
+
+pub const SIGN_IN: &str =
+    "Codex needs a sign-in: continue with ChatGPT or add an OpenAI API key in Settings → Agents.";
+
+pub const REFUSED: &str =
+    "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings → Agents.";
+
+pub const CHATGPT_AUTH: &str = "CORRA_CHATGPT_AUTH";
+pub const CODEX_ACCESS_TOKEN: &str = "CODEX_ACCESS_TOKEN";
+pub const OPENAI_API_KEY: &str = "OPENAI_API_KEY";
+const CONFIG: &str = "CODEX_CONFIG";
+
+impl Harness for Codex {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Codex
+    }
+
+    fn installed(&self) -> Option<PathBuf> {
+        install::installed()
+    }
+
+    fn skills_folder(&self) -> Option<PathBuf> {
+        Some(crate::paths::home().join(".agents/skills"))
+    }
+
+    fn session_base(&self, _cwd: &Path) -> PathBuf {
+        store_dir()
+    }
+
+    fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
+        session_files(session)
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
+        Box::pin(session::run(ctx))
+    }
+
+    fn sessions(
+        &'static self,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(found::list(env, tokens))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(found::load(wanted))
+    }
+
+    fn title(
+        &'static self,
+        prompt: String,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(titled::title(prompt, env, tokens))
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        found
+            .bin(AgentKind::Codex)
+            .is_some_and(|p| *p == places.codex_bin())
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(install::latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        _client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(install::update(places, &release.version))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.codex_root()]
+    }
+}
+
+pub fn given_var(env: &[(String, String)], name: &str) -> Option<String> {
+    if let Some((_, v)) = env.iter().rev().find(|(k, _)| k == name) {
+        return (!v.trim().is_empty()).then(|| v.clone());
+    }
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn store_dir() -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::paths::home().join(".codex"))
+}
+
+fn session_files(session: &str) -> Vec<PathBuf> {
+    if !valid_session_id(session) {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut stack = vec![store_dir().join("sessions")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(session))
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct Made<'a> {
+    shared: Option<&'a corra_proto::SharedSession>,
+    compact_at: Option<u64>,
+    mcp_servers: Option<Value>,
+}
+
+fn with_config(existing: Option<&str>, made: &Made) -> (Value, bool) {
+    let (mut config, ignored) = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => (json!({}), false),
+        Some(e) => match serde_json::from_str::<Value>(e)
+            .ok()
+            .filter(Value::is_object)
+        {
+            Some(v) => (v, false),
+            None => (json!({}), true),
+        },
+    };
+    if let Some(n) = made.compact_at {
+        if n > 244_800 && config.get("model_context_window").is_none() {
+            let window = n.saturating_mul(10).div_ceil(9).min(872_000);
+            config["model_context_window"] = window.into();
+            config["model_auto_compact_token_limit"] = n.min(784_800).into();
+        } else {
+            config["model_auto_compact_token_limit"] = n.into();
+        }
+    }
+    if let Some(s) = made.shared {
+        if !config["features"].is_object() {
+            config["features"] = json!({});
+        }
+        config["features"]["memories"] = s.memory.into();
+    }
+    if let Some(servers) = &made.mcp_servers {
+        config["mcp_servers"] = servers.clone();
+    }
+    (config, ignored)
+}
+
+fn config_for(
+    out: &crate::agents::session::Out,
+    env: &[(String, String)],
+    shared: Option<&corra_proto::SharedSession>,
+    mcp_servers: Option<Value>,
+) -> Value {
+    let compact_at =
+        given_var(env, corra_proto::AUTO_COMPACT_VAR).and_then(|v| v.parse::<u64>().ok());
+    let (config, ignored) = with_config(
+        given_var(env, CONFIG).as_deref(),
+        &Made {
+            shared,
+            compact_at,
+            mcp_servers,
+        },
+    );
+    if ignored {
+        out.notice(
+            corra_proto::NoticeLevel::Warning,
+            format!(
+                "{CONFIG} isn't a JSON object, so it was ignored. Corra's memory and compaction settings were still applied."
+            ),
+        );
+    }
+    config
+}
+
+fn telemetry_off(env: &[(String, String)], shared: Option<&corra_proto::SharedSession>) -> bool {
+    shared.is_some_and(|s| !s.telemetry) || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
+}
+
+fn mode_policy(
+    permission_mode: Option<&str>,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    match permission_mode {
+        Some("bypassPermissions") => ("never", "danger-full-access", None),
+        Some("agent" | "auto") => ("on-request", "workspace-write", Some("auto_review")),
+        Some("read-only") => ("on-request", "read-only", None),
+        Some("plan") => ("on-request", "read-only", None),
+        _ => ("on-request", "workspace-write", None),
+    }
+}
+
+fn sandbox_policy(sandbox: &str, cwd: &Path) -> Value {
+    match sandbox {
+        "danger-full-access" => json!({ "type": "dangerFullAccess" }),
+        "read-only" => json!({ "type": "readOnly", "networkAccess": false }),
+        _ => json!({
+            "type": "workspaceWrite",
+            "writableRoots": [cwd.to_string_lossy()],
+            "networkAccess": true,
+            "excludeTmpdirEnvVar": false,
+            "excludeSlashTmp": false,
+        }),
+    }
+}
+
+fn thread_params(
+    ctx_settings: &corra_proto::AgentSettings,
+    cwd: &Path,
+    instructions: &str,
+    config: Value,
+    out: &crate::agents::session::Out,
+) -> Value {
+    let (approval, sandbox, reviewer) = mode_policy(ctx_settings.permission_mode.as_deref());
+    let mut params = json!({
+        "cwd": cwd.to_string_lossy(),
+        "developerInstructions": instructions,
+        "config": config,
+        "approvalPolicy": approval,
+        "sandbox": sandbox,
+    });
+    if let Some(m) = &ctx_settings.model {
+        params["model"] = json!(m);
+    }
+    if let Some(r) = reviewer {
+        params["approvalsReviewer"] = json!(r);
+    }
+    let _ = out;
+    params
+}
+
+fn user_input(input: &[corra_proto::InputPart]) -> Vec<Value> {
+    use base64::Engine;
+    use corra_proto::InputPart;
+    let shelf = crate::images::Shelf::here();
+    let mut out = vec![];
+    for part in input {
+        match part {
+            InputPart::Text { text } => {
+                out.push(json!({ "type": "text", "text": text, "text_elements": [] }));
+            }
+            InputPart::StoredImage(image) => {
+                if let Some(path) = shelf.path(&image.sha256) {
+                    out.push(json!({
+                        "type": "localImage",
+                        "path": path.to_string_lossy(),
+                    }));
+                } else if let Ok(bytes) = shelf.read(&image.sha256) {
+                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    out.push(json!({
+                        "type": "image",
+                        "url": format!("data:{};base64,{data}", image.media_type),
+                    }));
+                } else {
+                    let name = image.name.as_deref().unwrap_or("An image");
+                    out.push(json!({
+                        "type": "text",
+                        "text": format!("Attached image {name} was left out: this machine doesn't have it."),
+                        "text_elements": [],
+                    }));
+                }
+            }
+            InputPart::File {
+                name, path, size, ..
+            } => {
+                out.push(json!({
+                    "type": "text",
+                    "text": format!("Attached file {name} ({size} bytes): {path}"),
+                    "text_elements": [],
+                }));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(json!({ "type": "text", "text": "", "text_elements": [] }));
+    }
+    out
+}
+
+fn is_compact(input: &[corra_proto::InputPart]) -> bool {
+    matches!(input, [corra_proto::InputPart::Text { text }] if text.trim() == "/compact")
+}
+
+#[cfg(test)]
+mod tests;

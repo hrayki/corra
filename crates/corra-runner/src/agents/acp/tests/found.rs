@@ -88,6 +88,7 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
             session: "s1".into(),
             cwd: None,
             env: vec![],
+            tokens: None,
         },
     )
     .await

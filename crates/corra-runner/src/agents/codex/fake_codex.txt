@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+import sys, json, os
+log_path = os.environ.get("FAKE_CODEX_LOG", "")
+scenario = os.environ.get("FAKE_CODEX_SCENARIO", "basic")
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def log(o):
+    if log_path:
+        with open(log_path, "a") as f: f.write(json.dumps(o) + "\n")
+def thread_obj(tid="thread-1", ephemeral=False, name="Test thread", cwd="/tmp"):
+    return {"id":tid,"sessionId":"sess-1","forkedFromId":None,"parentThreadId":None,"preview":"Build the thing","ephemeral":ephemeral,"modelProvider":"openai","model":"gpt-test","reasoningEffort":"low","createdAt":1700000000,"updatedAt":1700000100,"recencyAt":1700000100,"status":{"type":"idle"},"path":None,"cwd":cwd,"cliVersion":"0.178.0","originator":"corra","source":"cli","threadSource":None,"agentNickname":None,"agentRole":None,"gitInfo":None,"name":name,"turns":[],"historyMode":"legacy","section":None,"sectionEnteredAt":None,"projectId":None}
+def notif(m,p): send({"jsonrpc":"2.0","method":m,"params":p})
+def turn_obj(status="completed", items=None):
+    return {"id":"turn-1","clientTurnId":None,"rootTurnId":None,"items":items or [],"itemsView":"full","status":status,"error":None,"startedAt":1700000000,"completedAt":1700000001,"durationMs":1000}
+def snapshot():
+    return {"limitId":"codex","limitName":None,"normalModelSlug":None,"primary":{"usedPercent":42.0,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":7.0,"windowDurationMins":10080,"resetsAt":1800100000},"credits":None,"individualLimit":None,"spendControlReached":False,"planType":"plus","rateLimitReachedType":None}
+def token_usage():
+    b={"totalTokens":1000,"inputTokens":800,"cachedInputTokens":200,"cacheWriteInputTokens":0,"outputTokens":200,"reasoningOutputTokens":50}
+    return {"total":b,"last":b,"modelContextWindow":272000}
+def usage_notifs(tid="thread-1"):
+    notif("thread/tokenUsage/updated",{"threadId":tid,"turnId":"turn-1","tokenUsage":token_usage()})
+    notif("account/rateLimits/updated",{"rateLimits":snapshot()})
+    notif("thread/name/updated",{"threadId":tid,"threadName":"Renamed thread"})
+def basic_items():
+    notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"msg-1","text":"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+    notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"Hello "})
+    notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"world"})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":2,"item":{"type":"reasoning","id":"rs-1","summary":[],"content":[]}})
+    notif("item/reasoning/textDelta",{"threadId":"thread-1","turnId":"turn-1","itemId":"rs-1","delta":"thinking","contentIndex":0})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":3,"item":{"type":"reasoning","id":"rs-1","summary":["thinking"],"content":["thinking"]}})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":4,"item":{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"ls","cwd":"/tmp","processId":None,"source":"userShell","status":"inProgress","commandActions":[],"aggregatedOutput":None,"exitCode":None,"durationMs":None}})
+    notif("item/commandExecution/outputDelta",{"threadId":"thread-1","turnId":"turn-1","itemId":"cmd-1","delta":"file1\n"})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":5,"item":{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"ls","cwd":"/tmp","processId":None,"source":"userShell","status":"completed","commandActions":[],"aggregatedOutput":"file1\n","exitCode":0,"durationMs":5}})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":6,"item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/tmp/a.rs","kind":"update","diff":"@@"}],"status":"inProgress"}})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":7,"item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/tmp/a.rs","kind":"update","diff":"@@"}],"status":"completed"}})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":8,"item":{"type":"mcpToolCall","id":"mcp-1","server":"corra","environmentId":None,"tool":"threads_list","status":"inProgress","arguments":{},"appContext":None,"mcpAppUi":None,"pluginId":None,"readOnlyHint":None,"result":None,"error":None,"durationMs":None}})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":9,"item":{"type":"mcpToolCall","id":"mcp-1","server":"corra","environmentId":None,"tool":"threads_list","status":"completed","arguments":{},"appContext":None,"mcpAppUi":None,"pluginId":None,"readOnlyHint":None,"result":{"content":[{"type":"text","text":"two threads"}],"structuredContent":None,"_meta":None},"error":None,"durationMs":3}})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":10,"item":{"type":"collabAgentToolCall","id":"col-1","tool":"spawnAgent","status":"inProgress","senderThreadId":"thread-1","receiverThreadIds":["child-1"],"prompt":"Fix it\nnow","model":"gpt-test","reasoningEffort":"low","agentsStates":{}}})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":11,"item":{"type":"collabAgentToolCall","id":"col-1","tool":"spawnAgent","status":"completed","senderThreadId":"thread-1","receiverThreadIds":["child-1"],"prompt":"Fix it\nnow","model":"gpt-test","reasoningEffort":"low","agentsStates":{"child-1":{"status":"completed","message":"done"}}}})
+    notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":12,"item":{"type":"agentMessage","id":"msg-1","text":"Hello world","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+    usage_notifs()
+def complete_turn(status="completed"):
+    notif("turn/completed",{"threadId":"thread-1","turn":turn_obj(status)})
+def approvals_start():
+    notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
+    notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":4,"item":{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"rm x","cwd":"/tmp","processId":None,"source":"userShell","status":"inProgress","commandActions":[],"aggregatedOutput":None,"exitCode":None,"durationMs":None}})
+    send({"jsonrpc":"2.0","id":9101,"method":"item/commandExecution/requestApproval","params":{"kind":"command","threadId":"thread-1","turnId":"turn-1","itemId":"cmd-1","startedAtMs":1,"approvalId":None,"environmentId":None,"reason":"needs shell","networkApprovalContext":None,"command":"rm x","cwd":"/tmp","commandActions":None,"proposedExecpolicyAmendment":None,"proposedNetworkPolicyAmendments":None}})
+def approvals_next(rid):
+    if rid == 9101:
+        notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":5,"item":{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"rm x","cwd":"/tmp","processId":None,"source":"userShell","status":"completed","commandActions":[],"aggregatedOutput":"","exitCode":0,"durationMs":5}})
+        notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":6,"item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/tmp/a.rs","kind":"update","diff":"@@"}],"status":"inProgress"}})
+        send({"jsonrpc":"2.0","id":9102,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"fc-1","startedAtMs":1,"reason":"edit file","grantRoot":"/tmp"}})
+    elif rid == 9102:
+        notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":7,"item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/tmp/a.rs","kind":"update","diff":"@@"}],"status":"completed"}})
+        send({"jsonrpc":"2.0","id":9103,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","questions":[{"id":"q1","header":"Confirm","question":"Proceed?","isOther":True,"isSecret":False,"options":[{"label":"Yes","description":"go"},{"label":"No","description":"stop"}]}],"isBlocking":True,"autoResolutionMs":None}})
+    elif rid == 9103:
+        notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":8,"item":{"type":"agentMessage","id":"msg-1","text":"Approved","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+        complete_turn()
+state = {"awaiting": None}
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    try: msg = json.loads(line)
+    except Exception: continue
+    log(msg)
+    if "method" not in msg:
+        rid = msg.get("id")
+        if rid == 9001 and state["awaiting"] == "refresh":
+            state["awaiting"] = None
+            basic_items(); complete_turn()
+        elif rid in (9101, 9102, 9103):
+            approvals_next(rid)
+        continue
+    m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
+    def result(r, mid=mid):
+        send({"jsonrpc":"2.0","id":mid,"result":r})
+    def error(code, message, mid=mid):
+        send({"jsonrpc":"2.0","id":mid,"error":{"code":code,"message":message}})
+    if m == "initialize":
+        result({"userAgent":"fake/1","codexHome":"/tmp","platformFamily":"unix","platformOs":"linux"})
+    elif m == "account/login/start":
+        result({"type": p.get("type")})
+    elif m == "account/read":
+        acct = None if scenario == "local_none" else {"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":None}
+        result({"account":acct,"userId":"u1","requiresOpenaiAuth":scenario=="local_none"})
+    elif m == "thread/resume":
+        if scenario == "resume_fail": error(-32000, "no such thread")
+        else: result({"thread":thread_obj(p.get("threadId","thread-1")),"model":"gpt-test","modelProvider":"openai","serviceTier":None,"disabledPluginIds":[],"cwd":"/tmp","instructionSources":[],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"reasoningEffort":"low","collaborationMode":None,"turnsBackwardsCursor":None,"itemsBackwardsCursor":None})
+    elif m == "thread/fork":
+        if scenario == "fork_fail": error(-32000, "cannot fork")
+        else: result({"thread":thread_obj("forked-1"),"model":"gpt-test","modelProvider":"openai","serviceTier":None,"disabledPluginIds":[],"cwd":"/tmp","instructionSources":[],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"reasoningEffort":"low"})
+    elif m == "thread/start":
+        tid = "title-thread" if p.get("ephemeral") else "thread-1"
+        result({"thread":thread_obj(tid, bool(p.get("ephemeral"))),"model":"gpt-test","modelProvider":"openai","serviceTier":None,"disabledPluginIds":[],"cwd":"/tmp","instructionSources":[],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"reasoningEffort":"low"})
+    elif m == "model/list":
+        result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
+    elif m == "account/rateLimits/read":
+        result({"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None})
+    elif m == "turn/start":
+        result({"turn":turn_obj("inProgress")})
+        if p.get("threadId") == "title-thread":
+            notif("turn/started",{"threadId":"title-thread","turn":turn_obj("inProgress")})
+            notif("item/started",{"threadId":"title-thread","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"msg-t","text":"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+            notif("item/agentMessage/delta",{"threadId":"title-thread","turnId":"turn-1","itemId":"msg-t","delta":"\"Fix the build\""})
+            notif("item/completed",{"threadId":"title-thread","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"msg-t","text":"\"Fix the build\"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+            notif("thread/tokenUsage/updated",{"threadId":"title-thread","turnId":"turn-1","tokenUsage":token_usage()})
+            notif("turn/completed",{"threadId":"title-thread","turn":turn_obj("completed")})
+        elif scenario == "refresh":
+            state["awaiting"] = "refresh"
+            send({"jsonrpc":"2.0","id":9001,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"expiredToken","previousAccountId":"acct-1"}})
+        elif scenario == "approvals":
+            approvals_start()
+        elif scenario == "hold_open":
+            notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
+            notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"msg-1","text":"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
+            notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"working"})
+        else:
+            basic_items(); complete_turn()
+    elif m == "turn/steer":
+        result({"turnId":"turn-1"})
+    elif m == "turn/interrupt":
+        result({}); complete_turn("interrupted")
+    elif m == "thread/compact/start":
+        result({})
+        notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
+        notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"contextCompaction","id":"compact-1"}})
+        notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":2,"item":{"type":"contextCompaction","id":"compact-1"}})
+        notif("thread/compacted",{"threadId":"thread-1","turnId":"turn-1"})
+        complete_turn()
+    elif m == "thread/list":
+        result({"data":[thread_obj("thread-1",False,"First thread","/tmp"),thread_obj("thread-2",False,"","/tmp/work")],"nextCursor":None,"backwardsCursor":None})
+    elif m == "thread/read":
+        t = thread_obj(p.get("threadId","thread-1"))
+        t["turns"] = [{"id":"hist-1","clientTurnId":None,"rootTurnId":None,"items":[{"type":"userMessage","id":"u1","clientId":None,"content":[{"type":"text","text":"Build the thing","text_elements":[]}]},{"type":"agentMessage","id":"a1","text":"Done building","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}],"itemsView":"full","status":"completed","error":None,"startedAt":1700000000,"completedAt":1700000001,"durationMs":1000}]
+        result({"thread":t})
+    elif mid is not None:
+        error(-32601, "unknown fake method " + m)

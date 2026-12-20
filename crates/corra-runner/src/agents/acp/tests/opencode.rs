@@ -1,5 +1,4 @@
 use super::*;
-use crate::agents::codex::Codex;
 use crate::agents::opencode::Opencode;
 
 const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
@@ -1100,33 +1099,6 @@ async fn threads_of_two_projects_get_two_processes() {
     task2.await.unwrap();
 }
 
-#[tokio::test]
-async fn codex_keeps_one_process_per_thread() {
-    let project = new_id();
-    let (fakes, mut spawns) = SharedFakes::new();
-    let (mut rx1, cmd1, task1) = launch_shared(&Codex, &fakes, vec![], "codex one", |spec| {
-        spec.project = Some(project)
-    });
-    let (mut rx2, cmd2, task2) = launch_shared(&Codex, &fakes, vec![], "codex two", |spec| {
-        spec.project = Some(project)
-    });
-    let mut one = spawns.recv().await.unwrap();
-    let mut two = spawns.recv().await.unwrap();
-    assert_eq!(fakes.spawned(), 2);
-    serve_single(&mut one, "cx1", true).await;
-    serve_single(&mut two, "cx2", true).await;
-    let out1 = drain(&mut rx1, ended).await;
-    let out2 = drain(&mut rx2, ended).await;
-    let mut got = agent_texts(&out1);
-    got.extend(agent_texts(&out2));
-    got.sort();
-    assert_eq!(got, ["done codex one", "done codex two"]);
-    drop(cmd1);
-    drop(cmd2);
-    task1.await.unwrap();
-    task2.await.unwrap();
-}
-
 const DETACHED_SCRIPT: &str = r#"#!/usr/bin/env python3
 import sys, json, os
 with open(os.environ["CORRA_DETACHED_MARK"], "a") as f:
@@ -1185,6 +1157,7 @@ fn second_shared_ctx(project: ProjectId) -> SessionCtx {
     let (_, cmds) = mpsc::unbounded_channel();
     SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,

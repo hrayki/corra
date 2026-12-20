@@ -334,6 +334,7 @@ async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() 
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,

@@ -183,6 +183,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
     };
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
@@ -503,6 +504,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
     let thread = new_id();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
@@ -1211,6 +1213,7 @@ async fn record_with(
     });
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
@@ -1351,6 +1354,7 @@ async fn session_left_with_a_background_command(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,

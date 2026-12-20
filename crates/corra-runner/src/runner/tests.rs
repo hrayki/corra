@@ -43,6 +43,10 @@ fn runner_with(log: EventLog) -> Runner {
         hub_tx,
         calls: calls::Calls::default(),
         tokens: crate::agent_token::Pending::default(),
+        token_client: {
+            let (tx, _) = mpsc::unbounded_channel();
+            crate::agent_token::Client::new(tx)
+        },
         sync: None,
         hub_url: String::new(),
         hub_token: String::new(),

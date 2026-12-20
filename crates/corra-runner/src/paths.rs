@@ -66,10 +66,6 @@ pub fn shelf_dir() -> PathBuf {
     corra_dir().join("blobs")
 }
 
-pub fn agent_token_socket() -> PathBuf {
-    corra_dir().join("agent-token.sock")
-}
-
 pub fn corra_dir() -> PathBuf {
     corra_dir_in(&home())
 }

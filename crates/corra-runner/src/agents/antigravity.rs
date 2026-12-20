@@ -72,7 +72,11 @@ impl Harness for Antigravity {
         Box::pin(super::acp::run(ctx, self))
     }
 
-    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+    fn sessions(
+        &'static self,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
         Box::pin(super::acp::found::list(self, env))
     }
 
@@ -88,7 +92,12 @@ impl Harness for Antigravity {
         Box::pin(super::acp::found::sign_in(self, env))
     }
 
-    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+    fn title(
+        &'static self,
+        prompt: String,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(super::acp::titled::title(self, prompt, env))
     }
 

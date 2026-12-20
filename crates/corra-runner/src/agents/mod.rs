@@ -29,6 +29,7 @@ pub struct Wanted {
     pub session: String,
     pub cwd: Option<String>,
     pub env: Env,
+    pub tokens: Option<crate::agent_token::Client>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -58,13 +59,21 @@ impl std::error::Error for SignedOut {}
 
 const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
+pub async fn found_sessions(
+    agents: Vec<AgentEnv>,
+    tokens: Option<crate::agent_token::Client>,
+) -> AgentSessions {
     let lists = futures_util::future::join_all(
         agents
             .into_iter()
             .filter(|a| harness(a.agent).installed().is_some())
-            .map(|a| async move {
-                let listed = tokio::time::timeout(LISTING_FOR, harness(a.agent).sessions(a.env))
+            .map(|a| {
+                let tokens = tokens.clone();
+                async move {
+                    let listed = tokio::time::timeout(
+                        LISTING_FOR,
+                        harness(a.agent).sessions(a.env, tokens.clone()),
+                    )
                     .await
                     .unwrap_or_else(|_| {
                         Err(anyhow::anyhow!(
@@ -72,7 +81,8 @@ pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
                             a.agent.name()
                         ))
                     });
-                (a.agent, listed)
+                    (a.agent, listed)
+                }
             }),
     )
     .await;
@@ -117,7 +127,11 @@ pub trait Harness: Sync {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
 
-    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
+    fn sessions(
+        &'static self,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
 
@@ -132,7 +146,12 @@ pub trait Harness: Sync {
         Box::pin(async { Ok(None) })
     }
 
-    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>>;
+    fn title(
+        &'static self,
+        prompt: String,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Titled>>;
 
     fn forget(&self, cwd: &Path, session: &str) {
         for f in self.session_files(cwd, session) {
@@ -332,6 +351,7 @@ pub struct SessionCtx {
     pub out: session::Out,
     pub cmds: mpsc::UnboundedReceiver<SessionCmd>,
     pub initial: Option<Vec<InputPart>>,
+    pub tokens: Option<crate::agent_token::Client>,
 }
 
 pub fn runtime_context(ctx: &SessionCtx) -> String {
@@ -720,6 +740,7 @@ mod tests {
         let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
         let mut ctx = SessionCtx {
             baseline: Default::default(),
+            tokens: None,
             hub_url: String::new(),
             git_token: String::new(),
             git_proxy: None,

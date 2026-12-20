@@ -56,7 +56,7 @@ impl Places {
     }
 
     pub fn codex_bin(&self) -> PathBuf {
-        self.codex_current().join("node_modules/.bin/codex-acp")
+        self.codex_current().join("node_modules/.bin/codex")
     }
 
     pub(super) fn opencode_dir(&self) -> PathBuf {
@@ -850,10 +850,7 @@ mod tests {
             parse_version("antigravity version v1.6.0-rc.1").as_deref(),
             Some("1.6.0-rc.1")
         );
-        assert_eq!(
-            parse_version("@agentclientprotocol/codex-acp 2.13.0").as_deref(),
-            Some("2.13.0")
-        );
+        assert_eq!(parse_version("codex-cli 2.13.0").as_deref(), Some("2.13.0"));
         assert_eq!(parse_version("opencode v2.4.5\n").as_deref(), Some("2.4.5"));
         assert_eq!(parse_version("../../2.1.0"), None);
         assert_eq!(parse_version("Claude Code"), None);
@@ -1188,14 +1185,11 @@ mod tests {
 
         let theirs = home.path().join("bin/claude");
         put(&theirs, &script("2.1.1 (Claude Code)", true));
-        let their_codex = home.path().join("bin/codex-acp");
-        put(
-            &their_codex,
-            &script("@agentclientprotocol/codex-acp 2.12.0", true),
-        );
+        let their_codex = home.path().join("bin/codex");
+        put(&their_codex, &script("codex-cli 2.12.0", true));
         files.lock().unwrap().insert(
-            "/npm/@agentclientprotocol%2fcodex-acp/latest".into(),
-            br#"{"name":"@agentclientprotocol/codex-acp","version":"2.13.0"}"#.to_vec(),
+            "/npm/@openai%2fcodex/latest".into(),
+            br#"{"name":"@openai/codex","version":"2.13.0"}"#.to_vec(),
         );
         let paired = places(home.path(), &base, false);
         put(&paired.agy_bin(), &script("1.5.18", true));

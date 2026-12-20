@@ -13,7 +13,7 @@ pub async fn handle(
     token: &str,
     git_token: &str,
 ) -> Result<Value> {
-    handle_with_git_proxy(req, hub_url, token, git_token, None).await
+    handle_with_git_proxy(req, hub_url, token, git_token, None, None).await
 }
 
 pub async fn handle_with_git_proxy(
@@ -22,6 +22,7 @@ pub async fn handle_with_git_proxy(
     token: &str,
     git_token: &str,
     git_proxy: Option<&str>,
+    tokens: Option<crate::agent_token::Client>,
 ) -> Result<Value> {
     match req {
         RunnerRequest::ListDir { path } => to_value(list_dir(&expand(&path)).await?),
@@ -84,10 +85,10 @@ pub async fn handle_with_git_proxy(
             if h.installed().is_none() {
                 bail!("{} isn't on this machine", agent.name());
             }
-            to_value(h.title(prompt, env).await?)
+            to_value(h.title(prompt, env, tokens).await?)
         }
         RunnerRequest::AgentSessions { agents } => {
-            to_value(crate::agents::found_sessions(agents).await)
+            to_value(crate::agents::found_sessions(agents, tokens).await)
         }
         RunnerRequest::ImportSession {
             agent,
@@ -96,7 +97,12 @@ pub async fn handle_with_git_proxy(
             env,
         } => to_value(
             crate::agents::harness(agent)
-                .bring_in(crate::agents::Wanted { session, cwd, env })
+                .bring_in(crate::agents::Wanted {
+                    session,
+                    cwd,
+                    env,
+                    tokens,
+                })
                 .await?,
         ),
         RunnerRequest::Secret { name, value } => save_secret(&name, &value),
