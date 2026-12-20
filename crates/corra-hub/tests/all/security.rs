@@ -378,7 +378,10 @@ async fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
 async fn body_limits_and_compression_and_streaming_push_guard() {
     let dir = tempfile::tempdir().unwrap();
     let (url, state, _) = {
-        let _env = crate::EnvGuard::lock().await;
+        let mut env = crate::EnvGuard::lock().await;
+        env.remove("CORRA_ACCESS_KEY");
+        env.remove("CORRA_TRUST_IP_HEADER");
+        env.remove("CORRA_RUNNER_BIN");
         start_hub(dir.path()).await
     };
     let hub = &state.hub;

@@ -221,10 +221,8 @@
   "test-sleep": {
     "crates/corra-hub/tests/all/lease.rs": 1,
     "crates/corra-hub/tests/all/locking.rs": 1,
-    "crates/corra-hub/tests/all/queue.rs": 5,
+    "crates/corra-hub/tests/all/queue.rs": 3,
     "crates/corra-hub/tests/all/restart.rs": 3,
-    "crates/corra-hub/tests/all/status.rs": 1,
-    "crates/corra-hub/tests/all/titles.rs": 1,
     "crates/corra-hub/tests/all/wake.rs": 4,
     "crates/corra-launcher/src/main.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,

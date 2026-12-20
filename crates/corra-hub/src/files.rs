@@ -356,7 +356,7 @@ pub async fn media(
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     if val["truncated"].as_bool() == Some(true) {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, "the file is over 16 MB").into_response();
     }
     let bytes = if let Some(b64) = val["base64"].as_str() {
         use base64::Engine;

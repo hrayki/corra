@@ -349,9 +349,21 @@ async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
         id,
         Ok(titled("Fix flaky login test", "claude-haiku-5-5")),
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        hub.db().thread(t.id).await.unwrap().unwrap().title,
-        "Login flake"
+    for _ in 0..10_000 {
+        if !title_usage(&hub, t.id).is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !title_usage(&hub, t.id).is_empty(),
+        "the title was never counted"
     );
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+        assert_eq!(
+            hub.db().thread(t.id).await.unwrap().unwrap().title,
+            "Login flake"
+        );
+    }
 }

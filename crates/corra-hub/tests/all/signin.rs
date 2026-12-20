@@ -57,7 +57,9 @@ async fn pair(c: &reqwest::Client, url: &str, code: &str) -> StatusCode {
 async fn wrong_tries_lock_out_only_the_address_they_came_from() {
     let dir = tempfile::tempdir().unwrap();
     let (url, key) = {
-        let _env = crate::EnvGuard::lock().await;
+        let mut env = crate::EnvGuard::lock().await;
+        env.remove("CORRA_TRUST_IP_HEADER");
+        env.remove("CORRA_ACCESS_KEY");
         serve(dir.path()).await
     };
     let (attacker, owner, pairer) = (from("127.0.0.2"), from("127.0.0.1"), from("127.0.0.3"));
@@ -97,6 +99,7 @@ async fn wrong_tries_lock_out_only_the_address_they_came_from() {
     let dir = tempfile::tempdir().unwrap();
     let (url, key) = {
         let mut env = crate::EnvGuard::lock().await;
+        env.remove("CORRA_ACCESS_KEY");
         env.set("CORRA_TRUST_IP_HEADER", "X-Real-IP");
         serve(dir.path()).await
     };

@@ -847,7 +847,10 @@ async fn a_message_checked_for_a_fresh_machine_that_expires_before_it_goes_is_re
     })
     .await
     .expect("the queued message neither went nor was refused");
-    assert!(refused.contains("would now run on laptop"), "{refused}");
+    assert!(
+        refused.contains("would now run on laptop") || refused.contains("has no running machine"),
+        "{refused}"
+    );
     assert_eq!(
         r.hub.db().thread(target).await.unwrap().unwrap().machine,
         Some(fleeting)

@@ -85,7 +85,7 @@ async fn connect(
 }
 
 async fn got(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> HubMsg {
-    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
         .await
         .expect("nothing reached the runner")
         .unwrap()

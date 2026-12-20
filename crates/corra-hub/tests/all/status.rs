@@ -116,8 +116,7 @@ fn allow() -> RequestResponse {
     RequestResponse::Allow { always: false }
 }
 
-async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
-    tokio::time::sleep(Duration::from_millis(100)).await;
+async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
     hub.db()
         .events_after(thread, 0, 1000)
         .await
@@ -127,6 +126,29 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
             |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
         )
         .count()
+}
+
+async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
+    let mut last = sent_notices(hub, thread).await;
+    let mut stable = 0usize;
+    for _ in 0..10_000 {
+        tokio::task::yield_now().await;
+        let now = sent_notices(hub, thread).await;
+        if now != last {
+            last = now;
+            stable = 0;
+            continue;
+        }
+        if hub.delivering(thread).await {
+            stable = 0;
+            continue;
+        }
+        stable += 1;
+        if stable >= 50 {
+            return now;
+        }
+    }
+    last
 }
 
 #[tokio::test(start_paused = true)]

@@ -168,7 +168,7 @@ impl Hub {
         body: RunnerRequest,
         timeout: Duration,
     ) -> Result<Value> {
-        self.runner_request_until(machine, body, tokio::time::sleep(timeout))
+        self.runner_request_until(machine, body, tokio::time::sleep(timeout), Some(timeout))
             .await
     }
 
@@ -177,6 +177,7 @@ impl Hub {
         machine: MachineId,
         body: RunnerRequest,
         give_up: impl std::future::Future<Output = ()>,
+        limit: Option<Duration>,
     ) -> Result<Value> {
         let id = self.next_id();
         let rx = self.requests.send_runner(id, machine);
@@ -192,7 +193,20 @@ impl Hub {
             },
             () = give_up => {
                 self.requests.drop_runner(id);
-                Err(anyhow!("machine did not answer in time"))
+                let within = limit.map_or_else(String::new, |d| {
+                    let secs = d.as_secs();
+                    format!(
+                        " within {}",
+                        if secs == 60 {
+                            "1 minute".to_string()
+                        } else if secs.is_multiple_of(60) {
+                            format!("{} minutes", secs / 60)
+                        } else {
+                            format!("{secs} seconds")
+                        }
+                    )
+                });
+                Err(anyhow!("machine did not answer in time{within}"))
             }
         }
     }

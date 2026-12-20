@@ -27,7 +27,7 @@ pub enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refused::TooBig => write!(f, "an image blob is at most {IMAGE_BLOB_BYTES} bytes"),
+            Refused::TooBig => write!(f, "an image blob is at most {} MB", IMAGE_BLOB_BYTES >> 20),
             Refused::NotItsHash => write!(f, "the image doesn't match its hash"),
         }
     }

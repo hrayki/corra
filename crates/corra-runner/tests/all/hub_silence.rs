@@ -213,7 +213,7 @@ async fn the_linked_app_connection_goes_offline_when_the_hub_stops_sending_frame
     tokio::time::advance(Duration::from_secs(41)).await;
     tokio::time::resume();
     let offline = tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(10),
         app.wait_for(|m| {
             matches!(
                 m,

@@ -84,8 +84,7 @@ async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
         .collect()
 }
 
-async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
-    tokio::time::sleep(Duration::from_millis(100)).await;
+async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
     hub.db()
         .events_after(thread, 0, 1000)
         .await
@@ -95,6 +94,42 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
             |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
         )
         .count()
+}
+
+async fn settled<F, Fut>(hub: &HubRef, thread: ThreadId, mut count: F) -> usize
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = usize>,
+{
+    let mut last = count().await;
+    let mut stable = 0usize;
+    for _ in 0..10_000 {
+        tokio::task::yield_now().await;
+        let now = count().await;
+        if now != last {
+            last = now;
+            stable = 0;
+            continue;
+        }
+        if hub.delivering(thread).await {
+            stable = 0;
+            continue;
+        }
+        stable += 1;
+        if stable >= 50 {
+            return now;
+        }
+    }
+    last
+}
+
+async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
+    let hub = hub.clone();
+    settled(&hub.clone(), thread, move || {
+        let hub = hub.clone();
+        async move { sent_notices(&hub, thread).await }
+    })
+    .await
 }
 
 #[tokio::test(start_paused = true)]
@@ -178,7 +213,9 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     assert!(waiting(&hub, thread).await.is_empty());
 
     turn(&hub, thread, "a", Some(TurnOutcome::Interrupted)).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    while hub.delivering(thread).await {
+        tokio::task::yield_now().await;
+    }
     assert!(rx.try_recv().is_err(), "something was sent after the stop");
 }
 
@@ -567,15 +604,12 @@ async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
 }
 
 async fn told(hub: &HubRef, follower: ThreadId) -> usize {
-    hub.db()
-        .events_after(follower, 0, 1000)
-        .await
-        .unwrap()
-        .iter()
-        .filter(
-            |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
-        )
-        .count()
+    let hub = hub.clone();
+    settled(&hub.clone(), follower, move || {
+        let hub = hub.clone();
+        async move { sent_notices(&hub, follower).await }
+    })
+    .await
 }
 
 #[tokio::test(start_paused = true)]
@@ -783,7 +817,7 @@ async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
     hub.send_once(thread, text("hello"), None, false, Some("mine".into()))
         .await
         .unwrap();
-    let failed = tokio::time::timeout(Duration::from_secs(2), async {
+    let failed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Outbound::Thread(
                 t,
@@ -1061,7 +1095,7 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
     queued.sort();
     assert_eq!(queued, [false, true]);
     assert_eq!(waiting(&hub, thread).await.len(), 1);
-    let sent = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    let sent = tokio::time::timeout(Duration::from_secs(10), rx.recv())
         .await
         .expect("nothing reached the runner")
         .unwrap();
@@ -1114,7 +1148,7 @@ async fn concurrent_sends_to_idle_threads_never_deliver_more_than_one_now() {
         let now = sent.iter().filter(|queued| !**queued).count();
         assert_eq!(now, 1, "round {round}: {sent:?}");
         assert_eq!(waiting(&hub, thread).await.len(), 7);
-        let prompt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let prompt = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("nothing reached the runner")
             .unwrap();

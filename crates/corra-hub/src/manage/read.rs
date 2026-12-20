@@ -12,11 +12,12 @@ const WHAT_CHARS: usize = 200;
 
 fn cut(text: &str, max: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= max {
+    let total = text.chars().count();
+    if total <= max {
         return text.to_string();
     }
     let mut s: String = text.chars().take(max).collect();
-    s.push('…');
+    s.push_str(&format!("… [cut at {max} of {total} characters]"));
     s
 }
 

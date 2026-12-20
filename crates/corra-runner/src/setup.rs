@@ -359,7 +359,17 @@ async fn run(
         if let Some(group) = group {
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
-        bail!("{shown} took longer than {} minutes", limit.as_secs() / 60);
+        let secs = limit.as_secs();
+        bail!(
+            "{shown} took longer than {}",
+            if secs == 60 {
+                "1 minute".to_string()
+            } else if secs.is_multiple_of(60) {
+                format!("{} minutes", secs / 60)
+            } else {
+                format!("{secs} seconds")
+            }
+        );
     };
     let out = out?;
     let text = format!(
