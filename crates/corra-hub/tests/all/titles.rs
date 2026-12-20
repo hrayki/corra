@@ -211,8 +211,30 @@ async fn a_thread_made_before_its_attachments_waits_for_its_first_message_and_is
     assert!(asked.prompt.contains(first), "{}", asked.prompt);
 }
 
+async fn no_title_asked(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+) {
+    let extra = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            match rx.recv().await {
+                Some(HubMsg::Request {
+                    body: RunnerRequest::Title { .. },
+                    ..
+                }) => return true,
+                Some(HubMsg::Request { id, .. }) => hub.resolve_pending(machine, id, Ok(json!({}))),
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await;
+    assert!(extra.is_err(), "the hub asked another agent for a title");
+}
+
 #[tokio::test(start_paused = true)]
-async fn an_agent_that_names_its_own_threads_is_waited_for_then_another_agent_names_it() {
+async fn an_agent_that_names_its_own_threads_is_waited_for_and_only_its_own_agent_titles_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = open(dir.path()).await;
     hub.secrets()
@@ -273,22 +295,22 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_then_another_agent_na
         first.id,
         Err("Antigravity isn't on this machine".into()),
     );
-    let then = title_asked(&hub, machine, &mut rx).await;
-    assert_eq!(then.agent, AgentKind::Claude);
-    hub.resolve_pending(
-        machine,
-        then.id,
-        Ok(titled("Folded projects in the sidebar", "claude-haiku-5-5")),
-    );
+    no_title_asked(&hub, machine, &mut rx).await;
     assert_eq!(
         title_of(&hub, named[0], "Remember folded projects").await,
         "Remember folded projects"
     );
     assert_eq!(
-        title_of(&hub, named[1], "Folded projects in the sidebar").await,
-        "Folded projects in the sidebar"
+        title_of(
+            &hub,
+            named[1],
+            "Make the sidebar remember which projects are folded"
+        )
+        .await,
+        "Make the sidebar remember which projects are folded"
     );
     assert!(title_usage(&hub, named[0]).is_empty());
+    assert!(title_usage(&hub, named[1]).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

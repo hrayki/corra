@@ -15,7 +15,7 @@ const LONGEST: usize = 80;
 struct Asking {
     id: ThreadId,
     machine: MachineId,
-    own: AgentKind,
+    agent: AgentKind,
     seed: String,
     prompt: String,
 }
@@ -50,13 +50,6 @@ impl Asking {
              - Reply with the title alone: no quotes, no full stop.\n\n\
              <message>\n{text}\n</message>"
         )
-    }
-
-    fn ladder(agent: AgentKind) -> Vec<AgentKind> {
-        std::iter::once(agent)
-            .chain(AgentKind::ALL.into_iter().filter(|a| *a != agent))
-            .filter(|a| HarnessInfo::of(*a).title_model.is_some())
-            .collect()
     }
 }
 
@@ -153,44 +146,29 @@ impl Hub {
                 return;
             }
         }
+        if HarnessInfo::of(t.agent).title_model.is_none() {
+            return;
+        }
         let asking = Asking {
             id,
             machine,
-            own: t.agent,
+            agent: t.agent,
             seed,
             prompt: Asking::title_prompt(&text),
         };
-        for agent in Asking::ladder(t.agent) {
-            if self.title_with(&asking, agent).await {
-                return;
-            }
-        }
+        self.title_with(&asking).await;
     }
 
-    async fn ready(
-        &self,
-        agent: AgentKind,
-        own: AgentKind,
-        machine: MachineId,
-    ) -> Option<Vec<(String, String)>> {
-        let env = self.agent_env_for_machine(agent, machine).await.ok()?;
-        if agent == own || !env.is_empty() {
-            return Some(env);
-        }
-        let m = self.db.machine(machine).await.ok().flatten()?;
-        (self.paired(&m) && !m.use_hub_logins).then_some(env)
-    }
-
-    async fn title_with(self: &Arc<Self>, a: &Asking, agent: AgentKind) -> bool {
-        let Some(env) = self.ready(agent, a.own, a.machine).await else {
-            return false;
+    async fn title_with(self: &Arc<Self>, a: &Asking) {
+        let Ok(env) = self.agent_env_for_machine(a.agent, a.machine).await else {
+            return;
         };
         let id = a.id;
         let asked = self
             .runner_request_timeout(
                 a.machine,
                 RunnerRequest::Title {
-                    agent,
+                    agent: a.agent,
                     prompt: a.prompt.clone(),
                     env,
                 },
@@ -201,17 +179,16 @@ impl Hub {
         let titled = match asked {
             Ok(t) => t,
             Err(e) => {
-                tracing::info!(%id, "no title from {}: {e:#}", agent.name());
-                return false;
+                tracing::info!(%id, "no title from {}: {e:#}", a.agent.name());
+                return;
             }
         };
-        self.count_title(id, agent, titled.models).await;
+        self.count_title(id, a.agent, titled.models).await;
         let title = titled.title.trim().to_string();
         if !Asking::fits(&title) {
-            return false;
+            return;
         }
         self.retitle(id, a.seed.clone(), title).await;
-        true
     }
 
     async fn count_title(&self, thread: ThreadId, agent: AgentKind, models: Vec<ModelUsage>) {

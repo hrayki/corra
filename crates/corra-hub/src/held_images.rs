@@ -56,9 +56,11 @@ pub(crate) fn count_held_images(
     else {
         return Ok(None);
     };
-    let limits = HarnessInfo::of(AgentKind::parse(&agent).unwrap_or(AgentKind::Claude))
-        .images
-        .limits;
+    let Some(kind) = AgentKind::parse(&agent) else {
+        tracing::warn!(%thread, agent, "skipping held images for an unknown agent");
+        return Ok(None);
+    };
+    let limits = HarnessInfo::of(kind).images.limits;
     let mut stmt = c.prepare(
         "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND kind = 'item_completed'
          AND (data LIKE '%\"stored_image\"%' OR data LIKE '%\"type\":\"compaction\"%'

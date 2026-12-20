@@ -252,6 +252,44 @@ async fn a_session_comes_in_with_its_history_and_an_old_one_arrives_settled() {
 }
 
 #[tokio::test]
+async fn imported_settings_keep_each_agents_own_defaults_instead_of_a_claudes_project_defaults() {
+    let r = rig().await;
+    let mut p = r.project.clone();
+    p.settings = AgentSettings {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        permission_mode: Some("bypassPermissions".into()),
+    };
+    let row = p.clone();
+    r.hub
+        .db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    let other = corra_hub::import::session(&r.hub, wanted(&r, "recent"))
+        .await
+        .unwrap();
+    let t = r.hub.db().thread(other.thread).await.unwrap().unwrap();
+    assert_eq!(t.settings, AgentSettings::default());
+    let claude = corra_hub::import::session(
+        &r.hub,
+        Wanted {
+            agent: AgentKind::Claude,
+            ..wanted(&r, "recent")
+        },
+    )
+    .await
+    .unwrap();
+    let t = r.hub.db().thread(claude.thread).await.unwrap().unwrap();
+    assert_eq!(t.settings.model.as_deref(), Some("opus"));
+    assert_eq!(t.settings.effort.as_deref(), Some("high"));
+    assert_eq!(t.settings.permission_mode, None);
+}
+
+#[tokio::test]
 async fn a_session_isnt_brought_in_beside_manager_threads() {
     let r = rig().await;
     let ops = r

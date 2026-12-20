@@ -225,10 +225,7 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
         machine: Some(w.machine),
         session_id: Some(w.session),
         cwd: b.cwd,
-        settings: AgentSettings {
-            permission_mode: None,
-            ..p.settings.clone()
-        },
+        settings: Hub::project_defaults(&p, w.agent),
         status: ThreadStatus::Idle,
         last_seq: 0,
         last_reply_seq: 0,

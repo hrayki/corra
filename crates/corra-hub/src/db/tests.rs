@@ -525,6 +525,20 @@ async fn a_recount_read_before_an_image_arrives_still_counts_it() {
 }
 
 #[tokio::test]
+async fn a_recount_skips_a_thread_with_an_unknown_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_db, conn, thread) = a_thread_to_count(dir.path());
+    conn.execute(
+        "UPDATE threads SET agent = 'future' WHERE id = ?1",
+        [thread.to_string()],
+    )
+    .unwrap();
+    said(&conn, thread, 1, true);
+    let read = count_held_images(&conn, thread, Default::default()).unwrap();
+    assert!(read.is_none());
+}
+
+#[tokio::test]
 async fn a_recount_read_before_a_rewind_counts_what_the_rewind_left() {
     let dir = tempfile::tempdir().unwrap();
     let (_db, mut conn, thread) = a_thread_to_count(dir.path());

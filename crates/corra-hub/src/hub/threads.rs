@@ -599,11 +599,7 @@ impl Hub {
                 permission_mode: None,
                 ..k.settings
             },
-            None if n.agent == AgentKind::Claude => AgentSettings {
-                permission_mode: None,
-                ..p.settings.clone()
-            },
-            None => AgentSettings::default(),
+            None => Self::project_defaults(&p, n.agent),
         };
         settings.merge(&n.settings);
         let now = now_ms();
@@ -749,6 +745,17 @@ impl Hub {
 }
 
 impl Hub {
+    pub(crate) fn project_defaults(p: &Project, agent: AgentKind) -> AgentSettings {
+        if agent == AgentKind::Claude {
+            AgentSettings {
+                permission_mode: None,
+                ..p.settings.clone()
+            }
+        } else {
+            AgentSettings::default()
+        }
+    }
+
     pub async fn busy(&self, thread: ThreadId) -> bool {
         matches!(
             self.db.thread(thread).await,
