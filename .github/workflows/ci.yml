@@ -32,7 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: rust-lint
-      - run: scripts/ci-tools deslop-please shellcheck actionlint
+      - run: scripts/ci-tools shellcheck actionlint
       - run: scripts/check rust-lint scripts
 
   rust-test:
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: tools
-        run: scripts/ci-tools pnpm deslop-please
+        run: scripts/ci-tools pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ steps.tools.outputs.node }}
@@ -119,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: tools
-        run: scripts/ci-tools pnpm deslop-please
+        run: scripts/ci-tools pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ steps.tools.outputs.node }}

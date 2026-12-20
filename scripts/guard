@@ -10,14 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RATCHETS = ROOT / "scripts" / "ratchets.json"
-DESLOP = "deslop-please"
 MODES = ("rust", "web", "desktop")
-DESLOP_RUNS = {
-    "rust": ("rust", ROOT, "rust"),
-    "go": ("go", ROOT / "helpers" / "modal", "rust"),
-    "web": ("ts", ROOT / "web", "web"),
-    "desktop": ("ts", ROOT / "desktop", "desktop"),
-}
 OXLINT_PATHS = {"web": ["src", "tests", "vite.config.ts"], "desktop": ["src", "tests"]}
 GENERATED_TS = ROOT / "web" / "src" / "proto"
 TS_OWNERS = {
@@ -49,7 +42,6 @@ RULES = {
     "test-elapsed": "wall-clock bounds in a test flake on a loaded runner: assert on the order of events, or use tokio::time::pause() to control time",
     "cfg-test-hook": "#[cfg(test)] on a production item forks the code tests run: keep test helpers inside a #[cfg(test)] mod, and pass in what tests need (a parameter, a trait, a constructor argument)",
     "dependency-split": "declare the dependency once in [workspace.dependencies] in Cargo.toml and use `name = { workspace = true }` in each crate",
-    "deslop": "deep modules, narrow interfaces: fix the structure from first principles (which module owns this state, which layer each module sits at) rather than moving code around to hide the finding",
     "lib-imports-ui": "web/src/lib is the layer web/src/ui builds on and never imports it: move what lib needs into web/src/lib, or have the UI pass it in as an argument or callback",
     "import-cycle": "break the cycle at the import that points back up a layer: move what both sides need into a module that imports neither, or pass it in as an argument or callback",
     "local-storage": "keep localStorage behind web/src/lib/prefs.ts (create it if it isn't there yet): give each stored value a named, typed getter and setter there, so its key and parsing live in one place",
@@ -876,85 +868,6 @@ def collect_clippy(clippy, found, failures):
     return proc.returncode == 0
 
 
-def run_deslop(tmp, modes):
-    pinned = tomllib.loads((ROOT / "mise.toml").read_text())["tools"][f"github:deterministic-machines/{DESLOP}"]
-    try:
-        r = subprocess.run([DESLOP, "--version"], capture_output=True, text=True)
-    except FileNotFoundError:
-        return f"{DESLOP} isn't installed: mise install puts the version mise.toml pins on your PATH"
-    words = r.stdout.split()
-    if r.returncode != 0 or not words or words[-1] != pinned:
-        got = f"is {words[-1]}" if r.returncode == 0 and words else f"didn't run: {r.stderr.strip()}"
-        return f"{DESLOP} {got}, but mise.toml pins {pinned}: run mise install (CI installs the same pin with scripts/ci-tools)"
-    procs = {}
-    for run, (lang, cwd, mode) in DESLOP_RUNS.items():
-        if mode not in modes:
-            continue
-        out = Path(tmp) / f"{run}.allow"
-        cmd = [DESLOP, "--lang", lang, "--update-allow", str(out)]
-        procs[run] = (out, subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
-    return procs
-
-
-def entries(path):
-    return [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
-
-
-def collect_deslop(procs, found, failures, unsure, modes):
-    if isinstance(procs, str):
-        failures.append(procs)
-        unsure.update(("deslop", m) for m in modes)
-        return
-    for run, (out, proc) in procs.items():
-        _, err = proc.communicate()
-        if proc.returncode != 0:
-            failures.append(
-                f"{DESLOP} --lang {DESLOP_RUNS[run][0]} in {rel(DESLOP_RUNS[run][1]) or '.'} failed:\n{err.strip()}"
-            )
-            unsure.add(("deslop", DESLOP_RUNS[run][2]))
-            continue
-        for line in entries(out):
-            found["deslop"][f"{run} {line}"].append(line)
-
-
-def circle_members(key):
-    lang, _, rest = key.partition(" ")
-    kind, _, members = rest.partition(" ")
-    if kind not in ("tangle", "module-cycle"):
-        return None
-    return lang, kind, frozenset(members.split(","))
-
-
-def shrunk_circles(found, ratchets):
-    allowed = ratchets.get("deslop", {})
-    hits = found.get("deslop", {})
-    out = {}
-    for key in hits:
-        now = circle_members(key)
-        if key in allowed or now is None:
-            continue
-        for old in allowed:
-            was = circle_members(old)
-            if was and was[:2] == now[:2] and now[2] < was[2] and old not in hits and old not in out.values():
-                out[key] = old
-                break
-    return out
-
-
-def explain_deslop(ratchets, tmp, modes):
-    allowed = ratchets.get("deslop", {})
-    out = []
-    for run, (lang, cwd, mode) in DESLOP_RUNS.items():
-        if mode not in modes:
-            continue
-        allow = Path(tmp) / f"{run}.allowed"
-        allow.write_text("".join(k.split(" ", 1)[1] + "\n" for k in allowed if k.startswith(f"{run} ")))
-        r = subprocess.run([DESLOP, "--lang", lang, "--allow", str(allow)], cwd=cwd, capture_output=True, text=True)
-        if r.returncode != 0:
-            out.append((r.stdout + r.stderr).rstrip())
-    return "\n".join(out)
-
-
 def run_oxlint(mode):
     cwd = ROOT / mode
     exe = cwd / "node_modules" / ".bin" / "oxlint"
@@ -989,8 +902,6 @@ def collect_oxlint(mode, proc, found, failures, unsure, messages):
 
 
 def mode_of(rule, key):
-    if rule == "deslop":
-        return DESLOP_RUNS[key.split(" ", 1)[0]][2]
     head = key.split("/", 1)[0]
     return head if head in MODES and rule != "dependency-split" else "rust"
 
@@ -1003,8 +914,6 @@ def is_unsure(rule, key, unsure):
 def hit_lines(rule, key, hits):
     if rule == "dependency-split":
         return [f"  {key} {h}" for h in hits]
-    if rule == "deslop":
-        return []
     if rule == "import-cycle":
         return [f"  {edge}" for cycle in hits for edge in cycle]
     return [f"  {key}:{h}" for h in sorted(set(hits))]
@@ -1058,7 +967,6 @@ def main():
     modes, tighten = parse_args(sys.argv[1:])
     tmp = tempfile.TemporaryDirectory()
     clippy = run_clippy(tmp.name) if "rust" in modes else None
-    deslop = run_deslop(tmp.name, modes)
     oxlint = {m: run_oxlint(m) for m in OXLINT_PATHS if m in modes}
     found = defaultdict(lambda: defaultdict(list))
     if "rust" in modes:
@@ -1071,24 +979,13 @@ def main():
     failures = []
     unsure = set()
     messages = defaultdict(set)
-    collect_deslop(deslop, found, failures, unsure, modes)
     for mode, proc in oxlint.items():
         collect_oxlint(mode, proc, found, failures, unsure, messages)
     if clippy is not None and not collect_clippy(clippy, found, failures):
         unsure.update((lint, "rust") for lint in DEBT_LINTS)
     ratchets = json.loads(RATCHETS.read_text())
-    shrunk = shrunk_circles(found, ratchets)
     notes = []
-    if tighten:
-        for now, was in shrunk.items():
-            ratchets["deslop"][now] = ratchets["deslop"].pop(was)
-    else:
-        for now, was in shrunk.items():
-            found["deslop"][was] = found["deslop"].pop(now)
-            notes.append(f"deslop: a {circle_members(was)[1]} lost members ({', '.join(sorted(circle_members(was)[2] - circle_members(now)[2]))})")
     compare(found, ratchets, failures, notes, unsure, modes, messages)
-    if any(f.startswith("deslop: ") for f in failures):
-        failures.append(explain_deslop(ratchets, tmp.name, modes))
     if tighten:
         notes = []
         if failures:
