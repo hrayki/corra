@@ -6,11 +6,12 @@ import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo } from '../../lib/machines'
+import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo, temporaryInUse } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, AddRow, InlineConfirm, Toggle } from '../controls'
+import { Btn, AddRow, InlineConfirm, Toggle, inputClass } from '../controls'
+import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
@@ -55,7 +56,9 @@ export function MachinesPage() {
   const awake = () => machines().filter(isAwake).length
   return (
     <Page title="Machines" subtitle={machines().length ? `${awake()} awake · ${machines().length} in all` : undefined}>
+      <IdleMachines />
       <Projects list={projects()} />
+      <TemporaryMachines />
       <PairedComputers list={pairedList()} />
       <Show when={others().length}>
         <OtherMachines list={others()} />
@@ -64,13 +67,81 @@ export function MachinesPage() {
   )
 }
 
+function IdleMachines() {
+  const [error, setError] = createSignal('')
+  const act = useAction(setError)
+  const [draft, setDraft] = createSignal<string | null>(null)
+  let seq = 0
+  const saved = () => state.settings?.idle_minutes ?? 15
+  const shown = () => draft() ?? String(saved())
+  const commit = async (v: string) => {
+    const trimmed = v.trim()
+    const n = /^[0-9]+$/.test(trimmed) ? Number(trimmed) : NaN
+    if (!Number.isSafeInteger(n) || n < 1 || n > 1440) {
+      setError('A whole number of minutes from 1 to 1440 (24 hours).')
+      return
+    }
+    const mine = ++seq
+    setDraft(trimmed)
+    await act.run(async () => {
+      await updateSettings({ idle_minutes: n })
+      if (mine === seq) setDraft(null)
+    })
+  }
+  const typed = () => {
+    const v = draft()?.trim()
+    if (v === undefined) return
+    if (v === String(saved())) setDraft(null)
+    else void commit(v)
+  }
+  const step = (by: number) => {
+    const v = shown().trim()
+    const parsed = /^[0-9]+$/.test(v) ? Number(v) : NaN
+    const base = Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 1440 ? parsed : saved()
+    void commit(String(Math.min(1440, Math.max(1, base + by))))
+  }
+  return (
+    <Show when={hubConnected()}>
+      <Section title="Cloud machines">
+        <Card>
+          <Row
+            title="Sleep idle machines"
+            detail="With nothing running. A machine showing a thread or waiting on an answer gets an hour, and one awake only to compact gets 2 minutes. The Android phone follows this too."
+          >
+            <span class="text-mute">after</span>
+            <input
+              data-ui="input"
+              aria-label="Sleep idle machines after minutes"
+              class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+              inputmode="numeric"
+              value={shown()}
+              onInput={(e) => setDraft(e.currentTarget.value)}
+              onBlur={typed}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') typed()
+                else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  step(e.key === 'ArrowUp' ? 1 : -1)
+                }
+              }}
+            />
+            <span class="text-mute">minutes</span>
+          </Row>
+        </Card>
+        <Problem text={error()} />
+      </Section>
+    </Show>
+  )
+}
+
 function Projects(props: { list: Project[] }) {
   const [error, setError] = createSignal('')
+  const minutes = () => state.settings?.idle_minutes ?? 15
   return (
     <Section
       title="Projects"
       hint="The sidebar shows a project once it has open threads"
-      note="Cloud machines sleep after 15 idle minutes and keep their disk."
+      note={`Cloud machines sleep after ${minutes()} idle ${minutes() === 1 ? 'minute' : 'minutes'} and keep their disk.`}
     >
       <Card>
         <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No projects yet.</p>}>
@@ -82,6 +153,84 @@ function Projects(props: { list: Project[] }) {
       </Card>
       <Problem text={error()} />
     </Section>
+  )
+}
+
+function TemporaryMachines() {
+  const [error, setError] = createSignal('')
+  const inUse = createMemo(() => Object.values(state.machines).filter(temporaryInUse))
+  const perProject = createMemo(() => {
+    const counts = new Map<string, number>()
+    for (const m of inUse()) if (m.project) counts.set(m.project, (counts.get(m.project) ?? 0) + 1)
+    const rows = Object.values(state.projects)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => `${p.name} ${counts.get(p.id) ?? 0}`)
+    for (const [id, count] of counts) if (!state.projects[id]) rows.push(`${id} ${count}`)
+    return rows
+  })
+  return (
+    <Section title="Temporary machines" hint="Fresh threads each run on their own temporary cloud machine.">
+      <Card>
+        <Row title="Per project" detail="The most temporary machines one project can have at once.">
+          <TemporaryLimitField
+            label="Temporary machines per project"
+            saved={state.settings?.max_temporary_machines_per_project ?? 3}
+            save={(n) => updateSettings({ max_temporary_machines_per_project: n })}
+            onError={setError}
+          />
+        </Row>
+        <Row title="In total" detail="The most temporary machines the hub can have at once.">
+          <TemporaryLimitField
+            label="Temporary machines in total"
+            saved={state.settings?.max_temporary_machines_total ?? 6}
+            save={(n) => updateSettings({ max_temporary_machines_total: n })}
+            onError={setError}
+          />
+        </Row>
+        <Row title="In use" detail={perProject().length ? perProject().join(' · ') : 'No projects yet.'}>
+          <span class="tabular-nums text-mute">{inUse().length} in total</span>
+        </Row>
+      </Card>
+      <Problem text={error()} />
+    </Section>
+  )
+}
+
+function TemporaryLimitField(props: { label: string; saved: number; save: (n: number) => Promise<unknown>; onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
+  const [draft, setDraft] = createSignal<string | null>(null)
+  const shown = () => draft() ?? String(props.saved)
+  const commit = () => {
+    const raw = draft()
+    if (raw === null) return
+    const value = raw.trim()
+    const n = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      props.onError(`${props.label} must be between 1 and 100.`)
+      return
+    }
+    if (n === props.saved) {
+      setDraft(null)
+      return
+    }
+    void run(async () => {
+      await props.save(n)
+      setDraft(null)
+    })
+  }
+  return (
+    <input
+      data-ui="input"
+      aria-label={props.label}
+      class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+      inputmode="numeric"
+      value={shown()}
+      onInput={(e) => setDraft(e.currentTarget.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit()
+      }}
+    />
   )
 }
 

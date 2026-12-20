@@ -4,7 +4,7 @@ use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::*;
 use serde_json::json;
 
-use super::schema::{copy_tree, migrate, old};
+use super::schema::{copy_tree, fixture_of, migrate, old};
 
 fn thread_row(
     project: ProjectId,
@@ -479,6 +479,9 @@ async fn make_the_schema_fixture() {
         }),
         corra_proto::app::SettingChange::Phone(true),
         corra_proto::app::SettingChange::PhoneSize("4x16".into()),
+        corra_proto::app::SettingChange::IdleMinutes(20),
+        corra_proto::app::SettingChange::MaxTemporaryMachinesPerProject(4),
+        corra_proto::app::SettingChange::MaxTemporaryMachinesTotal(9),
     ] {
         hub.change_setting(change).await.unwrap();
     }
@@ -500,4 +503,24 @@ async fn make_the_schema_fixture() {
     .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
         .unwrap();
+}
+
+#[tokio::test]
+async fn an_older_database_gets_the_default_sleep_and_temporary_limits() {
+    let dir = fixture_of("corra-v55.db");
+    let hub = migrate(dir.path()).await;
+    let settings = hub.settings();
+    assert_eq!(settings.idle_minutes, 15);
+    assert_eq!(settings.max_temporary_machines_per_project, 3);
+    assert_eq!(settings.max_temporary_machines_total, 6);
+}
+
+#[tokio::test]
+async fn the_latest_fixture_keeps_its_sleep_and_temporary_limits() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let settings = hub.settings();
+    assert_eq!(settings.idle_minutes, 20);
+    assert_eq!(settings.max_temporary_machines_per_project, 4);
+    assert_eq!(settings.max_temporary_machines_total, 9);
 }

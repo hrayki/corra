@@ -498,6 +498,12 @@ pub struct HubSettings {
     pub phone: bool,
     #[serde(default = "default_phone_size")]
     pub phone_size: String,
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
+    #[serde(default = "default_max_temporary_machines_per_project")]
+    pub max_temporary_machines_per_project: u32,
+    #[serde(default = "default_max_temporary_machines_total")]
+    pub max_temporary_machines_total: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +574,9 @@ impl Default for HubSettings {
             agents: SharedAgentSettings::default(),
             phone: false,
             phone_size: default_phone_size(),
+            idle_minutes: DEFAULT_IDLE_MINUTES,
+            max_temporary_machines_per_project: DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT,
+            max_temporary_machines_total: DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL,
         }
     }
 }
@@ -610,6 +619,37 @@ pub enum SettingChange {
     AgentTelemetry(bool),
     Phone(bool),
     PhoneSize(String),
+    IdleMinutes(u32),
+    MaxTemporaryMachinesPerProject(u32),
+    MaxTemporaryMachinesTotal(u32),
+}
+
+pub const DEFAULT_IDLE_MINUTES: u32 = 15;
+pub const MIN_IDLE_MINUTES: u32 = 1;
+pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
+pub const DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT: u32 = 3;
+pub const DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL: u32 = 6;
+pub const MAX_TEMPORARY_MACHINES: u32 = 100;
+
+fn default_idle_minutes() -> u32 {
+    DEFAULT_IDLE_MINUTES
+}
+
+fn default_max_temporary_machines_per_project() -> u32 {
+    DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT
+}
+
+fn default_max_temporary_machines_total() -> u32 {
+    DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL
+}
+
+fn temporary_machine_limit(what: &str, n: u32) -> Result<u32, String> {
+    if !(1..=MAX_TEMPORARY_MACHINES).contains(&n) {
+        return Err(format!(
+            "temporary machines {what} must be between 1 and {MAX_TEMPORARY_MACHINES}"
+        ));
+    }
+    Ok(n)
 }
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
@@ -691,6 +731,21 @@ impl HubSettings {
                     ));
                 }
                 self.phone_size = size.to_string();
+            }
+            SettingChange::IdleMinutes(minutes) => {
+                if !(MIN_IDLE_MINUTES..=MAX_IDLE_MINUTES).contains(&minutes) {
+                    return Err(format!(
+                        "idle machines sleep after between {MIN_IDLE_MINUTES} and {MAX_IDLE_MINUTES} minutes"
+                    ));
+                }
+                self.idle_minutes = minutes;
+            }
+            SettingChange::MaxTemporaryMachinesPerProject(n) => {
+                self.max_temporary_machines_per_project =
+                    temporary_machine_limit("per project", n)?;
+            }
+            SettingChange::MaxTemporaryMachinesTotal(n) => {
+                self.max_temporary_machines_total = temporary_machine_limit("in total", n)?;
             }
         }
         Ok(())
@@ -1098,6 +1153,52 @@ mod tests {
         assert_eq!(back.id, 7);
         assert!(
             matches!(back.body, AppCall::Unqueue { item, send: true, .. } if item == "01a223da-7d75-7006-b96f-623a0f665dee")
+        );
+    }
+
+    #[test]
+    fn idle_minutes_and_temporary_machine_limits_stay_in_range() {
+        let mut settings = HubSettings::default();
+        assert_eq!(settings.idle_minutes, 15);
+        assert_eq!(settings.max_temporary_machines_per_project, 3);
+        assert_eq!(settings.max_temporary_machines_total, 6);
+        for bad in [0, MAX_IDLE_MINUTES + 1] {
+            let err = settings
+                .change(SettingChange::IdleMinutes(bad))
+                .unwrap_err();
+            assert!(err.contains("idle machines sleep after"), "{err}");
+            assert_eq!(settings.idle_minutes, 15);
+        }
+        for good in [MIN_IDLE_MINUTES, 60, MAX_IDLE_MINUTES] {
+            settings.change(SettingChange::IdleMinutes(good)).unwrap();
+            assert_eq!(settings.idle_minutes, good);
+        }
+        for bad in [0, MAX_TEMPORARY_MACHINES + 1] {
+            assert!(
+                settings
+                    .change(SettingChange::MaxTemporaryMachinesPerProject(bad))
+                    .unwrap_err()
+                    .contains("between 1 and 100")
+            );
+            assert!(
+                settings
+                    .change(SettingChange::MaxTemporaryMachinesTotal(bad))
+                    .unwrap_err()
+                    .contains("between 1 and 100")
+            );
+        }
+        settings
+            .change(SettingChange::MaxTemporaryMachinesPerProject(4))
+            .unwrap();
+        settings
+            .change(SettingChange::MaxTemporaryMachinesTotal(9))
+            .unwrap();
+        assert_eq!(
+            (
+                settings.max_temporary_machines_per_project,
+                settings.max_temporary_machines_total
+            ),
+            (4, 9)
         );
     }
 }

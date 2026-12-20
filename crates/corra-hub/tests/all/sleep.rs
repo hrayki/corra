@@ -6,6 +6,7 @@ use corra_hub::db::{Db, NewMachine};
 use corra_hub::hub::{Hub, HubRef, NewProject};
 use corra_hub::providers::{CreateRequest, Description, Provider, Providers};
 use corra_hub::secrets::Secrets;
+use corra_proto::app::SettingChange;
 use corra_proto::*;
 
 #[derive(Default)]
@@ -279,4 +280,106 @@ async fn a_sleep_image_that_cannot_be_deleted_on_retire_is_retried_by_the_sweep(
         vec!["snap-old".to_string(), "snap-old".to_string()]
     );
     assert!(hub.db().sleep_cleanups().await.unwrap().is_empty());
+}
+
+fn snapshots() -> std::sync::Arc<FlakySnapshots> {
+    std::sync::Arc::new(FlakySnapshots {
+        fail_once: false.into(),
+        forgotten: Mutex::new(vec![]),
+    })
+}
+
+async fn idle_minutes(hub: &HubRef, minutes: u32) -> Result<()> {
+    let change: SettingChange =
+        serde_json::from_value(serde_json::json!({ "idle_minutes": minutes }))?;
+    hub.change_setting(change).await?;
+    Ok(())
+}
+
+fn saved_idle_minutes(hub: &HubRef) -> serde_json::Value {
+    serde_json::to_value(hub.settings()).unwrap()["idle_minutes"].clone()
+}
+
+#[tokio::test]
+async fn a_machine_sleeps_after_its_configured_idle_time_and_not_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = snapshots();
+    let (hub, _p, m) = flaky_hub(dir.path(), provider.clone()).await;
+    idle_minutes(&hub, 7).await.unwrap();
+    let seven = 7 * 60 * 1000;
+    hub.touch_machine_at(m, now_ms() - seven + 60_000);
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Connected
+    );
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-old")
+    );
+    assert!(provider.forgotten.lock().unwrap().is_empty());
+
+    hub.touch_machine_at(m, now_ms() - seven - 60_000);
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Asleep
+    );
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-new")
+    );
+    assert_eq!(
+        *provider.forgotten.lock().unwrap(),
+        vec!["snap-old".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn changing_the_idle_time_applies_to_machines_already_awake() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = snapshots();
+    let (hub, _p, m) = flaky_hub(dir.path(), provider).await;
+    hub.touch_machine_at(m, now_ms() - 20 * 60 * 1000);
+    idle_minutes(&hub, 30).await.unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Connected
+    );
+
+    idle_minutes(&hub, 10).await.unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Asleep
+    );
+}
+
+#[tokio::test]
+async fn the_idle_time_enforces_its_bounds_and_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = snapshots();
+    let (hub, _p, _m) = flaky_hub(dir.path(), provider).await;
+    assert_eq!(saved_idle_minutes(&hub), serde_json::json!(15));
+    for bad in [0, 1441] {
+        let err = idle_minutes(&hub, bad).await.unwrap_err().to_string();
+        assert!(err.contains("idle machines sleep after"), "{err}");
+        assert_eq!(saved_idle_minutes(&hub), serde_json::json!(15));
+    }
+    for good in [1, 1440, 90] {
+        idle_minutes(&hub, good).await.unwrap();
+        assert_eq!(saved_idle_minutes(&hub), serde_json::json!(good));
+    }
+    drop(hub);
+    let db = Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+        || {},
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(db.settings()).unwrap()["idle_minutes"],
+        serde_json::json!(90)
+    );
 }

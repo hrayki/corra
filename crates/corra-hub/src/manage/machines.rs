@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -22,11 +24,25 @@ fn state(m: &Machine) -> &'static str {
 
 pub async fn list(hub: &HubRef) -> Result<Value> {
     let projects = hub.projects().await?;
+    let settings = hub.settings();
+    let mut in_use_per_project: BTreeMap<String, usize> =
+        projects.iter().map(|p| (p.name.clone(), 0)).collect();
+    let mut in_use_total = 0;
     let mut out = vec![];
     let build = crate::files::runner_build();
     for mut m in hub.db().machines().await? {
         if m.status == MachineStatus::Destroyed {
             continue;
+        }
+        if crate::providers::counts_toward_temporary_limit(&m) {
+            in_use_total += 1;
+            if let Some(name) = m
+                .project
+                .and_then(|id| projects.iter().find(|p| p.id == id))
+                .map(|p| p.name.clone())
+            {
+                *in_use_per_project.entry(name).or_default() += 1;
+            }
         }
         hub.decorate_machine(&mut m);
         let recent = hub.machine_health(m.id);
@@ -71,7 +87,15 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
         }
         out.push(v);
     }
-    Ok(json!(out))
+    Ok(json!({
+        "machines": out,
+        "temporary_machines": {
+            "limit_per_project": settings.max_temporary_machines_per_project,
+            "limit_total": settings.max_temporary_machines_total,
+            "in_use_per_project": in_use_per_project,
+            "in_use_total": in_use_total,
+        }
+    }))
 }
 
 async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)> {

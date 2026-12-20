@@ -104,7 +104,12 @@ export function ProjectPage(props: { id: string }) {
     const parts: string[] = []
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
-    parts.push(makes() ? 'sleeps after 15 idle minutes' : 'paired by hand, so Corra never starts or stops it')
+    const minutes = state.settings?.idle_minutes ?? 15
+    parts.push(
+      makes()
+        ? `sleeps after ${minutes} idle ${minutes === 1 ? 'minute' : 'minutes'}`
+        : 'paired by hand, so Corra never starts or stops it',
+    )
     return parts.join(' · ')
   }
   const openThreads = createMemo(() =>

@@ -575,12 +575,21 @@ impl Hub {
             approved: None,
             at: t.created_at,
         };
-        self.admit_with(t, fresh, Some(initial), key).await
+        self.admit_with(t, fresh, Some(initial), key, false).await
     }
 
     pub async fn add_thread(self: &Arc<Self>, n: NewThread, input: &[InputPart]) -> Result<Thread> {
+        self.add_thread_with(n, input, false).await
+    }
+
+    pub(crate) async fn add_thread_with(
+        self: &Arc<Self>,
+        n: NewThread,
+        input: &[InputPart],
+        locked: bool,
+    ) -> Result<Thread> {
         let fresh = n.fresh;
-        self.admit_thread(self.new_thread_row(n, input).await?, fresh)
+        self.admit_thread_with(self.new_thread_row(n, input).await?, fresh, locked)
             .await
     }
 
@@ -633,7 +642,16 @@ impl Hub {
         t: Thread,
         fresh: Option<Fresh>,
     ) -> Result<Thread> {
-        self.admit_with(t, fresh, None, None).await
+        self.admit_thread_with(t, fresh, false).await
+    }
+
+    async fn admit_thread_with(
+        self: &Arc<Self>,
+        t: Thread,
+        fresh: Option<Fresh>,
+        locked: bool,
+    ) -> Result<Thread> {
+        self.admit_with(t, fresh, None, None, locked).await
     }
 
     async fn admit_with(
@@ -642,20 +660,31 @@ impl Hub {
         fresh: Option<Fresh>,
         initial: Option<Delivery>,
         key: Option<String>,
+        locked: bool,
     ) -> Result<Thread> {
         let p = self
             .db
             .project(t.project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let _reserving = match fresh {
+        let _reserving: Option<tokio::sync::MutexGuard<'_, ()>> = match fresh {
             Some(f) => {
-                let (m, reserving) = self
-                    .providers
-                    .reserve_ephemeral(self, &p, t.id, f.max_hours)
-                    .await?;
+                let (m, guard) = if locked {
+                    (
+                        self.providers
+                            .reserve_ephemeral_held(self, &p, t.id, f.max_hours)
+                            .await?,
+                        None,
+                    )
+                } else {
+                    let (m, guard) = self
+                        .providers
+                        .reserve_ephemeral(self, &p, t.id, f.max_hours)
+                        .await?;
+                    (m, Some(guard))
+                };
                 t.machine = Some(m.id);
-                Some(reserving)
+                guard
             }
             None => {
                 t.machine = t.machine.or(p.default_machine);

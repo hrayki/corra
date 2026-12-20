@@ -343,6 +343,33 @@ impl<K: std::hash::Hash + Eq + Copy + Send + 'static> OneAtATime<K> {
     }
 }
 
+pub fn counts_toward_temporary_limit(m: &Machine) -> bool {
+    m.ephemeral
+        && !matches!(
+            m.status,
+            MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
+        )
+}
+
+fn temporary_cap_error(
+    p: &Project,
+    adding: usize,
+    in_project: usize,
+    cap_project: usize,
+    total: usize,
+    cap_total: usize,
+) -> anyhow::Error {
+    let what = if adding == 1 {
+        "a temporary machine".to_string()
+    } else {
+        format!("{adding} temporary machines")
+    };
+    anyhow!(
+        "can't start {what}: project {} has {in_project} in use (limit {cap_project}), and the hub has {total} in total (limit {cap_total}); settle or delete one first",
+        p.name
+    )
+}
+
 pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
@@ -982,13 +1009,53 @@ impl Providers {
         hub.db().thread(thread).await
     }
 
-    pub async fn reserve_ephemeral(
+    pub(crate) async fn with_temporary_lock<F, Fut, T>(&self, f: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let _held = self.ephemeral_lock.lock().await;
+        f().await
+    }
+
+    pub(crate) async fn ensure_temporary_room(
+        &self,
+        hub: &Hub,
+        p: &Project,
+        adding: usize,
+    ) -> Result<()> {
+        let settings = hub.settings();
+        let active: Vec<Machine> = hub
+            .db()
+            .machines()
+            .await?
+            .into_iter()
+            .filter(counts_toward_temporary_limit)
+            .collect();
+        let in_project = active.iter().filter(|m| m.project == Some(p.id)).count();
+        let total = active.len();
+        let cap_project = settings.max_temporary_machines_per_project as usize;
+        let cap_total = settings.max_temporary_machines_total as usize;
+        if in_project + adding > cap_project || total + adding > cap_total {
+            return Err(temporary_cap_error(
+                p,
+                adding,
+                in_project,
+                cap_project,
+                total,
+                cap_total,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn reserve_ephemeral_held(
         &self,
         hub: &Hub,
         p: &Project,
         thread: ThreadId,
         max_hours: Option<u32>,
-    ) -> Result<(Machine, tokio::sync::MutexGuard<'_, ()>)> {
+    ) -> Result<Machine> {
         let provider = self
             .get(&p.provider)
             .ok_or_else(|| anyhow!("unknown provider {}", p.provider))?;
@@ -1000,36 +1067,7 @@ impl Providers {
             bail!("max_hours must be between 1 and 24");
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
-        let (cap_project, cap_total) = Hub::ephemeral_caps();
-        let reserving = self.ephemeral_lock.lock().await;
-        let active: Vec<Machine> = hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .filter(|m| {
-                m.ephemeral
-                    && !matches!(
-                        m.status,
-                        MachineStatus::Destroyed
-                            | MachineStatus::Destroying
-                            | MachineStatus::Failed
-                    )
-            })
-            .collect();
-        let in_project = active.iter().filter(|m| m.project == Some(p.id)).count();
-        if in_project >= cap_project {
-            bail!(
-                "project {} already has {in_project} temporary machines (limit {cap_project}); settle or delete one first",
-                p.name
-            );
-        }
-        if active.len() >= cap_total {
-            bail!(
-                "Corra already has {} temporary machines running (limit {cap_total}); settle or delete one first",
-                active.len()
-            );
-        }
+        self.ensure_temporary_room(hub, p, 1).await?;
         let m = hub
             .db()
             .insert_machine(NewMachine {
@@ -1058,7 +1096,21 @@ impl Providers {
         .await?;
         hub.db().set_machine_starting(m.id, now).await?;
         hub.publish_machine(m.id).await;
-        Ok((m, reserving))
+        Ok(m)
+    }
+
+    pub async fn reserve_ephemeral(
+        &self,
+        hub: &Hub,
+        p: &Project,
+        thread: ThreadId,
+        max_hours: Option<u32>,
+    ) -> Result<(Machine, tokio::sync::MutexGuard<'_, ()>)> {
+        let guard = self.ephemeral_lock.lock().await;
+        let m = self
+            .reserve_ephemeral_held(hub, p, thread, max_hours)
+            .await?;
+        Ok((m, guard))
     }
 
     pub async fn ensure_ephemeral(

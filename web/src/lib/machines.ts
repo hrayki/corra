@@ -38,6 +38,8 @@ export const machineLook = (m: Machine) => LOOK[machineState(m)]
 
 export const isAwake = (m: Machine) => machineState(m) === 'awake'
 
+export const temporaryInUse = (m: Machine) => m.ephemeral && m.status !== 'destroyed' && m.status !== 'destroying' && m.status !== 'failed'
+
 export const seenAgo = (ts: number) => `seen ${agoText(ts)}`
 
 export function projectOf(thread: string): Project | undefined {

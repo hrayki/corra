@@ -695,11 +695,24 @@ pub(crate) async fn may_start(
 
 async fn list_projects(hub: &HubRef) -> Result<Value> {
     let machines = hub.db().machines().await?;
+    let settings = hub.settings();
+    let temporary: Vec<&Machine> = machines
+        .iter()
+        .filter(|m| crate::providers::counts_toward_temporary_limit(m))
+        .collect();
+    let in_use_total = temporary.len();
     let mut list = Vec::new();
     for p in hub.projects().await? {
         let env = env_of(hub, &p).await;
+        let in_use = temporary.iter().filter(|m| m.project == Some(p.id)).count();
         list.push(json!({
                 "name": p.name,
+                "temporary_machines": {
+                    "in_use": in_use,
+                    "limit": settings.max_temporary_machines_per_project,
+                    "in_use_total": in_use_total,
+                    "limit_total": settings.max_temporary_machines_total,
+                },
                 "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
                     p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
                 } else {

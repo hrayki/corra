@@ -168,6 +168,7 @@ const MIGRATIONS: &[Migration] = &[
     phone_machines,
     sleep_cleanup_and_provider_env,
     paired_computer_id,
+    machine_sleep_and_temp_limits,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1657,6 +1658,15 @@ fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn machine_sleep_and_temp_limits(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE settings ADD COLUMN idle_minutes INTEGER NOT NULL DEFAULT 15;
+         ALTER TABLE settings ADD COLUMN max_temporary_machines_per_project INTEGER NOT NULL DEFAULT 3;
+         ALTER TABLE settings ADD COLUMN max_temporary_machines_total INTEGER NOT NULL DEFAULT 6;",
     )?;
     Ok(())
 }
