@@ -67,6 +67,8 @@ export function PictureViewer(props: { src: string; onClose: () => void }) {
     pctBtn.textContent = `${Math.round(scale * 100)}%`
     outBtn.disabled = scale <= 1
     inBtn.disabled = scale >= MAX
+    if (document.activeElement instanceof HTMLButtonElement && document.activeElement.disabled && root.contains(document.activeElement))
+      closeBtn.focus()
   }
   const reset = () => {
     scale = 1

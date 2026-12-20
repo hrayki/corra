@@ -44,7 +44,12 @@ fn account_of(ctx: &SessionCtx) -> Option<String> {
         .agent
         .logins()
         .iter()
-        .flat_map(|group| group.iter().map(|key| key.var.to_string()))
+        .flat_map(|group| {
+            group
+                .iter()
+                .filter(|key| !key.on_hub)
+                .map(|key| key.var.to_string())
+        })
         .collect();
     let parts: Vec<(String, String)> = ctx
         .spec

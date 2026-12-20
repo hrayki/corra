@@ -32,10 +32,10 @@ const catching = new Map<string, StoredEvent[]>()
 const stoppedAt = new Map<string, number>()
 let pendingId = 0
 
-function trim() {
+function trim(keep?: string) {
   for (const [thread] of raw) {
     if (raw.size <= 16) break
-    if (subscribed.has(thread) || [...folding.keys()].some((k) => k.startsWith(thread + ':'))) continue
+    if (thread === keep || subscribed.has(thread) || [...folding.keys()].some((k) => k.startsWith(thread + ':'))) continue
     const timer = persistTimers.get(thread)
     if (timer) {
       clearTimeout(timer)
@@ -183,7 +183,6 @@ function showHistory(thread: string, events: StoredEvent[], from: number | null,
   raw.delete(thread)
   raw.set(thread, events)
   foldBlocks.set(thread, blocks)
-  trim()
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
     setState('views', thread, reconcile(buildView(events, from !== null, blocks), { key: 'id', merge: true }))
@@ -191,6 +190,7 @@ function showHistory(thread: string, events: StoredEvent[], from: number | null,
     setState('loading', thread, false)
     if (hadTurn && state.pending[thread]?.length) setState('pending', thread, (l) => (l ?? []).filter((p) => p.queued))
   })
+  trim(thread)
   if (persist) scheduleSave(thread, true)
 }
 

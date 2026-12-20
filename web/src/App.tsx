@@ -2,7 +2,6 @@ import { Match, Show, Switch, createSignal, lazy, onMount } from 'solid-js'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
-import { Gate } from './ui/Gate'
 import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
@@ -29,6 +28,7 @@ import { href } from './lib/route'
 import { keyLabel, pressed, useKeys } from './lib/keymap'
 
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
+const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
 const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
@@ -76,7 +76,9 @@ export default function App() {
         </div>
       </Match>
       <Match when={screen() === 'signin'}>
-        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
+        <LazyPane what="sign-in" class="h-full">
+          <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
+        </LazyPane>
       </Match>
       <Match when={screen() === 'ready'}>
         <Main />

@@ -199,6 +199,42 @@ pub struct ProjectChange {
     pub trusted: Option<bool>,
 }
 
+fn chatgpt_auth(apps: broadcast::Sender<Arc<Outbound>>, db: Db) -> crate::chatgpt::ChatgptAuth {
+    crate::chatgpt::ChatgptAuth::new(move |auth| {
+        let ended = matches!(auth, ChatgptSignIn::Ended { .. });
+        if apps
+            .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
+            .is_err()
+        {
+            tracing::trace!("no app is listening for the ChatGPT sign-in");
+        }
+        if ended {
+            let db = db.clone();
+            let apps = apps.clone();
+            tokio::spawn(async move {
+                crate::usage::clear(&db, AgentKind::Codex).await;
+                if apps
+                    .send(Arc::new(Outbound::All(HubToApp::Usage {
+                        usage: AgentUsage {
+                            source: None,
+                            account: None,
+                            agent: AgentKind::Codex,
+                            updated_at: now_ms(),
+                            windows: vec![],
+                            error: None,
+                            refreshable: false,
+                            complete: false,
+                        },
+                    })))
+                    .is_err()
+                {
+                    tracing::trace!("no app is listening for the cleared Codex usage");
+                }
+            });
+        }
+    })
+}
+
 impl Hub {
     pub fn new(
         db: Db,
@@ -244,17 +280,7 @@ impl Hub {
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
-            chatgpt: {
-                let apps = apps.clone();
-                crate::chatgpt::ChatgptAuth::new(move |auth| {
-                    if apps
-                        .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
-                        .is_err()
-                    {
-                        tracing::trace!("no app is listening for the ChatGPT sign-in");
-                    }
-                })
-            },
+            chatgpt: chatgpt_auth(apps.clone(), db.clone()),
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),

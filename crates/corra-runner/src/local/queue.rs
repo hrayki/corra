@@ -89,7 +89,7 @@ pub(crate) struct QueueCursor {
 }
 
 pub(crate) struct EventsPage {
-    pub(crate) rows: Vec<(i64, i64, Event)>,
+    pub(crate) rows: Vec<(i64, i64, usize, Event)>,
     pub(crate) cursor: i64,
     pub(crate) fetched: usize,
 }
@@ -123,10 +123,10 @@ pub(crate) fn events_after_batch(
     let fetched = rows.len();
     let mut cursor = after;
     let mut out = vec![];
-    for (seq, ts, raw) in rows {
+    for (idx, (seq, ts, raw)) in rows.into_iter().enumerate() {
         cursor = seq;
         if let Ok(event) = serde_json::from_str::<Event>(&raw) {
-            out.push((seq, ts, event));
+            out.push((seq, ts, idx, event));
         }
     }
     Ok(EventsPage {
@@ -147,7 +147,11 @@ pub(crate) fn events_after(
         let page = events_after_batch(c, thread, cursor, PAGE)?;
         let fetched = page.fetched;
         cursor = page.cursor;
-        out.extend(page.rows);
+        out.extend(
+            page.rows
+                .into_iter()
+                .map(|(seq, ts, _, event)| (seq, ts, event)),
+        );
         if fetched < PAGE {
             return Ok(out);
         }

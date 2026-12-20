@@ -34,19 +34,21 @@ impl Runner {
             local_seqs: vec![],
             events: vec![],
         };
+        let mut seen = 0i64;
         loop {
             let page = self.log.queue_events_after_batch(thread, after, 256)?;
             let fetched = page.fetched;
             after = page.cursor;
-            for (local_seq, ts, mut event) in page.rows {
+            for (local_seq, ts, offset, mut event) in page.rows {
                 event.explain(agent);
                 out.events.push(StoredEvent {
-                    seq: base + 1 + out.local_seqs.len() as i64,
+                    seq: base + 1 + seen + offset as i64,
                     ts,
                     event,
                 });
                 out.local_seqs.push(local_seq);
             }
+            seen += fetched as i64;
             if fetched < 256 {
                 return Ok(out);
             }

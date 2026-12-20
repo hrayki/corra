@@ -91,7 +91,7 @@ fn queued_all(log: &EventLog, thread: ThreadId) -> Vec<(i64, i64, Event)> {
         let page = log.queue_events_after_batch(thread, after, 256).unwrap();
         let fetched = page.fetched;
         after = page.cursor;
-        out.extend(page.rows);
+        out.extend(page.rows.into_iter().map(|(s, t, _, e)| (s, t, e)));
         if fetched < 256 {
             return out;
         }
@@ -1347,7 +1347,7 @@ fn batched_unsent_reads_small_pages_in_order_for_both_stores() {
             let page = log.queue_events_after_batch(first, after, 7).unwrap();
             assert!(page.fetched <= 7, "a thread page read more than its limit");
             after = page.cursor;
-            thread_seqs.extend(page.rows.iter().map(|(s, _, _)| *s));
+            thread_seqs.extend(page.rows.iter().map(|(s, _, _, _)| *s));
             if page.fetched < 7 {
                 break;
             }
