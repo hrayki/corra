@@ -52,6 +52,7 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
             "project": m.project.and_then(|p| projects.iter().find(|x| x.id == p)).map(|p| p.name.clone()),
             "provider": m.provider,
             "size": m.size,
+            "disk_gb": m.disk_gb,
         });
         super::drop_nulls(&mut v);
         if m.ephemeral {

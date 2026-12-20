@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'
-import { fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
+import { fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
@@ -71,9 +71,14 @@ export function NewProject() {
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
   const [chosenSize, setChosenSize] = createSignal('4x8')
+  const [chosenDisk, setChosenDisk] = createSignal<number | undefined>(undefined)
   const size = () => {
     const limits = kind()?.limits
     return limits ? fitSize(limits, chosenSize()) : chosenSize()
+  }
+  const diskGb = () => {
+    const limits = kind()?.limits
+    return limits ? fitDisk(limits, size(), chosenDisk()) : undefined
   }
   const onComputer = () => !!place()?.key.startsWith('machine:')
 
@@ -91,6 +96,7 @@ export function NewProject() {
         provider: onComputer() ? undefined : p.key,
         kind: onComputer() ? undefined : kind()?.name,
         size: !onComputer() && kind()?.limits ? size() : undefined,
+        disk_gb: onComputer() ? undefined : diskGb(),
         machine: onComputer() ? p.key.slice(8) : undefined,
         rules: rules(),
         tools: tools(),
@@ -159,7 +165,18 @@ export function NewProject() {
                       selectedKind={kind()}
                       onSelectKind={(k) => setKindName(k)}
                     />
-                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setChosenSize} />}</Show>
+                    <Show when={kind()?.limits}>
+                      {(l) => (
+                        <LimitPicker
+                          limits={l()}
+                          size={size()}
+                          provider={place()?.key}
+                          onChange={setChosenSize}
+                          diskGb={chosenDisk()}
+                          onDiskChange={setChosenDisk}
+                        />
+                      )}
+                    </Show>
                   </div>
                   <Show when={kind()?.about}>
                     <p class={help}>{kind()!.about}</p>

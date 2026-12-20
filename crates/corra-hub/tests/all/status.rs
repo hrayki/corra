@@ -234,6 +234,7 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
                 provider: provider.into(),
                 project: None,
                 size: String::new(),
+                disk_gb: None,
                 token_hash: corra_hub::hub::hash_token(&corra_hub::hub::new_token("cm")),
                 provider_ref: None,
                 status,

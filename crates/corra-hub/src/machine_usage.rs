@@ -11,19 +11,21 @@ struct MachineRow {
     provider: String,
     kind: Option<String>,
     size: String,
+    disk_gb: Option<u32>,
     project: Option<String>,
 }
 
 fn machine_row(c: &Connection, id: MachineId) -> rusqlite::Result<Option<MachineRow>> {
     c.query_row(
-        "SELECT provider, kind, size, project FROM machines WHERE id = ?1",
+        "SELECT provider, kind, size, disk_gb, project FROM machines WHERE id = ?1",
         [id.to_string()],
         |r| {
             Ok(MachineRow {
                 provider: r.get(0)?,
                 kind: r.get(1)?,
                 size: r.get(2)?,
-                project: r.get(3)?,
+                disk_gb: r.get(3)?,
+                project: r.get(4)?,
             })
         },
     )
@@ -61,13 +63,14 @@ fn insert_span(
     start_at: i64,
 ) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO machine_usage (machine, project, provider, kind, size, state, start_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO machine_usage (machine, project, provider, kind, size, disk_gb, state, start_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             machine.to_string(),
             row.project,
             row.provider,
             row.kind,
             row.size,
+            row.disk_gb,
             state,
             start_at
         ],
@@ -165,6 +168,7 @@ pub struct SpanRow {
     pub provider: String,
     pub kind: Option<String>,
     pub size: String,
+    pub disk_gb: Option<u32>,
     pub state: String,
     pub start_at: i64,
     pub end_at: Option<i64>,
@@ -179,7 +183,7 @@ pub fn spans(
     let project = project.map(|p| p.to_string());
     let floor = since.unwrap_or(i64::MIN);
     let mut st = c.prepare(
-        "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.state, u.start_at, u.end_at
+        "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, u.start_at, u.end_at
          FROM machine_usage u LEFT JOIN machines m ON m.id = u.machine
          WHERE (u.end_at IS NULL OR u.end_at > ?1) AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)",
     )?;
@@ -191,9 +195,10 @@ pub fn spans(
             provider: r.get(3)?,
             kind: r.get(4)?,
             size: r.get(5)?,
-            state: r.get(6)?,
-            start_at: r.get(7)?,
-            end_at: r.get(8)?,
+            disk_gb: r.get(6)?,
+            state: r.get(7)?,
+            start_at: r.get(8)?,
+            end_at: r.get(9)?,
         })
     })?
     .collect()

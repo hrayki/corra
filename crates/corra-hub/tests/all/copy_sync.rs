@@ -45,6 +45,7 @@ async fn machine(hub: &Hub, name: &str, provider: &str) -> (Machine, String) {
             kind: None,
             project: None,
             size: String::new(),
+            disk_gb: None,
             token_hash: hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,

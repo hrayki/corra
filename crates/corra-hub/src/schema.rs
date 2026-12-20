@@ -169,6 +169,7 @@ const MIGRATIONS: &[Migration] = &[
     sleep_cleanup_and_provider_env,
     paired_computer_id,
     machine_sleep_and_temp_limits,
+    machine_disks,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1676,6 +1677,15 @@ fn paired_computer_id(tx: &Transaction) -> Result<()> {
         "ALTER TABLE machines ADD COLUMN computer_id TEXT;
          CREATE UNIQUE INDEX machines_by_computer_id ON machines(computer_id)
            WHERE computer_id IS NOT NULL AND status NOT IN ('destroying', 'destroyed');",
+    )?;
+    Ok(())
+}
+
+fn machine_disks(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE projects ADD COLUMN disk_gb INTEGER;
+         ALTER TABLE machines ADD COLUMN disk_gb INTEGER;
+         ALTER TABLE machine_usage ADD COLUMN disk_gb INTEGER;",
     )?;
     Ok(())
 }

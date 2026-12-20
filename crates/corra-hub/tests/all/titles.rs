@@ -36,6 +36,7 @@ async fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<H
             provider: "existing".into(),
             project: None,
             size: "existing".into(),
+            disk_gb: None,
             token_hash: "x".into(),
             provider_ref: None,
             status: MachineStatus::Connected,

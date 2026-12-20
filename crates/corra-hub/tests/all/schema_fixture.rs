@@ -1,5 +1,5 @@
 use corra_hub::blobs::sha256_hex;
-use corra_hub::db::{NewMachine, SCHEMA_VERSION};
+use corra_hub::db::{NewMachine, SCHEMA_VERSION, schema_of};
 use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::*;
 use serde_json::json;
@@ -114,6 +114,7 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
             token_hash: "fixture-token-hash-1".into(),
             provider_ref: None,
             status: MachineStatus::Offline,
@@ -128,6 +129,7 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
             provider: "modal".into(),
             project: Some(project),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: "fixture-token-hash-2".into(),
             provider_ref: Some("sb-fixture".into()),
             status: MachineStatus::Asleep,
@@ -260,6 +262,7 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
             provider: "modal".into(),
             project: Some(p.id),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: "fixture-token-hash-3".into(),
             provider_ref: Some("sb-temporary".into()),
             status: MachineStatus::Connected,
@@ -401,6 +404,39 @@ async fn fixture_image(hub: &HubRef, lead: &Thread) {
     .unwrap();
 }
 
+async fn fixture_disk(hub: &HubRef) {
+    let disk_project = hub
+        .create_project(NewProject {
+            name: "fixture-disk".into(),
+            provider: Some("agent37".into()),
+            kind: Some("performance".into()),
+            size: Some("4x16".into()),
+            disk_gb: Some(80),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let disk_machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "fixture-disk-machine".into(),
+            provider: "agent37".into(),
+            project: Some(disk_project.id),
+            size: "4x16".into(),
+            disk_gb: Some(80),
+            token_hash: "fixture-token-hash-4".into(),
+            provider_ref: Some("inst-fixture".into()),
+            status: MachineStatus::Asleep,
+            kind: Some("performance".into()),
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(disk_machine.id, Some("inst-fixture"))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -486,6 +522,8 @@ async fn make_the_schema_fixture() {
         hub.change_setting(change).await.unwrap();
     }
 
+    fixture_disk(&hub).await;
+
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
     if out.exists() {
         std::fs::remove_file(&out).unwrap();
@@ -523,4 +561,47 @@ async fn the_latest_fixture_keeps_its_sleep_and_temporary_limits() {
     assert_eq!(settings.idle_minutes, 20);
     assert_eq!(settings.max_temporary_machines_per_project, 4);
     assert_eq!(settings.max_temporary_machines_total, 9);
+}
+
+#[tokio::test]
+async fn a_database_from_before_disks_migrates_with_no_disk_chosen() {
+    let dir = fixture_of("corra-v56.db");
+    let hub = migrate(dir.path()).await;
+    assert_eq!(
+        schema_of(&dir.path().join("corra.db")).unwrap(),
+        Some(SCHEMA_VERSION)
+    );
+    let projects = hub.db().projects().await.unwrap();
+    assert!(!projects.is_empty());
+    for p in &projects {
+        assert_eq!(p.disk_gb, None, "{}", p.name);
+    }
+    for m in hub.db().machines().await.unwrap() {
+        assert_eq!(m.disk_gb, None, "{}", m.name);
+    }
+}
+
+#[tokio::test]
+async fn the_current_fixture_keeps_the_disk_its_project_chose() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let p = hub
+        .db()
+        .project_by_name("fixture-disk")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (p.kind.as_deref(), p.size.as_str(), p.disk_gb),
+        (Some("performance"), "4x16", Some(80))
+    );
+    let m = hub
+        .db()
+        .machines()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == "fixture-disk-machine")
+        .unwrap();
+    assert_eq!(m.disk_gb, Some(80));
 }

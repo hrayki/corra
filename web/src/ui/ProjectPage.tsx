@@ -15,7 +15,7 @@ import { putProject } from '../lib/model'
 import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
 import { agoText } from '../lib/format'
-import { kindOf, providerLabel, providerOf } from '../lib/catalog'
+import { diskRange, kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn } from './controls'
 import { Menu } from './menus'
@@ -82,6 +82,11 @@ export function ProjectPage(props: { id: string }) {
   const placeKey = () => (makes() ? p()?.provider : `machine:${p()?.default_machine}`)
   const kinds = () => providerOf(p()?.provider)?.kinds ?? []
   const kind = () => kindOf(p()?.provider, p()?.kind)
+  const diskLimits = () => {
+    const limits = kind()?.limits
+    const project = p()
+    return limits && project ? diskRange(limits, project.size) : undefined
+  }
   const canWake = () => makes() && (!machine() || machine()!.status === 'asleep' || machine()!.status === 'failed')
   const canSleep = () => makes() && awake()
 
@@ -209,7 +214,17 @@ export function ProjectPage(props: { id: string }) {
                     </Menu>
                   </Show>
                   <Show when={makes() && kind()?.limits}>
-                    {(l) => <LimitPicker limits={l()} size={p()!.size} pill={pickBtn} onChange={(size) => void update({ size })} />}
+                    {(l) => (
+                      <LimitPicker
+                        limits={l()}
+                        size={p()!.size}
+                        pill={pickBtn}
+                        provider={p()!.provider}
+                        diskGb={p()!.disk_gb}
+                        onChange={(size) => void update({ size })}
+                        onDiskChange={(disk_gb) => void update({ disk_gb })}
+                      />
+                    )}
                   </Show>
                 </div>
                 <div
@@ -311,6 +326,7 @@ export function ProjectPage(props: { id: string }) {
                       : providerOf(p()?.provider)?.sleep_keeps_machine
                         ? ' A change to its kind or limit applies once its machine is deleted and made again.'
                         : ' A change to its kind or limit applies at its next wake.'}
+                    <Show when={diskLimits()}> A bigger disk grows at its next wake; a smaller one applies to its next machine.</Show>
                   </p>
                 </Show>
               </div>

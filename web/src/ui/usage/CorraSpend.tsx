@@ -11,6 +11,7 @@ const projectName = (id: string) => state.projects[id]?.name ?? 'Deleted project
 const machineProject = (m: MachineSpend) => (m.project ? projectName(m.project) : 'No project')
 const machineDetail = (m: MachineSpend) => {
   const parts = [`${m.provider_label}${m.kind ? ` ${m.kind}` : ''}`, m.size]
+  if (m.disk_gb) parts.push(`${m.disk_gb} GB disk`)
   if (m.awake_ms > 0) parts.push(`awake ${duration(m.awake_ms)}`)
   if (m.asleep_ms > 0) parts.push(`asleep ${duration(m.asleep_ms)}`)
   return parts.join(' · ')

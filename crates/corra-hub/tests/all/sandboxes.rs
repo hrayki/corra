@@ -116,6 +116,7 @@ fn req(name: &str, size: &str) -> CreateRequest {
         machine: new_id(),
         kind: "sandbox".into(),
         size: Size::parse(size),
+        disk_gb: None,
         env: vec![
             ("CORRA_HUB".into(), "https://hub.example".into()),
             ("CORRA_TOKEN".into(), "cm_secret".into()),
@@ -417,9 +418,11 @@ fn daytona_cloud(
     tag: String,
 ) -> impl Fn(&Req) -> Response + Send + Sync + 'static {
     let sandboxes: Arc<Mutex<HashMap<String, &'static str>>> = Arc::default();
+    let disks: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
     let images: Arc<Mutex<u32>> = Arc::default();
     move |r: &Req| {
         let mut s = sandboxes.lock().unwrap();
+        let mut disks = disks.lock().unwrap();
         let parts: Vec<&str> = r.path.trim_start_matches('/').split('/').collect();
         match (r.method.as_str(), parts.as_slice()) {
             ("POST", ["images"]) => {
@@ -435,6 +438,7 @@ fn daytona_cloud(
             }
             ("POST", ["sandboxes"]) => {
                 s.insert("sb-1".into(), "pending");
+                disks.insert("sb-1".into(), r.json()["disk"].as_u64().unwrap_or(3) as u32);
                 status(
                     202,
                     json!({ "id": "sb-1", "name": r.json()["name"], "status": "pending",
@@ -467,9 +471,17 @@ fn daytona_cloud(
                     };
                     s.insert(id.to_string(), next);
                     ok(json!({ "id": id, "status": next, "class": "linux",
+                        "disk": disks.get(*id).copied().unwrap_or(3),
                         "toolbox_proxy_url": format!("{}/toolbox", base.lock().unwrap()) }))
                 }
             },
+            ("POST", ["sandboxes", id, "resize"]) => {
+                disks.insert(id.to_string(), r.json()["disk"].as_u64().unwrap() as u32);
+                ok(
+                    json!({ "id": id, "status": s.get(*id).copied().unwrap_or("stopped"),
+                    "disk": disks.get(*id).copied().unwrap_or(3) }),
+                )
+            }
             ("POST", ["sandboxes", id, "stop"]) => {
                 s.insert(id.to_string(), "stopping");
                 status(202, json!({ "id": id, "status": "stopping" }))
@@ -549,6 +561,10 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
         json!({ "timeout_seconds": 86400, "on_timeout": "stop", "idle_expiry_seconds": -1 })
     );
     assert!(made.get("env").is_none());
+    assert!(
+        made.get("disk").is_none(),
+        "no chosen disk sends none: {made}"
+    );
     assert_eq!(reqs[4].query["wait"], "running");
     let process = reqs[5].json();
     assert_eq!(process["kind"], "exec");
@@ -593,6 +609,75 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     p.forget(&hub, &id).await.unwrap();
     assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Gone);
     p.destroy(&hub, &id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_daytona_sandbox_takes_a_chosen_disk_and_only_grows_it_on_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]).await;
+    let builds = Arc::new(Mutex::new(0));
+    let base = Arc::new(Mutex::new(String::new()));
+    let (url, log) = fake(daytona_cloud(builds, base.clone(), hub_tag(&hub).await)).await;
+    *base.lock().unwrap() = url.clone();
+    hub.secrets().set("daytona.api_url", &url).await.unwrap();
+    let p = Daytona::with_api("http://127.0.0.1:1", quick_waits());
+
+    let mut chosen = req("corra-web-a1b2c3", "4x8");
+    chosen.disk_gb = Some(6);
+    let id = p.create(&hub, chosen).await.unwrap();
+    let reqs = take(&log);
+    let made = reqs
+        .iter()
+        .find(|r| r.line() == "POST /sandboxes")
+        .unwrap()
+        .json();
+    assert_eq!(made["disk"], 6);
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&log);
+    let mut smaller = req("x", "4x8");
+    smaller.disk_gb = Some(4);
+    p.wake(&hub, &id, smaller).await.unwrap();
+    let shown = lines(&take(&log));
+    assert!(
+        !shown.iter().any(|l| l.contains("resize")),
+        "a smaller chosen disk must not resize down: {shown:?}"
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&log);
+    let mut bigger = req("x", "4x8");
+    bigger.disk_gb = Some(10);
+    p.wake(&hub, &id, bigger).await.unwrap();
+    let reqs = take(&log);
+    let resized = reqs
+        .iter()
+        .find(|r| r.line() == "POST /sandboxes/sb-1/resize")
+        .expect("a bigger chosen disk resizes on wake");
+    assert_eq!(resized.json(), json!({ "disk": 10 }));
+    let start_at = reqs
+        .iter()
+        .position(|r| r.line() == "POST /sandboxes/sb-1/start")
+        .unwrap();
+    let resize_at = reqs
+        .iter()
+        .position(|r| r.line() == "POST /sandboxes/sb-1/resize")
+        .unwrap();
+    assert!(
+        resize_at < start_at,
+        "the disk grows before the sandbox starts"
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&log);
+    let mut same = req("x", "4x8");
+    same.disk_gb = Some(10);
+    p.wake(&hub, &id, same).await.unwrap();
+    let shown = lines(&take(&log));
+    assert!(
+        !shown.iter().any(|l| l.contains("resize")),
+        "an unchanged disk needs no resize: {shown:?}"
+    );
 }
 
 #[tokio::test]

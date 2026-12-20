@@ -69,6 +69,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        disk_gb: Option<u32>,
         #[serde(default)]
         rules: String,
         #[serde(default)]
@@ -388,6 +391,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        disk_gb: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         settings: Option<AgentSettings>,
@@ -855,6 +861,9 @@ pub struct MachineSpend {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub kind: Option<String>,
     pub size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disk_gb: Option<u32>,
     pub awake_ms: u64,
     pub asleep_ms: u64,
     pub usd: f64,

@@ -602,6 +602,7 @@ async fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
             status: MachineStatus::Connected,
             project: Some(project),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: "h".into(),
             provider_ref: None,
         })
@@ -762,6 +763,7 @@ async fn machine(
             status: MachineStatus::Connected,
             project,
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: format!("{name}-hash"),
             provider_ref: None,
         })

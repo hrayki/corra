@@ -185,6 +185,7 @@ async fn create_phone_machine(hub: &HubRef, generation: u64) -> Result<MachineId
             provider: PROVIDER.into(),
             project: None,
             size,
+            disk_gb: None,
             token_hash: hash_token(&new_token("cm")),
             provider_ref: None,
             status: MachineStatus::Creating,

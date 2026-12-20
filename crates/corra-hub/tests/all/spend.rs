@@ -20,6 +20,7 @@ async fn machine(
         provider: provider.into(),
         project: None,
         size: size.into(),
+        disk_gb: None,
         token_hash: format!("hash-{name}"),
         provider_ref: None,
         status,
@@ -60,7 +61,7 @@ async fn a_machine_awake_across_a_size_change_prices_each_size_for_its_share() {
     )
     .await;
     db.set_machine_awake(id, Some(T0)).await.unwrap();
-    db.set_machine_kind_size_at(id, "vm", "4x8", T0 + HOUR)
+    db.set_machine_kind_size_at(id, "vm", "4x8", None, T0 + HOUR)
         .await
         .unwrap();
     let got = report(&db, T0 + 2 * HOUR).await;
@@ -71,8 +72,8 @@ async fn a_machine_awake_across_a_size_change_prices_each_size_for_its_share() {
     assert_eq!((large.awake_ms, large.asleep_ms), (HOUR as u64, 0));
     assert_eq!(small.name, "resized");
     assert_eq!(small.project, None);
-    let small_cost = pricing::machine_cost("modal", Some("vm"), "2x4", false, HOUR).unwrap();
-    let large_cost = pricing::machine_cost("modal", Some("vm"), "4x8", false, HOUR).unwrap();
+    let small_cost = pricing::machine_cost("modal", Some("vm"), "2x4", None, false, HOUR).unwrap();
+    let large_cost = pricing::machine_cost("modal", Some("vm"), "4x8", None, false, HOUR).unwrap();
     assert!((small.usd - small_cost).abs() < 1e-12, "{}", small.usd);
     assert!((large.usd - large_cost).abs() < 1e-12, "{}", large.usd);
     assert!(large_cost > small_cost);
@@ -102,8 +103,8 @@ async fn a_machine_asleep_pays_only_its_disk_where_the_provider_bills_it() {
     assert_eq!(got.machines.len(), 1, "{:?}", got.machines);
     let row = &got.machines[0];
     assert_eq!((row.awake_ms, row.asleep_ms), (0, HOUR as u64));
-    let disk_only = pricing::machine_cost("agent37", Some("vm"), "2x4", true, HOUR).unwrap();
-    let awake = pricing::machine_cost("agent37", Some("vm"), "2x4", false, HOUR).unwrap();
+    let disk_only = pricing::machine_cost("agent37", Some("vm"), "2x4", None, true, HOUR).unwrap();
+    let awake = pricing::machine_cost("agent37", Some("vm"), "2x4", None, false, HOUR).unwrap();
     assert!(disk_only > 0.0);
     assert!(awake > disk_only);
     assert!((row.usd - disk_only).abs() < 1e-12, "{}", row.usd);
@@ -142,7 +143,7 @@ async fn an_awake_machine_survives_a_hub_restart_without_losing_or_doubling_its_
         (got.machines[0].awake_ms, got.machines[0].asleep_ms),
         (HOUR as u64, 0)
     );
-    let expected = pricing::machine_cost("modal", Some("vm"), "4x8", false, HOUR).unwrap();
+    let expected = pricing::machine_cost("modal", Some("vm"), "4x8", None, false, HOUR).unwrap();
     assert!((got.machines[0].usd - expected).abs() < 1e-12);
     let c = rusqlite::Connection::open(&path).unwrap();
     let rows: i64 = c
@@ -188,9 +189,9 @@ async fn an_agent37_vm_with_no_project_is_priced_and_shown_under_its_own_name() 
     assert_eq!(row.project, None);
     assert_eq!(row.provider, "agent37");
     assert_eq!(row.provider_label, "Agent37");
-    let vm = pricing::machine_cost("agent37", Some("vm"), "4x8", false, HOUR).unwrap();
+    let vm = pricing::machine_cost("agent37", Some("vm"), "4x8", None, false, HOUR).unwrap();
     let container =
-        pricing::machine_cost("agent37", Some("container"), "4x8", false, HOUR).unwrap();
+        pricing::machine_cost("agent37", Some("container"), "4x8", None, false, HOUR).unwrap();
     assert!(vm > container);
     assert!((row.usd - vm).abs() < 1e-12, "{}", row.usd);
     let c = rusqlite::Connection::open(&path).unwrap();
@@ -205,9 +206,46 @@ async fn an_agent37_vm_with_no_project_is_priced_and_shown_under_its_own_name() 
 }
 
 #[tokio::test]
+async fn agent37_performance_and_a_chosen_disk_are_priced_as_billed() {
+    let hour = HOUR;
+    let container =
+        pricing::machine_cost("agent37", Some("container"), "4x8", None, false, hour).unwrap();
+    let vm = pricing::machine_cost("agent37", Some("vm"), "4x8", None, false, hour).unwrap();
+    let performance =
+        pricing::machine_cost("agent37", Some("performance"), "4x8", None, false, hour).unwrap();
+    assert!(vm > container, "{vm} vs {container}");
+    assert!(performance > vm, "{performance} vs {vm}");
+    let compute = 4.0 * pricing::AGENT37_CPU.usd + 8.0 * pricing::AGENT37_MEMORY.usd;
+    let month = hour as f64 / 3_600_000.0 / 730.0;
+    let expected = (compute * pricing::AGENT37_PERFORMANCE_COMPUTE.factor
+        + 40.0 * pricing::AGENT37_DISK.usd)
+        * month;
+    assert!(
+        (performance - expected).abs() < 1e-12,
+        "{performance} vs {expected}"
+    );
+
+    let big_disk =
+        pricing::machine_cost("agent37", Some("performance"), "4x8", Some(100), true, hour)
+            .unwrap();
+    let default_disk =
+        pricing::machine_cost("agent37", Some("performance"), "4x8", None, true, hour).unwrap();
+    assert!(big_disk > default_disk, "{big_disk} vs {default_disk}");
+    assert!(
+        (big_disk - 100.0 * pricing::AGENT37_DISK.usd * month).abs() < 1e-12,
+        "{big_disk}"
+    );
+    assert!(
+        (default_disk - 40.0 * pricing::AGENT37_DISK.usd * month).abs() < 1e-12,
+        "{default_disk}"
+    );
+}
+
+#[tokio::test]
 async fn sprites_and_e2b_are_priced_at_the_shapes_their_providers_make() {
     let hour = HOUR;
-    let sprites = pricing::machine_cost("sprites", Some("sprite"), "4x8", false, hour).unwrap();
+    let sprites =
+        pricing::machine_cost("sprites", Some("sprite"), "4x8", None, false, hour).unwrap();
     let expected = (pricing::SPRITES_CPUS * pricing::SPRITES_CPU.usd
         + pricing::SPRITES_MEMORY_GB * pricing::SPRITES_MEMORY.usd
         + pricing::SPRITES_DISK_GB * pricing::SPRITES_HOT_STORAGE.usd)
@@ -216,7 +254,7 @@ async fn sprites_and_e2b_are_priced_at_the_shapes_their_providers_make() {
         (sprites - expected).abs() < 1e-12,
         "{sprites} vs {expected}"
     );
-    let e2b = pricing::machine_cost("e2b", Some("sandbox"), "4x8", false, hour).unwrap();
+    let e2b = pricing::machine_cost("e2b", Some("sandbox"), "4x8", None, false, hour).unwrap();
     let expected = (pricing::E2B_CPUS * pricing::E2B_CPU.usd
         + pricing::E2B_MEMORY_GB * pricing::E2B_MEMORY.usd)
         * (hour as f64 / 1000.0);

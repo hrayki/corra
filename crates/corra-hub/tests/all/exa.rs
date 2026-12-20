@@ -208,6 +208,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             provider: "existing".into(),
             project: None,
             size: "existing".into(),
+            disk_gb: None,
             token_hash: hash_token(&new_token("cm")),
             provider_ref: None,
             status: MachineStatus::Connected,

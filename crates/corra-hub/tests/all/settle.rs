@@ -89,6 +89,7 @@ async fn machine(
             status: MachineStatus::Connected,
             project: Some(project),
             size: "4x8".into(),
+            disk_gb: None,
             token_hash: format!("hash-{name}"),
             provider_ref: provider_ref.map(String::from),
         })
