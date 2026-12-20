@@ -2,7 +2,7 @@ export * from '../../src/lib/transport'
 
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 
-export type Call = { op: string; settings?: unknown }
+export type Call = { op: string; settings?: unknown; name?: string }
 
 declare global {
   interface Window {
@@ -77,7 +77,16 @@ function applySettings(change: Partial<HubSettings> & Record<string, unknown>): 
 
 export function call(c: Call): Promise<unknown> {
   calls.push(c)
-  if (c.op === 'hub_version') return new Promise(() => {})
+  if (c.op === 'hub_version') {
+    return Promise.resolve({
+      version: '2026.12.17-120000-abcdef0',
+      managed: true,
+      latest: '2026.12.17-120000-abcdef0',
+      checked_at: Date.now(),
+      trial: false,
+      previous_too_old: false,
+    })
+  }
   if (c.op === 'sessions' || c.op === 'list_secrets') return Promise.resolve([])
   if (c.op === 'set_settings') {
     const change = (c.settings ?? {}) as Partial<HubSettings> & Record<string, unknown>

@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
+import Smartphone from 'lucide-solid/icons/smartphone'
 import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
@@ -18,7 +19,9 @@ import { Dot } from '../status'
 import { href } from '../../lib/route'
 import { go } from '../../lib/nav'
 import { useAction } from '../../lib/action'
-import { LinkBtn, code } from './shared'
+import { Menu } from '../menus'
+import type { SettingChange } from '../../proto/SettingChange'
+import { FlashNote, LinkBtn, code, useFlash } from './shared'
 
 const byState = (a: Machine, b: Machine) =>
   Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at
@@ -57,6 +60,7 @@ export function MachinesPage() {
   return (
     <Page title="Machines" subtitle={machines().length ? `${awake()} awake · ${machines().length} in all` : undefined}>
       <IdleMachines />
+      <Phone />
       <Projects list={projects()} />
       <TemporaryMachines />
       <PairedComputers list={pairedList()} />
@@ -69,6 +73,7 @@ export function MachinesPage() {
 
 function IdleMachines() {
   const [error, setError] = createSignal('')
+  const flash = useFlash()
   const act = useAction(setError)
   const [draft, setDraft] = createSignal<string | null>(null)
   let seq = 0
@@ -83,10 +88,11 @@ function IdleMachines() {
     }
     const mine = ++seq
     setDraft(trimmed)
-    await act.run(async () => {
+    const ok = await act.run(async () => {
       await updateSettings({ idle_minutes: n })
       if (mine === seq) setDraft(null)
     })
+    if (ok) flash.flash()
   }
   const typed = () => {
     const v = draft()?.trim()
@@ -126,7 +132,63 @@ function IdleMachines() {
               }}
             />
             <span class="text-mute">minutes</span>
+            <FlashNote show={flash.on()} />
           </Row>
+        </Card>
+        <Problem text={error()} />
+      </Section>
+    </Show>
+  )
+}
+
+const PHONE_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64']
+const phoneSizeLabel = (size: string) => {
+  const [cpu, memory] = size.split('x')
+  return `${cpu} CPUs, ${memory} GB`
+}
+
+function Phone() {
+  const { run, busy, error } = useAction()
+  const flash = useFlash()
+  const on = () => state.settings?.phone ?? false
+  const size = () => state.settings?.phone_size ?? '4x8'
+  const set = async (change: SettingChange) => {
+    const ok = await run(() => updateSettings(change))
+    if (ok) flash.flash()
+  }
+  return (
+    <Show when={hubConnected()}>
+      <Section title="Android phone" hint="One Android 14 phone for the whole hub. Threads get the phone tools while it is on.">
+        <Card>
+          <Row
+            icon={
+              <IconBox>
+                <Smartphone size={16} />
+              </IconBox>
+            }
+            title="Android phone"
+            detail="Turning it off deletes the phone machine and its apps."
+          >
+            <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v })} />
+            <FlashNote show={flash.on()} />
+          </Row>
+          <Show when={on()}>
+            <Row title="Size" detail="An Android emulator needs at least 8 GB of memory. 4 CPUs and 8 GB is the default.">
+              <Menu
+                label="The phone's size"
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint"
+                items={PHONE_SIZES.map((s) => ({
+                  label: phoneSizeLabel(s),
+                  checked: s === size(),
+                  onSelect: () => void set({ phone_size: s }),
+                }))}
+              >
+                <span>{phoneSizeLabel(size())}</span>
+                <ChevronDown size={13} class="text-faint" />
+              </Menu>
+              <FlashNote show={flash.on()} />
+            </Row>
+          </Show>
         </Card>
         <Problem text={error()} />
       </Section>
@@ -198,6 +260,7 @@ function TemporaryMachines() {
 
 function TemporaryLimitField(props: { label: string; saved: number; save: (n: number) => Promise<unknown>; onError: (e: string) => void }) {
   const { run } = useAction(props.onError)
+  const flash = useFlash()
   const [draft, setDraft] = createSignal<string | null>(null)
   const shown = () => draft() ?? String(props.saved)
   const commit = () => {
@@ -213,24 +276,30 @@ function TemporaryLimitField(props: { label: string; saved: number; save: (n: nu
       setDraft(null)
       return
     }
-    void run(async () => {
-      await props.save(n)
-      setDraft(null)
-    })
+    void (async () => {
+      const ok = await run(async () => {
+        await props.save(n)
+        setDraft(null)
+      })
+      if (ok) flash.flash()
+    })()
   }
   return (
-    <input
-      data-ui="input"
-      aria-label={props.label}
-      class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
-      inputmode="numeric"
-      value={shown()}
-      onInput={(e) => setDraft(e.currentTarget.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') commit()
-      }}
-    />
+    <span class="inline-flex items-center gap-2">
+      <input
+        data-ui="input"
+        aria-label={props.label}
+        class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+        inputmode="numeric"
+        value={shown()}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit()
+        }}
+      />
+      <FlashNote show={flash.on()} />
+    </span>
   )
 }
 

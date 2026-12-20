@@ -11,7 +11,7 @@ import { Btn, inputClass } from '../controls'
 import { AddRow, InlineConfirm } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
-import { ExtLink, KeyRow } from './shared'
+import { ExtLink, FlashNote, KeyRow, useFlash } from './shared'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
 import { hubConnected, state } from '../../lib/state'
@@ -285,10 +285,11 @@ function EnvVars() {
   }
   const add = async () => {
     if (!ready()) return
-    return run(async () => {
+    const ok = await run(async () => {
       await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
       close()
     })
+    return ok
   }
   return (
     <Section title="Env vars" hint="Attached on each project's page">
@@ -328,6 +329,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
   const { run, error, fail: setError } = useAction()
+  const flash = useFlash()
   const users = () => usedBy(props.e.key)
   const toggle = () => {
     setLabel(props.e.label)
@@ -337,10 +339,12 @@ function EnvRow(props: { e: EnvSecret }) {
     setEditing(!editing())
   }
   const save = async () => {
-    return run(async () => {
+    const ok = await run(async () => {
       await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
       setEditing(false)
     })
+    if (ok) flash.flash()
+    return ok
   }
   return (
     <>
@@ -366,6 +370,7 @@ function EnvRow(props: { e: EnvSecret }) {
         <Btn small kind={editing() ? 'ghost' : 'plain'} class="min-w-[4.5rem]" onClick={toggle}>
           {editing() ? 'Cancel' : 'Edit'}
         </Btn>
+        <FlashNote show={flash.on()} />
       </Row>
       <Show when={editing()}>
         <div class={envGrid}>

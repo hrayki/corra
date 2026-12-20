@@ -124,7 +124,8 @@ test('the desktop app card is on the Hub page and not on General', async () => {
     await page.getByText('Local runner').waitFor({ timeout: 5000 })
     await page.getByText('App version').waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
-    await page.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
+    const desktopApp = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Desktop app' }) })
+    await desktopApp.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
   })
 })
 
@@ -216,6 +217,8 @@ test('the Android phone switch turns the hub phone on and offers its size', asyn
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/general`)
+    assert.equal(await page.getByRole('switch', { name: 'Android phone', exact: true }).count(), 0)
+    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
     const toggle = page.getByRole('switch', { name: 'Android phone', exact: true })
     await toggle.waitFor({ timeout: 5000 })
     assert.equal(await toggle.getAttribute('aria-checked'), 'false')
@@ -397,6 +400,134 @@ test('switching settings sections resets the scroll position', async () => {
     await page.waitForFunction(() => document.querySelector('div.overflow-y-auto')?.scrollTop === 0, undefined, {
       timeout: 3000,
     })
+  } finally {
+    await context.close()
+  }
+})
+
+test('thread behaviour lives on Agents, the phone on Machines, and General keeps appearance and notifications', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/general`)
+    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 5000 })
+    await page.getByRole('heading', { name: 'Notifications' }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByText('Auto-compact', { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('heading', { name: 'Threads' }).count(), 0)
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    await page.getByRole('heading', { name: 'Threads' }).waitFor({ timeout: 5000 })
+    const threads = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Threads' }) })
+    await threads.getByText('Auto-compact', { exact: true }).waitFor({ timeout: 5000 })
+    await threads.getByText('Compact idle threads', { exact: true }).waitFor({ timeout: 5000 })
+    await threads.getByText('Auto-resume after usage limit', { exact: true }).waitFor({ timeout: 5000 })
+    await threads.getByText('Auto-settle idle threads', { exact: true }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByRole('heading', { name: 'Android phone' }).count(), 0)
+    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
+    await page.getByRole('heading', { name: 'Android phone' }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByText('Auto-compact', { exact: true }).count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('the auto-compact help names what each harness does with Custom and Off', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    const threads = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Threads' }) })
+    await threads.getByText(/784,800/).waitFor({ timeout: 5000 })
+    const detail = await threads.getByText(/Compacts a long thread/).innerText()
+    assert.match(detail, /Custom and Off apply to Claude Code/)
+    assert.match(detail, /Custom applies to Codex: larger windows widen its context window/)
+    assert.match(detail, /Off doesn't change it/)
+    assert.match(detail, /Off applies to OpenCode; Custom doesn't/)
+    assert.match(detail, /Antigravity keeps its own compaction, unchanged by Custom and Off/)
+  } finally {
+    await context.close()
+  }
+})
+
+test('saving shared rules and the git identity shows Saved beside the control', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    const rules = page.getByLabel('Shared rules')
+    await rules.waitFor({ timeout: 5000 })
+    await rules.fill('saved rules')
+    await rules.locator('..').getByRole('button', { name: 'Save' }).click()
+    await page.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
+    const git = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Git identity/ }) })
+    await git.getByLabel('Name').fill('Ada')
+    await git.getByRole('button', { name: 'Save', exact: true }).click()
+    await git.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
+    await page.waitForFunction(() =>
+      window.settingsCalls.some(
+        (c) => c.op === 'set_settings' && (c.settings as { git_identity?: { name: string } }).git_identity?.name === 'Ada',
+      ),
+    )
+  } finally {
+    await context.close()
+  }
+})
+
+test('saving a key shows Saved beside its row', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/keys`)
+    const services = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Services' }) })
+    await services.waitFor({ timeout: 5000 })
+    await services.getByRole('button', { name: 'Add', exact: true }).first().click()
+    await page.getByLabel('Exa').fill('exa-test-key')
+    await page.getByLabel('Exa').locator('..').getByRole('button', { name: 'Save', exact: true }).click()
+    await services.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'set_secret' && c.name === 'exa.api_key'))
+  } finally {
+    await context.close()
+  }
+})
+
+test('checking the hub version shows Checked beside Check now', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/hub`)
+    const version = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Hub version' }) })
+    await version.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
+    await version.getByRole('button', { name: 'Check now' }).click()
+    await version.getByRole('status').filter({ hasText: 'Checked' }).waitFor({ timeout: 3000 })
+  } finally {
+    await context.close()
+  }
+})
+
+test('every settings page fits a 320px wide screen without sideways scrolling', async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  const page = await context.newPage()
+  try {
+    const pages: [string, string][] = [
+      ['general', 'Appearance'],
+      ['agents', 'Agents'],
+      ['keys', 'Keys'],
+      ['machines', 'Machines'],
+      ['hub', 'Hub'],
+    ]
+    for (const [pageKey, heading] of pages) {
+      await page.goto(`${base}tests/settings/index.html#/settings/${pageKey}`)
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ timeout: 5000 })
+      const widths = await page.evaluate(() => {
+        const pane = document.querySelector('div.overflow-y-auto')
+        return {
+          doc: document.documentElement.scrollWidth,
+          paneScroll: pane?.scrollWidth ?? 0,
+          paneClient: pane?.clientWidth ?? 0,
+        }
+      })
+      assert.ok(widths.doc <= 320, `${pageKey} document is ${widths.doc}px wide`)
+      assert.ok(widths.paneScroll <= widths.paneClient + 1, `${pageKey} pane scrolls sideways: ${JSON.stringify(widths)}`)
+    }
   } finally {
     await context.close()
   }

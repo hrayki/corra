@@ -8,6 +8,10 @@ import type { Project } from '../../src/proto/Project'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 import type { Thread } from '../../src/proto/Thread'
 import { initialSettings } from './transport'
+import { blankHarness } from '../../src/lib/harness'
+import type { AgentKind } from '../../src/proto/AgentKind'
+import type { Compaction } from '../../src/proto/Compaction'
+import type { HarnessInfo } from '../../src/proto/HarnessInfo'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
@@ -61,6 +65,19 @@ const thread = (id: string, projectId: string): Thread => ({
   updated_at: 1,
   nested: false,
 })
+
+const harness = (kind: AgentKind, name: string, compaction: Compaction): HarnessInfo => ({
+  ...blankHarness(kind),
+  name,
+  compaction,
+})
+
+const harnesses = [
+  harness('claude', 'Claude Code', { command: '/compact', cache_minutes: 60, key_cache_minutes: 5, auto_off: true, auto_window: true }),
+  harness('codex', 'Codex', { command: '/compact', cache_minutes: 30, key_cache_minutes: 30, auto_off: false, auto_window: true }),
+  harness('opencode', 'OpenCode', { command: '/compact', auto_off: true, auto_window: false }),
+  harness('antigravity', 'Antigravity', { auto_off: false, auto_window: false }),
+]
 
 const providers = [
   provider({ name: 'modal', label: 'Modal', creates_machines: true }),
@@ -168,6 +185,7 @@ setState({
     recentFolders: [],
   },
   providers,
+  harnesses,
   projects: Object.fromEntries(projects.map((p) => [p.id, p])),
   machines: Object.fromEntries(machines.map((m) => [m.id, m])),
   threads: { 't-alpha': thread('t-alpha', 'p-alpha') },

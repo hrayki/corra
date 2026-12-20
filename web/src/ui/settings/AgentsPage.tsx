@@ -18,8 +18,9 @@ import { Btn, InlineConfirm, Toggle, inputClass } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { TextBox } from '../SetupFields'
-import { ExtLink, KeyRow, code, hasSecret } from './shared'
+import { ExtLink, FlashNote, KeyRow, code, hasSecret, useFlash } from './shared'
 import { Skills } from './Skills'
+import { Threads } from './Threads'
 
 const NONE: SharedAgentSettings = {
   rules: '',
@@ -86,13 +87,19 @@ export function AgentsPage() {
       <Skills />
       <GitIdentity />
       <Switches />
+      <Threads />
     </Page>
   )
 }
 
 function Rules() {
   const { run, busy, error } = useAction()
-  const save = (text: string) => run(() => updateSettings({ agent_rules: text }))
+  const flash = useFlash()
+  const save = async (text: string) => {
+    const ok = await run(() => updateSettings({ agent_rules: text }))
+    if (ok) flash.flash()
+    return ok
+  }
   return (
     <Section title="Rules" hint="Every agent reads these in every project, before the project's own.">
       <TextBox
@@ -105,7 +112,10 @@ function Rules() {
         busy={busy()}
         onSave={save}
       />
-      <Problem text={error()} />
+      <div class="flex flex-wrap items-center gap-x-3">
+        <FlashNote show={flash.on()} />
+        <Problem text={error()} />
+      </div>
     </Section>
   )
 }
@@ -114,15 +124,18 @@ function GitIdentity() {
   const [name, setName] = createSignal<string | null>(null)
   const [email, setEmail] = createSignal<string | null>(null)
   const { run, busy, error } = useAction()
+  const flash = useFlash()
   const shownName = () => name() ?? shared().git_name
   const shownEmail = () => email() ?? shared().git_email
   const dirty = () => shownName() !== shared().git_name || shownEmail() !== shared().git_email
-  const save = () =>
-    run(async () => {
+  const save = async () => {
+    const ok = await run(async () => {
       await updateSettings({ git_identity: { name: shownName().trim(), email: shownEmail().trim() } })
       setName(null)
       setEmail(null)
     })
+    if (ok) flash.flash()
+  }
   return (
     <Section title="Git identity" hint="On the agents' commits. Empty leaves it to each machine.">
       <Card>
@@ -152,6 +165,7 @@ function GitIdentity() {
             <Btn small kind="primary" class="max-md:h-10" disabled={!dirty() || busy()} onClick={() => void save()}>
               Save
             </Btn>
+            <FlashNote show={flash.on()} />
             <Show when={dirty()}>
               <Btn
                 small
@@ -183,6 +197,11 @@ function SettingSwitch(props: {
   change: (on: boolean) => SettingChange
   run: (f: () => Promise<unknown>) => Promise<boolean>
 }) {
+  const flash = useFlash()
+  const setOn = async (on: boolean) => {
+    const ok = await props.run(() => updateSettings(props.change(on)))
+    if (ok) flash.flash()
+  }
   return (
     <Row
       wide
@@ -196,12 +215,8 @@ function SettingSwitch(props: {
         </>
       }
     >
-      <Toggle
-        label={props.title}
-        on={props.on}
-        disabled={props.busy}
-        onChange={(on) => void props.run(() => updateSettings(props.change(on)))}
-      />
+      <Toggle label={props.title} on={props.on} disabled={props.busy} onChange={(on) => void setOn(on)} />
+      <FlashNote show={flash.on()} />
     </Row>
   )
 }

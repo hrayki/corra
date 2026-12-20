@@ -29,7 +29,7 @@ import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
 import { AddRow, InlineConfirm } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
-import { DaysField } from './shared'
+import { DaysField, FlashNote, useFlash } from './shared'
 import { Dot } from '../status'
 import { errorText, useAction, type Action } from '../../lib/action'
 
@@ -86,11 +86,13 @@ function Version() {
   onCleanup(() => clearInterval(every))
   const [error, setError] = createSignal('')
   const [log, setLog] = createSignal(false)
+  const checked = useFlash()
   const checkNow = async () => {
     setChecking(true)
     setError('')
     try {
       mutate(await call({ op: 'hub_version', check: true }))
+      checked.flash()
     } catch (e) {
       setError(errorText(e))
     }
@@ -142,6 +144,7 @@ function Version() {
             <Btn small kind="ghost" class="max-md:h-10" disabled={checking()} onClick={() => void checkNow()}>
               {checking() ? 'Checking…' : 'Check now'}
             </Btn>
+            <FlashNote show={checked.on() && !checking()} text="Checked" />
           </Show>
         </Row>
         <Show when={update() && !retry()}>
@@ -293,6 +296,7 @@ function sessionDetail(s: SignedIn): string {
 
 function Devices() {
   const [code, setCode] = createSignal('')
+  const flash = useFlash()
   const { run, error, fail: setError } = useAction()
   const [sessions, { refetch }] = createResource(
     () => hubConnected(),
@@ -342,9 +346,12 @@ function Devices() {
                     : 'Signs this device out of the hub. It stops getting the hub’s notifications.'
                 }
                 onConfirm={() =>
-                  (s.current ? signOutHere() : call({ op: 'revoke_session', session: s.id }).then(() => refetch())).catch((e) =>
-                    setError(errorText(e)),
-                  )
+                  (s.current
+                    ? signOutHere()
+                    : call({ op: 'revoke_session', session: s.id })
+                        .then(() => refetch())
+                        .then(() => flash.flash())
+                  ).catch((e) => setError(errorText(e)))
                 }
               />
             </Row>
@@ -370,7 +377,10 @@ function Devices() {
           </div>
         </Show>
       </Card>
-      <Problem text={error()} />
+      <div class="flex flex-wrap items-center gap-x-3">
+        <FlashNote show={flash.on()} text="Signed out" />
+        <Problem text={error()} />
+      </div>
     </Section>
   )
 }
@@ -408,7 +418,15 @@ function Trash() {
       .sort((a, b) => (b.hidden_at ?? 0) - (a.hidden_at ?? 0)),
   )
   const [error, setError] = createSignal('')
-  const run = (p: Promise<unknown>) => p.catch((e) => setError(errorText(e)))
+  const flash = useFlash()
+  const [flashText, setFlashText] = createSignal('Restored')
+  const act = (p: Promise<unknown>, text: string) =>
+    p
+      .then(() => {
+        setFlashText(text)
+        flash.flash()
+      })
+      .catch((e) => setError(errorText(e)))
   const count = () => threads().length
   return (
     <Section title="Trash" hint={count() ? `${count()} ${count() === 1 ? 'thread' : 'threads'}` : undefined}>
@@ -419,7 +437,11 @@ function Trash() {
               title={<span class="min-w-0 truncate">{t.title}</span>}
               detail={`${state.projects[t.project]?.name ?? 'No project'} · trashed ${agoText(t.hidden_at!)}`}
             >
-              <Btn small class="max-md:h-10" onClick={() => void run(call({ op: 'update_thread', thread: t.id, hidden: false }))}>
+              <Btn
+                small
+                class="max-md:h-10"
+                onClick={() => void act(call({ op: 'update_thread', thread: t.id, hidden: false }), 'Restored')}
+              >
                 <Undo2 size={14} />
                 Restore
               </Btn>
@@ -430,13 +452,16 @@ function Trash() {
                 danger
                 class="max-md:h-10"
                 detail="Deletes this thread forever. It cannot be restored from the trash."
-                onConfirm={() => run(call({ op: 'delete_thread', thread: t.id }))}
+                onConfirm={() => act(call({ op: 'delete_thread', thread: t.id }), 'Deleted')}
               />
             </Row>
           )}
         </For>
       </Card>
-      <Problem text={error()} />
+      <div class="flex flex-wrap items-center gap-x-3">
+        <FlashNote show={flash.on()} text={flashText()} />
+        <Problem text={error()} />
+      </div>
     </Section>
   )
 }

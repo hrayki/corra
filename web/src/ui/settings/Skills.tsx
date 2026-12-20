@@ -110,10 +110,10 @@ export function Skills() {
       }
     })
   }
-  const create = () => {
+  const create = async () => {
     const name = newName().trim()
-    if (!name) return Promise.resolve(false)
-    return run(async () => {
+    if (!name) return false
+    const ok = await run(async () => {
       if (shared().skills.some((s) => s.name === name)) throw new Error(`A skill named ${name} already exists.`)
       const file = textFile('SKILL.md', newBody())
       checkSkillSize(name, file.size)
@@ -122,6 +122,7 @@ export function Skills() {
       setState('settings', next)
       closeAdding()
     })
+    return ok
   }
   const remove = (name: string) =>
     run(async () => {
