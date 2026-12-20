@@ -278,6 +278,404 @@ async fn a_title_call_counts_in_the_cost_but_not_as_a_turn() {
 }
 
 #[tokio::test]
+async fn a_report_after_a_new_turn_includes_it_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let now = now_ms();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    let (_, b, _) = usage_fixture(&db, &path, now).await;
+    let before = usage(&db, app::UsageRange::All).await;
+    two_model_turn(&db, b, now).await;
+    let after = usage(&db, app::UsageRange::All).await;
+    assert_eq!(after.totals.turns, before.totals.turns + 1);
+    assert_eq!(after.totals.input_tokens, before.totals.input_tokens + 105);
+    let haiku_before = before
+        .models
+        .iter()
+        .find(|m| m.key == "claude-haiku-5-5")
+        .unwrap()
+        .totals
+        .clone();
+    let haiku_after = after
+        .models
+        .iter()
+        .find(|m| m.key == "claude-haiku-5-5")
+        .unwrap()
+        .totals
+        .clone();
+    assert_eq!(haiku_after.input_tokens, haiku_before.input_tokens + 100);
+    assert_eq!(haiku_after.turns, haiku_before.turns + 1);
+    let opus_before = before
+        .models
+        .iter()
+        .find(|m| m.key == "claude-opus-5-5")
+        .unwrap()
+        .totals
+        .turns;
+    let opus_after = after
+        .models
+        .iter()
+        .find(|m| m.key == "claude-opus-5-5")
+        .unwrap()
+        .totals
+        .turns;
+    assert_eq!(opus_after, opus_before);
+    let b_before = before
+        .threads
+        .iter()
+        .find(|t| t.thread == b)
+        .unwrap()
+        .totals
+        .turns;
+    let b_after = after
+        .threads
+        .iter()
+        .find(|t| t.thread == b)
+        .unwrap()
+        .totals
+        .turns;
+    assert_eq!(b_after, b_before + 1);
+    let bucketed: u64 = after
+        .buckets
+        .iter()
+        .flat_map(|bucket| &bucket.agents)
+        .map(|g| g.totals.turns)
+        .sum();
+    assert_eq!(bucketed, after.totals.turns);
+    let haiku = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            model: Some("claude-haiku-5-5".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(haiku.totals.turns, 2);
+    assert_eq!(haiku.totals.input_tokens, haiku_before.input_tokens + 100);
+    let antigravity = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            agent: Some(AgentKind::Antigravity),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(antigravity.totals.turns, 1);
+    assert_eq!(antigravity.totals.input_tokens, 1_000_000);
+}
+
+fn put_exa_calls(
+    conn: &Connection,
+    a: ThreadId,
+    b: ThreadId,
+    project: &str,
+    other: ProjectId,
+    now: i64,
+) {
+    let rows: Vec<(i64, &str, Option<String>, String, f64)> = vec![
+        (
+            now - 1000,
+            "web_search_exa",
+            Some(a.to_string()),
+            project.into(),
+            0.007,
+        ),
+        (
+            now - 900,
+            "web_search_advanced_exa",
+            Some(a.to_string()),
+            project.into(),
+            0.007,
+        ),
+        (
+            now - 800,
+            "web_fetch_exa",
+            Some(a.to_string()),
+            project.into(),
+            0.001,
+        ),
+        (
+            now - 700,
+            "web_fetch",
+            Some(a.to_string()),
+            project.into(),
+            0.002,
+        ),
+        (
+            now - 500,
+            "web_fetch_exa",
+            Some(b.to_string()),
+            project.into(),
+            0.001,
+        ),
+        (now - 600, "web_search_exa", None, project.into(), 0.007),
+        (
+            now - 400,
+            "web_search_exa",
+            Some(a.to_string()),
+            other.to_string(),
+            0.007,
+        ),
+    ];
+    for (ts, tool, thread, proj, usd) in rows {
+        conn.execute(
+            "INSERT INTO exa_calls(ts, tool, thread, project, usd) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![ts, tool, thread, proj, usd],
+        )
+        .unwrap();
+    }
+}
+
+fn put_machine_spans(conn: &Connection, machine: MachineId, project: &str, now: i64) {
+    let hour = 3_600_000i64;
+    let day = 24 * hour;
+    for (state, start, end) in [
+        ("awake", now - 3 * day, Some(now - 2 * day)),
+        ("awake", now - 2 * hour, Some(now - hour)),
+        ("awake", now - 30 * hour, Some(now - 20 * hour)),
+        ("awake", now - 30 * 60_000, None),
+        ("asleep", now - 3 * hour, Some(now - 2 * hour)),
+    ] {
+        conn.execute(
+            "INSERT INTO machine_usage(machine, project, provider, kind, size, state, start_at, end_at) VALUES (?1, ?2, 'modal', 'vm', '4x8', ?3, ?4, ?5)",
+            params![machine.to_string(), project, state, start, end],
+        )
+        .unwrap();
+    }
+}
+
+async fn spend_report(
+    db: &Db,
+    range: app::UsageRange,
+    filter: app::UsageFilter,
+    now: i64,
+) -> app::UsageReport {
+    db.usage_report(range, filter, None, Some("UTC".into()), now)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn exa_and_machine_spend_group_and_clip_to_the_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let now = now_ms();
+    let hour = 3_600_000i64;
+    let day = 24 * hour;
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    let (a, b, _) = usage_fixture(&db, &path, now).await;
+    let conn = Connection::open(&path).unwrap();
+    let project: String = conn
+        .query_row(
+            "SELECT project FROM threads WHERE id = ?1",
+            [a.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let other = new_id();
+    put_exa_calls(&conn, a, b, &project, other, now);
+    put_machine_spans(&conn, new_id(), &project, now);
+    drop(conn);
+    let day_report =
+        spend_report(&db, app::UsageRange::Day, app::UsageFilter::default(), now).await;
+    let since = day_report.since.unwrap();
+    let machines = day_report.machines.clone();
+    assert_eq!(machines.len(), 1, "{machines:?}");
+    let clipped = now - 20 * hour - since;
+    assert_eq!(machines[0].awake_ms, (hour + clipped + 30 * 60_000) as u64);
+    assert_eq!(machines[0].asleep_ms, hour as u64);
+    let awake_usd = |ms: i64| {
+        crate::pricing::machine_cost("modal", Some("vm"), "4x8", None, false, ms).unwrap()
+    };
+    let expected = awake_usd(hour) + awake_usd(clipped) + awake_usd(30 * 60_000);
+    assert!(
+        (machines[0].usd - expected).abs() < 1e-9,
+        "{} vs {expected}",
+        machines[0].usd
+    );
+    let all = spend_report(&db, app::UsageRange::All, app::UsageFilter::default(), now).await;
+    let all_machines = all.machines.clone();
+    assert_eq!(all_machines.len(), 1, "{all_machines:?}");
+    assert_eq!(
+        all_machines[0].awake_ms,
+        (day + hour + 10 * hour + 30 * 60_000) as u64
+    );
+    let exa = all.exa.clone();
+    let for_thread = |thread: Option<ThreadId>, proj: &str| {
+        exa.iter()
+            .find(|e| e.thread == thread && e.project.to_string() == proj)
+            .unwrap_or_else(|| panic!("no exa group for {thread:?} in {proj}"))
+    };
+    let a_exa = for_thread(Some(a), &project);
+    assert_eq!((a_exa.calls, a_exa.searches, a_exa.fetches), (4, 2, 1));
+    assert!((a_exa.usd - 0.017).abs() < 1e-9, "{}", a_exa.usd);
+    let none_exa = for_thread(None, &project);
+    assert_eq!(
+        (none_exa.calls, none_exa.searches, none_exa.fetches),
+        (1, 1, 0)
+    );
+    let b_exa = for_thread(Some(b), &project);
+    assert_eq!((b_exa.calls, b_exa.searches, b_exa.fetches), (1, 0, 1));
+    let filtered_day = spend_report(
+        &db,
+        app::UsageRange::Day,
+        app::UsageFilter {
+            project: Some(project.parse().unwrap()),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    assert_eq!(filtered_day.exa.len(), 3);
+    assert_eq!(filtered_day.machines.len(), 1);
+    let other_day = spend_report(
+        &db,
+        app::UsageRange::Day,
+        app::UsageFilter {
+            project: Some(other),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    assert_eq!(other_day.exa.len(), 1);
+    assert!(other_day.machines.is_empty());
+}
+
+#[tokio::test]
+async fn a_cached_report_updates_only_the_part_whose_rows_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    let (_, b, _) = usage_fixture(&db, &path, now_ms()).await;
+    let now = now_ms();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
+         VALUES ('claude', 'five_hour', ?1, '5-hour', 20.0, ?2, 0, 'reading', NULL)",
+        params![now - 3_600_000, now + 3_600_000],
+    )
+    .unwrap();
+    drop(conn);
+    let first = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(first.totals.turns, 4);
+    assert_eq!(first.limits.len(), 1);
+    let now = now_ms() + 1;
+    two_model_turn(&db, b, now).await;
+    let after_turn = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(after_turn.totals.turns, 5);
+    assert_eq!(
+        after_turn.limits, first.limits,
+        "a new turn keeps the limit cache"
+    );
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
+             VALUES ('claude', 'five_hour', ?1, '5-hour', 35.0, ?2, 0, 'reading', NULL)",
+            params![now + 1_000, now + 3_600_000],
+        )
+        .unwrap();
+    let after_limit = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(after_limit.totals.turns, 5);
+    assert_eq!(
+        after_limit.limits.len(),
+        2,
+        "a new limit reading invalidates the cached limits"
+    );
+}
+
+#[tokio::test]
+async fn cached_reports_stay_apart_by_filter_range_and_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    usage_fixture(&db, &path, now_ms()).await;
+    let all = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    let claude = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            agent: Some(AgentKind::Claude),
+            ..Default::default()
+        },
+    )
+    .await;
+    let all_again = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(all_again.totals, all.totals);
+    assert_eq!(claude.totals.turns, 3);
+    assert_ne!(claude.totals, all.totals);
+    let now = now_ms();
+    let utc = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    let new_york = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("America/New_York".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_ne!(utc.since, new_york.since);
+    let utc_again = db
+        .usage_report(
+            app::UsageRange::Week,
+            app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(utc_again.since, utc.since);
+    assert_eq!(utc_again.totals, utc.totals);
+}
+
+#[tokio::test]
+async fn a_cached_report_sees_a_model_name_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    usage_fixture(&db, &path, now_ms()).await;
+    let before = usage(&db, app::UsageRange::All).await;
+    let before_name = before
+        .models
+        .iter()
+        .find(|g| g.key == "claude-opus-5-5")
+        .unwrap()
+        .name
+        .clone();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_prices(provider, model, name, input, output, cache_read, cache_write)
+             VALUES ('anthropic', 'claude-opus-5-5', 'Renamed Opus', 1, 2, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let after = usage(&db, app::UsageRange::All).await;
+    let opus = after
+        .models
+        .iter()
+        .find(|g| g.key == "claude-opus-5-5")
+        .unwrap();
+    assert_eq!(opus.name.as_deref(), Some("Renamed Opus"));
+    assert_ne!(opus.name, before_name);
+}
+
+#[tokio::test]
 async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
     for (mode, checkpointed) in [
         (Checkpoints::Sqlite, true),

@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js'
+import { For, Show, createSignal } from 'solid-js'
 import { duration } from '../../lib/format'
 import { state } from '../../lib/state'
 import { money } from '../../lib/usageStats'
@@ -6,6 +6,7 @@ import type { ExaSpend } from '../../proto/ExaSpend'
 import type { MachineSpend } from '../../proto/MachineSpend'
 import type { UsageReport } from '../../proto/UsageReport'
 
+const SHOWN_EXA = 10
 const estimated = (usd: number) => `${money(usd)} est.`
 const projectName = (id: string) => state.projects[id]?.name ?? 'Deleted project'
 const machineProject = (m: MachineSpend) => (m.project ? projectName(m.project) : 'No project')
@@ -29,6 +30,8 @@ const exaDetail = (e: ExaSpend) => {
 export function CorraSpend(props: { report: UsageReport }) {
   const machines = () => props.report.machines ?? []
   const exa = () => props.report.exa ?? []
+  const [allExa, setAllExa] = createSignal(false)
+  const shownExa = () => (allExa() ? exa() : exa().slice(0, SHOWN_EXA))
   const machineTotal = () => machines().reduce((sum, m) => sum + m.usd, 0)
   const exaTotal = () => exa().reduce((sum, e) => sum + e.usd, 0)
   return (
@@ -71,7 +74,7 @@ export function CorraSpend(props: { report: UsageReport }) {
             <span class="num text-[13px] font-medium text-ink">{estimated(exaTotal())}</span>
           </div>
           <div class="divide-y divide-line border-t border-line">
-            <For each={exa()}>
+            <For each={shownExa()}>
               {(e) => (
                 <div class="flex items-start gap-3 px-4 py-2.5">
                   <div class="min-w-0 flex-1">
@@ -84,6 +87,16 @@ export function CorraSpend(props: { report: UsageReport }) {
                 </div>
               )}
             </For>
+            <Show when={!allExa() && exa().length > SHOWN_EXA}>
+              <button
+                data-ui="button"
+                type="button"
+                class="h-10 w-full px-4 text-left text-[13px] text-mute hover:bg-ink/[0.03] hover:text-ink"
+                onClick={() => setAllExa(true)}
+              >
+                Show {exa().length - SHOWN_EXA} more
+              </button>
+            </Show>
             <Show when={exa().length === 0}>
               <p class="px-4 py-3 text-[12.5px] text-mute">No Exa searches in this range.</p>
             </Show>

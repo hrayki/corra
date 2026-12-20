@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from 'solid-js'
 import { call } from '../../lib/transport'
 import { duration, tokens } from '../../lib/format'
+import { cachedUsageReport, storeUsageReport } from '../../lib/usageCache'
 import { allTokens, cacheHit, cost, costNote, money, perTurn, priceDetail, priceOf, priceText } from '../../lib/usageStats'
 import type { UsageFilter } from '../../proto/UsageFilter'
 import type { UsageGroup } from '../../proto/UsageGroup'
@@ -11,7 +12,15 @@ import type { UsageTotals } from '../../proto/UsageTotals'
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export function usageReport(range: UsageRange, filter: UsageFilter = {}, thread?: string): Promise<UsageReport> {
-  return call({ op: 'usage_stats', range, filter, thread, zone: zone() })
+  const z = zone()
+  return call({ op: 'usage_stats', range, filter, thread, zone: z }).then((report) => {
+    storeUsageReport(range, filter, thread, z, report)
+    return report
+  })
+}
+
+export function cachedReport(range: UsageRange, filter: UsageFilter = {}, thread?: string): UsageReport | undefined {
+  return cachedUsageReport(range, filter, thread, zone())
 }
 
 export function width(el: () => HTMLElement | undefined) {

@@ -16,7 +16,7 @@ import type { ThreadUsage } from '../../proto/ThreadUsage'
 import { AgentIcon } from '../icons'
 import { Section } from '../kit'
 import { Segmented } from '../controls'
-import { Breakdown, Price, UsageFigures, usageReport } from './parts'
+import { Breakdown, Price, UsageFigures, cachedReport, usageReport } from './parts'
 import { CorraSpend } from './CorraSpend'
 import { UsageChart, stepWord, type Measure } from './UsageChart'
 import { LimitHistory } from './LimitHistory'
@@ -56,12 +56,23 @@ export function UsagePage() {
       const failed: unknown = data.error
       return { kind: 'failed', error: failed instanceof Error ? failed.message : String(failed) }
     }
-    const shown = data.latest
-    if (!shown) return { kind: 'loading' }
     const f = filter()
+    const shown = data.latest
     const current =
-      shown.range === range() && shown.filter.agent === f.agent && shown.filter.model === f.model && shown.filter.project === f.project
-    return { kind: 'ready', report: shown, stale: !current }
+      !!shown &&
+      shown.range === range() &&
+      shown.filter.agent === f.agent &&
+      shown.filter.model === f.model &&
+      shown.filter.project === f.project
+    if (current) return { kind: 'ready', report: shown, stale: false }
+    const cached = cachedReport(range(), f)
+    if (cached) return { kind: 'ready', report: cached, stale: true }
+    if (!shown) return { kind: 'loading' }
+    return { kind: 'ready', report: shown, stale: true }
+  }
+  const shownReport = () => {
+    const v = view()
+    return v.kind === 'ready' ? v.report : undefined
   }
   return (
     <div class="relative min-h-0 flex-1 overflow-y-auto">
@@ -82,7 +93,7 @@ export function UsagePage() {
         <Show when={filtered(filter())}>
           <FilterBar
             filter={filter()}
-            models={data.latest?.models ?? []}
+            models={shownReport()?.models ?? []}
             onRemove={(k) => setFilter(toggled(filter(), k, filter()[k] ?? ''))}
             onClear={() => setFilter({})}
           />

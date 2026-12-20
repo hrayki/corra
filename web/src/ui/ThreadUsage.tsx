@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web'
 import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
-import { Breakdown, UsageFigures, usageReport } from './usage/parts'
+import { Breakdown, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
@@ -18,7 +18,7 @@ export function ThreadUsage(props: { thread: string }) {
     return { thread: props.thread, turns }
   })
   const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
-  const report = () => (data.state === 'errored' ? undefined : data.latest)
+  const report = () => (data.state === 'errored' ? undefined : (data.latest ?? cachedReport('all', {}, props.thread)))
   const totals = () => report()?.totals
   const by = () => {
     const t = state.threads[props.thread]

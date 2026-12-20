@@ -38,6 +38,7 @@ pub struct Db {
     pool: Arc<Pool>,
     settings: Arc<RwLock<HubSettings>>,
     clock: Clock,
+    usage_cache: Arc<Mutex<crate::usage_stats::Cache>>,
 }
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
@@ -300,6 +301,7 @@ impl Db {
             pool: Arc::new(Pool::new(path, checkpoints, host, conn)),
             settings: Arc::new(RwLock::new(settings)),
             clock: Clock::new("hub"),
+            usage_cache: Arc::new(Mutex::new(crate::usage_stats::Cache::default())),
         })
     }
 
@@ -1486,7 +1488,7 @@ impl Db {
             };
             link_blobs(tx, thread, appended.seq, &event)?;
             hold_images(tx, thread, appended.agent, &event)?;
-            record_usage(tx, thread, appended.seq, ts, &event);
+            crate::usage_stats::record_usage(tx, thread, appended.seq, ts, &event);
             event.explain(appended.agent);
             anyhow::Ok(Some(StoredEvent {
                 seq: appended.seq,
@@ -1509,7 +1511,7 @@ impl Db {
                 if item.inserted {
                     link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
                 }
-                record_usage(
+                crate::usage_stats::record_usage(
                     tx,
                     thread,
                     item.stored.seq,
@@ -1866,8 +1868,10 @@ impl Db {
         zone: Option<String>,
         now: i64,
     ) -> Result<app::UsageReport> {
+        let cache = self.usage_cache.clone();
         self.read(move |c| {
-            crate::usage_stats::report(
+            let mut cache = cache.lock().unwrap();
+            crate::usage_stats::report_cached(
                 c,
                 crate::usage_stats::Ask {
                     range,
@@ -1876,6 +1880,7 @@ impl Db {
                     zone: zone.as_deref(),
                     now,
                 },
+                &mut cache,
             )
         })
         .await
@@ -1884,25 +1889,6 @@ impl Db {
     pub async fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {
         self.read(move |c| corra_core::events::last_outcome(c, thread))
             .await
-    }
-}
-
-fn record_usage(
-    tx: &mut rusqlite::Transaction,
-    thread: ThreadId,
-    seq: i64,
-    ts: i64,
-    event: &Event,
-) {
-    if !matches!(event, Event::TurnCompleted { usage: Some(_), .. }) {
-        return;
-    }
-    let recorded = tx.savepoint().and_then(|sp| {
-        crate::usage_stats::record(&sp, thread, seq, ts, event)?;
-        sp.commit()
-    });
-    if let Err(e) = recorded {
-        tracing::warn!(%thread, "couldn't add a turn to the usage stats: {e}");
     }
 }
 

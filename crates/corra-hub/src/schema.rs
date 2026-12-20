@@ -171,6 +171,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_sleep_and_temp_limits,
     machine_disks,
     opencode_turn_costs,
+    usage_report_indexes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1712,6 +1713,51 @@ fn opencode_turn_costs(tx: &Transaction) -> Result<()> {
                           AND mp.model = substr(usage_turns.model, instr(usage_turns.model, '/') + 1))
                     OR (instr(usage_turns.model, '/') = 0 AND mp.model = usage_turns.model)), 0)
             );",
+    )?;
+    Ok(())
+}
+
+fn usage_report_indexes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "DROP INDEX usage_turns_by_ts;
+         CREATE INDEX usage_turns_by_ts ON usage_turns(ts, agent, model, project, thread, turn, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, estimate_usd, turns, duration_ms, compactions);
+         DROP INDEX limit_readings_by_at;
+         CREATE INDEX limit_readings_by_at ON limit_readings(at, agent, window, cause, blocked, used_pct, resets_at, label, thread);
+         CREATE INDEX limit_readings_by_agent_window ON limit_readings(agent, window, at, cause);
+         DROP INDEX exa_calls_by_ts;
+         CREATE INDEX exa_calls_by_ts ON exa_calls(ts, project, thread, tool, usd);
+         CREATE INDEX machine_usage_by_end ON machine_usage(end_at, start_at);
+         CREATE TABLE usage_revision (
+             id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
+             revision INTEGER NOT NULL
+         );
+         INSERT INTO usage_revision (id, revision) VALUES (1, 1), (2, 1);",
+    )?;
+    for (event, table, id) in [
+        ("INSERT", "usage_turns", 1),
+        ("UPDATE", "usage_turns", 1),
+        ("DELETE", "usage_turns", 1),
+        ("INSERT", "model_prices", 1),
+        ("UPDATE", "model_prices", 1),
+        ("DELETE", "model_prices", 1),
+        ("INSERT", "limit_readings", 2),
+        ("UPDATE", "limit_readings", 2),
+        ("DELETE", "limit_readings", 2),
+    ] {
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER {table}_revision_{} AFTER {event} ON {table} BEGIN
+                 UPDATE usage_revision SET revision = revision + 1 WHERE id = {id};
+             END;",
+            event.to_lowercase()
+        ))?;
+    }
+    tx.execute_batch(
+        "CREATE TRIGGER threads_revision_delete AFTER DELETE ON threads BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;
+         CREATE TRIGGER projects_revision_delete AFTER DELETE ON projects BEGIN
+             UPDATE usage_revision SET revision = revision + 1 WHERE id = 2;
+         END;",
     )?;
     Ok(())
 }
