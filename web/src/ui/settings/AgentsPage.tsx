@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Check from 'lucide-solid/icons/check'
 import Copy from 'lucide-solid/icons/copy'
@@ -426,67 +426,86 @@ function CodexAgent() {
     if (hubConnected()) void run(() => chatgpt('chatgpt_auth'))
   })
   const unset = () => state.chatgpt?.state === 'signed_out' && !hasSecret('openai.api_key') && !hasSecret('codex.access_token')
+  const act = (op: Parameters<typeof chatgpt>[0]) => run(() => chatgpt(op))
+  const signInError = () => error() || (state.chatgpt && state.chatgpt.state !== 'signed_in' ? (state.chatgpt.error ?? '') : '')
   return (
-    <AgentKeys
-      agent="codex"
-      title="Codex"
-      status={codexStatus(state.chatgpt, hasSecret('openai.api_key') || hasSecret('codex.access_token'))}
-      detail="Runs on your ChatGPT plan, or with an OpenAI API key."
-      startOpen={state.chatgpt?.state === 'waiting'}
-      action={
-        <Show when={unset()}>
-          <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
-            Continue with ChatGPT
-          </Btn>
-        </Show>
-      }
-    >
-      <ChatgptRow />
-      <Show when={error()}>
-        <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{error()}</p>
-      </Show>
-      <KeyRow
-        inset
-        indent
-        name="codex.access_token"
-        label="Codex access token"
-        hint="Used when ChatGPT isn't signed in, before an OpenAI API key."
-      />
-      <KeyRow
-        inset
-        indent
-        name="openai.api_key"
-        label="OpenAI API key"
-        hint={
-          <>
-            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when ChatGPT and a Codex access
-            token aren't set. OpenCode uses it too.
-          </>
+    <>
+      <AgentKeys
+        agent="codex"
+        title="Codex"
+        status={codexStatus(state.chatgpt, hasSecret('openai.api_key') || hasSecret('codex.access_token'))}
+        detail="Runs on your ChatGPT plan, or with an OpenAI API key."
+        startOpen={state.chatgpt?.state === 'waiting'}
+        action={
+          <Show when={unset()}>
+            <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
+              Continue with ChatGPT
+            </Btn>
+          </Show>
         }
-      />
-    </AgentKeys>
+      >
+        <ChatgptRow act={act} busy={busy} />
+        <KeyRow
+          inset
+          indent
+          name="codex.access_token"
+          label="Codex access token"
+          hint="Used when ChatGPT isn't signed in, before an OpenAI API key."
+        />
+        <KeyRow
+          inset
+          indent
+          name="openai.api_key"
+          label="OpenAI API key"
+          hint={
+            <>
+              From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when ChatGPT and a Codex access
+              token aren't set. OpenCode uses it too.
+            </>
+          }
+        />
+      </AgentKeys>
+      <Show when={signInError()}>
+        <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{signInError()}</p>
+      </Show>
+    </>
   )
 }
 
-function ChatgptRow() {
-  const { run, busy, error } = useAction()
+function ChatgptRow(props: { act: (op: Parameters<typeof chatgpt>[0]) => Promise<boolean>; busy: () => boolean }) {
   const [copied, setCopied] = createSignal(false)
   const [copyError, setCopyError] = createSignal('')
   const auth = () => state.chatgpt
-  const act = (op: Parameters<typeof chatgpt>[0]) => run(() => chatgpt(op))
+  let copyTimer: ReturnType<typeof setTimeout> | undefined
+  const stopCopyTimer = () => {
+    clearTimeout(copyTimer)
+    copyTimer = undefined
+  }
+  onCleanup(stopCopyTimer)
+  let lastCode = ''
+  createEffect(() => {
+    const a = auth()
+    const currentCode = a?.state === 'waiting' ? a.code : ''
+    if (currentCode !== lastCode) {
+      lastCode = currentCode
+      stopCopyTimer()
+      setCopied(false)
+    }
+  })
   const copy = async (value: string) => {
+    stopCopyTimer()
     try {
       await navigator.clipboard.writeText(value)
+      setCopyError('')
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      copyTimer = setTimeout(() => setCopied(false), 2000)
     } catch {
       setCopyError("Couldn't copy the code. Type it on ChatGPT instead.")
     }
   }
-  const shownError = () => {
-    const a = auth()
-    return copyError() || error() || (a && a.state !== 'signed_in' ? (a.error ?? '') : '')
-  }
+  const shownError = () => copyError()
+  const act = (op: Parameters<typeof chatgpt>[0]) => props.act(op)
+  const busy = () => props.busy()
   const detail = (): JSX.Element => {
     const a = auth()
     switch (a?.state) {

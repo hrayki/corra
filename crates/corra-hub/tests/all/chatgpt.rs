@@ -41,6 +41,8 @@ struct StandIn {
     rotated: u32,
     refusal: Option<(u16, String)>,
     hold: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    exchange_hold: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    exchange_fail_once: bool,
     usage_body: Value,
     usage_calls: Vec<UsageCall>,
     usage_reject_first: bool,
@@ -104,6 +106,23 @@ async fn device_token(State(s): State<Shared>, Json(body): Json<Value>) -> Respo
 
 async fn token(State(s): State<Shared>, Form(f): Form<HashMap<String, String>>) -> Response {
     let get = |k: &str| f.get(k).cloned().unwrap_or_default();
+    if get("grant_type") == "authorization_code" {
+        let hold = s.lock().unwrap().exchange_hold.take();
+        if let Some((arrived, gate)) = hold {
+            arrived.notify_one();
+            gate.notified().await;
+        }
+        let mut held = s.lock().unwrap();
+        if held.exchange_fail_once {
+            held.exchange_fail_once = false;
+            held.exchanges.push(f.clone());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "server_error" })),
+            )
+                .into_response();
+        }
+    }
     if get("grant_type") == "refresh_token" {
         let hold = s.lock().unwrap().hold.take();
         if let Some((arrived, gate)) = hold {
@@ -209,6 +228,8 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         rotated: 0,
         refusal: None,
         hold: None,
+        exchange_hold: None,
+        exchange_fail_once: false,
         usage_body: default_usage(reset),
         usage_calls: vec![],
         usage_reject_first: false,
@@ -324,6 +345,13 @@ fn held(fake: &Shared) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
     let arrived = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(tokio::sync::Notify::new());
     fake.lock().unwrap().hold = Some((arrived.clone(), gate.clone()));
+    (arrived, gate)
+}
+
+fn held_exchange(fake: &Shared) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    fake.lock().unwrap().exchange_hold = Some((arrived.clone(), gate.clone()));
     (arrived, gate)
 }
 
@@ -568,6 +596,7 @@ async fn one_refresh_at_a_time_and_force_refresh_refreshes_again() {
     );
     assert_eq!(fake.lock().unwrap().refreshes[0]["client_id"], CLIENT_ID);
 
+    tokio::time::advance(Duration::from_secs(11)).await;
     let forced = chatgpt.credentials(true).await.unwrap();
     assert_ne!(forced.access_token, got[0]);
     assert_eq!(forced.account_id.as_deref(), Some("acct-1"));
@@ -785,5 +814,139 @@ async fn signing_out_clears_the_sign_in_and_it_is_not_a_settings_key() {
     )
     .await;
     assert!(set.is_err(), "the sign-in isn't a key Settings can set");
+    let _ = fake;
+}
+
+#[tokio::test]
+async fn cancelling_sign_in_during_the_token_exchange_never_saves_it() {
+    let (_dir, hub, fake) = rig().await;
+    fake.lock().unwrap().approved = true;
+    let (arrived, gate) = held_exchange(&fake);
+    hub.chatgpt().start().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the exchange reaches OpenAI");
+    hub.chatgpt().cancel().await;
+    gate.notify_one();
+    for _ in 0..200 {
+        if hub.chatgpt().stored().await.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(5)).await;
+    }
+    assert!(
+        hub.chatgpt()
+            .stored()
+            .await
+            .is_none_or(|r| r.tokens.is_none()),
+        "a cancelled sign-in was saved anyway"
+    );
+    assert!(!hub.chatgpt().usable().await);
+    assert_eq!(
+        hub.chatgpt().status().await,
+        ChatgptSignIn::SignedOut { error: None }
+    );
+}
+
+#[tokio::test]
+async fn a_failed_exchange_retries_the_same_code_without_polling_again() {
+    let (_dir, hub, fake) = rig().await;
+    fake.lock().unwrap().approved = true;
+    fake.lock().unwrap().exchange_fail_once = true;
+    signed_in(&hub, &fake).await;
+    let held = fake.lock().unwrap();
+    assert_eq!(held.polls.len(), 1, "the device token was polled again");
+    assert_eq!(held.exchanges.len(), 2, "the exchange itself was retried");
+    assert_eq!(held.exchanges[0]["code"], "code-1");
+    assert_eq!(held.exchanges[1]["code"], "code-1");
+    assert_eq!(held.exchanges[1]["code_verifier"], "verifier-1");
+}
+
+#[tokio::test]
+async fn a_stale_token_and_a_recent_refresh_skip_the_refresh_openai_would_duplicate() {
+    let (_dir, hub, fake) = rig().await;
+    signed_in(&hub, &fake).await;
+    let chatgpt = hub.chatgpt();
+    let current = chatgpt.credentials(false).await.unwrap();
+    let refreshes_before = fake.lock().unwrap().refreshes.len();
+
+    let skipped = chatgpt
+        .credentials_stale(true, Some("an-older-token"))
+        .await
+        .unwrap();
+    assert_eq!(skipped.access_token, current.access_token);
+    assert_eq!(fake.lock().unwrap().refreshes.len(), refreshes_before);
+
+    let refreshed = chatgpt
+        .credentials_stale(true, Some(&current.access_token))
+        .await
+        .unwrap();
+    assert_ne!(refreshed.access_token, current.access_token);
+    assert_eq!(fake.lock().unwrap().refreshes.len(), refreshes_before + 1);
+
+    let recent = chatgpt
+        .credentials_stale(true, Some(&refreshed.access_token))
+        .await
+        .unwrap();
+    assert_eq!(recent.access_token, refreshed.access_token);
+    assert_eq!(fake.lock().unwrap().refreshes.len(), refreshes_before + 1);
+
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let again = chatgpt.credentials(true).await.unwrap();
+    assert_ne!(again.access_token, refreshed.access_token);
+    assert_eq!(fake.lock().unwrap().refreshes.len(), refreshes_before + 2);
+}
+
+#[tokio::test]
+async fn the_usage_fingerprint_follows_only_the_active_login() {
+    let (_dir, hub, fake) = rig().await;
+    signed_in(&hub, &fake).await;
+    let fingerprint = |part: Option<String>| {
+        let hub = hub.clone();
+        async move {
+            hub.secrets()
+                .usage_fingerprint(part, AgentKind::Codex)
+                .await
+                .unwrap()
+        }
+    };
+    let part = hub.chatgpt().account_part().await;
+    let signed_in_fp = fingerprint(part.clone()).await;
+    hub.secrets().set("openai.api_key", "sk-one").await.unwrap();
+    assert_eq!(
+        fingerprint(hub.chatgpt().account_part().await).await,
+        signed_in_fp
+    );
+    hub.secrets().set("openai.api_key", "sk-two").await.unwrap();
+    assert_eq!(
+        fingerprint(hub.chatgpt().account_part().await).await,
+        signed_in_fp,
+        "rotating an unused fallback key changed the fingerprint"
+    );
+
+    hub.chatgpt().sign_out().await.unwrap();
+    let key_fp = fingerprint(None).await;
+    assert_ne!(key_fp, signed_in_fp);
+    hub.secrets()
+        .set("openai.api_key", "sk-three")
+        .await
+        .unwrap();
+    assert_ne!(fingerprint(None).await, key_fp);
+
+    hub.secrets()
+        .set("codex.access_token", "token-one")
+        .await
+        .unwrap();
+    let token_fp = fingerprint(None).await;
+    hub.secrets()
+        .set("openai.api_key", "sk-four")
+        .await
+        .unwrap();
+    assert_eq!(fingerprint(None).await, token_fp);
+    hub.secrets()
+        .set("codex.access_token", "token-two")
+        .await
+        .unwrap();
+    assert_ne!(fingerprint(None).await, token_fp);
     let _ = fake;
 }

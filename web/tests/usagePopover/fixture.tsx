@@ -24,8 +24,11 @@ const thread: Thread = {
   nested: false,
 }
 
+const signedOut = new URLSearchParams(location.search).get('chatgpt') === 'signed_out'
+
 setState({
   hubLoaded: true,
+  ...(signedOut ? { chatgpt: { state: 'signed_out' as const } } : {}),
   harnesses: [
     { ...harness('codex', 'Codex', true), protocol: 'codex_app_server' },
     harness('antigravity', 'Antigravity', true),

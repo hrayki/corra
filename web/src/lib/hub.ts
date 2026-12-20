@@ -9,8 +9,18 @@ export async function github(op: 'github_auth' | 'github_sign_in' | 'github_canc
   setState('github', await call({ op }))
 }
 
+let chatgptSeq = 0
+let chatgptInvalidatedThrough = 0
+
+export function noteChatgptPush() {
+  chatgptInvalidatedThrough = chatgptSeq
+}
+
 export async function chatgpt(op: 'chatgpt_auth' | 'chatgpt_sign_in' | 'chatgpt_cancel_sign_in' | 'chatgpt_sign_out') {
-  setState('chatgpt', await call({ op }))
+  const seq = ++chatgptSeq
+  const next = await call({ op })
+  if (seq === chatgptSeq && seq > chatgptInvalidatedThrough) setState('chatgpt', next)
+  return next
 }
 
 export async function refreshUsage(agent?: AgentKind) {

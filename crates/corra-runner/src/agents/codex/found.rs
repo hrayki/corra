@@ -52,7 +52,13 @@ pub async fn list(
     env: Env,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Vec<FoundSession>> {
-    let mut rpc = client::open(&env, tokens, &crate::paths::home(), false).await?;
+    let mut rpc = client::open(
+        &env,
+        tokens,
+        &crate::paths::home(),
+        super::telemetry_off(&env, None),
+    )
+    .await?;
     let listed = list_in(&mut rpc).await;
     rpc.kill().await;
     listed
@@ -95,7 +101,13 @@ pub async fn load(wanted: Wanted) -> Result<Brought> {
         tokens,
     } = wanted;
     crate::agents::codex::install::ensure().await?;
-    let mut rpc = client::open(&env, tokens, &crate::paths::home(), false).await?;
+    let mut rpc = client::open(
+        &env,
+        tokens,
+        &crate::paths::home(),
+        super::telemetry_off(&env, None),
+    )
+    .await?;
     let loaded = load_in(&mut rpc, session, cwd, &env).await;
     rpc.kill().await;
     loaded

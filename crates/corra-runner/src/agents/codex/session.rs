@@ -118,24 +118,20 @@ fn account_of(ctx: &SessionCtx, rpc: &Rpc) -> Option<String> {
     {
         return corra_proto::usage_account(&[("chatgpt_account_id".into(), id.clone())]);
     }
-    let vars: Vec<String> = AgentKind::Codex
-        .logins()
-        .iter()
-        .flat_map(|group| {
-            group
+    for group in AgentKind::Codex.logins() {
+        for key in group.iter().filter(|key| !key.on_hub) {
+            if let Some((_, value)) = ctx
+                .spec
+                .agent_env
                 .iter()
-                .filter(|key| !key.on_hub)
-                .map(|key| key.var.to_string())
-        })
-        .collect();
-    let parts: Vec<(String, String)> = ctx
-        .spec
-        .agent_env
-        .iter()
-        .filter(|(name, value)| vars.contains(name) && !value.trim().is_empty())
-        .cloned()
-        .collect();
-    corra_proto::usage_account(&parts)
+                .rev()
+                .find(|(name, value)| name == key.var && !value.trim().is_empty())
+            {
+                return corra_proto::usage_account(&[(key.var.to_string(), value.clone())]);
+            }
+        }
+    }
+    None
 }
 
 async fn talk(
@@ -203,6 +199,7 @@ async fn start(
     let opened: Result<Value> = if let Some(id) = &ctx.spec.resume_session {
         let mut p = params.clone();
         p["threadId"] = json!(id);
+        p["excludeTurns"] = json!(true);
         match rpc.call("thread/resume", p).await? {
             Ok(r) => Ok(r),
             Err((_, m)) => bail!(
@@ -212,6 +209,7 @@ async fn start(
     } else if let Some(fork) = &ctx.spec.fork_of {
         let mut p = params.clone();
         p["threadId"] = json!(fork.session.clone());
+        p["excludeTurns"] = json!(true);
         if let Some(at) = &fork.at_message {
             p["lastTurnId"] = json!(at);
         }
@@ -287,7 +285,6 @@ async fn step(
     driver: &mut Driver,
 ) -> Result<bool> {
     tokio::select! {
-        biased;
         msg = rpc.read() => {
             let Some(msg) = msg? else {
                 return Err(exited(ctx, st));
@@ -425,7 +422,7 @@ async fn on_command(
             if let Some(s) = settings {
                 apply_settings(ctx, rpc, st, driver, s).await;
             }
-            if st.turns.is_open() && st.asks.is_empty() {
+            if st.turns.is_open() && st.asks.is_empty() && !is_compact(&input) {
                 steer(ctx, rpc, st, driver, input).await?;
             } else if st.turns.is_open() || !st.asks.is_empty() {
                 let id = uuid::Uuid::now_v7().to_string();
@@ -560,6 +557,7 @@ async fn answer(
             }
             json!({ "answers": Value::Object(map) })
         }
+        (AskKind::Question { .. }, _) => json!({ "answers": {} }),
         (AskKind::Permissions { permissions }, RequestResponse::Allow { always }) => {
             let mut granted = serde_json::Map::new();
             for key in ["network", "fileSystem"] {
@@ -671,6 +669,7 @@ fn on_reply(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, kind: RpcKind
             .as_str()
             .unwrap_or("Codex refused the request")
             .to_string();
+        let is_compact_kind = matches!(kind, RpcKind::Compact);
         match kind {
             RpcKind::Steer { item } => ctx.out.unread(&item),
             RpcKind::Interrupt => {
@@ -680,6 +679,9 @@ fn on_reply(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, kind: RpcKind
                 );
             }
             RpcKind::TurnStart | RpcKind::Compact => {
+                if is_compact_kind {
+                    st.compacting = false;
+                }
                 st.failed = Some(text);
                 if st.turns.is_open() {
                     finish_turn(ctx, st, TurnOutcome::Failed, st.failed.clone());
@@ -790,13 +792,7 @@ async fn on_notification(
                 ctx.out.usage(usage);
             }
         }
-        "thread/compacted" => {
-            ctx.out.event(Event::Compacted {
-                trigger: Some("manual".into()),
-                pre_tokens: None,
-                duration_ms: None,
-            });
-        }
+        "thread/compacted" => {}
         "error" => {
             let message = params["error"]["message"]
                 .as_str()

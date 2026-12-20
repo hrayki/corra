@@ -87,6 +87,7 @@ pub struct ChatgptAuth {
     flow: Mutex<(u64, Option<Attempt>)>,
     error: Mutex<Option<String>>,
     writing: tokio::sync::Mutex<()>,
+    last_refresh: Mutex<Option<tokio::time::Instant>>,
     publish: Publish,
     on_signed_in: Mutex<Option<SignedInHook>>,
 }
@@ -113,6 +114,7 @@ impl ChatgptAuth {
             flow: Mutex::new((0, None)),
             error: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
+            last_refresh: Mutex::new(None),
             publish: Box::new(publish),
             on_signed_in: Mutex::new(None),
         }
@@ -270,8 +272,10 @@ impl Chatgpt {
                 "ChatGPT didn't start the sign-in: {}",
                 reason(&answer, status)
             );
-            self.auth.set_error(Some(why.clone()));
-            self.publish().await;
+            if self.auth.generation() == generation {
+                self.auth.set_error(Some(why.clone()));
+                self.publish().await;
+            }
             bail!(why);
         };
         let interval = interval_of(&answer["interval"]);
@@ -328,6 +332,7 @@ impl Chatgpt {
         expires_at: i64,
     ) {
         let issuer = self.auth.issuer();
+        let mut pending_exchange: Option<(String, String)> = None;
         loop {
             tokio::time::sleep(interval).await;
             if self.auth.generation() != generation {
@@ -336,7 +341,10 @@ impl Chatgpt {
             if now_ms() >= expires_at {
                 return self.fail_poll(generation, EXPIRED_CODE.into()).await;
             }
-            match self.poll_once(&issuer, &device_auth_id, &user_code).await {
+            match self
+                .poll_once(&issuer, &device_auth_id, &user_code, &mut pending_exchange)
+                .await
+            {
                 PollStep::Pending => continue,
                 PollStep::Failed(error) => return self.fail_poll(generation, error).await,
                 PollStep::Retry => continue,
@@ -351,7 +359,15 @@ impl Chatgpt {
     }
 
     async fn finish_poll(&self, generation: u64, record: Record) {
+        if self.auth.generation() != generation {
+            return;
+        }
+        let writing = self.auth.writing.lock().await;
+        if self.auth.generation() != generation {
+            return;
+        }
         if let Err(e) = self.save(&record).await {
+            drop(writing);
             return self
                 .fail_poll(generation, format!("Couldn't save the sign-in: {e:#}"))
                 .await;
@@ -363,6 +379,7 @@ impl Chatgpt {
             }
             flow.1 = None;
         }
+        drop(writing);
         self.auth.set_error(None);
         self.publish().await;
         if let Some(hook) = self.auth.on_signed_in.lock().unwrap().clone() {
@@ -370,7 +387,20 @@ impl Chatgpt {
         }
     }
 
-    async fn poll_once(&self, issuer: &str, device_auth_id: &str, user_code: &str) -> PollStep {
+    async fn poll_once(
+        &self,
+        issuer: &str,
+        device_auth_id: &str,
+        user_code: &str,
+        pending_exchange: &mut Option<(String, String)>,
+    ) -> PollStep {
+        if let Some((code, verifier)) = pending_exchange.clone() {
+            let step = self.exchange(issuer, &code, &verifier).await;
+            if !matches!(step, PollStep::Retry) {
+                *pending_exchange = None;
+            }
+            return step;
+        }
         let answer = self
             .post_json(
                 &format!("{issuer}/api/accounts/deviceauth/token"),
@@ -403,7 +433,11 @@ impl Chatgpt {
         else {
             return PollStep::Failed("ChatGPT sent an answer Corra couldn't read.".into());
         };
-        self.exchange(issuer, &code, &verifier).await
+        let step = self.exchange(issuer, &code, &verifier).await;
+        if matches!(step, PollStep::Retry) {
+            *pending_exchange = Some((code, verifier));
+        }
+        step
     }
 
     async fn exchange(&self, issuer: &str, code: &str, verifier: &str) -> PollStep {
@@ -427,6 +461,9 @@ impl Chatgpt {
                 return PollStep::Retry;
             }
         };
+        if status.is_server_error() {
+            return PollStep::Retry;
+        }
         if !status.is_success() {
             return PollStep::Failed(format!(
                 "ChatGPT didn't finish the sign-in: {}",
@@ -440,14 +477,40 @@ impl Chatgpt {
     }
 
     pub async fn credentials(&self, force_refresh: bool) -> Result<ChatgptCredentials> {
+        self.credentials_stale(force_refresh, None).await
+    }
+
+    pub async fn credentials_stale(
+        &self,
+        force_refresh: bool,
+        stale_token: Option<&str>,
+    ) -> Result<ChatgptCredentials> {
         let one = self.auth.writing.lock().await;
         let mut record = self.stored().await.ok_or_else(|| anyhow!(SIGNED_OUT))?;
         let t = record.tokens.clone().ok_or_else(|| anyhow!(SIGNED_OUT))?;
         if t.ended {
             bail!(EXPIRED);
         }
+        if let Some(stale) = stale_token.filter(|s| !s.is_empty())
+            && stale != t.access_token
+        {
+            drop(one);
+            return Ok(credentials_of(&record, &t));
+        }
+        let stale_forces = stale_token.is_some_and(|s| s == t.access_token);
         let now = now_ms();
-        if !force_refresh && t.expires_at - now > FRESH_FOR_MS {
+        if !force_refresh && !stale_forces && t.expires_at - now > FRESH_FOR_MS {
+            drop(one);
+            return Ok(credentials_of(&record, &t));
+        }
+        if (force_refresh || stale_forces)
+            && self
+                .auth
+                .last_refresh
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
             drop(one);
             return Ok(credentials_of(&record, &t));
         }
@@ -500,6 +563,7 @@ impl Chatgpt {
                 apply_claims(record, &claims_for(&next));
                 record.tokens = Some(next.clone());
                 self.save(record).await?;
+                *self.auth.last_refresh.lock().unwrap() = Some(tokio::time::Instant::now());
                 Ok(credentials_of(record, &next))
             }
             None => stale_or_err(
@@ -570,6 +634,7 @@ impl Chatgpt {
             record.tokens = None;
             record.account_id = None;
             record.plan_type = None;
+            *self.auth.last_refresh.lock().unwrap() = None;
             self.save(&record).await?;
         }
         self.auth.set_error(None);
@@ -644,9 +709,15 @@ fn pending_or_failed(answer: &Value, status: StatusCode) -> PollStep {
 }
 
 fn claims_for(t: &Tokens) -> Option<Claims> {
-    claims_of(&t.id_token)
-        .filter(|c| c.subject.is_some() || c.account_id.is_some())
-        .or_else(|| claims_of(&t.access_token))
+    match (claims_of(&t.id_token), claims_of(&t.access_token)) {
+        (Some(id), Some(access)) => Some(Claims {
+            subject: id.subject.or(access.subject),
+            email: id.email.or(access.email),
+            account_id: id.account_id.or(access.account_id),
+            plan_type: id.plan_type.or(access.plan_type),
+        }),
+        (id, access) => id.or(access),
+    }
 }
 
 fn record_of(granted: Tokens) -> Record {
@@ -860,6 +931,33 @@ mod tests {
             1_893_456_000_000
         );
         assert_eq!(expiry_of(&json!({ "expires_in": 900 }), 1_000), 901_000);
+    }
+
+    #[test]
+    fn claims_merge_field_by_field_from_id_then_access_token() {
+        let t = Tokens {
+            access_token: token_with(json!({
+                "sub": "access-sub",
+                "email": "access@example.com",
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": "acct-access",
+                    "chatgpt_plan_type": "pro",
+                },
+            })),
+            refresh_token: "r".into(),
+            id_token: token_with(json!({ "sub": "id-sub" })),
+            expires_at: 0,
+            saved_at: 0,
+            ended: false,
+        };
+        let claims = claims_for(&t).unwrap();
+        assert_eq!(claims.subject.as_deref(), Some("id-sub"));
+        assert_eq!(claims.email.as_deref(), Some("access@example.com"));
+        assert_eq!(claims.account_id.as_deref(), Some("acct-access"));
+        assert_eq!(claims.plan_type.as_deref(), Some("pro"));
+        let record = record_of(t);
+        assert_eq!(record.account_id.as_deref(), Some("acct-access"));
+        assert_eq!(record.subject.as_deref(), Some("id-sub"));
     }
 
     #[test]

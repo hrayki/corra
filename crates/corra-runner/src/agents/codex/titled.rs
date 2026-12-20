@@ -32,7 +32,8 @@ async fn ask(
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Titled> {
     let dir = scratch.path().to_path_buf();
-    let mut rpc = client::open(&env, tokens, &dir, false).await?;
+    let telemetry_off = super::telemetry_off(&env, None);
+    let mut rpc = client::open(&env, tokens, &dir, telemetry_off).await?;
     let titled = ask_in(&mut rpc, &dir, &model, &prompt).await;
     rpc.kill().await;
     titled

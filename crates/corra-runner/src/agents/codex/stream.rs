@@ -569,8 +569,35 @@ pub fn models_of(reply: &Value) -> Vec<Choice> {
         .collect()
 }
 
+fn slug(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let collapsed = slug
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if collapsed.is_empty() {
+        "extra".into()
+    } else {
+        collapsed
+    }
+}
+
 pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsage> {
-    fn one(snap: &Value, key_prefix: &str, windows: &mut Vec<UsageWindow>) {
+    fn one(snap: &Value, windows: &mut Vec<UsageWindow>) {
+        let limit_id = snap["limitId"].as_str().unwrap_or("codex");
+        let limit_name = snap["limitName"].as_str().filter(|s| !s.is_empty());
         for (label, w) in [
             ("primary", &snap["primary"]),
             ("secondary", &snap["secondary"]),
@@ -582,19 +609,26 @@ pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsag
                 continue;
             };
             let mins = w["windowDurationMins"].as_u64();
-            let name = snap["limitName"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("{s} · {label}"))
-                .unwrap_or_else(|| match mins {
-                    Some(300) => "5-hour".into(),
-                    Some(10_080) => "Weekly".into(),
-                    _ => label.into(),
-                });
-            let limit_id = snap["limitId"].as_str().unwrap_or("codex");
+            let name = match mins {
+                Some(m) if m <= 360 => "5-hour".into(),
+                Some(m) if m >= 8_640 => "Weekly".into(),
+                _ => limit_name
+                    .map(|s| format!("{s} · {label}"))
+                    .unwrap_or_else(|| label.into()),
+            };
+            let key = if limit_id == "codex" {
+                format!("codex.{label}")
+            } else {
+                let base = slug(limit_name.unwrap_or(limit_id));
+                if label == "primary" {
+                    format!("codex.{base}")
+                } else {
+                    format!("codex.{base}.secondary")
+                }
+            };
             windows.push(UsageWindow {
                 source: None,
-                key: format!("{key_prefix}.{limit_id}.{label}"),
+                key,
                 label: name,
                 used_pct: Some(used),
                 resets_at: w["resetsAt"].as_i64().map(|n| {
@@ -611,15 +645,15 @@ pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsag
     }
     let mut windows = vec![];
     if let Some(by_id) = snapshot["rateLimitsByLimitId"].as_object() {
-        for (id, snap) in by_id {
-            one(snap, &format!("codex.{id}"), &mut windows);
+        for snap in by_id.values() {
+            one(snap, &mut windows);
         }
     }
     if windows.is_empty() && snapshot["rateLimits"].is_object() {
-        one(&snapshot["rateLimits"], "codex", &mut windows);
+        one(&snapshot["rateLimits"], &mut windows);
     }
     if windows.is_empty() && snapshot["primary"].is_object() {
-        one(snapshot, "codex", &mut windows);
+        one(snapshot, &mut windows);
     }
     (!windows.is_empty()).then(|| AgentUsage {
         source: Some("codex-app-server".into()),

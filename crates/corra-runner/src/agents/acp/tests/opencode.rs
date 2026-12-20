@@ -3,6 +3,8 @@ use crate::agents::opencode::Opencode;
 
 const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
 
+static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct SavedVar(&'static str, Option<std::ffi::OsString>);
 
 impl SavedVar {
@@ -701,6 +703,7 @@ async fn two_threads_of_one_project_share_one_process_and_each_turn_gets_its_own
 
 #[tokio::test]
 async fn an_export_runs_while_another_threads_turn_is_still_open() {
+    let _home_guard = HOME_LOCK.lock().await;
     let project = new_id();
     let (fakes, mut spawns) = SharedFakes::new();
     let (_rx, cmd, task) =
@@ -1114,6 +1117,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn detached_opencode_runs_in_its_own_process_not_another_projects() {
+    let _home_guard = HOME_LOCK.lock().await;
     let project = new_id();
     let (fakes, mut spawns) = SharedFakes::new();
     let (_rx1, _cmd1, task1) = launch_shared(&Opencode, &fakes, corra_server(), "first", |spec| {

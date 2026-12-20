@@ -58,8 +58,13 @@ impl UsageTracker {
 fn other_account(stored: &Option<String>, current: &Option<String>) -> bool {
     match (stored, current) {
         (Some(a), Some(b)) => a != b,
-        _ => false,
+        (None, None) => false,
+        _ => true,
     }
+}
+
+fn different_known_account(stored: &Option<String>, current: &Option<String>) -> bool {
+    matches!((stored, current), (Some(a), Some(b)) if a != b)
 }
 
 async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
@@ -135,7 +140,7 @@ pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
         .secrets()
         .usage_fingerprint(hub.chatgpt().account_part().await, agent)
         .await;
-    if other_account(&u.account, &current) {
+    if different_known_account(&u.account, &current) || (u.account.is_none() && current.is_some()) {
         return None;
     }
     prune_expired(&mut u.windows, now);
@@ -195,11 +200,14 @@ pub async fn clear(db: &Db, agent: AgentKind) {
 pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let agent = incoming.agent;
     let fallback = incoming.clone();
-    let account = hub
-        .secrets()
-        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
-        .await
-        .or(incoming.account.clone());
+    let account = match incoming.account.clone() {
+        Some(a) => Some(a),
+        None => {
+            hub.secrets()
+                .usage_fingerprint(hub.chatgpt().account_part().await, agent)
+                .await
+        }
+    };
     let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
         if other_account(&current.account, &account) {
             current.windows.clear();
@@ -296,7 +304,7 @@ pub async fn record_limit_hit(
         .usage_fingerprint(hub.chatgpt().account_part().await, agent)
         .await;
     let changed = change_stored(hub.db(), agent, Why::Hit(thread), move |current| {
-        if other_account(&current.account, &account) {
+        if different_known_account(&current.account, &account) {
             return false;
         }
         if account.is_some() {
@@ -796,6 +804,19 @@ mod tests {
         assert_eq!(windows[1].key, "seven_day");
         assert!(!windows[1].blocked);
         assert_eq!(windows[1].used_pct, Some(25.0));
+    }
+
+    #[test]
+    fn an_unknown_account_is_a_different_account_from_a_known_one() {
+        let known = Some("acct-1".to_string());
+        let other = Some("acct-2".to_string());
+        assert!(other_account(&known, &None));
+        assert!(other_account(&None, &known));
+        assert!(other_account(&known, &other));
+        assert!(!other_account(&None, &None));
+        assert!(!other_account(&known, &known));
+        assert!(!different_known_account(&known, &None));
+        assert!(different_known_account(&known, &other));
     }
 
     #[test]

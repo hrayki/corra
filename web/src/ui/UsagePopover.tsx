@@ -1,8 +1,8 @@
-import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
+import { For, Show, createMemo, createSignal, onMount, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
-import { loaded, state } from '../lib/state'
-import { refreshUsage } from '../lib/hub'
+import { hubConnected, loaded, state } from '../lib/state'
+import { chatgpt, refreshUsage } from '../lib/hub'
 import {
   activeWindows,
   formatReset,
@@ -23,11 +23,18 @@ export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink'
 function emptyText(agent: AgentKind): string {
   const harness = state.harnesses.find((h) => h.kind === agent)
   if (harness?.protocol !== 'codex_app_server') return 'No live limit readings available yet.'
-  if (state.chatgpt?.state === 'signed_in') return 'No live limit readings available yet.'
-  return 'Sign in with ChatGPT in Settings → Agents to see Codex limits here. An API key doesn’t report them.'
+  if (state.chatgpt?.state === 'signed_out' || state.chatgpt?.state === 'ended') {
+    return 'Sign in with ChatGPT in Settings → Agents to see Codex limits here. An API key doesn’t report them.'
+  }
+  return 'No live limit readings available yet.'
 }
 
 export function UsageMeter() {
+  onMount(() => {
+    if (state.chatgpt === null && hubConnected()) {
+      void chatgpt('chatgpt_auth').catch((e) => console.warn("couldn't fetch the ChatGPT sign-in", e))
+    }
+  })
   const [open, setOpen] = createSignal(false)
   const [now, setNow] = createSignal(Date.now())
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })

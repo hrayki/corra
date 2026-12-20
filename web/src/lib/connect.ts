@@ -7,6 +7,7 @@ import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCac
 import { Conn, deviceQuery, type ConnSocket } from './conn'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
+import { noteChatgptPush } from './hub'
 import { chooseConnection, RunnerPipeSocket } from './runner'
 import { localActive, setState, state } from './state'
 import { useConn } from './transport'
@@ -172,6 +173,7 @@ function receive(m: HubToApp) {
     checkBuild(m.build)
     registerAssetSw()
   }
+  if (m.t === 'chatgpt_auth') noteChatgptPush()
   queuedMsgs.push({ m })
   if (!flushScheduled) {
     flushScheduled = true

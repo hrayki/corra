@@ -98,6 +98,7 @@ fn mcp_servers_join_the_config() {
     );
     assert_eq!(config["mcp_servers"]["corra"]["command"], "/runner");
     assert_eq!(config["mcp_servers"]["corra"]["args"][0], "mcp-bridge");
+    assert_eq!(config["mcp_servers"]["other"]["command"], "x");
 }
 
 #[test]
@@ -189,13 +190,34 @@ fn rate_limit_snapshots_become_usage_windows() {
     assert_eq!(usage.agent, corra_proto::AgentKind::Codex);
     assert_eq!(usage.account.as_deref(), Some("acct-fp"));
     assert_eq!(usage.windows.len(), 2);
+    assert_eq!(usage.windows[0].key, "codex.primary");
     assert_eq!(usage.windows[0].label, "5-hour");
     assert_eq!(usage.windows[0].used_pct, Some(42.0));
     assert_eq!(usage.windows[0].resets_at, Some(1_800_000_000_000));
     assert!(!usage.windows[0].blocked);
+    assert_eq!(usage.windows[1].key, "codex.secondary");
     assert_eq!(usage.windows[1].label, "Weekly");
     assert!(usage.windows[1].blocked);
     assert!(windows_of(&json!({ "rateLimits": null }), None).is_none());
+    let by_id = json!({ "rateLimitsByLimitId": {
+        "codex": { "limitId": "codex", "limitName": null, "rateLimitReachedType": null,
+            "primary": { "usedPercent": 1.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
+            "secondary": { "usedPercent": 2.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
+        "mini": { "limitId": "gpt-mini", "limitName": "GPT-5.4 mini", "rateLimitReachedType": null,
+            "primary": { "usedPercent": 3.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
+            "secondary": { "usedPercent": 4.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
+    }});
+    let usage = windows_of(&by_id, None).unwrap();
+    let keys: Vec<&str> = usage.windows.iter().map(|w| w.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "codex.primary",
+            "codex.secondary",
+            "codex.gpt-5-4-mini",
+            "codex.gpt-5-4-mini.secondary"
+        ]
+    );
 }
 
 #[test]
@@ -641,6 +663,10 @@ async fn a_failed_resume_never_falls_back_to_a_new_thread() {
         .await;
     let (events, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "thread/resume").len(), 1);
+    assert_eq!(
+        logged(&log, "thread/resume")[0]["params"]["excludeTurns"],
+        true
+    );
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
     let all = format!("{events:?}");
     assert!(all.contains("saved conversation was kept"), "{all}");
@@ -664,6 +690,10 @@ async fn a_failed_fork_never_falls_back_to_a_new_thread() {
         .await;
     let (events, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "thread/fork").len(), 1);
+    assert_eq!(
+        logged(&log, "thread/fork")[0]["params"]["excludeTurns"],
+        true
+    );
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
     assert!(format!("{events:?}").contains("saved conversation was kept"));
 }
@@ -763,11 +793,119 @@ async fn slash_compact_starts_codex_compaction() {
         events.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. }))),
         "compaction item missing: {events:?}"
     );
+    let compaction_items = events
+        .iter()
+        .filter(|o| {
+            matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. }))
+        })
+        .count();
+    assert_eq!(compaction_items, 1, "{events:?}");
     assert!(
-        events
+        !events
             .iter()
             .any(|o| matches!(o, AgentOut::Event(Event::Compacted { .. }))),
-        "compacted event missing"
+        "duplicate compacted event: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_question_answers_with_empty_answers() {
+    let mut rig = start(
+        "question",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("do it"),
+    );
+    rig.until(|events| {
+        events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Request { .. })))
+    })
+    .await;
+    let request_id = rig.events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::Request { id, .. }) = o {
+            Some(id.clone())
+        } else {
+            None
+        }
+    });
+    let request_id = request_id.expect("a question request");
+    rig.cmds
+        .send(SessionCmd::Respond {
+            request: request_id,
+            response: RequestResponse::Cancelled,
+        })
+        .unwrap();
+    rig.until(turn_completed).await;
+    let (_events, log, _) = rig.finish().await;
+    let answers = replies(&log, 9103);
+    assert_eq!(answers.len(), 1, "{log:?}");
+    assert_eq!(answers[0]["result"], json!({ "answers": {} }));
+}
+
+#[tokio::test]
+async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
+    let mut rig = start(
+        "slow",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("first"),
+    );
+    rig.until(|events| texts(events).join("").contains("working"))
+        .await;
+    rig.cmds
+        .send(SessionCmd::Send {
+            input: say("/compact"),
+            settings: None,
+        })
+        .unwrap();
+    rig.until(|events| {
+        events.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. })))
+    })
+    .await;
+    let (_events, log, _) = rig.finish().await;
+    assert!(logged(&log, "turn/steer").is_empty(), "{log:?}");
+    assert_eq!(logged(&log, "thread/compact/start").len(), 1, "{log:?}");
+    assert_eq!(logged(&log, "turn/start").len(), 1, "{log:?}");
+}
+
+#[tokio::test]
+async fn a_failed_compaction_start_clears_the_compacting_flag() {
+    let mut rig = start(
+        "compact_fail_auto",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("/compact"),
+    );
+    rig.until(turn_completed).await;
+    rig.cmds
+        .send(SessionCmd::Send {
+            input: say("hello again"),
+            settings: None,
+        })
+        .unwrap();
+    rig.until(|events| {
+        events
+            .iter()
+            .filter(|o| matches!(o, AgentOut::Event(Event::TurnCompleted { .. })))
+            .count()
+            >= 2
+    })
+    .await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(logged(&log, "thread/compact/start").len(), 1, "{log:?}");
+    let trigger = events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
+            && let ItemBody::Compaction { trigger, .. } = &item.body
+        {
+            trigger.clone()
+        } else {
+            None
+        }
+    });
+    assert_eq!(
+        trigger, None,
+        "a later auto compaction isn't manual: {events:?}"
     );
 }
 

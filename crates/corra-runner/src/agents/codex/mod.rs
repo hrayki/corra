@@ -174,7 +174,14 @@ fn with_config(existing: Option<&str>, made: &Made) -> (Value, bool) {
         config["features"]["memories"] = s.memory.into();
     }
     if let Some(servers) = &made.mcp_servers {
-        config["mcp_servers"] = servers.clone();
+        if !config["mcp_servers"].is_object() {
+            config["mcp_servers"] = json!({});
+        }
+        if let Some(entries) = servers.as_object() {
+            for (name, server) in entries {
+                config["mcp_servers"][name] = server.clone();
+            }
+        }
     }
     (config, ignored)
 }

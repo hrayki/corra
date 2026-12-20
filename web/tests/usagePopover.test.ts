@@ -43,11 +43,27 @@ test('the usage popover shows agents with threads or errors and hides unused one
     await dialog.waitFor()
     const text = await dialog.innerText()
     assert.match(text, /Codex/)
-    assert.match(text, /Sign in with ChatGPT in Settings → Agents to see Codex limits here/)
+    assert.match(text, /No live limit readings available yet/)
+    assert.ok(!text.includes('Sign in with ChatGPT in Settings'))
     assert.match(text, /Antigravity/)
     assert.match(text, /Antigravity usage check failed/)
     assert.ok(!text.includes('Claude'))
     assert.ok(!text.includes('OpenCode'))
+  } finally {
+    await context.close()
+  }
+})
+
+test('the usage popover prompts for ChatGPT sign-in only once it knows Codex is signed out', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/usagePopover/index.html?chatgpt=signed_out`)
+    await page.getByRole('button', { name: 'Usage limits', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Usage limits' })
+    await dialog.waitFor()
+    const text = await dialog.innerText()
+    assert.match(text, /Sign in with ChatGPT in Settings → Agents to see Codex limits here/)
   } finally {
     await context.close()
   }

@@ -64,22 +64,22 @@ impl Secrets {
         chatgpt_part: Option<String>,
         agent: corra_proto::AgentKind,
     ) -> Option<String> {
-        let mut parts: Vec<(String, String)> = Vec::new();
         for group in agent.logins() {
             for key in group.iter() {
-                if key.on_hub {
-                    if let Some(part) = &chatgpt_part {
-                        parts.push((key.var.to_string(), part.clone()));
-                    }
-                } else if let Ok(Some(value)) = self.get(key.key).await {
-                    let value = value.trim().to_string();
-                    if !value.is_empty() {
-                        parts.push((key.var.to_string(), value));
-                    }
+                let value = if key.on_hub {
+                    chatgpt_part.clone()
+                } else {
+                    self.get(key.key).await.ok().flatten()
+                };
+                if let Some(value) = value
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    return corra_proto::usage_account(&[(key.var.to_string(), value)]);
                 }
             }
         }
-        corra_proto::usage_account(&parts)
+        None
     }
 
     pub fn derive_hex(&self, label: &str, data: &[u8]) -> String {

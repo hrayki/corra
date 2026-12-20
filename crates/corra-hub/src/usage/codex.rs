@@ -64,7 +64,9 @@ async fn load(hub: &HubRef) -> Result<Vec<UsageWindow>> {
     let backend = chatgpt.backend();
     let (status, body) = fetch_once(hub.http(), &backend, &first).await?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        let refreshed = chatgpt.credentials(true).await?;
+        let refreshed = chatgpt
+            .credentials_stale(true, Some(&first.access_token))
+            .await?;
         let (status, body) = fetch_once(hub.http(), &backend, &refreshed).await?;
         return windows_of_response(status, &body, &backend);
     }
