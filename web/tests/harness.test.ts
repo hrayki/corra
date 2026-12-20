@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { blankHarness, canFork, offers, pickHarness } from '../src/lib/harness.ts'
+import { blankHarness, byHarnessOrder, canFork, defaultAgent, offers, pickHarness } from '../src/lib/harness.ts'
 import { mcpParts } from '../src/lib/toolnames.ts'
 import { approvalHeading } from '../src/lib/approval.ts'
 import { agentInfo, isAgentCall, runningWork, startedThread, subagentOf } from '../src/lib/agents.ts'
@@ -106,4 +106,35 @@ test('fork shows on every turn only where the harness can fork at a turn', () =>
   assert.equal(canFork(agy, false), false)
   assert.equal(canFork(agy, true), true)
   assert.equal(canFork(codex, true), false)
+})
+
+test('the new thread agent defaults to an explicit choice first', () => {
+  const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
+  assert.equal(defaultAgent('opencode', 'claude', [claude, agy, codex, opencode], machine([{ kind: 'codex' }])), 'opencode')
+})
+
+test('a remembered agent is kept only when it is installed on the target machine', () => {
+  const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
+  const all = [claude, agy, codex, opencode]
+  assert.equal(defaultAgent(undefined, 'codex', all, machine([{ kind: 'codex' }])), 'codex')
+  assert.equal(defaultAgent(undefined, 'claude', all, machine([{ kind: 'codex' }])), 'codex')
+  assert.equal(defaultAgent(undefined, 'opencode', all, machine([{ kind: 'opencode' }])), 'opencode')
+})
+
+test('a codex-only machine picks codex and an opencode-only machine picks opencode', () => {
+  const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
+  const all = [claude, agy, codex, opencode]
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'codex' }])), 'codex')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'opencode' }])), 'opencode')
+})
+
+test('an unknown machine falls back to the canonical harness order', () => {
+  const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
+  assert.equal(defaultAgent(undefined, undefined, [opencode, codex]), 'opencode')
+  assert.equal(defaultAgent(undefined, 'codex', [claude, codex], undefined), 'codex')
+  assert.equal(defaultAgent(undefined, undefined, [], undefined), 'claude')
+})
+
+test('agents sort in the harness order the hub reports', () => {
+  assert.deepEqual([codex, claude, agy].map((h) => h.kind).sort(byHarnessOrder([agy, codex, claude])), ['antigravity', 'codex', 'claude'])
 })

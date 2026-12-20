@@ -39,6 +39,29 @@ export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { sessi
   return onMachine ?? known.find((h) => h.kind === kind) ?? blankHarness(kind)
 }
 
+export function availableOn(machine: Machine | undefined, kind: AgentKind): boolean {
+  const listed = machine?.info?.agents
+  return !listed || listed.some((a) => a.kind === kind)
+}
+
+export function defaultAgent(
+  chosen: AgentKind | undefined,
+  lastAgent: string | undefined,
+  harnesses: HarnessInfo[],
+  machine?: Machine,
+): AgentKind {
+  if (chosen) return chosen
+  const remembered = lastAgent ? harnesses.find((h) => h.kind === lastAgent) : undefined
+  if (remembered && availableOn(machine, remembered.kind)) return remembered.kind
+  const first = harnesses.find((h) => availableOn(machine, h.kind)) ?? harnesses[0]
+  return first?.kind ?? 'claude'
+}
+
+export function byHarnessOrder(harnesses: HarnessInfo[]) {
+  const rank = new Map(harnesses.map((h, i) => [h.kind, i]))
+  return (a: AgentKind, b: AgentKind) => (rank.get(a) ?? harnesses.length) - (rank.get(b) ?? harnesses.length)
+}
+
 export type Offer = { harness: HarnessInfo; ready: boolean; note?: string }
 
 export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {

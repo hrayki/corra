@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import { hubConnected, state } from '../../lib/state'
@@ -49,6 +49,28 @@ function notes(parts: (string | undefined)[]): string | undefined {
   return kept.length ? kept.join(' ') : undefined
 }
 
+const AGENT_ROWS: Record<AgentKind, () => JSX.Element> = {
+  claude: ClaudeAgent,
+  antigravity: AntigravityAgent,
+  codex: CodexAgent,
+  opencode: OpencodeAgent,
+}
+
+function AgentSignIns() {
+  const kinds = () => {
+    const known = state.harnesses.map((h) => h.kind)
+    return known.length ? known : (Object.keys(AGENT_ROWS) as AgentKind[])
+  }
+  return (
+    <For each={kinds()}>
+      {(kind) => {
+        const Row = AGENT_ROWS[kind]
+        return <Row />
+      }}
+    </For>
+  )
+}
+
 export function AgentsPage() {
   return (
     <Page
@@ -57,10 +79,7 @@ export function AgentsPage() {
     >
       <Section title="Sign-in">
         <Card>
-          <ClaudeAgent />
-          <AntigravityAgent />
-          <CodexAgent />
-          <OpencodeAgent />
+          <AgentSignIns />
         </Card>
       </Section>
       <Rules />

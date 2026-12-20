@@ -3,7 +3,10 @@ import { createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { render } from 'solid-js/web'
 import { setState } from '../../src/lib/state'
+import { blankHarness } from '../../src/lib/harness'
 import { NewThread } from '../../src/ui/NewThread'
+import type { AgentKind } from '../../src/proto/AgentKind'
+import type { Machine } from '../../src/proto/Machine'
 import type { Project } from '../../src/proto/Project'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 import type { Thread } from '../../src/proto/Thread'
@@ -18,6 +21,7 @@ declare global {
       addThread: (thread: ShortThread) => void
       removeProject: (id: string) => void
       open: (project?: string) => void
+      setMachineAgents: (project: string, agents: AgentKind[]) => void
     }
   }
 }
@@ -76,12 +80,51 @@ setState({
 
 const [projectProp, setProjectProp] = createSignal<string | undefined>()
 
+const AGENT_KINDS: AgentKind[] = ['claude', 'antigravity', 'codex', 'opencode']
+const AGENT_NAMES: Record<AgentKind, string> = {
+  claude: 'Claude Code',
+  antigravity: 'Antigravity',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+}
+
+const machine = (project: string, agents: AgentKind[]): Machine => ({
+  id: 'm-test',
+  name: 'test-machine',
+  provider: 'modal',
+  status: 'connected',
+  project,
+  size: '4x8',
+  info: {
+    hostname: 'test-machine',
+    os: 'Linux',
+    cpus: 2,
+    memory_mb: 4096,
+    runner_version: '0.1.0',
+    home: '/root',
+    agents: agents.map((kind) => ({ kind })),
+    disk_used_mb: 0,
+  },
+  created_at: 1,
+  update_pending: false,
+  sleeping: false,
+  ephemeral: false,
+  use_hub_logins: false,
+  apply_setup: false,
+})
+
 window.newThreadFixture = {
   load(projects, threads = []) {
     setState({
       hubLoaded: true,
       projects: Object.fromEntries(projects.map((p) => [p.id, project(p)])),
       threads: Object.fromEntries(threads.map((t) => [t.id, thread(t)])),
+    })
+  },
+  setMachineAgents(projectId, agents) {
+    setState({
+      harnesses: AGENT_KINDS.map((kind) => ({ ...blankHarness(kind), name: AGENT_NAMES[kind] })),
+      machines: { 'm-test': machine(projectId, agents) },
     })
   },
   addThread(t) {

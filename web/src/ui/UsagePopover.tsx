@@ -7,7 +7,6 @@ import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace, w
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
-import { bySeries } from '../lib/usageStats'
 
 export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
 
@@ -20,7 +19,6 @@ export function UsageMeter() {
   const providers = createMemo((): { agent: AgentKind; name: string }[] =>
     state.harnesses
       .filter((h) => h.supports_usage && activeWindows(state.usage[h.kind], now()).length > 0)
-      .sort((a, b) => bySeries(a.kind, b.kind))
       .map((h) => ({ agent: h.kind, name: h.name })),
   )
 

@@ -2,7 +2,8 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import { harnessOf, state } from '../../lib/state'
 import { href } from '../../lib/route'
 import { activeWindows, windowTone, windowValue } from '../../lib/usage'
-import { bySeries, clusters, limitLines, seriesColor, type Cluster, type LimitEvent, type LimitLine } from '../../lib/usageStats'
+import { byHarnessOrder } from '../../lib/harness'
+import { clusters, limitLines, seriesColor, type Cluster, type LimitEvent, type LimitLine } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { LimitReading } from '../../proto/LimitReading'
 import { AgentIcon } from '../icons'
@@ -18,7 +19,7 @@ const when = (at: number) => new Date(at).toLocaleString([], { month: 'short', d
 
 export function LimitHistory(props: { limits: LimitReading[]; since: number; until: number; thinned: boolean }) {
   const lines = createMemo(() => limitLines(props.limits, props.since, props.until))
-  const agents = createMemo(() => [...new Set(lines().map((l) => l.agent))].sort(bySeries))
+  const agents = createMemo(() => [...new Set(lines().map((l) => l.agent))].sort(byHarnessOrder(state.harnesses)))
   return (
     <div>
       <div class="grid grid-cols-1 gap-x-6 gap-y-6 lg:grid-cols-2">

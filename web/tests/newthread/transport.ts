@@ -1,6 +1,6 @@
 export * from '../../src/lib/transport'
 
-export type Call = { op: string; project?: string; cwd?: string }
+export type Call = { op: string; project?: string; agent?: string; cwd?: string }
 
 declare global {
   interface Window {

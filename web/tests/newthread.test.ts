@@ -135,3 +135,22 @@ test('a project passed to the new thread route is chosen instead of the recent o
     await context.close()
   }
 })
+
+test('a project on a codex-only machine defaults a new thread to Codex', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await loadDefault(page)
+    await page.evaluate(() => window.newThreadFixture.setMachineAgents('p-alpha', ['codex']))
+    await page.waitForFunction(() => document.querySelector('button[aria-label="Agent"]')?.textContent?.includes('Codex'))
+    assert.match(await page.getByRole('button', { name: 'Agent', exact: true }).innerText(), /Codex/)
+    await page.locator('[data-composer]').fill('ship it')
+    await page.getByRole('button', { name: 'Start', exact: true }).click()
+    await page.waitForFunction(() => window.newThreadCalls.some((c) => c.op === 'create_thread'))
+    const made = await page.evaluate(() => window.newThreadCalls.find((c) => c.op === 'create_thread'))
+    assert.equal(made?.agent, 'codex')
+  } finally {
+    await context.close()
+  }
+})

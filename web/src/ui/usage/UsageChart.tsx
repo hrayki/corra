@@ -1,8 +1,10 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import { tokens } from '../../lib/format'
-import { harnessOf } from '../../lib/state'
-import { allTokens, bySeries, cost, isAgent, money, moneyAxis, priceText, seriesColor, ticks } from '../../lib/usageStats'
+import { harnessOf, state } from '../../lib/state'
+import { byHarnessOrder } from '../../lib/harness'
+import { allTokens, cost, isAgent, money, moneyAxis, priceText, seriesColor, ticks } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
+import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { UsageBucket } from '../../proto/UsageBucket'
 import type { UsageStep } from '../../proto/UsageStep'
 import type { UsageTotals } from '../../proto/UsageTotals'
@@ -17,7 +19,8 @@ const GAP = 2
 
 type Part = { agent: AgentKind; solid: number; tint: number; totals: UsageTotals }
 
-function partsOf(b: UsageBucket, measure: Measure): Part[] {
+function partsOf(b: UsageBucket, measure: Measure, harnesses: HarnessInfo[]): Part[] {
+  const order = byHarnessOrder(harnesses)
   return b.agents
     .flatMap((g) =>
       isAgent(g.key)
@@ -31,7 +34,7 @@ function partsOf(b: UsageBucket, measure: Measure): Part[] {
           ]
         : [],
     )
-    .sort((a, b) => bySeries(a.agent, b.agent))
+    .sort((a, b) => order(a.agent, b.agent))
 }
 
 function sum(b: UsageBucket, pick: (t: UsageTotals) => number) {
@@ -73,7 +76,9 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
   const barW = () => Math.max(2, Math.min(24, band() * 0.62))
   const y = (v: number) => TOP + plotH - (v / top()) * plotH
   const labelEvery = () => Math.max(1, Math.ceil(props.buckets.length / Math.max(1, Math.floor(plotW() / 72))))
-  const agents = createMemo(() => [...new Set(props.buckets.flatMap((b) => b.agents.map((g) => g.key)))].filter(isAgent).sort(bySeries))
+  const agents = createMemo(() =>
+    [...new Set(props.buckets.flatMap((b) => b.agents.map((g) => g.key)))].filter(isAgent).sort(byHarnessOrder(state.harnesses)),
+  )
   const anyTint = () => props.measure === 'cost' && props.buckets.some((b) => b.agents.some((g) => g.totals.estimated_usd > 0))
   const pointAt = (e: PointerEvent) => {
     if (!box) return
@@ -143,7 +148,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
                 const segments = () => {
                   const out: { y: number; h: number; color: string; tint: boolean; top: boolean }[] = []
                   let base = 0
-                  const parts = partsOf(b, props.measure).filter((p) => p.solid + p.tint > 0)
+                  const parts = partsOf(b, props.measure, state.harnesses).filter((p) => p.solid + p.tint > 0)
                   parts.forEach((p, n) => {
                     const gap = n > 0 ? GAP : 0
                     const y0 = y(base) - gap
@@ -235,7 +240,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
 
 function Tip(props: { bucket: UsageBucket; step: UsageStep; measure: Measure; x: number; reach: number; width: number }) {
   const W = 224
-  const parts = () => partsOf(props.bucket, props.measure).filter((p) => allTokens(p.totals) > 0)
+  const parts = () => partsOf(props.bucket, props.measure, state.harnesses).filter((p) => allTokens(p.totals) > 0)
   const unpriced = () => sum(props.bucket, (t) => t.unpriced_tokens)
   const turns = () => sum(props.bucket, (t) => t.turns)
   const total = () => (props.measure === 'cost' ? money(sum(props.bucket, cost)) : tokens(sum(props.bucket, allTokens)))

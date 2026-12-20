@@ -11,7 +11,7 @@ import { textOf } from '../lib/model'
 import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
-import { offers } from '../lib/harness'
+import { defaultAgent, offers } from '../lib/harness'
 import { InputBox, SendButton, SettingsPickers, UploadBar, cancelUpload, outgoing, showSent, upload, uploadOf, useInput } from './Composer'
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
@@ -124,7 +124,7 @@ export function NewThread(props: { project?: string }) {
 
   const [chosen, setAgentRaw] = createSignal<AgentKind>()
   const lastAgent = prefs.lastAgent.get()
-  const agent = (): AgentKind => chosen() ?? state.harnesses.find((h) => h.kind === lastAgent)?.kind ?? 'claude'
+  const agent = (): AgentKind => defaultAgent(chosen(), lastAgent, state.harnesses, machine())
   const agents = createMemo(() => offers(state.harnesses, machine()))
   const offered = () => agents().find((o) => o.harness.kind === agent()) ?? agents()[0]
   const [picked, setPicked] = createSignal<AgentSettings>({})

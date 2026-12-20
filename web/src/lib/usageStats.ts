@@ -12,9 +12,7 @@ export const RANGES: { value: UsageRange; label: string }[] = [
   { value: 'all', label: 'All time' },
 ]
 
-export const SERIES: Record<AgentKind, number> = { claude: 1, codex: 2, antigravity: 3, opencode: 4 }
-
-export const bySeries = (a: AgentKind, b: AgentKind) => SERIES[a] - SERIES[b]
+export const SERIES: Record<AgentKind, number> = { claude: 1, antigravity: 3, codex: 2, opencode: 4 }
 
 export const isAgent = (key: string): key is AgentKind => Object.hasOwn(SERIES, key)
 

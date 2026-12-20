@@ -4,7 +4,7 @@ import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
 import { fitEffort, pickerState } from '../lib/choices'
-import { harnessOf } from '../lib/state'
+import { harnessOf, state } from '../lib/state'
 import { prefs } from '../lib/prefs'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import { Menu } from './menus'
@@ -42,7 +42,7 @@ export function SettingsPickers(props: {
   modes?: Choice[]
   mode?: string
 }) {
-  const agent = () => props.agent ?? 'claude'
+  const agent = () => props.agent ?? state.harnesses[0]?.kind ?? 'claude'
   const harness = () => props.harness ?? harnessOf(agent())
   const saved = () => prefs.choices(agent()).get()
   const models = () => (props.models?.length ? props.models : (saved().models ?? []))

@@ -56,7 +56,7 @@ export function harnessOf(agent: AgentKind, machine?: string) {
 
 export function threadHarness(thread: string) {
   const t = state.threads[thread]
-  return pickHarness(t?.agent ?? 'claude', state.harnesses, {
+  return pickHarness(t?.agent ?? state.harnesses[0]?.kind ?? 'claude', state.harnesses, {
     session: state.views[thread]?.harness,
     machine: t?.machine ? state.machines[t.machine] : undefined,
   })
