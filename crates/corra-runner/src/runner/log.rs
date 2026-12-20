@@ -6,7 +6,7 @@ use corra_proto::*;
 
 use crate::copy::{Copy, OwnThread};
 use crate::local;
-use crate::local::queue::EventQueue;
+use crate::local::queue::{EventQueue, EventsPage, QueueCursor, UnsentPage};
 
 pub(super) enum Storage {
     Copy {
@@ -88,14 +88,45 @@ impl EventLog {
         }
     }
 
-    pub(super) fn queue_events_after(
+    pub(super) fn queue_events_after_batch(
         &self,
         thread: ThreadId,
         after: i64,
-    ) -> Result<Vec<(i64, i64, Event)>> {
+        limit: usize,
+    ) -> Result<EventsPage> {
         match &self.storage {
-            Storage::Copy { local, .. } => local.queue_events_after(thread, after),
-            Storage::Queue(queue) => queue.events_after(thread, after),
+            Storage::Copy { local, .. } => local.queue_events_after_batch(thread, after, limit),
+            Storage::Queue(queue) => queue.events_after_batch(thread, after, limit),
+        }
+    }
+
+    pub(super) fn unsent_batch(&self, after: &QueueCursor, limit: usize) -> Result<UnsentPage> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.unsent_batch(after, limit),
+            Storage::Queue(queue) => queue.unsent_batch(after, limit),
+        }
+    }
+
+    pub(super) fn queue_event(
+        &self,
+        thread: ThreadId,
+        seq: i64,
+    ) -> Result<Option<(i64, i64, Event)>> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.queue_event(thread, seq),
+            Storage::Queue(queue) => queue.queue_event(thread, seq),
+        }
+    }
+
+    pub(super) fn queue_count_between(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        before: i64,
+    ) -> Result<i64> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.queue_count_between(thread, after, before),
+            Storage::Queue(queue) => queue.count_events_between(thread, after, before),
         }
     }
 
@@ -153,17 +184,6 @@ impl EventLog {
                 offered
             }
         }
-    }
-
-    pub(super) fn unsent(&self) -> Vec<(ThreadId, i64, i64, Event)> {
-        let rows = match &self.storage {
-            Storage::Copy { local, .. } => local.unsynced_events(),
-            Storage::Queue(queue) => queue.unsent(),
-        };
-        rows.unwrap_or_else(|e| {
-            tracing::warn!("couldn't read the events the hub doesn't have yet: {e:#}");
-            vec![]
-        })
     }
 
     pub(super) fn unsent_threads(&self) -> Vec<Thread> {

@@ -70,6 +70,34 @@ fn runner_with(log: EventLog) -> Runner {
     }
 }
 
+fn unsent_all(log: &EventLog) -> Vec<(ThreadId, i64, i64, Event)> {
+    let mut cursor = Default::default();
+    let mut out = vec![];
+    loop {
+        let page = log.unsent_batch(&cursor, 256).unwrap();
+        let fetched = page.fetched;
+        cursor = page.cursor;
+        out.extend(page.rows);
+        if fetched < 256 {
+            return out;
+        }
+    }
+}
+
+fn queued_all(log: &EventLog, thread: ThreadId) -> Vec<(i64, i64, Event)> {
+    let mut after = 0;
+    let mut out = vec![];
+    loop {
+        let page = log.queue_events_after_batch(thread, after, 256).unwrap();
+        let fetched = page.fetched;
+        after = page.cursor;
+        out.extend(page.rows);
+        if fetched < 256 {
+            return out;
+        }
+    }
+}
+
 fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) -> Session {
     let spec = StartSpec {
         thread,
@@ -176,7 +204,10 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
         r.log.acked(thread, 1);
     }
     let r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
-    let unsent: Vec<(ThreadId, i64)> = r.log.unsent().iter().map(|(t, s, _, _)| (*t, *s)).collect();
+    let unsent: Vec<(ThreadId, i64)> = unsent_all(&r.log)
+        .iter()
+        .map(|(t, s, _, _)| (*t, *s))
+        .collect();
     assert_eq!(unsent, [(thread, 2)]);
     assert!(
         r.hello_threads()
@@ -185,7 +216,7 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
         "the hub must hear the restarted runner still has this thread's events"
     );
     r.log.acked(thread, 2);
-    assert!(r.log.unsent().is_empty());
+    assert!(unsent_all(&r.log).is_empty());
     let c = rusqlite::Connection::open(dir.path().join("events.db")).unwrap();
     let rows: i64 = c
         .query_row("SELECT COUNT(*) FROM event_queue", [], |r| r.get(0))
@@ -247,7 +278,7 @@ async fn the_desktop_keeps_events_the_hub_acked() {
     };
     r.log.append(thread, 1, now_ms(), &event).unwrap();
     r.log.acked(thread, 1);
-    assert!(r.log.unsent().is_empty());
+    assert!(unsent_all(&r.log).is_empty());
     let copy = crate::copy::Copy::open(&dir.path().join("copy.db")).unwrap();
     let conn = rusqlite::Connection::open(dir.path().join("copy.db")).unwrap();
     let queued: i64 = conn
@@ -329,7 +360,7 @@ async fn an_event_over_the_hubs_limit_goes_without_its_largest_part_and_the_next
     );
     assert!(sent[0].contains("Corra left out") && sent[0].contains("cat big.log"));
     assert!(sent[1].contains("after"));
-    let kept = serde_json::to_vec(&r.log.unsent()[0].3).unwrap();
+    let kept = serde_json::to_vec(&unsent_all(&r.log)[0].3).unwrap();
     assert!(
         kept.len() <= corra_proto::runner::MAX_MESSAGE,
         "a replay after a reconnect would carry the oversized event again"
@@ -834,8 +865,7 @@ fn local_events(replies: &mut mpsc::UnboundedReceiver<String>) -> Vec<(i64, Stri
 }
 
 fn unsent_seqs(r: &Runner, thread: ThreadId) -> Vec<i64> {
-    r.log
-        .unsent()
+    unsent_all(&r.log)
         .into_iter()
         .filter(|(t, _, _, _)| *t == thread)
         .map(|(_, seq, _, _)| seq)
@@ -856,9 +886,7 @@ fn append_reports_a_store_error_and_the_same_event_stores_once_it_clears() {
     fail_seq(&dir.path().join("events.db"), 2, false);
     log.append(thread, 2, 2, &notice_event("two")).unwrap();
     log.append(thread, 3, 3, &notice_event("three")).unwrap();
-    let stored: Vec<(i64, String)> = log
-        .queue_events_after(thread, 0)
-        .unwrap()
+    let stored: Vec<(i64, String)> = queued_all(&log, thread)
         .into_iter()
         .map(|(seq, _, event)| (seq, notice_text(&event)))
         .collect();
@@ -1254,4 +1282,180 @@ async fn pending_events_hold_off_parking_and_runner_updates() {
         ),
         "update_on_request accepted an update while events were unpersisted: {reply:?}"
     );
+}
+
+fn welcome_msg(acks: Vec<(ThreadId, i64)>) -> corra_proto::runner::HubMsg {
+    corra_proto::runner::HubMsg::Welcome {
+        machine: new_id(),
+        acks,
+        runner: None,
+        git_token: None,
+        managed: false,
+        api: None,
+        github: None,
+    }
+}
+
+fn replayed_seqs(out: &mut mpsc::UnboundedReceiver<term::OutItem>) -> Vec<i64> {
+    std::iter::from_fn(|| out.try_recv().ok())
+        .filter_map(|(m, _)| {
+            if let RunnerMsg::Event { seq, .. } = m {
+                Some(seq)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn batched_unsent_reads_small_pages_in_order_for_both_stores() {
+    for serving in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::open(Some(dir.path()), serving).unwrap();
+        let first = new_id();
+        let second = new_id();
+        for seq in 1..=150 {
+            log.append(first, seq, seq, &notice_event("first")).unwrap();
+            log.append(second, seq, seq, &notice_event("second"))
+                .unwrap();
+        }
+        let mut expected: Vec<(ThreadId, i64)> = vec![];
+        for thread in [first, second] {
+            expected.extend((1..=150).map(|seq| (thread, seq)));
+        }
+        expected.sort_by_key(|(thread, seq)| (thread.to_string(), *seq));
+        let mut cursor = Default::default();
+        let mut seen = vec![];
+        let mut pages = 0;
+        loop {
+            let page = log.unsent_batch(&cursor, 7).unwrap();
+            pages += 1;
+            assert!(page.fetched <= 7, "a page read more than its limit");
+            assert!(page.rows.len() <= 7, "a page returned more than its limit");
+            cursor = page.cursor;
+            seen.extend(page.rows.iter().map(|(t, s, _, _)| (*t, *s)));
+            if page.fetched < 7 {
+                break;
+            }
+        }
+        assert_eq!(pages, 43, "300 events arrived in one unbounded read");
+        assert_eq!(seen, expected);
+        let mut after = 0;
+        let mut thread_seqs = vec![];
+        loop {
+            let page = log.queue_events_after_batch(first, after, 7).unwrap();
+            assert!(page.fetched <= 7, "a thread page read more than its limit");
+            after = page.cursor;
+            thread_seqs.extend(page.rows.iter().map(|(s, _, _)| *s));
+            if page.fetched < 7 {
+                break;
+            }
+        }
+        assert_eq!(thread_seqs, (1..=150).collect::<Vec<_>>());
+        log.acked(first, 149);
+        let mut cursor = Default::default();
+        let mut seen = vec![];
+        loop {
+            let page = log.unsent_batch(&cursor, 7).unwrap();
+            cursor = page.cursor;
+            seen.extend(page.rows.iter().map(|(t, s, _, _)| (*t, *s)));
+            if page.fetched < 7 {
+                break;
+            }
+        }
+        let kept: Vec<(ThreadId, i64)> = expected
+            .into_iter()
+            .filter(|(t, s)| !(*t == first && *s <= 149))
+            .collect();
+        assert_eq!(seen, kept, "acked events came back after a cursor reset");
+    }
+}
+
+#[tokio::test]
+async fn replay_redelivers_unacked_events_after_a_disconnect_for_both_stores() {
+    for serving in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = if serving {
+            test_runner(dir.path())
+        } else {
+            runner_with(EventLog::open(Some(dir.path()), false).unwrap())
+        };
+        let thread = new_id();
+        if serving {
+            r.log
+                .copy()
+                .unwrap()
+                .seed_thread(&local_thread(thread))
+                .unwrap();
+        }
+        for seq in 1..=250 {
+            r.log
+                .append(thread, seq, seq, &notice_event(&format!("e{seq}")))
+                .unwrap();
+        }
+        let (tx, mut out) = mpsc::unbounded_channel();
+        r.on_welcome(welcome_msg(vec![]), &OutTx(tx));
+        assert_eq!(replayed_seqs(&mut out), (1..=250).collect::<Vec<_>>());
+        r.leave_connection();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        r.on_welcome(welcome_msg(vec![]), &OutTx(tx));
+        assert_eq!(
+            replayed_seqs(&mut out),
+            (1..=250).collect::<Vec<_>>(),
+            "unacked events were skipped or lost after a disconnect"
+        );
+        r.log.acked(thread, 100);
+        r.leave_connection();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        r.on_welcome(welcome_msg(vec![]), &OutTx(tx));
+        assert_eq!(replayed_seqs(&mut out), (101..=250).collect::<Vec<_>>());
+        r.log.acked(thread, 250);
+        r.leave_connection();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        r.on_welcome(welcome_msg(vec![]), &OutTx(tx));
+        assert!(
+            replayed_seqs(&mut out).is_empty(),
+            "acked events were replayed again"
+        );
+    }
+}
+
+#[test]
+fn an_offline_event_is_numbered_without_reading_the_rest_of_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = new_id();
+    let mut r = test_runner(dir.path());
+    r.log
+        .copy()
+        .unwrap()
+        .seed_thread(&local_thread(thread))
+        .unwrap();
+    let copy = r.log.copy().unwrap().clone();
+    r.copy = Some(crate::copy::Sync::with_copy(copy));
+    for seq in 1..=200 {
+        r.log
+            .append(thread, seq, seq, &notice_event(&format!("e{seq}")))
+            .unwrap();
+    }
+    r.copy
+        .as_ref()
+        .unwrap()
+        .place_ack(thread, 1, Some(1))
+        .unwrap();
+    assert!(r.unacked_event(thread, 1).unwrap().is_none());
+    assert!(r.unacked_event(thread, 201).unwrap().is_none());
+    let first = r.unacked_event(thread, 2).unwrap().unwrap();
+    assert_eq!(first.seq, 2);
+    assert_eq!(notice_text(&first.event), "e2");
+    let last = r.unacked_event(thread, 200).unwrap().unwrap();
+    assert_eq!(last.seq, 200);
+    assert_eq!(notice_text(&last.event), "e200");
+    let unacked = r.unacked(thread).unwrap();
+    assert_eq!(unacked.local_seqs, (2..=200).collect::<Vec<_>>());
+    assert_eq!(
+        unacked.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (2..=200).collect::<Vec<_>>()
+    );
+    assert_eq!(unacked.events.last().unwrap(), &last);
 }

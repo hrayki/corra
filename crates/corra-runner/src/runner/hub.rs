@@ -22,6 +22,7 @@ use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+const REPLAY_BATCH: usize = 256;
 const UNREACHABLE: &str = "Corra's hub is unreachable right now";
 const HUB_SILENCE_MARGIN: Duration = HUB_PING_INTERVAL;
 
@@ -107,7 +108,7 @@ impl Runner {
         true
     }
 
-    fn leave_connection(&mut self) {
+    pub(super) fn leave_connection(&mut self) {
         if let Some(copy) = &mut self.copy {
             copy.disconnected();
         }
@@ -334,8 +335,23 @@ impl Runner {
             out.send(super::sync_local_thread_msg(&t));
         }
         self.outgoing.reconnected();
-        for (thread, seq, ts, event) in self.log.unsent() {
-            self.send_event(thread, seq, ts, event, out);
+        let mut cursor = crate::local::queue::QueueCursor::default();
+        loop {
+            let page = match self.log.unsent_batch(&cursor, REPLAY_BATCH) {
+                Ok(page) => page,
+                Err(e) => {
+                    tracing::warn!("couldn't read the events the hub doesn't have yet: {e:#}");
+                    break;
+                }
+            };
+            let fetched = page.fetched;
+            cursor = page.cursor;
+            for (thread, seq, ts, event) in page.rows {
+                self.send_event(thread, seq, ts, event, out);
+            }
+            if fetched < REPLAY_BATCH {
+                break;
+            }
         }
         for (id, s) in &self.sessions {
             out.send(RunnerMsg::ThreadStatus {

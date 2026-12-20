@@ -809,11 +809,15 @@ impl Copy {
 
     pub fn queued_sends(&self, only: Option<ThreadId>) -> Result<Vec<QueuedSend>> {
         let conn = self.lock();
+        let wanted: Vec<String> = only.map(|t| t.to_string()).into_iter().collect();
+        let sql = if only.is_some() {
+            "SELECT id, thread, call, made FROM queued_sends WHERE thread = ?1 ORDER BY made ASC, rowid ASC"
+        } else {
+            "SELECT id, thread, call, made FROM queued_sends ORDER BY made ASC, rowid ASC"
+        };
         let rows = conn
-            .prepare(
-                "SELECT id, thread, call, made FROM queued_sends ORDER BY made ASC, rowid ASC",
-            )?
-            .query_map([], |r| {
+            .prepare(sql)?
+            .query_map(rusqlite::params_from_iter(wanted), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -825,9 +829,6 @@ impl Copy {
         let mut out = Vec::new();
         for (id, thread, call, made) in rows {
             let thread = corra_core::uuid(thread);
-            if only.is_some_and(|wanted| wanted != thread) {
-                continue;
-            }
             let call: AppCall =
                 serde_json::from_str(&call).context("reading a queued send from the copy")?;
             out.push(QueuedSend {

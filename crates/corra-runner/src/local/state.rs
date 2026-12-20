@@ -156,13 +156,33 @@ impl Local {
         Ok(())
     }
 
-    pub fn queue_events_after(
+    pub(crate) fn queue_events_after_batch(
         &self,
         thread: ThreadId,
         after: i64,
-    ) -> Result<Vec<(i64, i64, Event)>> {
+        limit: usize,
+    ) -> Result<queue::EventsPage> {
         let conn = self.lock();
-        queue::events_after(&conn, thread, after)
+        queue::events_after_batch(&conn, thread, after, limit)
+    }
+
+    pub(crate) fn unsent_batch(
+        &self,
+        after: &queue::QueueCursor,
+        limit: usize,
+    ) -> Result<queue::UnsentPage> {
+        let conn = self.lock();
+        queue::unsent_batch(&conn, after, limit)
+    }
+
+    pub fn queue_event(&self, thread: ThreadId, seq: i64) -> Result<Option<(i64, i64, Event)>> {
+        let conn = self.lock();
+        queue::queue_event(&conn, thread, seq)
+    }
+
+    pub fn queue_count_between(&self, thread: ThreadId, after: i64, before: i64) -> Result<i64> {
+        let conn = self.lock();
+        queue::count_events_between(&conn, thread, after, before)
     }
 
     pub fn queue_max_seq(&self, thread: ThreadId) -> Result<i64> {
@@ -185,13 +205,8 @@ impl Local {
             |r| r.get(0),
         )?;
         let after = newest_runner_seq(&conn, thread)?.unwrap_or(0);
-        let count = queue::events_after(&conn, thread, after)?.len() as i64;
+        let count = queue::count_events_after(&conn, thread, after)?;
         Ok((count > 0).then_some(base + count))
-    }
-
-    pub fn unsynced_events(&self) -> Result<Vec<(ThreadId, i64, i64, Event)>> {
-        let conn = self.lock();
-        queue::unsent(&conn)
     }
 
     pub fn unsynced_span(&self, thread: ThreadId) -> Result<Option<(i64, i64)>> {

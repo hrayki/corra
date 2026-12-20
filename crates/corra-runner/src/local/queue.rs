@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use corra_proto::*;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(crate) const TABLES: &str = "
 CREATE TABLE event_queue (
@@ -82,16 +82,37 @@ pub(crate) fn max_seq(c: &Connection, thread: ThreadId) -> rusqlite::Result<i64>
     )
 }
 
-pub(crate) fn events_after(
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct QueueCursor {
+    pub(crate) thread: String,
+    pub(crate) seq: i64,
+}
+
+pub(crate) struct EventsPage {
+    pub(crate) rows: Vec<(i64, i64, Event)>,
+    pub(crate) cursor: i64,
+    pub(crate) fetched: usize,
+}
+
+pub(crate) struct UnsentPage {
+    pub(crate) rows: Vec<(ThreadId, i64, i64, Event)>,
+    pub(crate) cursor: QueueCursor,
+    pub(crate) fetched: usize,
+}
+
+const PAGE: usize = 256;
+
+pub(crate) fn events_after_batch(
     c: &Connection,
     thread: ThreadId,
     after: i64,
-) -> Result<Vec<(i64, i64, Event)>> {
+    limit: usize,
+) -> Result<EventsPage> {
     let mut stmt = c.prepare(
-        "SELECT seq, ts, event FROM event_queue WHERE thread = ?1 AND seq > ?2 ORDER BY seq ASC",
+        "SELECT seq, ts, event FROM event_queue WHERE thread = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
     )?;
     let rows = stmt
-        .query_map(params![thread.to_string(), after], |r| {
+        .query_map(params![thread.to_string(), after, limit as i64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -99,21 +120,93 @@ pub(crate) fn events_after(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let fetched = rows.len();
+    let mut cursor = after;
     let mut out = vec![];
     for (seq, ts, raw) in rows {
+        cursor = seq;
         if let Ok(event) = serde_json::from_str::<Event>(&raw) {
             out.push((seq, ts, event));
         }
     }
-    Ok(out)
+    Ok(EventsPage {
+        rows: out,
+        cursor,
+        fetched,
+    })
 }
 
-pub(crate) fn unsent(c: &Connection) -> Result<Vec<(ThreadId, i64, i64, Event)>> {
+pub(crate) fn events_after(
+    c: &Connection,
+    thread: ThreadId,
+    after: i64,
+) -> Result<Vec<(i64, i64, Event)>> {
+    let mut out = vec![];
+    let mut cursor = after;
+    loop {
+        let page = events_after_batch(c, thread, cursor, PAGE)?;
+        let fetched = page.fetched;
+        cursor = page.cursor;
+        out.extend(page.rows);
+        if fetched < PAGE {
+            return Ok(out);
+        }
+    }
+}
+
+pub(crate) fn queue_event(
+    c: &Connection,
+    thread: ThreadId,
+    seq: i64,
+) -> Result<Option<(i64, i64, Event)>> {
+    let raw: Option<(i64, String)> = c
+        .query_row(
+            "SELECT ts, event FROM event_queue WHERE thread = ?1 AND seq = ?2",
+            params![thread.to_string(), seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match raw {
+        Some((ts, raw)) => serde_json::from_str::<Event>(&raw)
+            .ok()
+            .map(|event| (seq, ts, event)),
+        None => None,
+    })
+}
+
+pub(crate) fn count_events_after(c: &Connection, thread: ThreadId, after: i64) -> Result<i64> {
+    Ok(c.query_row(
+        "SELECT COUNT(*) FROM event_queue WHERE thread = ?1 AND seq > ?2",
+        params![thread.to_string(), after],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn count_events_between(
+    c: &Connection,
+    thread: ThreadId,
+    after: i64,
+    before: i64,
+) -> Result<i64> {
+    Ok(c.query_row(
+        "SELECT COUNT(*) FROM event_queue WHERE thread = ?1 AND seq > ?2 AND seq < ?3",
+        params![thread.to_string(), after, before],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn unsent_batch(
+    c: &Connection,
+    after: &QueueCursor,
+    limit: usize,
+) -> Result<UnsentPage> {
     let mut stmt = c.prepare(
-        "SELECT thread, seq, ts, event FROM event_queue WHERE acked = 0 ORDER BY thread ASC, seq ASC",
+        "SELECT thread, seq, ts, event FROM event_queue \
+         WHERE acked = 0 AND (thread > ?1 OR (thread = ?1 AND seq > ?2)) \
+         ORDER BY thread ASC, seq ASC LIMIT ?3",
     )?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![after.thread, after.seq, limit as i64], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
@@ -122,8 +215,14 @@ pub(crate) fn unsent(c: &Connection) -> Result<Vec<(ThreadId, i64, i64, Event)>>
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let fetched = rows.len();
+    let mut cursor = after.clone();
     let mut out = vec![];
     for (thread, seq, ts, raw) in rows {
+        cursor = QueueCursor {
+            thread: thread.clone(),
+            seq,
+        };
         if let (Ok(id), Ok(event)) = (
             thread.parse::<ThreadId>(),
             serde_json::from_str::<Event>(&raw),
@@ -131,7 +230,11 @@ pub(crate) fn unsent(c: &Connection) -> Result<Vec<(ThreadId, i64, i64, Event)>>
             out.push((id, seq, ts, event));
         }
     }
-    Ok(out)
+    Ok(UnsentPage {
+        rows: out,
+        cursor,
+        fetched,
+    })
 }
 
 pub(crate) fn unsent_span(c: &Connection, thread: ThreadId) -> Result<Option<(i64, i64)>> {
@@ -240,18 +343,38 @@ impl EventQueue {
         Ok(max_seq(&conn, thread)?)
     }
 
-    pub(crate) fn events_after(
+    pub(crate) fn unsent_batch(&self, after: &QueueCursor, limit: usize) -> Result<UnsentPage> {
+        let conn = self.lock();
+        unsent_batch(&conn, after, limit)
+    }
+
+    pub(crate) fn events_after_batch(
         &self,
         thread: ThreadId,
         after: i64,
-    ) -> Result<Vec<(i64, i64, Event)>> {
+        limit: usize,
+    ) -> Result<EventsPage> {
         let conn = self.lock();
-        events_after(&conn, thread, after)
+        events_after_batch(&conn, thread, after, limit)
     }
 
-    pub(crate) fn unsent(&self) -> Result<Vec<(ThreadId, i64, i64, Event)>> {
+    pub(crate) fn queue_event(
+        &self,
+        thread: ThreadId,
+        seq: i64,
+    ) -> Result<Option<(i64, i64, Event)>> {
         let conn = self.lock();
-        unsent(&conn)
+        queue_event(&conn, thread, seq)
+    }
+
+    pub(crate) fn count_events_between(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        before: i64,
+    ) -> Result<i64> {
+        let conn = self.lock();
+        count_events_between(&conn, thread, after, before)
     }
 
     pub(crate) fn unsent_span(&self, thread: ThreadId) -> Result<Option<(i64, i64)>> {

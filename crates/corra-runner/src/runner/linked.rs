@@ -876,17 +876,17 @@ impl Runner {
         thread: ThreadId,
         events: &[StoredEvent],
     ) -> Option<Vec<StoredEvent>> {
-        let unacked = self
-            .unacked(thread)
-            .inspect_err(|e| tracing::warn!(%thread, "couldn't number offline events: {e:#}"))
-            .ok()?;
-        let out: Vec<StoredEvent> = events
-            .iter()
-            .filter_map(|ev| {
-                let pos = unacked.local_seqs.iter().position(|s| *s == ev.seq)?;
-                unacked.events.get(pos).cloned()
-            })
-            .collect();
+        let mut out = vec![];
+        for ev in events {
+            match self.unacked_event(thread, ev.seq) {
+                Ok(Some(mapped)) => out.push(mapped),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't number offline events: {e:#}");
+                    return None;
+                }
+            }
+        }
         if out.is_empty() { None } else { Some(out) }
     }
 

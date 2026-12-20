@@ -25,8 +25,7 @@ impl Runner {
             .as_ref()
             .ok_or_else(|| anyhow!("no such thread"))?;
         let base = copy.newest_seq(thread)?;
-        let after = copy.newest_runner_seq(thread)?.unwrap_or(0);
-        let rows = self.log.queue_events_after(thread, after)?;
+        let mut after = copy.newest_runner_seq(thread)?.unwrap_or(0);
         let agent = match copy.thread(thread)? {
             Some(t) => t.agent,
             None => bail!("no such thread"),
@@ -35,16 +34,53 @@ impl Runner {
             local_seqs: vec![],
             events: vec![],
         };
-        for (local_seq, ts, mut event) in rows {
-            event.explain(agent);
-            out.events.push(StoredEvent {
-                seq: base + 1 + out.local_seqs.len() as i64,
-                ts,
-                event,
-            });
-            out.local_seqs.push(local_seq);
+        loop {
+            let page = self.log.queue_events_after_batch(thread, after, 256)?;
+            let fetched = page.fetched;
+            after = page.cursor;
+            for (local_seq, ts, mut event) in page.rows {
+                event.explain(agent);
+                out.events.push(StoredEvent {
+                    seq: base + 1 + out.local_seqs.len() as i64,
+                    ts,
+                    event,
+                });
+                out.local_seqs.push(local_seq);
+            }
+            if fetched < 256 {
+                return Ok(out);
+            }
         }
-        Ok(out)
+    }
+
+    pub(super) fn unacked_event(
+        &self,
+        thread: ThreadId,
+        local_seq: i64,
+    ) -> Result<Option<StoredEvent>> {
+        let copy = self
+            .copy
+            .as_ref()
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let base = copy.newest_seq(thread)?;
+        let after = copy.newest_runner_seq(thread)?.unwrap_or(0);
+        if local_seq <= after {
+            return Ok(None);
+        }
+        let Some((_, ts, mut event)) = self.log.queue_event(thread, local_seq)? else {
+            return Ok(None);
+        };
+        let agent = match copy.thread(thread)? {
+            Some(t) => t.agent,
+            None => bail!("no such thread"),
+        };
+        let before = self.log.queue_count_between(thread, after, local_seq)?;
+        event.explain(agent);
+        Ok(Some(StoredEvent {
+            seq: base + 1 + before,
+            ts,
+            event,
+        }))
     }
 
     pub(super) fn offline_push_thread(&self, pushed: &Thread) -> Thread {
