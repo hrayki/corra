@@ -437,32 +437,37 @@ export function PhonePanel() {
             class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-panel p-4 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             onKeyDown={onKey}
           >
-            <Show
-              when={live()}
-              fallback={
-                <img
-                  src={still()}
-                  alt=""
-                  draggable={false}
-                  class="max-h-full max-w-full touch-none rounded-2xl select-none"
+            <div
+              class="relative flex max-h-full max-w-full overflow-hidden rounded-2xl"
+              style={{ 'aspect-ratio': size() ? `${size()!.w} / ${size()!.h}` : undefined }}
+            >
+              <Show
+                when={live()}
+                fallback={
+                  <img
+                    src={still()}
+                    alt=""
+                    draggable={false}
+                    class="block h-full w-full touch-none object-contain select-none"
+                    classList={{ invisible: !shown() }}
+                    onPointerDown={onDown}
+                    onPointerUp={onUp}
+                  />
+                }
+              >
+                <canvas
+                  ref={canvas}
+                  class="block h-full w-full touch-none object-contain select-none"
                   classList={{ invisible: !shown() }}
                   onPointerDown={onDown}
+                  onPointerMove={onMove}
                   onPointerUp={onUp}
+                  onPointerCancel={onUp}
+                  onWheel={onWheel}
+                  onContextMenu={(e) => e.preventDefault()}
                 />
-              }
-            >
-              <canvas
-                ref={canvas}
-                class="max-h-full max-w-full touch-none rounded-2xl"
-                classList={{ invisible: !shown() }}
-                onPointerDown={onDown}
-                onPointerMove={onMove}
-                onPointerUp={onUp}
-                onPointerCancel={onUp}
-                onWheel={onWheel}
-                onContextMenu={(e) => e.preventDefault()}
-              />
-            </Show>
+              </Show>
+            </div>
             <Show when={!shown()}>
               <div class="absolute inset-0 flex items-center justify-center p-6 text-center text-[13px] text-mute">
                 {error() || 'Waking the phone'}

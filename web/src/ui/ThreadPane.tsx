@@ -123,9 +123,14 @@ export function ThreadPane(props: { id: string }) {
   const touched = () => (byHand = Date.now())
   const fromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
   const toBottom = () => {
-    if (!scroller) return
+    if (!scroller || !stick()) return
     scroller.scrollTop = scroller.scrollHeight
-    requestAnimationFrame(() => scroller && stick() && (scroller.scrollTop = scroller.scrollHeight))
+    lastTop = scroller.scrollTop
+    requestAnimationFrame(() => {
+      if (!scroller || !stick()) return
+      scroller.scrollTop = scroller.scrollHeight
+      lastTop = scroller.scrollTop
+    })
   }
   const asking = createMemo(() => openRequest(view()))
   const [askSeen, setAskSeen] = createSignal(true)
@@ -169,7 +174,10 @@ export function ThreadPane(props: { id: string }) {
   }
   const pin = (content: HTMLDivElement) => {
     const ro = new ResizeObserver(() => {
-      if (scroller && stick()) scroller.scrollTop = scroller.scrollHeight
+      if (scroller && stick()) {
+        scroller.scrollTop = scroller.scrollHeight
+        lastTop = scroller.scrollTop
+      }
       checkAsk()
     })
     queueMicrotask(() => {
@@ -248,6 +256,7 @@ export function ThreadPane(props: { id: string }) {
         return
       }
       pending = null
+      lastTop = scroller.scrollTop
       checkAsk()
     }
     step()
@@ -255,8 +264,11 @@ export function ThreadPane(props: { id: string }) {
   const onScroll = () => {
     if (pending) return
     const top = scroller.scrollTop
-    if (fromBottom() < 8) setStick(true)
-    else if (Date.now() - byHand < 400 || top < lastTop) setStick(false)
+    const hand = Date.now() - byHand < 400
+    const near = fromBottom() < 8
+    if (top < lastTop) setStick(!hand && fromBottom() < 1)
+    else if (top > lastTop && near) setStick(true)
+    else if (hand && !near) setStick(false)
     lastTop = top
     remember()
     if (nearTop()) void more()

@@ -103,12 +103,18 @@ export function PictureViewer() {
     <Show when={viewing()}>
       <Portal>
         <div
-          class="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-4 sm:p-10"
+          class="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center overscroll-contain bg-black/80 p-4 sm:p-10"
           role="dialog"
           aria-label="Image"
+          aria-modal="true"
           onClick={close}
         >
-          <img class="max-h-full max-w-full rounded-lg object-contain shadow-2xl" src={viewing()!} />
+          <img
+            class="h-auto max-h-full w-auto min-h-0 max-w-full min-w-0 rounded-lg object-contain shadow-2xl select-none"
+            src={viewing()!}
+            alt=""
+            draggable={false}
+          />
           <button
             data-ui="button"
             aria-label="Close"

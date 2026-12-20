@@ -195,24 +195,32 @@ export function Sidebar() {
     return [...byKey.entries()]
       .map(([key, open]) => {
         open.sort(newestSentFirst(state.sent))
+        const all = open.flatMap((t) => [t, ...childrenOf(t)])
+        const active = all.find((t) => t.id === current())
         return {
           key,
           foldKey: projectName(open[0]),
           name: projectName(open[0]),
           keep,
-          flag: mostUrgent(open.flatMap((t) => [t, ...childrenOf(t)]).map(shown)),
+          flag: mostUrgent(all.map(shown)),
           open,
-          hasCurrent: open.some((t) => t.id === current() || childrenOf(t).some((w) => w.id === current())),
+          hasCurrent: !!active,
+          currentTitle: active?.title,
         }
       })
       .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
   const groupOf = createMemo(() => new Map(groups().map((g) => [g.key, g])))
+  const activeBlockKey = createMemo(() => {
+    const g = groups().find((x) => x.hasCurrent)
+    return g ? `group:${g.key}` : undefined
+  })
   const settled = createMemo(() =>
     threads()
       .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
+  const settledShown = () => settledOpen() && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
     more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
   const order = createMemo(() =>
@@ -391,8 +399,14 @@ export function Sidebar() {
     const v = navView()
     const quick = shortcutIds()
     const tail = tailKey()
+    const activeBlock = activeBlockKey()
     return navLayout()
-      .blocks.filter((b) => nearView(v, b.top, b.height) || b.items.some((it) => (it.thread && quick.has(it.thread.id)) || it.key === tail))
+      .blocks.filter(
+        (b) =>
+          b.key === activeBlock ||
+          nearView(v, b.top, b.height) ||
+          b.items.some((it) => (it.thread && quick.has(it.thread.id)) || it.key === tail),
+      )
       .map((b) => b.key)
   })
 
@@ -406,7 +420,11 @@ export function Sidebar() {
     const id = current()
     navHeight()
     if (!id) return
-    const span = untrack(() => navLayout().spanMap.get(`row:${id}`))
+    const block = untrack(activeBlockKey)
+    const span = untrack(() => {
+      const layout = navLayout()
+      return layout.spanMap.get(`row:${id}`) ?? (block ? layout.spanMap.get(`header:${block}`) : undefined)
+    })
     if (span && navEl && navEl.clientHeight > 0) showSpan(navEl, span, syncNav)
   })
 
@@ -474,6 +492,7 @@ export function Sidebar() {
           activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
           count={open() ? undefined : g().open.length}
           flag={open() ? undefined : g().flag}
+          activeTitle={!open() ? g().currentTitle : undefined}
           onFold={() => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
           newHref={href({ kind: 'new', project: g().name })}
           settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
@@ -548,6 +567,7 @@ export function Sidebar() {
 
   const SettledList = () => {
     let el: HTMLDivElement | undefined
+    onCleanup(() => setSettledOpen(false))
     const { view, sync } = useView(() => el)
     createEffect(() => {
       settledLayout()
@@ -639,7 +659,7 @@ export function Sidebar() {
         onScroll={syncNav}
         onKeyDown={(e) => handleTab(e, navEl!, navLayout().order, ensureNav)}
         class="relative min-h-0 overflow-y-auto px-2.5"
-        classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
+        classList={{ 'flex-1': !settledShown(), 'shrink grow-0': settledShown() }}
       >
         <Show when={navLayout().blocks.length > 0}>
           <div class="relative" style={{ height: `${navLayout().height}px` }}>
@@ -654,7 +674,7 @@ export function Sidebar() {
           </div>
         </Show>
       </nav>
-      <Show when={settledOpen()}>
+      <Show when={settledShown()}>
         <SettledList />
       </Show>
       <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-sidebar-border px-2.5">
@@ -674,8 +694,8 @@ export function Sidebar() {
             <button
               data-ui="button"
               class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
-              classList={{ 'bg-ink/[0.07] text-sidebar-text': settledOpen() }}
-              aria-expanded={settledOpen()}
+              classList={{ 'bg-ink/[0.07] text-sidebar-text': settledShown() }}
+              aria-expanded={settledShown()}
               onClick={() => setSettledOpen(!settledOpen())}
             >
               Settled <span class="num text-faint">{settled().length}</span>
@@ -757,6 +777,7 @@ function BlockHeader(props: {
   folded?: boolean
   activeCollapsed?: boolean
   count?: number
+  activeTitle?: string
   onFold?: () => void
   newHref?: string
   settingsHref?: string
@@ -781,7 +802,12 @@ function BlockHeader(props: {
   const heading = () => (
     <>
       {props.icon}
-      <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-sidebar-text">{props.title}</span>
+      <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-sidebar-text">
+        {props.title}
+        <Show when={props.activeTitle}>
+          <span class="font-normal text-sidebar-mute"> · {props.activeTitle}</span>
+        </Show>
+      </span>
       <Show when={props.trusted}>
         <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra">
           <KeyRound size={12} aria-hidden="true" />

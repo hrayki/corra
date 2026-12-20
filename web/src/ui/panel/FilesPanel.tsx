@@ -400,6 +400,18 @@ function FileView(props: {
           class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
         />
       </div>
+      <Show when={read()?.truncated}>
+        <div
+          role="status"
+          class="sticky top-10 z-10 flex flex-wrap items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink"
+        >
+          <span class="min-w-0 flex-1">Only part of this file is shown. Download the full file to see all of it.</span>
+          <Btn small disabled={downloadStarting(props.thread, path())} onClick={() => void download(props.thread, path())}>
+            <Download size={13} />
+            {downloadStarting(props.thread, path()) ? startingLabel(props.thread) : 'Download full file'}
+          </Btn>
+        </div>
+      </Show>
       <Switch fallback={<p class="p-4 text-[13px] text-mute">Loading</p>}>
         <Match when={file.state === 'errored'}>
           <p class="p-4 text-[13px] text-mute">{errorText(file.error)}</p>

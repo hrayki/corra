@@ -88,6 +88,38 @@ async function fromBottom(page: Page) {
     .evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
 }
 
+test('confirming a sent message does not jump the timeline when reading near the bottom', () =>
+  withPage(async (page) => {
+    await page
+      .locator('.overflow-y-auto')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = el.scrollHeight - el.clientHeight - 4
+        el.dispatchEvent(new Event('scroll'))
+      })
+    const before = await messageTop(page, 'Reply a 4')
+    await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
+    await page.evaluate(() => window.threadFixture.confirmPending('a', 1, 'ping'))
+    await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const after = await messageTop(page, 'Reply a 4')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
+    assert.ok((await fromBottom(page)) > 4, 'the timeline jumped to the bottom')
+  }))
+
+test('confirming a sent message leaves a scrolled-up reader where they were', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 4', 40)
+    const before = await messageTop(page, 'Reply a 4')
+    await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
+    await page.evaluate(() => window.threadFixture.confirmPending('a', 2, 'ping'))
+    await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const after = await messageTop(page, 'Reply a 4')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
+    assert.ok((await fromBottom(page)) > 100, 'the timeline should not be stuck to the bottom')
+  }))
+
 test('a thread reopens at the message you were reading even when new output arrived while away', () =>
   withPage(async (page) => {
     await scrollMessageTo(page, 'Reply a 4', 40)

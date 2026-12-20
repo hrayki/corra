@@ -47,6 +47,42 @@ const choose = async (page: Page, menu: string, item: string) => {
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
 
+test('a new project prefers an online computer over an offline one or a phone', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newproject/index.html?machines=online`)
+    const runsOn = page.getByRole('button', { name: 'Runs on', exact: true })
+    await runsOn.waitFor()
+    assert.match(await runsOn.innerText(), /Online laptop/)
+    await page.getByLabel('Name').fill('online')
+    await page.getByRole('button', { name: 'Create project' }).click()
+    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
+    const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+    assert.equal(made?.machine, 'm-online')
+    assert.equal(made?.provider, undefined)
+  } finally {
+    await context.close()
+  }
+})
+
+test('a new project uses an offline computer over an auto-picked phone, and never auto-picks a phone alone', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newproject/index.html?machines=offline`)
+    const runsOn = page.getByRole('button', { name: 'Runs on', exact: true })
+    await runsOn.waitFor()
+    assert.match(await runsOn.innerText(), /Offline laptop/)
+    await page.goto(`${base}tests/newproject/index.html?machines=phone`)
+    await page.getByLabel('Name').waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Runs on', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Create project' }).isDisabled(), true)
+  } finally {
+    await context.close()
+  }
+})
+
 test('switching provider or kind refits the new project size to a whole shape it offers', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   const page = await context.newPage()

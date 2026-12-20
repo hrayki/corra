@@ -65,8 +65,18 @@ export function NewProject() {
   const [script, setScript] = createSignal('')
   const { run, busy, error } = useAction()
 
-  const places = createMemo(() => projectPlaces())
-  const place = () => places().find((p) => p.key === where()) ?? places()[0]
+  const machineFor = (key?: string) => (key?.startsWith('machine:') ? state.machines[key.slice(8)] : undefined)
+  const places = createMemo(() =>
+    projectPlaces().filter((p) => {
+      const m = machineFor(p.key)
+      return !m || m.kind !== 'android'
+    }),
+  )
+  const place = () => {
+    const chosen = places().find((p) => p.key === where())
+    if (chosen) return chosen
+    return places().find((p) => !machineFor(p.key) || machineFor(p.key)?.status === 'connected') ?? places()[0]
+  }
   const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]

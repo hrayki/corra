@@ -28,8 +28,11 @@ const listedMachines = () =>
     .filter((m) => m.status !== 'destroyed' && m.status !== 'destroying' && !m.ephemeral)
     .sort((a, b) => a.name.localeCompare(b.name))
 
+const defaultMachine = (machines: ReturnType<typeof listedMachines>) =>
+  machines.find((m) => m.status === 'connected' && m.kind !== 'android') ?? machines.find((m) => m.kind !== 'android')
+
 export function ImportSession(props: { machine?: string }) {
-  const machine = () => props.machine ?? listedMachines().find((m) => m.status === 'connected')?.id
+  const machine = () => props.machine ?? defaultMachine(listedMachines())?.id
   const picked = () => state.machines[machine() ?? '']
   const awake = () => picked()?.status === 'connected'
   const [found, { refetch }] = createResource(

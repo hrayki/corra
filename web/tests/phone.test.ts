@@ -48,6 +48,31 @@ after(async () => {
   await server?.close()
 })
 
+test('the phone screen clips inside a rounded frame that keeps the stream shape', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html`)
+    const image = page.locator('img:not(.invisible)')
+    await image.waitFor()
+    const frame = await image.evaluate((el) => {
+      const f = el.parentElement!
+      const s = getComputedStyle(f)
+      const r = f.getBoundingClientRect()
+      return { overflow: s.overflow, radius: s.borderRadius, ratio: f.style.aspectRatio, shape: r.width / r.height }
+    })
+    assert.equal(frame.overflow, 'hidden')
+    assert.equal(frame.radius, '16px')
+    assert.equal(frame.ratio, '360 / 800')
+    assert.ok(Math.abs(frame.shape - 360 / 800) < 0.01)
+  } finally {
+    await context.close()
+  }
+})
+
 test('the phone panel shows its holder, lets the user take over and sends taps and typing', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   await context.addInitScript(() => {

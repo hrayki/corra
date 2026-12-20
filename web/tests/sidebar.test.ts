@@ -66,6 +66,60 @@ const fire = (page: Page, event: string, id: string) =>
 
 const nestedUnder = (page: Page, href: string) => page.locator(`aside a[href="${href}"]`).evaluate((a) => a.classList.contains('pl-7'))
 
+test('collapsing the project with the open thread keeps its title in the header', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/index.html#/t/203`)
+    await page.locator('nav a[href="#/t/203"][aria-current="page"]').waitFor()
+    const header = page.locator('nav button').filter({ hasText: 'project 2' }).first()
+    await header.click()
+    await page.locator('nav a[href="#/t/203"]').waitFor({ state: 'detached' })
+    assert.equal(await header.getAttribute('aria-expanded'), 'false')
+    assert.match((await header.innerText()).replace(/\s+/g, ' '), /project 2 · thread 3 in project 2/)
+    await header.click()
+    await page.locator('nav a[href="#/t/203"][aria-current="page"]').waitFor()
+  } finally {
+    await context.close()
+  }
+})
+
+test('a folded project holding the open thread is scrolled into view and names it', async () => {
+  const context = await browser.newContext()
+  await context.addInitScript(() => localStorage.setItem('corra:sidebar-folded', JSON.stringify({ 'project 5': true })))
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/index.html#/t/503`)
+    const header = page.locator('nav button').filter({ hasText: 'project 5' }).first()
+    await header.waitFor()
+    assert.match((await header.innerText()).replace(/\s+/g, ' '), /project 5 · thread 3 in project 5/)
+    const nav = await page.locator('nav').boundingBox()
+    const box = await header.boundingBox()
+    assert.ok(nav && box, 'the header and nav should be laid out')
+    assert.ok(box.y >= nav.y - 1 && box.y + box.height <= nav.y + nav.height + 1, 'the folded header should be scrolled into view')
+    assert.equal(await page.locator('nav a[href="#/t/503"]').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('closing the settled pane when its last thread reopens leaves no empty pane behind', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    const settled = page.locator('aside button', { hasText: 'Settled' })
+    await settled.click()
+    await page.locator('aside a[href="#/t/settled-parent"]').waitFor()
+    for (const id of ['settled-parent', 'settled-under-settled', 'settled-child']) await fire(page, 'reopen-thread', id)
+    await settled.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('aside .min-h-44').count(), 0)
+    assert.ok(await page.locator('nav').evaluate((el) => el.classList.contains('flex-1')))
+  } finally {
+    await context.close()
+  }
+})
+
 const numbered = (page: Page) =>
   page.locator('nav a[href^="#/t/"]').evaluateAll((links) =>
     links.flatMap((a) => {

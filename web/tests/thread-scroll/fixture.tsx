@@ -1,6 +1,7 @@
 import '../../src/index.css'
 import { Match, Switch, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
+import { reconcile } from 'solid-js/store'
 import { ThreadPane } from '../../src/ui/ThreadPane'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
@@ -15,11 +16,14 @@ declare global {
       addTurn(id: string, n: number): void
       lengthenAsk(id: string, n: number): void
       unloadBefore(id: string, turn: string): void
+      sendPending(id: string, text: string): void
+      confirmPending(id: string, n: number, text: string): void
     }
   }
 }
 
 let serial = 0
+let pendingSerial = 0
 const next = () => ({ seq: ++serial, ts: 1_700_000_000_000 + serial * 1000 })
 
 function turnEvents(id: string, n: number): StoredEvent[] {
@@ -86,7 +90,7 @@ const makeThread = (id: string): Thread => ({
 
 function publish(id: string) {
   const list = events[id]
-  setState('views', id, buildView(list, false))
+  setState('views', id, reconcile(buildView(list, false), { key: 'id', merge: true }))
   setState('threads', id, 'last_seq', list.at(-1)?.seq ?? 0)
   setState('earlier', id, null)
 }
@@ -126,6 +130,21 @@ window.threadFixture = {
     const at = events[id].findIndex((e) => e.kind === 'turn_started' && e.turn === turn)
     if (at < 0) return
     events[id] = events[id].slice(at)
+    publish(id)
+  },
+  sendPending(id, text) {
+    const pid = ++pendingSerial
+    setState('pending', id, (l) => [...(l ?? []), { id: pid, parts: [{ type: 'text' as const, text }], queued: false }])
+  },
+  confirmPending(id, n, text) {
+    setState('pending', id, (l) => (l ?? []).slice(1))
+    const turn = `sent-${id}-${n}`
+    const seq = next()
+    events[id].push(
+      { ...seq, kind: 'turn_started', turn, input: [{ type: 'text', text }], settings: {} },
+      { ...next(), kind: 'item_completed', turn, item: { id: `${turn}-m`, type: 'agent_message', text: `Reply to ${text}` } },
+      { ...next(), kind: 'turn_completed', turn, outcome: 'completed' },
+    )
     publish(id)
   },
 }
