@@ -6,11 +6,11 @@ import type { StoredEvent } from '../proto/StoredEvent'
 import type { FoldBlock } from '../proto/FoldBlock'
 
 const DB_NAME = 'corra-cache'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const CACHE_SCHEMA = 1
 const SNAPSHOTS = 'snapshots'
 const THREADS = 'threads'
-const MAX_THREADS = 30
+const META = 'meta'
 const MAX_THREAD_EVENTS = 2000
 
 export type SnapshotMessage = Extract<HubToApp, { t: 'snapshot' }>
@@ -37,6 +37,8 @@ export type CachedThread = {
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+const orders = new Map<string, Set<string>>()
+const warn = (e: unknown) => console.warn('local cache', e)
 
 export function cacheScope(origin: string): string {
   if (origin) return origin
@@ -47,24 +49,36 @@ function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
   if (dbPromise) return dbPromise
   dbPromise = new Promise((resolve) => {
+    const fail = (e: unknown) => {
+      warn(e)
+      resolve(null)
+    }
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION)
       req.onupgradeneeded = () => {
         const db = req.result
+        const tx = req.transaction!
         if (!db.objectStoreNames.contains(SNAPSHOTS)) db.createObjectStore(SNAPSHOTS)
-        if (!db.objectStoreNames.contains(THREADS)) {
+        const had = db.objectStoreNames.contains(THREADS)
+        if (!had) {
           const store = db.createObjectStore(THREADS, { keyPath: 'key' })
           store.createIndex('scope', 'scope')
         }
+        if (!db.objectStoreNames.contains(META)) {
+          const meta = db.createObjectStore(META, { keyPath: 'k' })
+          meta.createIndex('s', 's')
+          if (had) {
+            const all = tx.objectStore(THREADS).getAll()
+            all.onsuccess = () => {
+              for (const e of all.result as CachedThread[]) meta.put({ k: e.key, s: e.scope, a: e.savedAt })
+            }
+          }
+        }
       }
       req.onsuccess = () => resolve(req.result)
-      req.onerror = () => {
-        console.warn("couldn't open the local cache", req.error)
-        resolve(null)
-      }
+      req.onerror = () => fail(req.error)
     } catch (e) {
-      console.warn("couldn't open the local cache", e)
-      resolve(null)
+      fail(e)
     }
   })
   return dbPromise
@@ -73,15 +87,14 @@ function openDb(): Promise<IDBDatabase | null> {
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('cache write failed'))
-    tx.onabort = () => reject(tx.error ?? new Error('cache write aborted'))
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('cache'))
   })
 }
 
 function reqValue<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error ?? new Error('cache read failed'))
+    req.onerror = () => reject(req.error ?? new Error('cache'))
   })
 }
 
@@ -94,7 +107,7 @@ export async function loadCachedSnapshot(scope: string): Promise<CachedSnapshot 
     if (!raw || raw.v !== CACHE_SCHEMA || !raw.snapshot || raw.snapshot.t !== 'snapshot') return null
     return raw
   } catch (e) {
-    console.warn("couldn't read the cached thread list", e)
+    warn(e)
     return null
   }
 }
@@ -108,7 +121,7 @@ export async function saveCachedSnapshot(scope: string, data: Omit<CachedSnapsho
     tx.objectStore(SNAPSHOTS).put(entry, scope)
     await txDone(tx)
   } catch (e) {
-    console.warn("couldn't save the cached thread list", e)
+    warn(e)
   }
 }
 
@@ -121,7 +134,7 @@ export async function loadCachedThread(scope: string, thread: string): Promise<C
     if (!raw || raw.v !== CACHE_SCHEMA || !Array.isArray(raw.events)) return null
     return raw
   } catch (e) {
-    console.warn(`couldn't read cached thread ${thread}`, e)
+    warn(e)
     return null
   }
 }
@@ -158,17 +171,30 @@ export async function saveCachedThread(
       lastSeq,
       folds: keptFolds,
     }
-    const tx = db.transaction(THREADS, 'readwrite')
-    const store = tx.objectStore(THREADS)
-    store.put(entry)
-    const all = (await reqValue(store.index('scope').getAll(scope))) as CachedThread[]
-    if (all.length > MAX_THREADS) {
-      all.sort((a, b) => a.savedAt - b.savedAt)
-      for (const old of all.slice(0, all.length - MAX_THREADS)) store.delete(old.key)
+    const tx = db.transaction([THREADS, META], 'readwrite')
+    const threads = tx.objectStore(THREADS)
+    const meta = tx.objectStore(META)
+    threads.put(entry)
+    meta.put({ k: entry.key, s: scope, a: entry.savedAt })
+    let order = orders.get(scope)
+    if (!order) {
+      const rows = (await reqValue(meta.index('s').getAll(scope))) as Array<{ k: string; a: number }>
+      rows.sort((a, b) => a.a - b.a)
+      order = new Set(rows.map((r) => r.k))
+      orders.set(scope, order)
+    }
+    order.delete(entry.key)
+    order.add(entry.key)
+    for (const key of order) {
+      if (order.size <= 30) break
+      order.delete(key)
+      threads.delete(key)
+      meta.delete(key)
     }
     await txDone(tx)
   } catch (e) {
-    console.warn(`couldn't save cached thread ${thread}`, e)
+    orders.delete(scope)
+    warn(e)
   }
 }
 
@@ -176,11 +202,13 @@ export async function deleteCachedThread(scope: string, thread: string): Promise
   const db = await openDb()
   if (!db) return
   try {
-    const tx = db.transaction(THREADS, 'readwrite')
+    const tx = db.transaction([THREADS, META], 'readwrite')
     tx.objectStore(THREADS).delete(`${scope}:${thread}`)
+    tx.objectStore(META).delete(`${scope}:${thread}`)
     await txDone(tx)
+    orders.delete(scope)
   } catch (e) {
-    console.warn(`couldn't delete cached thread ${thread}`, e)
+    warn(e)
   }
 }
 
@@ -188,15 +216,19 @@ export async function pruneCachedThreads(scope: string, keep: Set<string>): Prom
   const db = await openDb()
   if (!db) return
   try {
-    const tx = db.transaction(THREADS, 'readwrite')
-    const store = tx.objectStore(THREADS)
-    const all = (await reqValue(store.index('scope').getAll(scope))) as CachedThread[]
-    for (const entry of all) {
-      if (!keep.has(entry.thread)) store.delete(entry.key)
+    const tx = db.transaction([THREADS, META], 'readwrite')
+    const threads = tx.objectStore(THREADS)
+    const meta = tx.objectStore(META)
+    const keys = (await reqValue(meta.index('s').getAllKeys(scope))) as string[]
+    for (const key of keys) {
+      if (keep.has(key.slice(scope.length + 1))) continue
+      threads.delete(key)
+      meta.delete(key)
     }
     await txDone(tx)
+    orders.delete(scope)
   } catch (e) {
-    console.warn("couldn't prune deleted cached threads", e)
+    warn(e)
   }
 }
 
@@ -204,13 +236,18 @@ export async function clearCache(scope: string): Promise<void> {
   const db = await openDb()
   if (!db) return
   try {
-    const tx = db.transaction([SNAPSHOTS, THREADS], 'readwrite')
+    const tx = db.transaction([SNAPSHOTS, THREADS, META], 'readwrite')
     tx.objectStore(SNAPSHOTS).delete(scope)
     const threads = tx.objectStore(THREADS)
-    const keys = (await reqValue(threads.index('scope').getAllKeys(scope))) as IDBValidKey[]
-    for (const k of keys) threads.delete(k)
+    const meta = tx.objectStore(META)
+    const keys = (await reqValue(meta.index('s').getAllKeys(scope))) as string[]
+    for (const key of keys) {
+      threads.delete(key)
+      meta.delete(key)
+    }
     await txDone(tx)
+    orders.delete(scope)
   } catch (e) {
-    console.warn("couldn't clear the local cache", e)
+    warn(e)
   }
 }

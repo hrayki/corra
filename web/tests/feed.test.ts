@@ -436,3 +436,260 @@ test('a cached folded window paints its fold and loads it again', async () => {
   assert.deepEqual(result.after, [1, 2, 3, 5, 6])
   await page.close()
 })
+
+test('cached thread pruning uses metadata without scanning payloads on writes', async () => {
+  const page = await browser.newPage()
+  await page.goto(`${base}tests/feed/index.html`)
+  const result = await page.evaluate(async () => {
+    const api = window.feedApi
+    const a = 'https://a.example'
+    const b = 'https://b.example'
+    const origIndex = IDBIndex.prototype.getAll
+    const origStore = IDBObjectStore.prototype.getAll
+    const reads: string[] = []
+    IDBIndex.prototype.getAll = function (...args: Parameters<IDBIndex['getAll']>) {
+      reads.push(this.objectStore.name)
+      return Reflect.apply(origIndex, this, args)
+    }
+    IDBObjectStore.prototype.getAll = function (...args: Parameters<IDBObjectStore['getAll']>) {
+      reads.push(this.name)
+      return Reflect.apply(origStore, this, args)
+    }
+    try {
+      await api.clearCache(a)
+      await api.clearCache(b)
+      const events = (n: number): StoredEvent[] => [
+        {
+          seq: 1,
+          ts: 1000 + n,
+          kind: 'turn_started',
+          turn: `t${n}`,
+          input: [{ type: 'text', text: 'start' }],
+          settings: {},
+        },
+        {
+          seq: 2,
+          ts: 1001 + n,
+          kind: 'item_completed',
+          turn: `t${n}`,
+          item: { id: `m${n}`, type: 'agent_message', text: 'x'.repeat(500) },
+        },
+      ]
+      for (let i = 0; i < 35; i++) await api.saveCachedThread(a, `th-${i}`, events(i), null)
+      const evicted = await api.loadCachedThread(a, 'th-4')
+      const keptOld = await api.loadCachedThread(a, 'th-5')
+      const newest = await api.loadCachedThread(a, 'th-34')
+      await api.saveCachedThread(b, 'th-0', events(0), null)
+      const scoped = await api.loadCachedThread(b, 'th-0')
+      const stillA = await api.loadCachedThread(a, 'th-34')
+      await api.pruneCachedThreads(a, new Set(['th-34']))
+      const pruned = await api.loadCachedThread(a, 'th-5')
+      const kept = await api.loadCachedThread(a, 'th-34')
+      await api.clearCache(b)
+      const cleared = await api.loadCachedThread(b, 'th-0')
+      const afterClear = await api.loadCachedThread(a, 'th-34')
+      return {
+        payloadReads: reads.filter((name) => name === 'threads').length,
+        evicted: !!evicted,
+        keptOld: !!keptOld,
+        newest: !!newest,
+        scoped: !!scoped,
+        stillA: !!stillA,
+        pruned: !!pruned,
+        kept: !!kept,
+        cleared: !!cleared,
+        afterClear: !!afterClear,
+      }
+    } finally {
+      IDBIndex.prototype.getAll = origIndex
+      IDBObjectStore.prototype.getAll = origStore
+    }
+  })
+  assert.equal(result.payloadReads, 0)
+  assert.equal(result.evicted, false)
+  assert.equal(result.keptOld, true)
+  assert.equal(result.newest, true)
+  assert.equal(result.scoped, true)
+  assert.equal(result.stillA, true)
+  assert.equal(result.pruned, false)
+  assert.equal(result.kept, true)
+  assert.equal(result.cleared, false)
+  assert.equal(result.afterClear, true)
+  await page.close()
+})
+
+test('inactive thread history is bounded while active and folding threads stay and reload cleanly', async () => {
+  const page = await browser.newPage()
+  const hidden: StoredEvent[] = [
+    {
+      seq: 3,
+      ts: 1103,
+      kind: 'item_completed',
+      turn: 'f',
+      item: {
+        id: 'hidden',
+        type: 'tool_call',
+        name: 'Bash',
+        input: { command: 'ls' },
+        output: { text: 'x', is_error: false },
+        status: 'completed',
+      },
+    },
+  ]
+  const subs: Array<{ thread: string; after_seq: number; after_ts?: number }> = []
+  let sendFold: (() => void) | undefined
+  let seenFold: () => void = () => {}
+  const foldReady = new Promise<void>((resolve) => {
+    seenFold = resolve
+  })
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id?: number; op: string; thread?: string; after_seq?: number; after_ts?: number }
+      if (msg.op === 'subscribe') {
+        subs.push({ thread: msg.thread ?? '', after_seq: msg.after_seq ?? 0, after_ts: msg.after_ts })
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: 0 } }))
+      } else if (msg.op === 'unsubscribe') {
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: {} }))
+      } else if (msg.op === 'fold_events') {
+        sendFold = () => ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: hidden }))
+        seenFold()
+      }
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const wsUrl = base.replace(/^http/, 'ws') + 'app'
+  await page.evaluate(async (url: string) => {
+    const api = window.feedApi
+    const scope = api.cacheScope('')
+    await api.clearCache(scope)
+    const oldEvents: StoredEvent[] = [
+      {
+        seq: 1,
+        ts: 1001,
+        kind: 'turn_started',
+        turn: 'old',
+        input: [{ type: 'text', text: 'old' }],
+        settings: {},
+      },
+      {
+        seq: 2,
+        ts: 1002,
+        kind: 'item_completed',
+        turn: 'old',
+        item: { id: 'old', type: 'agent_message', text: 'cached old' },
+      },
+    ]
+    await api.saveCachedThread(scope, 'th-old', oldEvents, null)
+    await api.connect(url)
+    api.openThread('th-keep')
+    api.receiveFeed({ t: 'window', thread: 'th-keep', events: oldEvents, from_seq: 1, earlier: false })
+    api.receiveFeed({ t: 'window', thread: 'th-old', events: oldEvents, from_seq: 1, earlier: false })
+    const foldEvents: StoredEvent[] = [
+      {
+        seq: 1,
+        ts: 1101,
+        kind: 'turn_started',
+        turn: 'f',
+        input: [{ type: 'text', text: 'fold' }],
+        settings: {},
+      },
+      {
+        seq: 2,
+        ts: 1102,
+        kind: 'item_completed',
+        turn: 'f',
+        item: { id: 'f:input', type: 'user_message', content: [{ type: 'text', text: 'fold' }] },
+      },
+      {
+        seq: 4,
+        ts: 1104,
+        kind: 'item_completed',
+        turn: 'f',
+        item: { id: 'answer', type: 'agent_message', text: 'Done.' },
+      },
+      { seq: 5, ts: 1105, kind: 'turn_completed', turn: 'f', outcome: 'completed' },
+    ]
+    const folds: FoldBlock[] = [{ turn: 'f', at: 0, steps: 1, ranges: [{ from_seq: 3, to_seq: 3 }] }]
+    api.receiveFeed({ t: 'window', thread: 'th-fold', events: foldEvents, from_seq: 1, earlier: false, folds })
+    void api.loadFold('th-fold', folds[0])
+  }, wsUrl)
+  await foldReady
+  const during = await page.evaluate(async () => {
+    const api = window.feedApi
+    for (let i = 0; i < 20; i++) {
+      const id = `th-cycle-${i}`
+      const events: StoredEvent[] = [
+        {
+          seq: 1,
+          ts: 2000 + i,
+          kind: 'turn_started',
+          turn: `c${i}`,
+          input: [{ type: 'text', text: id }],
+          settings: {},
+        },
+        {
+          seq: 2,
+          ts: 3000 + i,
+          kind: 'item_completed',
+          turn: `c${i}`,
+          item: { id: `m${i}`, type: 'agent_message', text: id },
+        },
+      ]
+      api.receiveFeed({ t: 'window', thread: id, events, from_seq: 1, earlier: false })
+      api.openThread(id)
+      api.closeThread(id)
+    }
+    await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    return {
+      oldEvents: api.eventsOf('th-old').length,
+      oldView: api.hasView('th-old'),
+      keepEvents: api.eventsOf('th-keep').length,
+      keepView: api.hasView('th-keep'),
+      foldEvents: api.eventsOf('th-fold').length,
+      foldView: api.hasView('th-fold'),
+      oldestCycleEvents: api.eventsOf('th-cycle-0').length,
+      oldestCycleView: api.hasView('th-cycle-0'),
+      newestCycleEvents: api.eventsOf('th-cycle-19').length,
+      newestCycleView: api.hasView('th-cycle-19'),
+    }
+  })
+  assert.equal(during.oldEvents, 0)
+  assert.equal(during.oldView, false)
+  assert.equal(during.keepEvents, 2)
+  assert.equal(during.keepView, true)
+  assert.equal(during.foldEvents, 4)
+  assert.equal(during.foldView, true)
+  assert.equal(during.oldestCycleEvents, 0)
+  assert.equal(during.oldestCycleView, false)
+  assert.equal(during.newestCycleEvents, 2)
+  assert.equal(during.newestCycleView, true)
+  sendFold!()
+  const after = await page.evaluate(async () => {
+    const api = window.feedApi
+    for (let i = 0; i < 120; i++) {
+      if (!api.foldAt('th-fold', 3)) break
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    }
+    const foldSeqs = api.eventsOf('th-fold').map((e) => e.seq)
+    api.openThread('th-old')
+    for (let i = 0; i < 120; i++) {
+      if (api.hasView('th-old') && api.eventsOf('th-old').length === 2) break
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    }
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    const oldSeqs = api.eventsOf('th-old').map((e) => e.seq)
+    const oldView = api.hasView('th-old')
+    api.closeThread('th-old')
+    api.closeThread('th-keep')
+    api.disconnect()
+    return { foldSeqs, oldSeqs, oldView }
+  })
+  assert.deepEqual(after.foldSeqs, [1, 2, 3, 4, 5])
+  assert.deepEqual(after.oldSeqs, [1, 2])
+  assert.equal(after.oldView, true)
+  const oldSub = subs.filter((s) => s.thread === 'th-old').at(-1)
+  assert.ok(oldSub)
+  assert.equal(oldSub!.after_seq, 2)
+  assert.equal(oldSub!.after_ts, 1002)
+  await page.close()
+})

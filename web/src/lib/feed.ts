@@ -32,6 +32,33 @@ const catching = new Map<string, StoredEvent[]>()
 const stoppedAt = new Map<string, number>()
 let pendingId = 0
 
+function trim() {
+  for (const [thread] of raw) {
+    if (raw.size <= 16) break
+    if (subscribed.has(thread) || [...folding.keys()].some((k) => k.startsWith(thread + ':'))) continue
+    const timer = persistTimers.get(thread)
+    if (timer) {
+      clearTimeout(timer)
+      persistTimers.delete(thread)
+      saveNow(thread)
+    }
+    raw.delete(thread)
+    foldBlocks.delete(thread)
+    setState(
+      produce((s) => {
+        delete s.views[thread]
+        delete s.earlier[thread]
+      }),
+    )
+  }
+}
+
+function saveNow(thread: string) {
+  const list = raw.get(thread)
+  if (!list) return
+  void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null, foldBlocks.get(thread) ?? [])
+}
+
 function scheduleSave(thread: string, immediate = false) {
   const prev = persistTimers.get(thread)
   if (prev !== undefined) clearTimeout(prev)
@@ -40,9 +67,7 @@ function scheduleSave(thread: string, immediate = false) {
     setTimeout(
       () => {
         persistTimers.delete(thread)
-        const list = raw.get(thread)
-        if (!list) return
-        void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null, foldBlocks.get(thread) ?? [])
+        saveNow(thread)
       },
       immediate ? CACHE_INITIAL_SAVE_MS : CACHE_SAVE_MS,
     ),
@@ -146,15 +171,19 @@ function addEvents(thread: string, events: StoredEvent[]) {
   if (!fresh.length) return
   const seen = model.userMessages(list)
   list.push(...fresh)
+  raw.delete(thread)
   raw.set(thread, list)
   setState(produce((s) => model.takeEvents(s, thread, seen, fresh)))
   returnUnread(thread, fresh)
   scheduleSave(thread)
+  trim()
 }
 
 function showHistory(thread: string, events: StoredEvent[], from: number | null, persist = true, blocks: FoldBlock[] = []) {
+  raw.delete(thread)
   raw.set(thread, events)
   foldBlocks.set(thread, blocks)
+  trim()
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
     setState('views', thread, reconcile(buildView(events, from !== null, blocks), { key: 'id', merge: true }))
@@ -206,7 +235,7 @@ async function subscribe(id: string) {
     })
     .catch((e) => {
       if (subGen.get(id) !== gen) return
-      console.warn(`couldn't subscribe to ${id}`, e)
+      console.warn('subscribe', id, e)
       catching.delete(id)
       resetInFlight.delete(id)
       subInFlight.delete(id)
@@ -255,6 +284,11 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
 export function openThread(id: string) {
   if (subscribed.has(id)) return
   subscribed.add(id)
+  const list = raw.get(id)
+  if (list) {
+    raw.delete(id)
+    raw.set(id, list)
+  }
   hydrateThread(id)
   if (transportReady()) {
     void subscribe(id)
@@ -280,8 +314,9 @@ export function closeThread(id: string) {
   subInFlight.delete(id)
   const wasSent = subSent.delete(id)
   if (wasSent && transportReady()) {
-    void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))
+    void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn('unsubscribe', id, e))
   }
+  trim()
 }
 
 const fetchingDetail = new Map<string, Promise<void>>()
