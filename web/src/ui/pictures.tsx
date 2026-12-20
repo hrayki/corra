@@ -1,5 +1,4 @@
-import { For, Show, createEffect, createSignal } from 'solid-js'
-import { Portal } from 'solid-js/web'
+import { For, Show, Suspense, createSignal, lazy } from 'solid-js'
 import FileIcon from 'lucide-solid/icons/file'
 import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
@@ -7,8 +6,11 @@ import { bytes } from '../lib/format'
 import { escapeCloses } from '../lib/keymap'
 import { deviceToken } from '../lib/auth'
 import { blobSrc } from '../lib/upload'
+const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
 
 const [viewing, setViewing] = createSignal<string | null>(null)
+
+let returnTo: HTMLElement | null = null
 
 export type Pictured = Extract<InputPart, { type: 'stored_image' }>
 
@@ -44,11 +46,12 @@ export async function pictureFile(p: Pictured): Promise<File> {
 }
 
 export function viewPicture(src: string) {
+  returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
   setViewing(src)
 }
 
 export function Picture(props: { src: string; full?: string; class?: string; alt?: string }) {
-  const open = () => setViewing(props.full ?? props.src)
+  const open = () => viewPicture(props.full ?? props.src)
   return (
     <img
       class={`cursor-zoom-in ${props.class ?? ''}`}
@@ -97,8 +100,6 @@ export function Thumbs(props: { parts: InputPart[]; class?: string }) {
 }
 
 export function PictureViewer() {
-  let closeBtn: HTMLButtonElement | undefined
-  let returnTo: HTMLElement | null = null
   const close = () => {
     const prev = returnTo
     returnTo = null
@@ -106,44 +107,13 @@ export function PictureViewer() {
     if (prev?.isConnected) prev.focus()
   }
   escapeCloses(viewing, close, 'dialog')
-  createEffect(() => {
-    if (!viewing()) return
-    returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    queueMicrotask(() => closeBtn?.focus())
-  })
   return (
-    <Show when={viewing()}>
-      <Portal>
-        <div
-          class="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center overscroll-contain bg-black/80 p-4 sm:p-10"
-          role="dialog"
-          aria-label="Image"
-          aria-modal="true"
-          onClick={close}
-          onKeyDown={(e) => {
-            if (e.key === 'Tab') {
-              e.preventDefault()
-              closeBtn?.focus()
-            }
-          }}
-        >
-          <img
-            class="h-auto max-h-full w-auto min-h-0 max-w-full min-w-0 rounded-lg object-contain shadow-2xl select-none"
-            src={viewing()!}
-            alt=""
-            draggable={false}
-          />
-          <button
-            ref={closeBtn}
-            data-ui="button"
-            aria-label="Close"
-            class="absolute top-4 right-4 flex size-9 items-center justify-center rounded-full bg-white/10 text-[18px] leading-none text-white hover:bg-white/20"
-            onClick={close}
-          >
-            ×
-          </button>
-        </div>
-      </Portal>
+    <Show when={viewing()} keyed>
+      {(src) => (
+        <Suspense>
+          <Viewer src={src} onClose={close} />
+        </Suspense>
+      )}
     </Show>
   )
 }
