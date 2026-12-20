@@ -33,8 +33,8 @@ And if you need them:
 
 - `CORRA_LISTEN`: the address to listen on. Default `0.0.0.0:$PORT` when `PORT` is set, otherwise `127.0.0.1:7810`.
 - `CORRA_DATA`: the data folder. Default `./data`; the image uses `/data`.
-- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15. A machine whose threads someone has open, or
-  that waits on an answer, stays an hour; one awake only to compact, 2 minutes.
+- `CORRA_IDLE_MINUTES`: overrides the idle sleep time in Settings › Machines (default 15 minutes, 1 to 1440). A machine
+  whose threads someone has open, or that waits on an answer, stays an hour; one awake only to compact, 2 minutes.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
 - `CORRA_RELEASES`: the address to fetch releases from, laid out like GitHub's (`<address>/latest/download/VERSION` and

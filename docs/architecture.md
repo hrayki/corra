@@ -64,10 +64,11 @@ machine's status moves only along its lifecycle (`machine_states_before` in `db.
 status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders, the machine sweep, compaction,
 housekeeping) runs as its own task, so a slow one holds up none of the others. App WebSockets that pass `enc=deflate`
 receive zlib-compressed binary frames for messages of 1 KiB or more, and `ping` replies go ahead of queued data frames.
-Opening a thread sends at most its last 4 turns capped at 600 events (at least one whole turn), stubs superseded
+Opening a thread sends at most its last 4 turns capped at 600 events (at least one whole turn), leaves the events of
+folded steps out of the window and sends their ranges and counts in folds, stubs superseded
 `item_started` events (keeping id, parent, kind, tool name and timestamp), defers large tool inputs and outputs
 (including running tools over 2 KiB of input) until expanded, and catches up any events committed while the window was
-sent. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on mismatch (rewind or database
+sent. The app loads a fold's events with `fold_events` when it opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on mismatch (rewind or database
 restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304` revalidation, and
 already-compressed assets such as `.woff2` fonts skip HTTP compression.
 
@@ -122,14 +123,14 @@ offline.
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
-keys, the kinds of machine it makes, their sizes and how they sleep. The app and the manager's tools read those
+keys, the kinds of machine it makes, their sizes, disk choices and how they sleep. The app and the manager's tools read those
 descriptions, so nothing outside a provider's own file names it.
 
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
-repos through it and applies the project's setup, streaming each stage to open apps. After 15 idle minutes
-(`CORRA_IDLE_MINUTES`), an hour while an app shows the thread or a question waits, or 2 minutes when it woke only to
-compact, the hub puts it to sleep; on a provider with a time limit it also sleeps once it's idle within 30 minutes of
-the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
+repos through it and applies the project's setup, streaming each stage to open apps. After the idle time set in
+Settings › Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), an hour while an app shows
+the thread or a question waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with
+a time limit it also sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
 aren't kept, except on E2B and Agent37, which keep a machine's memory. When the hub puts a machine to sleep, it drops
 that machine's runner connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A
 machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
@@ -141,7 +142,8 @@ on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
-deleted, or its time limit runs out.
+deleted, or its time limit runs out. Settings › Machines limits temporary machines to 3 per project and 6 in total by
+default (each 1 to 100), and a start that would go over either fails.
 
 A thread stays on the machine it was placed on: its next message wakes that machine, and never runs anywhere else while
 the machine exists. A thread whose machine is gone, such as a fresh machine that was deleted, failed or ran out of time,
@@ -161,7 +163,9 @@ provider or kind, its new threads go to a machine of the new kind, and the old m
 on it; the hub deletes it once they are all settled.
 
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
-first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it
+first connects), running there with its folder at `~`; other projects can run on it too. Pairing the same computer again
+(matched by its `computer_id`, or the token it already had) reuses its machine, project and threads, keeps its settings
+and replaces its token; one removed in Settings › Machines is destroyed, so pairing it again makes a fresh one. Threads Desktop starts on it
 while the hub is away join its own project. Agents use that computer's own installs and logins unless "Use the hub's
 agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
 nor the shared skills, unless "Apply Corra's setup on this computer" is on for it; the shared rules and the settings an
@@ -178,8 +182,8 @@ holder's name; a holder whose thread has gone is let go. An app to install is an
 calling thread's machine, sent through the file transfer machines already use. A forwarded port reaches the calling
 thread's machine through the hub's tunnels, belongs to that thread, and closes when it lets go of the phone. The phone
 wakes on `phone.start` or when someone opens the Phone panel, and waits for Android to finish booting and draw its
-screen. It sleeps after 15 minutes without a thread's phone call or a tap or keystroke from the panel, and never while a
-thread holds it. The Phone panel, beside Changes, Files and Terminal, shows the live screen, takes taps and typing,
+screen. It sleeps after the configured idle time without a thread's phone call or a tap or keystroke from the panel, and never
+while its panel is open or a thread holds it. The Phone panel, beside Changes, Files and Terminal, shows the live screen, takes taps and typing,
 names the holder and lets you take it over.
 
 ## A project's setup
@@ -297,7 +301,8 @@ or Exa key: its `env.*` tools save, attach and remove env vars but never read a 
 are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on. Its
 `machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and
 `machines.list` adds what the hub saw of each machine in the last hour: when its runner connected, how often the
-connection dropped and the last error, which the hub keeps in memory only.
+connection dropped and the last error, which the hub keeps in memory only. `machines.list` and `projects.list` also
+report the temporary-machine limits and how many temporary machines are in use, per project and in total.
 
 The boundary is the machine: every agent on a machine runs as the same Unix user, so any process there can read what
 another can, including each session's MCP socket in `~/.corra/mcp/` and the git proxy's address and secret in a
@@ -505,8 +510,7 @@ keeping the session's folder as the thread's), unless the app picks another; the
 keeps no second thread on a session that already has one. A new thread shows its first message as its title until a real
 one comes: the agent's own, from ACP's `session_info_update`, for the agents that name their sessions (Antigravity,
 Codex and OpenCode), or else one a throwaway session writes on the cheapest model of the thread's agent
-(`HarnessInfo.title_model`: Claude Haiku 5.5, Gemini 4 Hydrogen at low effort, GPT-6 Luna), or of another agent ready on
-the machine. The hub waits 90 seconds for an agent's own title before it asks, and a title never replaces a name the
+(`HarnessInfo.title_model`: Claude Haiku 5.5, Gemini 4 Hydrogen at low effort, GPT-6 Luna), when it has one. The hub waits 90 seconds for an agent's own title before it asks, and a title never replaces a name the
 thread got some other way. A throwaway session runs in its own temporary folder, which the runner deletes with the
 session's files afterwards, so it never becomes a thread, is never synced to the hub, and never shows among the sessions
 to bring in; its tokens count in the usage stats under the thread, as a call rather than a turn. The app starts it with
@@ -583,40 +587,44 @@ and a block with no reset time clears when a turn of that agent finishes.
 Claude Code's `get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a
 window is kept in `limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A
 turn that hits a limit is kept there too, with its thread, as is each continue after a reset; those rows go when their
-thread is deleted, as when the trash is emptied. The Usage report carries every reading of its range; past 2,000 it
+thread is deleted, as when the trash is emptied. The Usage report carries every reading of its range; past 1,000 it
 keeps every hit, continue and blocked reading, thins the rest to each window's highest reading per stretch of time, and
 says it did (`limits_thinned`).
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
-the thread header: tokens, the reasoning tokens among the output tokens, cache reads and writes, running time,
-compactions and cost. Claude Code reports each turn's cost per model at API list prices. OpenCode reports what its
-session has spent so far, so a turn costs the difference from the last report; the first turn after the runner reopens
-a session has no earlier report and is estimated. A turn with no reported cost, such as an Antigravity turn, is priced from the
-list prices of models.dev when it's recorded, and keeps that estimate (`usage_turns.estimate_usd`) when the prices
-change or a model leaves the list; the app marks that part as an estimate. Once a day the hub downloads
+the thread header: tokens, reasoning tokens (OpenCode reports them outside output, and Corra prices them as output),
+cache reads and writes, running time, compactions and cost. Claude Code reports each turn's cost per model at API list
+prices. OpenCode's reported session cost is ignored: its turns are priced from their tokens at list prices, with
+reasoning tokens counted as output. A turn with no cost Corra trusts, such as an Antigravity or OpenCode turn, is priced
+from the list prices of models.dev when it's recorded, and keeps that estimate (`usage_turns.estimate_usd`) when the
+prices change or a model leaves the list; the app marks that part as an estimate. A kept OpenCode turn whose cost is
+under a quarter of its list price is repriced on each start and price download. Once a day the hub downloads
 `https://models.dev/api.json` into a temporary file, capped at 64 MB, and keeps only the base prices of the Anthropic,
 OpenAI, Google, OpenCode and OpenCode Go models in `model_prices`, with each model's name, so the Usage page names
-every agent's models alike (a variant after the listed id, like `-high`, follows the name in brackets, and a model
+every agent's models alike (a variant after the listed id, like `-high` or `/max`, follows the name in brackets, and a model
 models.dev doesn't name keeps its id); prices for longer contexts aren't applied. Beside
 them sit the prices Corra shipped with before (provider `corra-seed`), which price a model models.dev doesn't list and
 every turn before the first download. Each download, and each start of the hub, also prices the turns whose model had no
 price until then. A model
-named `provider/model`, as OpenCode names them, is priced from that provider, and a missing cache price is the input
+named `provider/model`, as OpenCode names them (even with a variant after it, like `opencode-go/deepseek-v4.1-flash/max`), is priced from that provider, and a missing cache price is the input
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
 
 The Usage page also shows what Corra spends beside the agents, as estimates from list prices. Each machine a provider
-makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size and project; a change
-of size or kind starts a new span, and spans survive a hub restart. A span is priced from the provider's list prices
+makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size, disk and project; a change
+of size, kind or disk starts a new span, and spans survive a hub restart. A span is priced from the provider's list prices
 in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider bills it and
-the hub knows its size. Paired computers cost nothing and don't show, and a machine with no project, like the phone,
+the hub knows its disk. Paired computers cost nothing and don't show, and a machine with no project, like the phone,
 shows under its own name. Each Exa search or fetch the hub makes is kept in `exa_calls` with its thread, project and
 list price.
 
 The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
 SQL, so the hub's memory doesn't grow with the history: totals, each agent's cost and tokens per hour, day, week or
-month, the agents, models and projects, and the 50 most expensive threads. A filter by agent, model or project narrows
+month, the agents, models and projects, and the 50 most expensive threads. The hub caches report summaries in memory by
+range, filter, thread, zone and time edges, and limit readings by range and agents, clearing the summaries when
+`usage_revision` bumps on turns or prices and the limits when it bumps on limit readings or a thread or project delete.
+The app caches up to 16 reports per range, filter, thread and zone. A filter by agent, model or project narrows
 all of it but its own list, which still offers the others, and narrows the usage limits to the agents it leaves; each
 limit window starts from its last reading before the range. Cost an agent reported, cost estimated from list prices and
 tokens of a model with no price stay apart, so tokens with no price never show as free. A thread's title call counts in

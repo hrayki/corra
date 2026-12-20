@@ -52,8 +52,8 @@ harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline
   count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk; waking
   starts the service again.
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
-  base image there once, as a named image, and makes persistent sandboxes from it that boot at the project's CPU and
-  memory limits (a Daytona core is two CPUs). It waits up to 20 minutes for the base image and 3 minutes for a sandbox
+  base image there once, as a named image, and makes persistent sandboxes from it that boot at the project's CPU, memory
+  and disk limits (a Daytona core is two CPUs; disk is 1 to 10 GB, default 3, and only grows, at the next wake). It waits up to 20 minutes for the base image and 3 minutes for a sandbox
   to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still
   awake is put to sleep before then.
 - **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B. The API is at
@@ -64,11 +64,15 @@ harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline
   restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
   team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs out.
 - **Agent37**: supported, on `api.agent37.com`. Corra builds its base image there once, as a template, and makes a
-  persistent VM or a lighter container from it, picked per project. Agent37 takes whole sizes only: a container is 2×4,
-  4×8, 4×16 or 4×32 (CPUs × GB), a VM any of those or 2×8, 8×32 or 8×64, and the picker offers just those. Asleep, an
-  instance is frozen with its memory, so programs carry on when it wakes; one whose memory can't be restored boots from
-  its disk and Corra starts its runner again. Only the disk is billed while it sleeps. Agent37 also runs the hub's
-  Android phone (see [architecture.md](architecture.md#the-phone)).
+  persistent VM, a performance VM or a lighter container from it, picked per project. A performance VM holds its cores
+  for it alone, for builds and other sustained CPU, and costs 4 times a container while awake. Agent37 takes whole sizes
+  only (CPUs × GB): a container is 2×4, 4×8, 4×16 or 4×32; a VM is any of those or 2×8, 8×32 or 8×64; a performance VM
+  is any container size or 8×64; the picker offers just those. Disks can be chosen from 2 GB up to each size's cap: a
+  container's disk caps at 12, 20, 40 or 80 GB for 2×4, 4×8, 4×16 or 4×32 (defaults 12, 20, 40 or 40), and a VM's or
+  performance VM's caps at 60 GB on 2×4 and 100 GB on the rest (default 40). A bigger disk grows at its next wake; a
+  smaller one applies to its next machine. Asleep, an instance is frozen with its memory, so programs carry on when it
+  wakes; one whose memory can't be restored boots from its disk and Corra starts its runner again. Only the disk is
+  billed while it sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder at
   `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its

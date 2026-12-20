@@ -359,7 +359,11 @@ async fn a_manager_sets_and_removes_a_project_icon_through_the_runner() {
         .find(|d| d.action == "projects.save")
         .unwrap();
     assert_eq!(saved.input_schema["properties"]["icon"]["type"], "string");
-    assert_eq!(saved.input_schema["properties"]["icon"]["description"], "");
+    assert!(
+        saved.input_schema["properties"]["icon"]["description"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
 }
 
 #[tokio::test]

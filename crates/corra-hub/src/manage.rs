@@ -93,7 +93,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines." },
                 "kind": kind,
                 "size": size,
-                "disk_gb": { "type": "integer" },
+                "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
                 "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name." },
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
                 "tools": { "type": "array", "items": { "type": "string" }, "description": "mise names, like node@22 or npm:prettier. A repo's own mise.toml is installed anyway." },
@@ -101,7 +101,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "script": { "type": "string", "description": "Bash for what tools and packages can't do, run in the project folder after them and again when it changes." },
                 "env": { "type": "array", "items": env_ref },
                 "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." },
-                "icon": { "type": "string", "description": "" }
+                "icon": { "type": "string", "description": "Path to an image file on the caller's machine (PNG, JPEG, WebP, or GIF, up to 2 MB, resized to 128×128 PNG), or empty string to remove the icon." }
             }),
             &["project"],
         ),
