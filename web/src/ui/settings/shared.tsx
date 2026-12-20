@@ -106,7 +106,14 @@ export function KeyRow(props: {
             Save
           </Btn>
           <Show when={saved()}>
-            <InlineConfirm label="Remove" confirmLabel="Remove key" danger kind="danger-ghost" onConfirm={remove} />
+            <InlineConfirm
+              label="Remove"
+              confirmLabel="Remove key"
+              danger
+              kind="danger-ghost"
+              detail={`${props.label} stops working in threads until a new value is saved.`}
+              onConfirm={remove}
+            />
           </Show>
           <Show when={error()}>
             <p class="w-full text-[12.5px] text-bad">{error()}</p>

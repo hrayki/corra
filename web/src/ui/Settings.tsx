@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, on as changed, type JSX } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import KeyRound from 'lucide-solid/icons/key-round'
@@ -48,6 +48,12 @@ export function Settings() {
     const r = route()
     if (r.kind === 'settings' && r.page && PAGES[r.page]) prefs.settingsPage.set(PAGES[r.page])
   })
+  let pane: HTMLDivElement | undefined
+  createEffect(
+    changed(on, () => {
+      if (pane) pane.scrollTop = 0
+    }),
+  )
   const go = (k: PageKey) => replaceRoute({ kind: 'settings', page: k })
   const link = (k: PageKey) => (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
@@ -55,7 +61,7 @@ export function Settings() {
     go(k)
   }
   return (
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div ref={pane} class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex max-w-4xl gap-10 px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <nav class="sticky top-10 hidden w-44 shrink-0 self-start md:block" aria-label="Settings">
           <div class="mb-3 px-2.5 text-[13px] font-medium text-mute">Settings</div>

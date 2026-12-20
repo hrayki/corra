@@ -287,7 +287,7 @@ function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
           <For each={detail()}>
             {(part, i) => (
               <>
-                <span class="whitespace-nowrap">
+                <span class="[overflow-wrap:anywhere]">
                   {part}
                   <Show when={i() < detail().length - 1}>{'\u00a0·'}</Show>
                 </span>{' '}
@@ -322,7 +322,7 @@ function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
               kind="plain"
               confirmLabel="Stop background work and update"
               danger
-              title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
+              detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
               onConfirm={() => updateRunner()}
             />
           </Show>
@@ -336,14 +336,20 @@ function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
           confirmLabel="Delete machine"
           danger
           class="max-md:h-10"
-          title="Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one."
+          detail="Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one."
           onConfirm={() => destroy()}
         />
       </Show>
       <Show when={!personal() && gone()}>
-        <Btn small kind="ghost" title="Removes it from Corra. Anything it left on its provider stays there." onClick={() => void destroy()}>
-          Forget
-        </Btn>
+        <InlineConfirm
+          label="Forget"
+          kind="danger-ghost"
+          confirmLabel="Forget"
+          danger
+          class="max-md:h-10"
+          detail="Removes it from Corra. Anything it left on its provider stays there."
+          onConfirm={() => destroy()}
+        />
       </Show>
     </Row>
   )
@@ -447,7 +453,7 @@ function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
             <For each={detail()}>
               {(part, i) => (
                 <>
-                  <span class="whitespace-nowrap">
+                  <span class="[overflow-wrap:anywhere]">
                     {part}
                     <Show when={i() < detail().length - 1}>{'\u00a0·'}</Show>
                   </span>{' '}
@@ -471,7 +477,7 @@ function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
               kind="plain"
               confirmLabel="Stop background work and update"
               danger
-              title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
+              detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
               onConfirm={() => updateRunner()}
             />
           </Show>
@@ -485,10 +491,10 @@ function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
         <InlineConfirm
           label="Remove"
           kind="danger-ghost"
-          confirmLabel="Remove"
+          confirmLabel="Remove from Corra"
           danger
           class="max-md:h-10"
-          title="Signs its runner out and removes it from Corra. Its threads keep their history."
+          detail="Signs its runner out and removes it from Corra. Its threads keep their history."
           onConfirm={() => remove()}
         />
       </Row>
@@ -612,7 +618,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           confirmLabel="Delete machine"
           danger
           class="max-md:h-10"
-          title={
+          detail={
             m().ephemeral
               ? 'Deletes this temporary cloud machine and its disk.'
               : 'Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one.'
@@ -621,9 +627,15 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         />
       </Show>
       <Show when={gone()}>
-        <Btn small kind="ghost" title="Removes it from Corra. Anything it left on its provider stays there." onClick={() => void destroy()}>
-          Forget
-        </Btn>
+        <InlineConfirm
+          label="Forget"
+          kind="danger-ghost"
+          confirmLabel="Forget"
+          danger
+          class="max-md:h-10"
+          detail="Removes it from Corra. Anything it left on its provider stays there."
+          onConfirm={() => destroy()}
+        />
       </Show>
     </Row>
   )

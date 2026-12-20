@@ -232,8 +232,22 @@ export function ExaIcon(props: { size?: number; class?: string }) {
   )
 }
 
-const BRAND_ICONS: Record<string, (props: MarkProps) => JSX.Element> = {
+const AGENT37 =
+  'M2 3h9v3.4H2zM7.6 6.4H11V10H7.6zM2 10.2h9v3.4H2zM7.6 13.6H11v3.6H7.6zM2 17.4h9v3.4H2zM13 3h9v3.4h-9zM17.8 6.4H21l-3.8 14.4H14l3.8-14.4z'
+
+export function Agent37Icon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="0.5 1.5 23 21">
+      <path d={AGENT37} fill={props.mono ? 'currentColor' : INK} fill-rule="evenodd" />
+    </Mark>
+  )
+}
+
+export type Provider = 'modal' | 'agent37' | 'daytona' | 'e2b' | 'sprites' | 'existing'
+
+const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => JSX.Element> = {
   modal: ModalIcon,
+  agent37: Agent37Icon,
   sprites: SpritesIcon,
   daytona: DaytonaIcon,
   e2b: E2BIcon,
@@ -311,10 +325,11 @@ export function ProjectIcon(props: { project?: Project; size?: number; class?: s
   )
 }
 
-export function ProviderIcon(props: MarkProps & { provider: string }) {
+export function ProviderIcon(props: MarkProps & { provider: Provider | (string & {}) }) {
+  const brand = () => (BRAND_ICONS as Partial<Record<string, (props: MarkProps) => JSX.Element>>)[props.provider]
   return (
     <Show
-      when={BRAND_ICONS[props.provider]}
+      when={brand()}
       fallback={
         <Show when={paired(props.provider)} fallback={<Cloud size={props.size ?? 15} class={props.class} />}>
           <Laptop size={props.size ?? 15} class={props.class} />

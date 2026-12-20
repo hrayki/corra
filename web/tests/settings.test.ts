@@ -372,3 +372,32 @@ test('temporary machine limits are editable and show use per project and in tota
     await context.close()
   }
 })
+
+test('switching settings sections resets the scroll position', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 500 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
+    await page.getByRole('heading', { name: 'Machines', exact: true }).waitFor({ timeout: 5000 })
+    const scrolled = await page.evaluate(() => {
+      const root = document.getElementById('root')
+      if (root) {
+        root.style.display = 'flex'
+        root.style.flexDirection = 'column'
+        root.style.height = '100vh'
+      }
+      const el = document.querySelector('div.overflow-y-auto')
+      if (!el) return false
+      el.scrollTop = 500
+      return el.scrollTop > 0
+    })
+    assert.equal(scrolled, true)
+    await page.getByRole('link', { name: 'General', exact: true }).first().click()
+    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 3000 })
+    await page.waitForFunction(() => document.querySelector('div.overflow-y-auto')?.scrollTop === 0, undefined, {
+      timeout: 3000,
+    })
+  } finally {
+    await context.close()
+  }
+})

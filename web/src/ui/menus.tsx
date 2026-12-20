@@ -40,8 +40,45 @@ export function Menu(props: {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal<Box>({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
-  const close = () => setOpen(false)
+  let menuEl: HTMLDivElement | undefined
+  let focusLast = false
+  const close = () => {
+    const inside = menuEl?.contains(document.activeElement)
+    setOpen(false)
+    if (inside && btn.isConnected) btn.focus()
+  }
   escapeCloses(open, close)
+  createEffect(() => {
+    if (!open()) return
+    queueMicrotask(() => {
+      const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
+      ;(focusLast ? list[list.length - 1] : list[0])?.focus()
+    })
+  })
+  const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!open()) {
+      if (e.key === 'Home' || e.key === 'End') return
+      focusLast = e.key === 'ArrowUp'
+      setPos(boxOf(btn))
+      setOpen(true)
+      return
+    }
+    const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
+    if (!list.length) return
+    const at = list.indexOf(document.activeElement as HTMLButtonElement)
+    const next =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? list.length - 1
+          : e.key === 'ArrowDown'
+            ? (at + 1) % list.length
+            : (at - 1 + list.length) % list.length
+    list[next].focus()
+  }
   createEffect(() => {
     if (!open()) return
     const at = pos()
@@ -65,6 +102,7 @@ export function Menu(props: {
   }
   const toggle = () => {
     if (open()) return close()
+    focusLast = false
     setPos(boxOf(btn))
     setOpen(true)
   }
@@ -103,6 +141,7 @@ export function Menu(props: {
         aria-expanded={open()}
         class={props.class}
         onClick={toggle}
+        onKeyDown={onMenuKey}
       >
         {props.children}
       </button>
@@ -110,9 +149,11 @@ export function Menu(props: {
         <Portal>
           <div class="fixed inset-0 z-40" onClick={close} />
           <div
+            ref={menuEl}
             role="menu"
             data-ui="menu"
             style={style()}
+            onKeyDown={onMenuKey}
             class="z-50 flex min-w-44 flex-col rounded-xl border border-line p-1 text-[13px]"
             classList={{ 'shadow-[var(--shadow)]': true }}
           >
@@ -178,8 +219,35 @@ export function openContextMenu(e: MouseEvent, items: MenuItem[]) {
 }
 
 export function ContextMenuHost() {
-  const close = () => setCtx(null)
+  let menuEl: HTMLDivElement | undefined
+  const close = () => {
+    const inside = menuEl?.contains(document.activeElement)
+    const anchor = ctx()?.anchor
+    setCtx(null)
+    if (inside && anchor instanceof HTMLElement && anchor.isConnected) anchor.focus()
+  }
   escapeCloses(ctx, close)
+  createEffect(() => {
+    if (!ctx()) return
+    queueMicrotask(() => menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus())
+  })
+  const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+    e.preventDefault()
+    e.stopPropagation()
+    const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
+    if (!list.length) return
+    const at = list.indexOf(document.activeElement as HTMLButtonElement)
+    const next =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? list.length - 1
+          : e.key === 'ArrowDown'
+            ? (at + 1) % list.length
+            : (at - 1 + list.length) % list.length
+    list[next].focus()
+  }
   createEffect(() => {
     const c = ctx()
     if (!c) return
@@ -199,8 +267,10 @@ export function ContextMenuHost() {
         <Portal>
           <div class="fixed inset-0 z-50" onPointerDown={close} onContextMenu={(e) => (e.preventDefault(), close())}>
             <div
+              ref={menuEl}
               role="menu"
               data-ui="menu"
+              onKeyDown={onMenuKey}
               class="absolute min-w-48 rounded-xl border border-line p-1 shadow-[var(--shadow)]"
               style={{
                 left: `${Math.min(c().x, window.innerWidth - 216)}px`,

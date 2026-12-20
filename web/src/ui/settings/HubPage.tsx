@@ -139,7 +139,7 @@ function Version() {
           detail={running()}
         >
           <Show when={managed() && !info()?.update && !info()?.trial && !going()}>
-            <Btn small kind="ghost" disabled={checking()} onClick={() => void checkNow()}>
+            <Btn small kind="ghost" class="max-md:h-10" disabled={checking()} onClick={() => void checkNow()}>
               {checking() ? 'Checking…' : 'Check now'}
             </Btn>
           </Show>
@@ -175,7 +175,7 @@ function Version() {
             }
           >
             <Show when={!going()}>
-              <Btn small kind="primary" onClick={() => setPendingSwitch({ to: update()!, back: false })}>
+              <Btn small kind="primary" class="max-md:h-10" onClick={() => setPendingSwitch({ to: update()!, back: false })}>
                 Update
               </Btn>
             </Show>
@@ -193,7 +193,7 @@ function Version() {
               detail={p().tooOld ? "Previous version · can't go back past a database change" : 'Previous version'}
             >
               <Show when={!going() && !p().tooOld}>
-                <Btn small onClick={() => setPendingSwitch({ to: p().version, back: p().older })}>
+                <Btn small class="max-md:h-10" onClick={() => setPendingSwitch({ to: p().version, back: p().older })}>
                   {p().older ? 'Roll back' : 'Switch back'}
                 </Btn>
               </Show>
@@ -222,7 +222,7 @@ function Version() {
                 }
               >
                 <Show when={retry() && !going()}>
-                  <Btn small onClick={() => setPendingSwitch({ to: f().version, back: false })}>
+                  <Btn small class="max-md:h-10" onClick={() => setPendingSwitch({ to: f().version, back: false })}>
                     Try again
                   </Btn>
                 </Show>
@@ -336,6 +336,11 @@ function Devices() {
                 confirmLabel="Sign out"
                 danger
                 class="max-md:h-10"
+                detail={
+                  s.current
+                    ? 'This device signs out of the hub and stops getting its notifications. Its projects and threads stay.'
+                    : 'Signs this device out of the hub. It stops getting the hub’s notifications.'
+                }
                 onConfirm={() =>
                   (s.current ? signOutHere() : call({ op: 'revoke_session', session: s.id }).then(() => refetch())).catch((e) =>
                     setError(errorText(e)),
@@ -424,6 +429,7 @@ function Trash() {
                 confirmLabel="Delete forever"
                 danger
                 class="max-md:h-10"
+                detail="Deletes this thread forever. It cannot be restored from the trash."
                 onConfirm={() => run(call({ op: 'delete_thread', thread: t.id }))}
               />
             </Row>
@@ -554,7 +560,7 @@ function DesktopApp() {
             </Show>
           }
         >
-          <Btn small onClick={() => openHubSetup()}>
+          <Btn small class="max-md:h-10" onClick={() => openHubSetup()}>
             Change hub
           </Btn>
         </Row>
@@ -574,7 +580,7 @@ function DesktopApp() {
         >
           <Switch>
             <Match when={row().kind === 'stopped'}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
+              <Btn small class="max-md:h-10" disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
                 {runnerBusy() ? 'Starting…' : 'Start'}
               </Btn>
             </Match>
@@ -582,6 +588,7 @@ function DesktopApp() {
               <Btn
                 small
                 kind="primary"
+                class="max-md:h-10"
                 disabled={row().kind === 'pairing'}
                 title="Connect this computer to the hub so its threads show on your other devices"
                 onClick={() => void pair()}
@@ -590,10 +597,16 @@ function DesktopApp() {
               </Btn>
             </Match>
             <Match when={row().kind === 'elsewhere'}>
-              <InlineConfirm label="Pair with this hub" kind="plain" confirmLabel="Move it here" onConfirm={pair} />
+              <InlineConfirm
+                label="Pair with this hub"
+                kind="plain"
+                confirmLabel="Move it here"
+                detail="Moves this computer’s runner from its current hub to this one."
+                onConfirm={pair}
+              />
             </Match>
             <Match when={runner()?.installed}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.restart())}>
+              <Btn small class="max-md:h-10" disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.restart())}>
                 {runnerBusy() ? 'Restarting…' : 'Restart'}
               </Btn>
             </Match>
@@ -638,13 +651,25 @@ function DesktopApp() {
             when={updateState()?.status === 'available'}
             fallback={
               <Show when={!updateBusy()}>
-                <Btn small kind="ghost" disabled={checking.busy()} onClick={() => void updateAction(checking, () => d.updates.check())}>
+                <Btn
+                  small
+                  kind="ghost"
+                  class="max-md:h-10"
+                  disabled={checking.busy()}
+                  onClick={() => void updateAction(checking, () => d.updates.check())}
+                >
                   {checking.busy() ? 'Checking…' : 'Check now'}
                 </Btn>
               </Show>
             }
           >
-            <Btn small kind="primary" disabled={installing.busy()} onClick={() => void updateAction(installing, () => d.updates.install())}>
+            <Btn
+              small
+              kind="primary"
+              class="max-md:h-10"
+              disabled={installing.busy()}
+              onClick={() => void updateAction(installing, () => d.updates.install())}
+            >
               Update
             </Btn>
           </Show>

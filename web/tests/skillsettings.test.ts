@@ -122,7 +122,12 @@ test('a file inside a skill can be deleted', async () => {
     await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
     await page.getByTitle('Open review').click()
     await page.getByText('notes.md', { exact: true }).waitFor()
-    await page.getByTitle('Remove notes.md').click()
+    await page
+      .locator('div.flex.flex-wrap')
+      .filter({ has: page.getByText('notes.md', { exact: true }) })
+      .getByRole('button', { name: 'Remove', exact: true })
+      .click()
+    await page.getByText('Removes notes.md from this skill.').waitFor()
     await page.getByRole('button', { name: 'Remove file' }).click()
     const call = await savedCall(page, 'review')
     const paths = (call.files ?? []).map((f) => f.path)

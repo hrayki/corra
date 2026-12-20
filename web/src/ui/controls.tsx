@@ -133,6 +133,7 @@ export function Segmented<T extends string | boolean>(props: {
 export function InlineConfirm(props: {
   label: string
   confirmLabel?: string
+  detail?: string
   danger?: boolean
   kind?: BtnKind
   disabled?: boolean
@@ -177,13 +178,16 @@ export function InlineConfirm(props: {
         </Show>
       }
     >
-      <span class="inline-flex items-center gap-1">
+      <span class="inline-flex flex-wrap items-center gap-1">
         <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
           {busy() ? '…' : (props.confirmLabel ?? props.label)}
         </Btn>
         <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
           Cancel
         </Btn>
+        <Show when={props.detail}>
+          <span class="w-full max-w-64 text-left text-[12px] leading-snug font-normal text-mute">{props.detail}</span>
+        </Show>
       </span>
     </Show>
   )

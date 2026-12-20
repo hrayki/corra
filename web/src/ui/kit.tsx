@@ -81,7 +81,7 @@ export function Row(props: {
         </div>
       </div>
       <Show when={props.children}>
-        <div class="flex shrink-0 flex-wrap items-center gap-2 text-[13px] max-sm:ml-auto">{props.children}</div>
+        <div class="flex min-w-0 flex-wrap items-center gap-2 text-[13px] max-sm:ml-auto">{props.children}</div>
       </Show>
     </div>
   )

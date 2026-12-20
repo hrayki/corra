@@ -115,6 +115,7 @@ function GitHub() {
               danger
               kind="plain"
               class="min-w-[4.5rem]"
+              detail="Agents lose GitHub access — repos, PRs, issues and gh — until someone signs in again."
               onConfirm={() => act('github_sign_out')}
             />
           </Match>
@@ -387,6 +388,11 @@ function EnvRow(props: { e: EnvSecret }) {
               kind="danger-ghost"
               confirmLabel={users().length ? `Remove from ${users().length === 1 ? '1 project' : `${users().length} projects`}` : 'Remove'}
               danger
+              detail={
+                users().length
+                  ? `Removes ${props.e.var} and its value. ${users().length === 1 ? 'The project using it' : 'Projects using it'} will run without it.`
+                  : `Removes ${props.e.var} and its value. No project uses it.`
+              }
               onConfirm={() => deleteEnv(props.e.key).catch((e) => setError(errorText(e)))}
             />
           </div>

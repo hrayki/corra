@@ -181,6 +181,7 @@ export function Skills() {
                     kind="danger-ghost"
                     class="max-md:h-10"
                     disabled={busy()}
+                    detail={`Deletes the skill ${s.name} and its files. Agents will no longer load it.`}
                     onConfirm={() => remove(s.name)}
                   />
                 </Row>
@@ -330,6 +331,7 @@ function SkillDetail(props: { name: string; file?: string; onBack: () => void; o
               kind="danger-ghost"
               class="max-md:h-10"
               disabled={busy()}
+              detail={`Deletes the skill ${props.name} and its files. Agents will no longer load it.`}
               onConfirm={removeSkill}
             />
           </Row>
@@ -445,7 +447,7 @@ function FileRow(props: {
               kind="danger-ghost"
               class="max-md:h-10"
               disabled={props.busy}
-              title={`Remove ${props.file.path}`}
+              detail={`Removes ${props.file.path} from this skill. The skill keeps its other files.`}
               onConfirm={props.onRemove}
             />
           </Show>

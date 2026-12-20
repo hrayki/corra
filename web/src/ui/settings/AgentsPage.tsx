@@ -495,6 +495,7 @@ function ChatgptRow() {
                   danger
                   kind="plain"
                   class="min-w-[4.5rem]"
+                  detail="Every machine loses this ChatGPT sign-in. Threads can use an OpenAI API key instead."
                   onConfirm={() => act('chatgpt_sign_out')}
                 />
               </>

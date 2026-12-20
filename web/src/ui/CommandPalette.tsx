@@ -50,7 +50,10 @@ export function CommandPalette() {
 
   const entries = createMemo<PaletteEntry[]>(() => {
     const q = query().trim().toLowerCase()
-    const matches = (...parts: (string | undefined)[]) => !q || parts.some((p) => p?.toLowerCase().includes(q))
+    const matches = (...parts: (string | undefined)[]) => {
+      const hay = parts.filter(Boolean).join(' ').toLowerCase()
+      return !q || q.split(/\s+/).every((t) => hay.includes(t))
+    }
     const out: PaletteEntry[] = []
 
     const actions: PaletteEntry[] = [
@@ -110,6 +113,19 @@ export function CommandPalette() {
       })
     }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
+
+    const settingsPages: { id: string; label: string; run: () => void }[] = [
+      { id: 'settings:general', label: 'General', run: () => go({ kind: 'settings', page: 'general' }) },
+      { id: 'settings:agents', label: 'Agents', run: () => go({ kind: 'settings', page: 'agents' }) },
+      { id: 'settings:skills', label: 'Skills', run: () => go({ kind: 'settings', page: 'agents' }) },
+      { id: 'settings:machines', label: 'Machines', run: () => go({ kind: 'settings', page: 'machines' }) },
+      { id: 'settings:keys', label: 'Keys', run: () => go({ kind: 'settings', page: 'keys' }) },
+      { id: 'settings:hub', label: 'Hub', run: () => go({ kind: 'settings', page: 'hub' }) },
+      { id: 'settings:usage', label: 'Usage', run: () => go({ kind: 'usage' }) },
+    ]
+    for (const s of settingsPages) {
+      if (matches(s.label, 'Settings')) out.push({ ...s, section: 'Settings', hint: 'Settings', icon: 'settings' })
+    }
 
     const cur = route().kind === 'thread' ? (route() as { id: string }).id : undefined
     const open = cur ? state.threads[cur] : undefined
