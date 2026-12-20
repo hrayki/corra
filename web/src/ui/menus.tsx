@@ -56,16 +56,22 @@ export function Menu(props: {
     })
   })
   const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      if (open()) close()
+      return
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
-    e.preventDefault()
-    e.stopPropagation()
     if (!open()) {
       if (e.key === 'Home' || e.key === 'End') return
+      e.preventDefault()
+      e.stopPropagation()
       focusLast = e.key === 'ArrowUp'
       setPos(boxOf(btn))
       setOpen(true)
       return
     }
+    e.preventDefault()
+    e.stopPropagation()
     const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
     if (!list.length) return
     const at = list.indexOf(document.activeElement as HTMLButtonElement)
@@ -76,7 +82,9 @@ export function Menu(props: {
           ? list.length - 1
           : e.key === 'ArrowDown'
             ? (at + 1) % list.length
-            : (at - 1 + list.length) % list.length
+            : at < 0
+              ? list.length - 1
+              : (at - 1 + list.length) % list.length
     list[next].focus()
   }
   createEffect(() => {
@@ -214,7 +222,8 @@ const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[]; an
 
 export function openContextMenu(e: MouseEvent, items: MenuItem[]) {
   e.preventDefault()
-  const anchor = e.target instanceof Element ? e.target : null
+  const raw = e.target instanceof Element ? e.target : null
+  const anchor = raw?.closest('a,button,[tabindex]') ?? (e.currentTarget instanceof Element ? e.currentTarget : raw)
   setCtx({ x: e.clientX, y: e.clientY, items, anchor, box: anchor ? boxOf(anchor) : null })
 }
 
@@ -232,6 +241,10 @@ export function ContextMenuHost() {
     queueMicrotask(() => menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus())
   })
   const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      close()
+      return
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
     e.preventDefault()
     e.stopPropagation()
@@ -245,7 +258,9 @@ export function ContextMenuHost() {
           ? list.length - 1
           : e.key === 'ArrowDown'
             ? (at + 1) % list.length
-            : (at - 1 + list.length) % list.length
+            : at < 0
+              ? list.length - 1
+              : (at - 1 + list.length) % list.length
     list[next].focus()
   }
   createEffect(() => {

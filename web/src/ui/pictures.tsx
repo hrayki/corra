@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js'
+import { For, Show, createEffect, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import FileIcon from 'lucide-solid/icons/file'
 import type { InputPart } from '../proto/InputPart'
@@ -97,8 +97,20 @@ export function Thumbs(props: { parts: InputPart[]; class?: string }) {
 }
 
 export function PictureViewer() {
-  const close = () => setViewing(null)
+  let closeBtn: HTMLButtonElement | undefined
+  let returnTo: HTMLElement | null = null
+  const close = () => {
+    const prev = returnTo
+    returnTo = null
+    setViewing(null)
+    if (prev?.isConnected) prev.focus()
+  }
   escapeCloses(viewing, close, 'dialog')
+  createEffect(() => {
+    if (!viewing()) return
+    returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    queueMicrotask(() => closeBtn?.focus())
+  })
   return (
     <Show when={viewing()}>
       <Portal>
@@ -108,6 +120,12 @@ export function PictureViewer() {
           aria-label="Image"
           aria-modal="true"
           onClick={close}
+          onKeyDown={(e) => {
+            if (e.key === 'Tab') {
+              e.preventDefault()
+              closeBtn?.focus()
+            }
+          }}
         >
           <img
             class="h-auto max-h-full w-auto min-h-0 max-w-full min-w-0 rounded-lg object-contain shadow-2xl select-none"
@@ -116,6 +134,7 @@ export function PictureViewer() {
             draggable={false}
           />
           <button
+            ref={closeBtn}
             data-ui="button"
             aria-label="Close"
             class="absolute top-4 right-4 flex size-9 items-center justify-center rounded-full bg-white/10 text-[18px] leading-none text-white hover:bg-white/20"

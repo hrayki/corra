@@ -897,8 +897,10 @@ enum IconUpdate {
 }
 
 async fn icon_update(hub: &HubRef, caller: &Thread, input: &Value) -> Result<IconUpdate> {
-    let Some(icon) = input["icon"].as_str() else {
-        return Ok(IconUpdate::Keep);
+    let icon = match input.get("icon") {
+        None | Some(Value::Null) => return Ok(IconUpdate::Keep),
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => bail!("icon must be a file path string or empty string to remove it"),
     };
     if icon.is_empty() {
         return Ok(IconUpdate::Remove);

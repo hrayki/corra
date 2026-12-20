@@ -446,10 +446,12 @@ function FileView(props: {
                   fallback={
                     <div class="space-y-3 p-4">
                       <p class="text-[13px] text-mute">A binary file, {f().size.toLocaleString()} bytes.</p>
-                      <Btn small disabled={downloadStarting(props.thread, path())} onClick={() => void download(props.thread, path())}>
-                        <Download size={13} />
-                        Download
-                      </Btn>
+                      <Show when={!f().truncated}>
+                        <Btn small disabled={downloadStarting(props.thread, path())} onClick={() => void download(props.thread, path())}>
+                          <Download size={13} />
+                          Download
+                        </Btn>
+                      </Show>
                     </div>
                   }
                 >
