@@ -434,19 +434,20 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
 pub(crate) fn report_cached(
     c: &Connection,
     ask: Ask,
-    cache: &mut Cache,
+    cache: &std::sync::Mutex<Cache>,
 ) -> rusqlite::Result<UsageReport> {
     let plan = plan_report(c, &ask)?;
     let (Some(usage_revision), Some(limits_revision)) = (revision(c, 1)?, revision(c, 2)?) else {
         return report(c, ask);
     };
     let key = key_of(&ask, &plan);
-    let summary = match cache.usage_get(usage_revision, &key) {
+    let cached = cache.lock().unwrap().usage_get(usage_revision, &key);
+    let summary = match cached {
         Some(summary) => summary,
         None => {
             let prices = Prices::load(c)?;
             let summary = summarize(c, &ask, &plan, &prices)?;
-            cache.usage_put(key, summary.clone());
+            cache.lock().unwrap().usage_put(key, summary.clone());
             summary
         }
     };
@@ -474,12 +475,16 @@ pub(crate) fn report_cached(
         since: plan.scope_since,
         agents: limits_filter(&ask, &report.agents),
     };
-    let limits = match cache.limits_get(limits_revision, &limits_key) {
+    let cached_limits = cache
+        .lock()
+        .unwrap()
+        .limits_get(limits_revision, &limits_key);
+    let limits = match cached_limits {
         Some(limits) => limits,
         None => {
             let limits =
                 crate::limit_history::since(c, limits_key.since, limits_key.agents.as_deref())?;
-            cache.limits_put(limits_key, limits.clone());
+            cache.lock().unwrap().limits_put(limits_key, limits.clone());
             limits
         }
     };

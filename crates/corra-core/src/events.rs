@@ -528,6 +528,8 @@ pub struct EventHeader {
     pub name: Option<String>,
     pub request_id: Option<String>,
     pub input_nonempty: bool,
+    pub notice_level: Option<String>,
+    pub notice_text: Option<String>,
 }
 
 fn item_type_name(body: &ItemBody) -> &'static str {
@@ -750,6 +752,61 @@ fn parse_item_header(data: &str, at: usize, h: &mut EventHeader) -> Option<()> {
     }
 }
 
+fn apply_header_field(
+    kind: &str,
+    key: &str,
+    data: &str,
+    j: usize,
+    h: &mut EventHeader,
+) -> Option<Option<usize>> {
+    let b = data.as_bytes();
+    match key {
+        "turn" => {
+            let (v, next) = parse_json_string(data, j)?;
+            h.turn = Some(v);
+            if matches!(kind, "turn_completed" | "checkpoint")
+                || (kind == "request" && h.request_id.is_some())
+            {
+                return Some(None);
+            }
+            Some(Some(next))
+        }
+        "id" => {
+            let (v, next) = parse_json_string(data, j)?;
+            h.request_id = Some(v);
+            if kind == "request_resolved" || (kind == "request" && h.turn.is_some()) {
+                return Some(None);
+            }
+            Some(Some(next))
+        }
+        "input" if kind == "turn_started" => {
+            if b.get(j) == Some(&b'[') {
+                let k = skip_ws(b, j + 1);
+                h.input_nonempty = b.get(k).is_some_and(|c| *c != b']');
+            }
+            Some(None)
+        }
+        "item" if matches!(kind, "item_started" | "item_completed") => {
+            parse_item_header(data, j, h)?;
+            Some(None)
+        }
+        "request" if kind == "request" => {
+            (h.turn.is_some() && h.request_id.is_some()).then_some(None)
+        }
+        "level" if kind == "notice" => {
+            let (v, next) = parse_json_string(data, j)?;
+            h.notice_level = Some(v);
+            Some(h.notice_text.is_none().then_some(next))
+        }
+        "text" if kind == "notice" => {
+            let (v, next) = parse_json_string(data, j)?;
+            h.notice_text = Some(v);
+            Some(h.notice_level.is_none().then_some(next))
+        }
+        _ => Some(Some(skip_json_value(data, j)?)),
+    }
+}
+
 fn parse_header_prefix(seq: i64, kind: &str, data: &str) -> Option<EventHeader> {
     let mut h = EventHeader {
         seq,
@@ -765,6 +822,7 @@ fn parse_header_prefix(seq: i64, kind: &str, data: &str) -> Option<EventHeader> 
             | "request_resolved"
             | "turn_completed"
             | "checkpoint"
+            | "notice"
     ) {
         return Some(h);
     }
@@ -797,47 +855,9 @@ fn parse_header_prefix(seq: i64, kind: &str, data: &str) -> Option<EventHeader> 
             return None;
         }
         j = skip_ws(b, j + 1);
-        match key.as_str() {
-            "turn" => {
-                let (v, next) = parse_json_string(data, j)?;
-                h.turn = Some(v);
-                i = next;
-                if matches!(kind, "turn_completed" | "checkpoint") {
-                    return Some(h);
-                }
-                if kind == "request" && h.request_id.is_some() {
-                    return Some(h);
-                }
-            }
-            "id" => {
-                let (v, next) = parse_json_string(data, j)?;
-                h.request_id = Some(v);
-                i = next;
-                if kind == "request_resolved" {
-                    return Some(h);
-                }
-                if kind == "request" && h.turn.is_some() {
-                    return Some(h);
-                }
-            }
-            "input" if kind == "turn_started" => {
-                if b.get(j) == Some(&b'[') {
-                    let k = skip_ws(b, j + 1);
-                    h.input_nonempty = b.get(k).is_some_and(|c| *c != b']');
-                }
-                return Some(h);
-            }
-            "item" if matches!(kind, "item_started" | "item_completed") => {
-                parse_item_header(data, j, &mut h)?;
-                return Some(h);
-            }
-            "request" if kind == "request" => {
-                return (h.turn.is_some() && h.request_id.is_some()).then_some(h);
-            }
-            _ => {
-                let next = skip_json_value(data, j)?;
-                i = next;
-            }
+        match apply_header_field(kind, &key, data, j, &mut h)? {
+            Some(next) => i = next,
+            None => return Some(h),
         }
     }
 }
@@ -859,9 +879,20 @@ pub fn event_headers_between(
         ))
     })?;
     let mut out = Vec::new();
+    let tid = thread.to_string();
     for row in rows {
         let (seq, kind, data) = row?;
-        let header = parse_header_prefix(seq, &kind, &data).ok_or(rusqlite::Error::InvalidQuery)?;
+        let header = match parse_header_prefix(seq, &kind, &data) {
+            Some(h) => h,
+            None => {
+                let full: String = c.query_row(
+                    "SELECT data FROM events WHERE thread = ?1 AND seq = ?2",
+                    params![&tid, seq],
+                    |r| r.get(0),
+                )?;
+                parse_header_prefix(seq, &kind, &full).ok_or(rusqlite::Error::InvalidQuery)?
+            }
+        };
         out.push(header);
     }
     Ok(out)

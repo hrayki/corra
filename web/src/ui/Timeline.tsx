@@ -382,6 +382,10 @@ function Steps(props: { thread: string; entries: Entry[]; current: boolean; rend
       .finally(() => setLoading(false))
   }
   createEffect(() => {
+    const t = findTarget()
+    if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
+  })
+  createEffect(() => {
     if (open() && pending() && !loading() && !failure()) fetch()
   })
   return (

@@ -10,7 +10,7 @@ import { cacheScope, deleteCachedThread, loadCachedThread, saveCachedThread } fr
 import * as model from './model'
 import type { DraftRestore } from './model'
 import { setState, state } from './state'
-import { buildView, emptyView, foldHasSeq, foldKey, patchItemDetail, type FoldView } from './timeline'
+import { buildView, emptyView, foldHasSeq, foldKey, patchItemDetail, type FoldView, type ItemView, type ThreadView } from './timeline'
 import { call } from './transport'
 
 const TAIL = 4
@@ -349,12 +349,43 @@ export function foldAt(thread: string, seq: number): FoldBlock | undefined {
 function restoredTopEntries(events: StoredEvent[]) {
   const items = new Set<string>()
   let notices = 0
+  let prevNotice: { level: string; text: string } | undefined
   for (const e of events) {
     if (e.kind === 'item_started' || e.kind === 'item_completed') {
-      if (!e.item.parent) items.add(`${e.turn}:${e.item.id}`)
-    } else if (e.kind === 'notice') notices++
+      if (!e.item.parent) {
+        items.add(`${e.turn}:${e.item.id}`)
+        prevNotice = undefined
+      }
+    } else if (e.kind === 'notice') {
+      if (!prevNotice || prevNotice.level !== e.level || prevNotice.text !== e.text) {
+        notices++
+        prevNotice = { level: e.level, text: e.text }
+      }
+    }
   }
   return items.size + notices
+}
+
+function carryLive(prev: ThreadView | undefined, next: ThreadView): ThreadView {
+  if (!prev) return next
+  const prevByTurn = new Map(prev.turns.map((t) => [t.id, t]))
+  for (const t of next.turns) {
+    const old = prevByTurn.get(t.id)
+    if (!old) continue
+    const nextItems = new Map<string, ItemView>()
+    for (const e of t.entries) if (e.type === 'item') nextItems.set(e.item.id, e.item)
+    for (const e of old.entries) {
+      if (e.type !== 'item') continue
+      const target = nextItems.get(e.item.id)
+      if (target) {
+        if (e.item.live !== undefined) target.live = e.item.live
+        if (e.item.liveInput !== undefined) target.liveInput = e.item.liveInput
+      } else if (e.item.live !== undefined || e.item.liveInput !== undefined) {
+        t.entries.push({ type: 'item', item: { ...e.item } })
+      }
+    }
+  }
+  return next
 }
 
 export function loadFold(thread: string, fold: FoldView | FoldBlock): Promise<void> {
@@ -385,7 +416,8 @@ export function loadFold(thread: string, fold: FoldView | FoldBlock): Promise<vo
     foldBlocks.set(thread, remaining)
     const partial = (state.earlier[thread] ?? null) !== null
     batch(() => {
-      setState('views', thread, reconcile(buildView(merged, partial, remaining), { key: 'id', merge: true }))
+      const next = carryLive(state.views[thread], buildView(merged, partial, remaining))
+      setState('views', thread, reconcile(next, { key: 'id', merge: true }))
     })
     scheduleSave(thread)
   })().finally(() => folding.delete(tag))

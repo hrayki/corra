@@ -297,7 +297,10 @@ enum PlanKind {
         id: String,
         resolved: bool,
     },
-    Notice,
+    Notice {
+        level: Option<String>,
+        text: Option<String>,
+    },
     Compacted,
 }
 
@@ -461,10 +464,20 @@ fn apply_header(turns: &mut Vec<PlanTurn>, h: &EventHeader, partial: bool) {
             if let Some(t) = turns.last_mut()
                 && !t.done
             {
-                t.entries.push(PlanEntry {
-                    kind: PlanKind::Notice,
-                    seqs: vec![h.seq],
-                });
+                let same = matches!(
+                    t.entries.last().map(|e| &e.kind),
+                    Some(PlanKind::Notice { level, text })
+                        if *level == h.notice_level && *text == h.notice_text
+                );
+                if !same {
+                    t.entries.push(PlanEntry {
+                        kind: PlanKind::Notice {
+                            level: h.notice_level.clone(),
+                            text: h.notice_text.clone(),
+                        },
+                        seqs: vec![h.seq],
+                    });
+                }
             }
         }
         "compacted" => {
@@ -490,7 +503,7 @@ fn simulate(headers: &[EventHeader], partial: bool) -> Vec<PlanTurn> {
 fn is_top(e: &PlanEntry) -> bool {
     match &e.kind {
         PlanKind::Item { parent, .. } => parent.is_none(),
-        PlanKind::Request { .. } | PlanKind::Notice | PlanKind::Compacted => true,
+        PlanKind::Request { .. } | PlanKind::Notice { .. } | PlanKind::Compacted => true,
     }
 }
 
@@ -498,7 +511,7 @@ fn is_work(e: &PlanEntry) -> bool {
     match &e.kind {
         PlanKind::Item { ty, .. } => ty == "tool_call" || ty == "reasoning" || ty == "todos",
         PlanKind::Request { resolved, .. } => *resolved,
-        PlanKind::Notice | PlanKind::Compacted => false,
+        PlanKind::Notice { .. } | PlanKind::Compacted => false,
     }
 }
 
@@ -628,7 +641,7 @@ fn completed_groups(entries: &[PlanEntry], top: &[usize], turn_id: &str) -> Vec<
                 (ty == "user_message" && id != &format!("{turn_id}:input")) || ty == "compaction"
             }
             PlanKind::Compacted => true,
-            PlanKind::Request { .. } | PlanKind::Notice => false,
+            PlanKind::Request { .. } | PlanKind::Notice { .. } => false,
         };
         if is_lead {
             groups.push(close_group(entries, lead, std::mem::take(&mut cur)));
@@ -647,7 +660,7 @@ fn group_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
             ty == "download"
                 || (ty == "tool_call" && name.as_deref() == Some("corra.threads_start"))
         }
-        PlanKind::Request { .. } | PlanKind::Notice | PlanKind::Compacted => false,
+        PlanKind::Request { .. } | PlanKind::Notice { .. } | PlanKind::Compacted => false,
     })
 }
 
@@ -663,7 +676,7 @@ fn group_hidden_seqs(
             PlanKind::Item { id, .. } => {
                 roots.insert(id.clone());
             }
-            PlanKind::Notice => {
+            PlanKind::Notice { .. } => {
                 direct.extend(entries[ei].seqs.iter().copied());
             }
             PlanKind::Request { .. } | PlanKind::Compacted => {}
@@ -680,7 +693,7 @@ fn group_hidden_seqs(
                     seqs.extend(e.seqs.iter().copied());
                 }
             }
-            PlanKind::Notice => {
+            PlanKind::Notice { .. } => {
                 if e.seqs.iter().any(|s| direct.contains(s)) {
                     seqs.extend(e.seqs.iter().copied());
                 }
@@ -895,7 +908,7 @@ fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
                 let e = &entries[ei];
                 match &e.kind {
                     PlanKind::Request { .. } | PlanKind::Compacted => false,
-                    PlanKind::Item { .. } | PlanKind::Notice => {
+                    PlanKind::Item { .. } | PlanKind::Notice { .. } => {
                         e.seqs.iter().any(|s| pending_hidden.contains(s))
                     }
                 }

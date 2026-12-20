@@ -406,7 +406,7 @@ export function Sidebar() {
     const id = current()
     navHeight()
     if (!id) return
-    const span = navLayout().spanMap.get(`row:${id}`)
+    const span = untrack(() => navLayout().spanMap.get(`row:${id}`))
     if (span && navEl && navEl.clientHeight > 0) showSpan(navEl, span, syncNav)
   })
 

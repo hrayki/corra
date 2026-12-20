@@ -203,6 +203,14 @@ test('the side panel thread list renders only visible rows and updates its tally
       el.dispatchEvent(new Event('scroll'))
     })
     await panel.locator('a[href="#/t/c050"]').waitFor()
+    await page.waitForFunction(() => {
+      const row = document.querySelector('a[href="#/t/c050"]')
+      const next = document.querySelector('a[href="#/t/c051"]')
+      if (!row || !next) return false
+      const a = row.getBoundingClientRect()
+      const b = next.getBoundingClientRect()
+      return a.height > 90 && b.top - a.bottom >= -1
+    })
     const layout = await panel.evaluate(() => {
       const row = document.querySelector('a[href="#/t/c050"]')
       const next = document.querySelector('a[href="#/t/c051"]')

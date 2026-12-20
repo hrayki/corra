@@ -1870,7 +1870,6 @@ impl Db {
     ) -> Result<app::UsageReport> {
         let cache = self.usage_cache.clone();
         self.read(move |c| {
-            let mut cache = cache.lock().unwrap();
             crate::usage_stats::report_cached(
                 c,
                 crate::usage_stats::Ask {
@@ -1880,7 +1879,7 @@ impl Db {
                     zone: zone.as_deref(),
                     now,
                 },
-                &mut cache,
+                &cache,
             )
         })
         .await
