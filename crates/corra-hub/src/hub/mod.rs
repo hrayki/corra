@@ -82,12 +82,15 @@ impl EphemeralMachine {
 
 const APP_IN_USE_MS: i64 = 10 * 60 * 1000;
 
+type SetupLocks = Mutex<HashMap<(MachineId, ProjectId), Arc<tokio::sync::Mutex<()>>>>;
+
 pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
     store: crate::blobs::Store,
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     readying: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
+    setup_locks: SetupLocks,
     move_room: Arc<tokio::sync::Semaphore>,
     shrink_tries: crate::shrink::Tries,
     hurried: Arc<moving::Hurried>,
@@ -258,6 +261,7 @@ impl Hub {
             store,
             session_locks: Mutex::new(HashMap::new()),
             readying: Mutex::new(HashMap::new()),
+            setup_locks: Mutex::new(HashMap::new()),
             move_room: Arc::new(tokio::sync::Semaphore::new((host.budget() >> 10) as usize)),
             shrink_tries: Default::default(),
             hurried: Arc::default(),
@@ -993,8 +997,22 @@ impl Hub {
         false
     }
 
+    pub(crate) fn forget_setup_locks_for_machine(&self, machine: MachineId) {
+        self.setup_locks
+            .lock()
+            .unwrap()
+            .retain(|(m, _), _| *m != machine);
+    }
+
+    pub(crate) fn forget_setup_locks_for_project(&self, project: ProjectId) {
+        self.setup_locks
+            .lock()
+            .unwrap()
+            .retain(|(_, p), _| *p != project);
+    }
+
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
-        {
+        let offline = {
             let _connecting = self.connecting.lock().await;
             if !self.runner_is_current(machine, conn_id) {
                 return;
@@ -1002,11 +1020,16 @@ impl Hub {
             self.machine_log.dropped(machine, error);
             self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
             self.release_runner(machine, conn_id);
-        }
-        match self.offline_if_gone(machine).await {
-            Ok(true) => self.publish_machine(machine).await,
-            Ok(false) => {}
-            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
+            match self.offline_if_gone_locked(machine).await {
+                Ok(offline) => offline,
+                Err(e) => {
+                    tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}");
+                    false
+                }
+            }
+        };
+        if offline {
+            self.publish_machine(machine).await;
         }
     }
 

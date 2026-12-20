@@ -230,6 +230,12 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             continue;
         };
         if !provider.creates_machines() {
+            if m.status == MachineStatus::Connected
+                && !hub.runner_connected(m.id)
+                && hub.offline_if_gone(m.id).await?
+            {
+                hub.publish_machine(m.id).await;
+            }
             continue;
         }
         if let Some(eph) = hub.ephemeral_info(m.id).await
@@ -582,9 +588,20 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
     }
 }
 
-pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
+pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
     if !hub.begin_sleep(m.id) {
-        return;
+        return false;
+    }
+    if hub
+        .db()
+        .machine(m.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|x| x.status == MachineStatus::Asleep)
+    {
+        hub.end_sleep(m.id).await;
+        return true;
     }
     'done: {
         let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
@@ -669,6 +686,7 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
         }
     }
     hub.end_sleep(m.id).await;
+    true
 }
 
 pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
@@ -694,6 +712,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     hub.db()
         .retire_machine(machine, &hash_token(&new_token("removed")))
         .await?;
+    hub.forget_setup_locks_for_machine(machine);
     hub.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
     if let Err(e) = hub
         .secrets()
@@ -866,20 +885,41 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     Ok(())
 }
 
-async fn known_refs(hub: &Hub, machines: &[&Machine]) -> HashSet<String> {
+async fn known_refs(hub: &Hub, machines: &[&Machine]) -> Result<HashSet<String>> {
     let mut known = HashSet::new();
     for m in machines {
         if m.status == MachineStatus::Destroyed {
             continue;
         }
-        if let Ok(Some(r)) = hub.db().machine_provider_ref(m.id).await {
+        if let Some(r) = hub.db().machine_provider_ref(m.id).await? {
             known.insert(r);
         }
-        if let Ok(Some(s)) = hub.db().machine_sleep_ref(m.id).await {
+        if let Some(s) = hub.db().machine_sleep_ref(m.id).await? {
             known.insert(s);
         }
     }
-    known
+    Ok(known)
+}
+
+fn cleanup_blocked(hub: &Hub, mine: &[&Machine]) -> bool {
+    mine.iter().any(|m| m.status == MachineStatus::Creating)
+        || mine.iter().any(|m| {
+            m.status != MachineStatus::Destroyed
+                && (hub.providers().is_starting(m.id) || hub.going_to_sleep(m.id))
+        })
+}
+
+async fn known_refs_or_none(hub: &Hub, name: &str, mine: &[&Machine]) -> Option<HashSet<String>> {
+    match known_refs(hub, mine).await {
+        Ok(known) => Some(known),
+        Err(e) => {
+            tracing::warn!(
+                provider = name,
+                "couldn't tell which machines are known, so none will be stopped: {e:#}"
+            );
+            None
+        }
+    }
 }
 
 pub async fn orphans(hub: &Arc<Hub>) {
@@ -898,10 +938,12 @@ pub async fn orphans(hub: &Arc<Hub>) {
             return;
         };
         let mine: Vec<&Machine> = machines.iter().filter(|m| m.provider == name).collect();
-        if mine.iter().any(|m| m.status == MachineStatus::Creating) {
+        if cleanup_blocked(hub, &mine) {
             continue;
         }
-        let known = known_refs(hub, &mine).await;
+        let Some(known) = known_refs_or_none(hub, name, &mine).await else {
+            continue;
+        };
         for r in running.into_iter().filter(|r| !known.contains(r)) {
             tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
             if let Err(e) = provider.destroy(hub, &r).await {

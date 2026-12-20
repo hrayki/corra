@@ -152,6 +152,7 @@ mod all {
     mod lease;
     mod local_sync;
     mod locking;
+    mod machine_lifecycle;
     mod media;
     mod merge;
     mod outdated;

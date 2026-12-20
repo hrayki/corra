@@ -655,6 +655,7 @@ impl Hub {
         }
         crate::lifecycle::reset_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
+        self.forget_setup_locks_for_project(project);
         self.db.delete_project(project).await?;
         if let Some(icon) = before.icon {
             self.release_icon(icon).await;

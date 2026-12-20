@@ -700,12 +700,15 @@ impl Hub {
             Err(e) => {
                 if fresh.is_some()
                     && let Some(m) = t.machine
-                    && let Err(e) = self
+                {
+                    self.forget_setup_locks_for_machine(m);
+                    if let Err(e) = self
                         .db
                         .retire_machine(m, &super::hash_token(&super::new_token("removed")))
                         .await
-                {
-                    tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
+                    {
+                        tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
+                    }
                 }
                 return Err(e);
             }
@@ -1235,6 +1238,17 @@ impl Hub {
         project: ProjectId,
         machine: MachineId,
     ) -> Result<()> {
+        if self.makes_machine(machine).await || self.prepared(machine, project) {
+            return Ok(());
+        }
+        let lock = self
+            .setup_locks
+            .lock()
+            .unwrap()
+            .entry((machine, project))
+            .or_default()
+            .clone();
+        let _setup = lock.lock().await;
         if self.makes_machine(machine).await || self.prepared(machine, project) {
             return Ok(());
         }

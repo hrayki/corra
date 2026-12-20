@@ -1249,12 +1249,18 @@ impl Hub {
         threads: Vec<RunningThread>,
         waiting: Vec<WaitingCall>,
     ) -> Result<()> {
-        if !self
-            .db
-            .move_machine(machine, MachineStatus::Connected)
-            .await?
         {
-            bail!("the machine was removed");
+            let _connecting = self.connecting.lock().await;
+            if !self.runner_is_current(machine, conn_id) {
+                bail!("the runner went away before it was welcomed");
+            }
+            if !self
+                .db
+                .move_machine(machine, MachineStatus::Connected)
+                .await?
+            {
+                bail!("the machine was removed");
+            }
         }
         self.db.set_machine_info(machine, &info).await?;
         let api = info.api();
@@ -1367,6 +1373,10 @@ impl Hub {
 
     pub async fn offline_if_gone(&self, machine: MachineId) -> Result<bool> {
         let _connecting = self.connecting.lock().await;
+        self.offline_if_gone_locked(machine).await
+    }
+
+    pub(crate) async fn offline_if_gone_locked(&self, machine: MachineId) -> Result<bool> {
         if self
             .runners
             .lock()

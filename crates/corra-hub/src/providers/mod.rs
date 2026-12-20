@@ -1193,8 +1193,9 @@ impl Providers {
                             && !hub.runner_connected(m)
                         {
                             tracing::warn!(machine = %cur.name, "a machine a message waited for was lost");
-                            crate::lifecycle::lost(hub, &cur).await;
-                            return Ok(false);
+                            if crate::lifecycle::lost(hub, &cur).await {
+                                return Ok(false);
+                            }
                         }
                     }
                 }
