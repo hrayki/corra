@@ -82,6 +82,12 @@ impl EphemeralMachine {
 
 const APP_IN_USE_MS: i64 = 10 * 60 * 1000;
 
+#[derive(Default)]
+struct PhonePanels {
+    clients: HashSet<u64>,
+    direct: usize,
+}
+
 type SetupLocks = Mutex<HashMap<(MachineId, ProjectId), Arc<tokio::sync::Mutex<()>>>>;
 
 pub struct Hub {
@@ -122,6 +128,7 @@ pub struct Hub {
     sleeping: Mutex<HashSet<MachineId>>,
     slept: tokio::sync::Notify,
     phone_generation: watch::Sender<u64>,
+    phone_panels: Mutex<PhonePanels>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -310,6 +317,7 @@ impl Hub {
             sleeping: Mutex::new(HashSet::new()),
             slept: tokio::sync::Notify::new(),
             phone_generation: watch::channel(0).0,
+            phone_panels: Mutex::new(PhonePanels::default()),
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -1145,6 +1153,44 @@ impl Hub {
         } else {
             q.remove(&thread);
         }
+    }
+
+    pub(crate) fn phone_panel_open(&self, client: Option<u64>) {
+        let mut panels = self.phone_panels.lock().unwrap();
+        match client {
+            Some(id) => {
+                panels.clients.insert(id);
+            }
+            None => panels.direct += 1,
+        }
+    }
+
+    pub(crate) fn phone_panel_close(&self, client: Option<u64>) -> bool {
+        let mut panels = self.phone_panels.lock().unwrap();
+        let removed = match client {
+            Some(id) => panels.clients.remove(&id),
+            None => {
+                let had = panels.direct > 0;
+                panels.direct = panels.direct.saturating_sub(1);
+                had
+            }
+        };
+        removed && panels.clients.is_empty() && panels.direct == 0
+    }
+
+    pub(crate) fn phone_panel_leave(&self, client: u64) -> bool {
+        let mut panels = self.phone_panels.lock().unwrap();
+        let removed = panels.clients.remove(&client);
+        removed && panels.clients.is_empty() && panels.direct == 0
+    }
+
+    pub(crate) fn phone_panel_watched(&self) -> bool {
+        let panels = self.phone_panels.lock().unwrap();
+        !panels.clients.is_empty() || panels.direct > 0
+    }
+
+    pub(crate) fn clear_phone_panels(&self) {
+        *self.phone_panels.lock().unwrap() = PhonePanels::default();
     }
 
     pub fn watch(&self, thread: ThreadId, on: bool) {

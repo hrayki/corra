@@ -10,6 +10,7 @@ declare global {
   interface Window {
     phoneFixture: {
       setConnection(open: boolean): void
+      setPhoneEnabled(on: boolean): void
       unmount(): void
       pollCount(): number
       releaseShot(): void
@@ -93,6 +94,9 @@ const dispose = render(
 window.phoneFixture = {
   setConnection(open) {
     setState('conn', open ? 'open' : 'closed')
+  },
+  setPhoneEnabled(on) {
+    setState('settings', 'phone', on)
   },
   unmount() {
     dispose()

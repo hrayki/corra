@@ -131,6 +131,7 @@ impl Fake {
                     HubMsg::TunnelClose { id } => {
                         calls.lock().unwrap().push(format!("tunnel close {id}"))
                     }
+                    HubMsg::PhoneStop => calls.lock().unwrap().push("phone stop".into()),
                     _ => {}
                 }
             }
@@ -295,7 +296,7 @@ async fn add_caller(hub: &HubRef, project: ProjectId, title: &str) -> (MachineId
     (machine, thread.id)
 }
 
-async fn end_turn(hub: &HubRef, thread: ThreadId) {
+pub(super) async fn end_turn(hub: &HubRef, thread: ThreadId) {
     hub.append(
         thread,
         None,
@@ -314,18 +315,30 @@ async fn end_turn(hub: &HubRef, thread: ThreadId) {
     .unwrap();
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    hub: HubRef,
+    pub(super) hub: HubRef,
     fake: Arc<Fake>,
-    base: String,
-    machine_a: MachineId,
-    thread_a: ThreadId,
+    pub(super) base: String,
+    pub(super) machine_a: MachineId,
+    pub(super) thread_a: ThreadId,
     machine_b: MachineId,
     thread_b: ThreadId,
 }
 
-async fn fixture() -> Fixture {
+impl Fixture {
+    pub(super) fn stops(&self) -> usize {
+        self.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.as_str() == "phone stop")
+            .count()
+    }
+}
+
+pub(super) async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -376,11 +389,11 @@ async fn fixture() -> Fixture {
     }
 }
 
-async fn machine_status(f: &Fixture, id: MachineId) -> MachineStatus {
+pub(super) async fn machine_status(f: &Fixture, id: MachineId) -> MachineStatus {
     f.hub.db().machine(id).await.unwrap().unwrap().status
 }
 
-async fn start_as(f: &Fixture, machine: MachineId, thread: ThreadId) -> MachineId {
+pub(super) async fn start_as(f: &Fixture, machine: MachineId, thread: ThreadId) -> MachineId {
     corra_hub::tools::call(&f.hub, machine, thread, "t1", "phone.start", json!({}))
         .await
         .unwrap();
@@ -1243,7 +1256,7 @@ async fn forwarded(f: &Fixture, port: u16) -> Forwarded {
     }
 }
 
-static TUNNELS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static TUNNELS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn flush_phone(f: &Fixture, phone_id: MachineId) {
     f.hub

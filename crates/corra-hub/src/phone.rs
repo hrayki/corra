@@ -332,6 +332,7 @@ async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
 
 pub async fn down(hub: &HubRef) -> Result<()> {
     hub.bump_phone_generation();
+    hub.clear_phone_panels();
     let _guard = STARTING.lock().await;
     if let Some(m) = hub.db().phone_machine().await?
         && !matches!(
@@ -368,6 +369,9 @@ pub async fn settings_changed(
         return Ok(());
     }
     hub.bump_phone_generation();
+    if turned_off {
+        hub.clear_phone_panels();
+    }
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
@@ -383,6 +387,7 @@ pub async fn reconcile(hub: &HubRef) -> Result<()> {
     if hub.settings().phone {
         return Ok(());
     }
+    hub.clear_phone_panels();
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
@@ -428,11 +433,12 @@ pub async fn panel_status(hub: &HubRef) -> PhoneStatus {
     status(hub).await
 }
 
-pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
+async fn open_panel(hub: &HubRef, viewer: Option<u64>) -> PhoneStatus {
     let current = status(hub).await;
     if !current.enabled {
         return current;
     }
+    hub.phone_panel_open(viewer);
     let hub = hub.clone();
     if let Some(id) = current.machine
         && hub.runner_connected(id)
@@ -454,15 +460,44 @@ pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
     current
 }
 
+async fn stop_panel(hub: &HubRef) {
+    if let Ok(Some(m)) = hub.db().phone_machine().await {
+        hub.touch_machine(m.id);
+        if hub.runner_connected(m.id)
+            && !hub.runner_behind(m.id)
+            && let Err(e) = hub.send_runner_pub(m.id, HubMsg::PhoneStop)
+        {
+            tracing::debug!("couldn't stop the phone's live screen: {e:#}");
+        }
+    }
+}
+
+pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
+    open_panel(hub, None).await
+}
+
+pub(crate) async fn panel_open_for(hub: &HubRef, client: u64) -> PhoneStatus {
+    open_panel(hub, Some(client)).await
+}
+
 pub async fn panel_close(hub: &HubRef) -> PhoneStatus {
-    if let Ok(Some(m)) = hub.db().phone_machine().await
-        && hub.runner_connected(m.id)
-        && !hub.runner_behind(m.id)
-        && let Err(e) = hub.send_runner_pub(m.id, HubMsg::PhoneStop)
-    {
-        tracing::debug!("couldn't stop the phone's live screen: {e:#}");
+    if hub.phone_panel_close(None) {
+        stop_panel(hub).await;
     }
     status(hub).await
+}
+
+pub(crate) async fn panel_close_for(hub: &HubRef, client: u64) -> PhoneStatus {
+    if hub.phone_panel_close(Some(client)) {
+        stop_panel(hub).await;
+    }
+    status(hub).await
+}
+
+pub(crate) async fn panel_client_gone(hub: &HubRef, client: u64) {
+    if hub.phone_panel_leave(client) {
+        stop_panel(hub).await;
+    }
 }
 
 pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
