@@ -109,9 +109,11 @@ sign-in, can't reach the hub, or the app) follows from that state alone, `screen
 words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
 and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
 approval card and the composer. `connect.ts` opens `/app` directly and checks `/auth/state` only if the upgrade is
-refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent threads in IndexedDB per hub origin so reloads
+refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent threads in IndexedDB per hub origin (tracked
+with a lightweight metadata index to avoid full-store scans on write) so reloads
 paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_ts` on subscribe, and
-cleared on sign-out); unknown thread or project IDs stay loading until a live snapshot lands. The service worker
+cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting subscribed threads
+and in-flight fold loads; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
 (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load lazily behind an inline
 retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
 until pending calls settle). `conn.ts` treats any received frame as proof the socket is alive, reconnects once with no
@@ -174,7 +176,7 @@ agent takes per session reach Corra's threads either way.
 ### The phone
 
 The hub can run one Android phone for all its threads: an Agent37 VM from the `agent37-android` template (Android 14
-with `adb`), turned on and sized in Settings → General. It's an ordinary machine with no project, running Corra's
+with `adb`), turned on and sized in Settings → Machines. It's an ordinary machine with no project, running Corra's
 runner, which drives the phone with `adb`; turning it off deletes it. While it's on, every thread gets the `phone.*`
 tools: start, screenshot, the screen's elements, tap, swipe, type, key, install an app, forward a port, and stop. A
 thread holds the phone from its `phone.start` until its turn ends, and another thread's call is refused with the
@@ -579,7 +581,10 @@ OpenCode key) every five minutes while a thread of theirs works and when the Usa
 extension from any agent that offers it: the runner asks `quota/status` when a session opens, shows each
 `quota/status_update`, and takes the reset time from a `-32003` error. Codex on a ChatGPT plan has no usage it can read:
 OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset time, which the next finished turn
-clears. Each window remembers which source it came from. A source that lists every window it has (the OpenCode Go and
+clears. Each window remembers which source it came from. Readings are tagged with a non-secret fingerprint of the active login
+credentials; switching credentials, signing out, or an ended ChatGPT sign-in clears the previous account's stored
+windows and active blocks. Empty ACP quota snapshots are ignored so unavailable quota does not overwrite or fake
+freshness. A source that lists every window it has (the OpenCode Go and
 Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only the windows its
 request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked until its reset, or
 until a reading of that window shows room left (under 100%); a full reading that leaves the window out doesn't clear it,
