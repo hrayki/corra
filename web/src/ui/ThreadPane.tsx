@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
@@ -73,6 +73,9 @@ function Sending(props: { parts: InputPart[] }) {
 
 export function ThreadPane(props: { id: string }) {
   openThread(props.id)
+  onMount(() => {
+    void SidePanel.preload().catch((e) => console.warn('could not load the side panel early', e))
+  })
   onCleanup(() => closeThread(props.id))
   const thread = () => state.threads[props.id]
   const view = () => state.views[props.id]
