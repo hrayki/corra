@@ -110,12 +110,14 @@ impl AgentKind {
         const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
         const GEMINI: LoginKey = LoginKey::new("gemini.api_key", "GEMINI_API_KEY");
         const OPENAI: LoginKey = LoginKey::new("openai.api_key", "OPENAI_API_KEY");
-        const CHATGPT: LoginKey = LoginKey::on_hub("codex.chatgpt", "CORRA_CHATGPT_API");
+        const CODEX_ACCESS_TOKEN: LoginKey =
+            LoginKey::new("codex.access_token", "CODEX_ACCESS_TOKEN");
+        const CHATGPT: LoginKey = LoginKey::on_hub("codex.chatgpt", "CORRA_CHATGPT_AUTH");
         const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
         match self {
             AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
             AgentKind::Antigravity => &[&[GEMINI]],
-            AgentKind::Codex => &[&[CHATGPT, OPENAI]],
+            AgentKind::Codex => &[&[CHATGPT, CODEX_ACCESS_TOKEN, OPENAI]],
             AgentKind::Opencode => &[&[OPENCODE], &[ANTHROPIC], &[OPENAI], &[GEMINI]],
         }
     }
@@ -153,6 +155,7 @@ impl LoginKey {
 pub enum HarnessProtocol {
     ClaudeStream,
     Acp,
+    CodexAppServer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,11 +377,13 @@ impl HarnessInfo {
             AgentKind::Codex => HarnessInfo {
                 vendor: "OpenAI".into(),
                 model_provider: "OpenAI".into(),
+                protocol: HarnessProtocol::CodexAppServer,
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 images: images::codex(),
                 supports_effort: true,
                 supports_usage: true,
+                supports_subagents: true,
                 compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
@@ -986,6 +991,7 @@ pub enum ChatgptSignIn {
     },
     Waiting {
         url: String,
+        code: String,
         expires_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -993,7 +999,9 @@ pub enum ChatgptSignIn {
     },
     SignedIn {
         email: String,
-        plan: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        plan: Option<String>,
     },
     Ended {
         email: String,

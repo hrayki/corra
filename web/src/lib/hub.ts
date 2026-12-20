@@ -13,10 +13,6 @@ export async function chatgpt(op: 'chatgpt_auth' | 'chatgpt_sign_in' | 'chatgpt_
   setState('chatgpt', await call({ op }))
 }
 
-export async function finishChatgpt(url: string) {
-  setState('chatgpt', await call({ op: 'chatgpt_finish_sign_in', url }))
-}
-
 export async function refreshUsage(agent?: AgentKind) {
   const list = await call({ op: 'refresh_usage', ...(agent ? { agent } : {}) })
   batch(() => {

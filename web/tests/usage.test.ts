@@ -132,6 +132,8 @@ test('every harness window key gets a duration, including Codex primary, seconda
   assert.equal(windowDurationMs('secondary', resets), 7 * 86_400_000)
   assert.equal(windowDurationMs('codex-primary', resets), 5 * 3600_000)
   assert.equal(windowDurationMs('codex-secondary', resets), 7 * 86_400_000)
+  assert.equal(windowDurationMs('codex.primary', resets), 5 * 3600_000)
+  assert.equal(windowDurationMs('codex.secondary', resets), 7 * 86_400_000)
   assert.equal(windowDurationMs('primary', resets, '5-hour'), 5 * 3600_000)
   assert.equal(windowDurationMs('primary', resets, 'Weekly'), 7 * 86_400_000)
   assert.equal(windowDurationMs('window-300m', resets, 'Primary'), 5 * 3600_000)

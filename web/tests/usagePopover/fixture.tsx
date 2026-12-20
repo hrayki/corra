@@ -27,7 +27,7 @@ const thread: Thread = {
 setState({
   hubLoaded: true,
   harnesses: [
-    harness('codex', 'Codex', true),
+    { ...harness('codex', 'Codex', true), protocol: 'codex_app_server' },
     harness('antigravity', 'Antigravity', true),
     harness('claude', 'Claude', true),
     harness('opencode', 'OpenCode', false),

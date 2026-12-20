@@ -20,6 +20,7 @@ impl Kind {
 pub const EXA: &str = "exa.api_key";
 pub const GITHUB_SIGN_IN: &str = "github.oauth";
 pub const CHATGPT_SIGN_IN: &str = "codex.chatgpt";
+pub const CODEX_ACCESS_TOKEN: &str = "codex.access_token";
 pub const VAPID: &str = "push.vapid";
 pub const KEY_CHECK: &str = "key-check";
 const MACHINE_TOKEN: &str = "machine_token.";

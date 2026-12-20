@@ -43,7 +43,7 @@ test('the usage popover shows agents with threads or errors and hides unused one
     await dialog.waitFor()
     const text = await dialog.innerText()
     assert.match(text, /Codex/)
-    assert.match(text, /No live limit readings available yet/)
+    assert.match(text, /Sign in with ChatGPT in Settings → Agents to see Codex limits here/)
     assert.match(text, /Antigravity/)
     assert.match(text, /Antigravity usage check failed/)
     assert.ok(!text.includes('Claude'))

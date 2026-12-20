@@ -390,7 +390,6 @@ pub struct AppReplies {
     pub github_sign_out: GithubSignIn,
     pub chatgpt_auth: ChatgptSignIn,
     pub chatgpt_sign_in: ChatgptSignIn,
-    pub chatgpt_finish_sign_in: ChatgptSignIn,
     pub chatgpt_cancel_sign_in: ChatgptSignIn,
     pub chatgpt_sign_out: ChatgptSignIn,
     pub list_providers: Vec<ProviderInfo>,

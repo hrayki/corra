@@ -398,6 +398,7 @@ impl Runner {
                     out.send(RunnerMsg::AgentToken {
                         id,
                         agent: ask.agent,
+                        force_refresh: false,
                     });
                 }
                 None => {

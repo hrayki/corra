@@ -141,7 +141,7 @@ pub struct Hub {
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
-    chatgpt: crate::chatgpt::ChatgptAuth,
+    chatgpt: Arc<crate::chatgpt::ChatgptAuth>,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
@@ -158,6 +158,13 @@ pub struct Hub {
 }
 
 pub type HubRef = Arc<Hub>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentCredentials {
+    pub token: String,
+    pub account_id: Option<String>,
+    pub plan_type: Option<String>,
+}
 
 #[derive(Default)]
 pub struct NewProject {
@@ -199,8 +206,11 @@ pub struct ProjectChange {
     pub trusted: Option<bool>,
 }
 
-fn chatgpt_auth(apps: broadcast::Sender<Arc<Outbound>>, db: Db) -> crate::chatgpt::ChatgptAuth {
-    crate::chatgpt::ChatgptAuth::new(move |auth| {
+fn chatgpt_auth(
+    apps: broadcast::Sender<Arc<Outbound>>,
+    db: Db,
+) -> Arc<crate::chatgpt::ChatgptAuth> {
+    Arc::new(crate::chatgpt::ChatgptAuth::new(move |auth| {
         let ended = matches!(auth, ChatgptSignIn::Ended { .. });
         if apps
             .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
@@ -232,7 +242,7 @@ fn chatgpt_auth(apps: broadcast::Sender<Arc<Outbound>>, db: Db) -> crate::chatgp
                 }
             });
         }
-    })
+    }))
 }
 
 impl Hub {
@@ -1316,8 +1326,7 @@ impl Hub {
             for group in agent.logins() {
                 for login in *group {
                     let value = if login.on_hub {
-                        let chatgpt = self.chatgpt();
-                        chatgpt.usable().await.then(|| chatgpt.api())
+                        self.chatgpt().usable().await.then(|| "1".to_string())
                     } else {
                         self.secrets
                             .get(login.key)
@@ -1355,7 +1364,12 @@ impl Hub {
             .await
     }
 
-    pub async fn agent_token(&self, machine: MachineId, agent: AgentKind) -> Result<String> {
+    pub async fn agent_token(
+        &self,
+        machine: MachineId,
+        agent: AgentKind,
+        force_refresh: bool,
+    ) -> Result<AgentCredentials> {
         if !agent
             .logins()
             .iter()
@@ -1367,15 +1381,28 @@ impl Hub {
         if !self.machine_prefs(machine).await.use_hub_logins {
             anyhow::bail!("this computer keeps its own agent logins");
         }
-        self.chatgpt().token().await
+        let credentials = self.chatgpt().credentials(force_refresh).await?;
+        Ok(AgentCredentials {
+            token: credentials.access_token,
+            account_id: credentials.account_id,
+            plan_type: credentials.plan_type,
+        })
     }
 
-    pub fn chatgpt(&self) -> crate::chatgpt::Chatgpt<'_> {
-        self.chatgpt.with(&self.secrets, &self.http)
+    pub fn chatgpt(&self) -> crate::chatgpt::Chatgpt {
+        crate::chatgpt::Chatgpt::new(
+            self.chatgpt.clone(),
+            self.secrets.clone(),
+            self.http.clone(),
+        )
     }
 
-    pub fn point_chatgpt_at(&self, issuer: &str, api: &str) {
-        self.chatgpt.point_at(issuer, api);
+    pub fn set_chatgpt_on_signed_in(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.chatgpt.set_on_signed_in(hook);
+    }
+
+    pub fn point_chatgpt_at(&self, issuer: &str, backend: &str) {
+        self.chatgpt.point_at(issuer, backend);
     }
 
     pub fn app_used(&self) {

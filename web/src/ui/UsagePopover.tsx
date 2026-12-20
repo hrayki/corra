@@ -20,6 +20,13 @@ import { escapeCloses } from '../lib/keymap'
 
 export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
 
+function emptyText(agent: AgentKind): string {
+  const harness = state.harnesses.find((h) => h.kind === agent)
+  if (harness?.protocol !== 'codex_app_server') return 'No live limit readings available yet.'
+  if (state.chatgpt?.state === 'signed_in') return 'No live limit readings available yet.'
+  return 'Sign in with ChatGPT in Settings → Agents to see Codex limits here. An API key doesn’t report them.'
+}
+
 export function UsageMeter() {
   const [open, setOpen] = createSignal(false)
   const [now, setNow] = createSignal(Date.now())
@@ -115,7 +122,7 @@ export function UsageMeter() {
 
                         <Show when={usage()?.error}>{(err) => <p class="mt-2.5 text-[12.5px] leading-relaxed text-bad">{err()}</p>}</Show>
                         <Show when={!windows().length && !usage()?.error}>
-                          <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">No live limit readings available yet.</p>
+                          <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">{emptyText(p.agent)}</p>
                         </Show>
                         <Show when={windows().length > 0}>
                           <div class="mt-2.5 space-y-3">

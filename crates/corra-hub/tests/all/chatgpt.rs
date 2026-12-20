@@ -2,45 +2,48 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aws_lc_rs::rsa::{KeyPair, KeySize};
-use aws_lc_rs::signature::KeyPair as _;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use corra_hub::chatgpt::{self, Record};
+use corra_hub::chatgpt::{self, CLIENT_ID, Record};
 use corra_hub::db::{Db, NewMachine};
 use corra_hub::hub::{Hub, HubRef};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
+use corra_hub::usage;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use serde_json::{Value, json};
-use sha2::Digest;
 
-const API: &str = "https://api.stand-in.test/v1";
+#[derive(Clone)]
+struct UsageCall {
+    authorization: String,
+    account: String,
+}
 
 struct StandIn {
     base: String,
-    key: KeyPair,
-    other_key: KeyPair,
-    sign_with_other: bool,
     email: String,
     subject: String,
-    client: String,
-    granted: String,
-    challenge: HashMap<String, (String, String)>,
-    access: String,
+    account_id: String,
+    plan_type: String,
+    approved: bool,
+    expires_secs: i64,
+    polls: Vec<Value>,
+    exchanges: Vec<HashMap<String, String>>,
+    refreshes: Vec<HashMap<String, String>>,
+    access_jwt: String,
     refresh: String,
     rotated: u32,
-    refreshes: Vec<HashMap<String, String>>,
-    exchanges: Vec<HashMap<String, String>>,
-    revoked: Vec<HashMap<String, String>>,
     refusal: Option<(u16, String)>,
     hold: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    usage_body: Value,
+    usage_calls: Vec<UsageCall>,
+    usage_reject_first: bool,
 }
 
 type Shared = Arc<Mutex<StandIn>>;
@@ -49,96 +52,54 @@ fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn id_token(s: &StandIn, client: &str, nonce: &str) -> String {
-    let head =
-        b64(&serde_json::to_vec(&json!({ "alg": "RS256", "kid": "k1", "typ": "JWT" })).unwrap());
+fn jwt(s: &StandIn) -> String {
+    let head = b64(&serde_json::to_vec(&json!({ "alg": "none", "typ": "JWT" })).unwrap());
     let body = b64(&serde_json::to_vec(&json!({
-        "iss": s.base,
-        "aud": client,
         "sub": s.subject,
         "email": s.email,
-        "nonce": nonce,
         "exp": now_ms() / 1000 + 3600,
-        "iat": now_ms() / 1000,
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": s.account_id,
+            "chatgpt_plan_type": s.plan_type,
+        },
     }))
     .unwrap());
-    let input = format!("{head}.{body}");
-    let key = if s.sign_with_other {
-        &s.other_key
-    } else {
-        &s.key
-    };
-    let mut sig = vec![0; key.public_modulus_len()];
-    key.sign(
-        &aws_lc_rs::signature::RSA_PKCS1_SHA256,
-        &aws_lc_rs::rand::SystemRandom::new(),
-        input.as_bytes(),
-        &mut sig,
-    )
-    .unwrap();
-    format!("{input}.{}", b64(&sig))
+    format!("{head}.{body}.sig{}", s.rotated)
 }
 
-fn der_item(der: &[u8]) -> (u8, &[u8], &[u8]) {
-    let tag = der[0];
-    let (len, head) = match der[1] {
-        l if l < 0x80 => (l as usize, 2),
-        l => {
-            let n = (l & 0x7f) as usize;
-            (
-                der[2..2 + n]
-                    .iter()
-                    .fold(0usize, |a, b| a << 8 | *b as usize),
-                2 + n,
-            )
-        }
-    };
-    (tag, &der[head..head + len], &der[head + len..])
-}
-
-fn rsa_numbers(pkcs1: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (_, seq, _) = der_item(pkcs1);
-    let (_, n, rest) = der_item(seq);
-    let (_, e, _) = der_item(rest);
-    let trim = |x: &[u8]| {
-        x.iter()
-            .skip_while(|b| **b == 0)
-            .copied()
-            .collect::<Vec<u8>>()
-    };
-    (trim(n), trim(e))
-}
-
-async fn discovery(State(s): State<Shared>) -> Json<Value> {
-    let base = s.lock().unwrap().base.clone();
+fn token_response(s: &StandIn) -> Response {
     Json(json!({
-        "issuer": base,
-        "jwks_uri": format!("{base}/jwks"),
-        "revocation_endpoint": format!("{base}/revoke"),
+        "access_token": s.access_jwt,
+        "refresh_token": s.refresh,
+        "id_token": s.access_jwt,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }))
+    .into_response()
+}
+
+async fn usercode(State(s): State<Shared>) -> Json<Value> {
+    let s = s.lock().unwrap();
+    Json(json!({
+        "device_auth_id": "dev-1",
+        "user_code": "CTCE-JGGE4",
+        "interval": 0,
+        "expires_at": now_ms() / 1000 + s.expires_secs,
     }))
 }
 
-async fn jwks(State(s): State<Shared>) -> Json<Value> {
-    let s = s.lock().unwrap();
-    let (n, e) = rsa_numbers(s.key.public_key().as_ref());
-    Json(
-        json!({ "keys": [{ "kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig", "n": b64(&n), "e": b64(&e) }] }),
-    )
-}
-
-fn invalid_grant() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "invalid_grant" })),
-    )
-        .into_response()
-}
-
-fn tokens(s: &StandIn, mut body: Value) -> Response {
-    if !s.granted.is_empty() {
-        body["scope"] = s.granted.clone().into();
+async fn device_token(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
+    let approved = {
+        let mut s = s.lock().unwrap();
+        s.polls.push(body);
+        s.approved
+    };
+    if approved {
+        Json(json!({ "authorization_code": "code-1", "code_verifier": "verifier-1" }))
+            .into_response()
+    } else {
+        (StatusCode::FORBIDDEN, Json(json!({}))).into_response()
     }
-    Json(body).into_response()
 }
 
 async fn token(State(s): State<Shared>, Form(f): Form<HashMap<String, String>>) -> Response {
@@ -155,81 +116,108 @@ async fn token(State(s): State<Shared>, Form(f): Form<HashMap<String, String>>) 
             return (StatusCode::from_u16(status).unwrap(), body).into_response();
         }
         if get("refresh_token") != s.refresh
-            || get("client_id") != s.client
-            || get("resource") != API
-            || f.contains_key("scope")
+            || get("client_id") != CLIENT_ID
+            || get("scope") != "openid profile email"
         {
-            return invalid_grant();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_grant" })),
+            )
+                .into_response();
         }
         s.rotated += 1;
-        s.access = format!("at-{}", s.rotated + 1);
+        s.access_jwt = jwt(&s);
         s.refresh = format!("rt-{}", s.rotated + 1);
-        return tokens(
-            &s,
-            json!({ "access_token": s.access, "refresh_token": s.refresh, "token_type": "Bearer", "expires_in": 3600 }),
-        );
+        return token_response(&s);
     }
     let mut s = s.lock().unwrap();
     s.exchanges.push(f.clone());
-    let Some((challenge, nonce)) = s.challenge.get(&get("code")).cloned() else {
-        return invalid_grant();
-    };
-    let verifier = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(get("code_verifier").as_bytes()));
-    if verifier != challenge
-        || get("grant_type") != "authorization_code"
-        || get("client_id") != s.client
-        || get("redirect_uri") != chatgpt::CALLBACK
-        || get("resource") != API
+    let redirect = format!("{}/deviceauth/callback", s.base.trim_end_matches('/'));
+    if get("grant_type") != "authorization_code"
+        || get("code") != "code-1"
+        || get("code_verifier") != "verifier-1"
+        || get("client_id") != CLIENT_ID
+        || get("redirect_uri") != redirect
     {
-        return invalid_grant();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_grant" })),
+        )
+            .into_response();
     }
-    s.access = "at-1".into();
+    s.rotated = 1;
+    s.access_jwt = jwt(&s);
     s.refresh = "rt-1".into();
-    let id = id_token(&s, &s.client, &nonce);
-    tokens(
-        &s,
-        json!({
-            "access_token": "at-1",
-            "refresh_token": "rt-1",
-            "id_token": id,
-            "token_type": "Bearer",
-            "expires_in": 3600,
-        }),
-    )
+    token_response(&s)
 }
 
-async fn revoke(State(s): State<Shared>, Form(f): Form<HashMap<String, String>>) {
-    s.lock().unwrap().revoked.push(f);
+async fn usage(State(s): State<Shared>, headers: HeaderMap) -> Response {
+    let mut s = s.lock().unwrap();
+    s.usage_calls.push(UsageCall {
+        authorization: headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .into(),
+        account: headers
+            .get("chatgpt-account-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .into(),
+    });
+    if s.usage_reject_first && s.usage_calls.len() == 1 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+    let body = s.usage_body.clone();
+    Json(body).into_response()
+}
+
+fn default_usage(reset: i64) -> Value {
+    json!({
+        "plan_type": "plus",
+        "rate_limit": {
+            "allowed": true,
+            "limit_reached": false,
+            "primary_window": { "used_percent": 12.5, "limit_window_seconds": 18000, "reset_at": reset },
+            "secondary_window": { "used_percent": 40, "limit_window_seconds": 604800, "reset_at": reset + 604800 }
+        }
+    })
 }
 
 async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
+    tokio::time::pause();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let reset = now_ms() / 1000 + 3600;
     let fake: Shared = Arc::new(Mutex::new(StandIn {
         base: base.clone(),
-        key: KeyPair::generate(KeySize::Rsa2048).unwrap(),
-        other_key: KeyPair::generate(KeySize::Rsa2048).unwrap(),
-        sign_with_other: false,
         email: "me@example.com".into(),
         subject: "user-1".into(),
-        client: "oaiapp_1".into(),
-        granted: "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke"
-            .into(),
-        challenge: HashMap::new(),
-        access: String::new(),
+        account_id: "acct-1".into(),
+        plan_type: "plus".into(),
+        approved: false,
+        expires_secs: 900,
+        polls: vec![],
+        exchanges: vec![],
+        refreshes: vec![],
+        access_jwt: String::new(),
         refresh: String::new(),
         rotated: 0,
-        refreshes: vec![],
-        exchanges: vec![],
-        revoked: vec![],
         refusal: None,
         hold: None,
+        usage_body: default_usage(reset),
+        usage_calls: vec![],
+        usage_reject_first: false,
     }));
     let app = Router::new()
-        .route("/.well-known/openid-configuration", get(discovery))
-        .route("/jwks", get(jwks))
-        .route("/api/accounts/oauth/token", post(token))
-        .route("/revoke", post(revoke))
+        .route("/api/accounts/deviceauth/usercode", post(usercode))
+        .route("/api/accounts/deviceauth/token", post(device_token))
+        .route("/oauth/token", post(token))
+        .route("/wham/usage", get(usage))
         .with_state(fake.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
@@ -247,63 +235,55 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         dir.path().to_path_buf(),
         corra_hub::blobs::Store::new(dir.path(), None),
     );
-    hub.point_chatgpt_at(&base, API);
+    corra_hub::lifecycle::on_chatgpt_signed_in(Arc::downgrade(&hub));
+    hub.point_chatgpt_at(&base, &base);
     (dir, hub, fake)
 }
 
-fn query(url: &str) -> HashMap<String, String> {
-    url::Url::parse(url)
-        .unwrap()
-        .query_pairs()
-        .into_owned()
-        .collect()
-}
-
-async fn opened(hub: &HubRef, fake: &Shared, code: &str) -> HashMap<String, String> {
-    let ChatgptSignIn::Waiting { url, .. } = hub.chatgpt().start().await.unwrap() else {
-        panic!("the sign-in waits for the browser")
-    };
-    let q = query(&url);
-    assert!(url.starts_with(&format!(
-        "{}/api/accounts/authorize?",
-        fake.lock().unwrap().base
-    )));
-    fake.lock().unwrap().challenge.insert(
-        code.into(),
-        (q["code_challenge"].clone(), q["nonce"].clone()),
-    );
-    q
-}
-
-fn landed(q: &HashMap<String, String>, code: &str, client: Option<&str>) -> String {
-    let mut back = url::form_urlencoded::Serializer::new(String::new());
-    back.append_pair("code", code)
-        .append_pair(
-            "scope",
-            "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke",
-        )
-        .append_pair("state", &q["state"]);
-    if let Some(c) = client {
-        back.append_pair("client_id", c);
+async fn wait_for(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if check() {
+            return true;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
     }
-    format!("{}?{}", chatgpt::CALLBACK, back.finish())
+    false
 }
 
-async fn signed_in(hub: &HubRef, fake: &Shared) -> HashMap<String, String> {
-    let q = opened(hub, fake, "code-1").await;
-    let done = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-1", Some("oaiapp_1")))
-        .await
-        .unwrap();
+async fn signed_in(hub: &HubRef, fake: &Shared) {
+    fake.lock().unwrap().approved = true;
+    let started = hub.chatgpt().start().await.unwrap();
+    assert!(
+        matches!(started, ChatgptSignIn::Waiting { .. }),
+        "{started:?}"
+    );
+    let mut done = hub.chatgpt().status().await;
+    for _ in 0..4000 {
+        if matches!(done, ChatgptSignIn::SignedIn { .. }) {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(5)).await;
+        done = hub.chatgpt().status().await;
+    }
     assert_eq!(
         done,
         ChatgptSignIn::SignedIn {
             email: "me@example.com".into(),
-            plan: true
+            plan: Some("plus".into()),
         }
     );
-    q
+}
+
+async fn wait_codex_usage(hub: &HubRef) -> AgentUsage {
+    for _ in 0..2000 {
+        if let Some(u) = usage::load(hub, AgentKind::Codex, now_ms()).await
+            && u.windows.iter().any(|w| w.key == "codex.primary")
+        {
+            return u;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    panic!("Codex usage never loaded");
 }
 
 async fn record(hub: &HubRef) -> Record {
@@ -318,7 +298,7 @@ async fn machine(hub: &HubRef, provider: &str) -> MachineId {
             project: None,
             size: String::new(),
             disk_gb: None,
-            token_hash: corra_proto::new_id().to_string(),
+            token_hash: new_id().to_string(),
             provider_ref: None,
             status: MachineStatus::Connected,
             kind: None,
@@ -340,42 +320,86 @@ async fn age(hub: &HubRef, expires_in_ms: i64) {
         .unwrap();
 }
 
+fn held(fake: &Shared) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    fake.lock().unwrap().hold = Some((arrived.clone(), gate.clone()));
+    (arrived, gate)
+}
+
 #[tokio::test]
-async fn corra_registers_once_with_its_host_and_hands_machines_the_plan_but_never_the_refresh_token()
- {
+async fn device_code_sign_in_polls_shows_the_code_and_hands_machines_the_token() {
     let (_dir, hub, fake) = rig().await;
     assert_eq!(
         hub.chatgpt().status().await,
         ChatgptSignIn::SignedOut { error: None }
     );
-    let q = signed_in(&hub, &fake).await;
-    assert_eq!(q["client_id"], "dynamic_agent_client");
-    assert_eq!(q["agent_name_hint"], "Corra");
-    assert_eq!(q["response_type"], "code");
-    assert_eq!(q["redirect_uri"], "http://127.0.0.1:1455/auth/callback");
-    assert_eq!(q["resource"], API);
-    assert_eq!(q["code_challenge_method"], "S256");
+    let base = fake.lock().unwrap().base.clone();
+    let waiting = hub.chatgpt().start().await.unwrap();
     assert_eq!(
-        q["scope"],
-        "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+        waiting,
+        ChatgptSignIn::Waiting {
+            url: format!("{base}/codex/device"),
+            code: "CTCE-JGGE4".into(),
+            expires_at: waiting_expires(&waiting),
+            error: None,
+        }
     );
-    assert!(q["ext_agent_host_id"].starts_with("urn:uuid:") && q["ext_agent_host_id"].len() == 45);
-    assert!(!q.contains_key("login_hint") && !q.contains_key("id_token_hint"));
+    assert!(waiting_expires(&waiting) > now_ms());
+    let polled = wait_for(|| !fake.lock().unwrap().polls.is_empty()).await;
+    assert!(polled, "the hub polls the device token endpoint");
+    assert_eq!(
+        fake.lock().unwrap().polls[0]["device_auth_id"],
+        json!("dev-1")
+    );
+    assert_eq!(
+        fake.lock().unwrap().polls[0]["user_code"],
+        json!("CTCE-JGGE4")
+    );
 
+    hub.chatgpt().cancel().await;
+    assert_eq!(
+        hub.chatgpt().status().await,
+        ChatgptSignIn::SignedOut { error: None }
+    );
+    let stopped = fake.lock().unwrap().polls.len();
+    tokio::time::advance(Duration::from_millis(250)).await;
+    assert_eq!(
+        fake.lock().unwrap().polls.len(),
+        stopped,
+        "cancel stops polling"
+    );
+
+    signed_in(&hub, &fake).await;
     let r = record(&hub).await;
-    assert_eq!(r.host_id, q["ext_agent_host_id"]);
-    assert_eq!(r.client_id.as_deref(), Some("oaiapp_1"));
+    assert_eq!(r.email.as_deref(), Some("me@example.com"));
     assert_eq!(r.subject.as_deref(), Some("user-1"));
+    assert_eq!(r.account_id.as_deref(), Some("acct-1"));
+    assert_eq!(r.plan_type.as_deref(), Some("plus"));
+    assert!(hub.chatgpt().usable().await);
+    assert_eq!(
+        hub.chatgpt().account_part().await.as_deref(),
+        Some("acct-1")
+    );
+
     let exchange = fake.lock().unwrap().exchanges.last().cloned().unwrap();
+    assert_eq!(exchange["grant_type"], "authorization_code");
+    assert_eq!(exchange["code"], "code-1");
+    assert_eq!(exchange["code_verifier"], "verifier-1");
+    assert_eq!(exchange["client_id"], CLIENT_ID);
+    assert_eq!(
+        exchange["redirect_uri"],
+        format!("{base}/deviceauth/callback")
+    );
     assert!(!exchange.contains_key("client_secret"));
 
     let cloud = machine(&hub, "modal").await;
-    let laptop = machine(&hub, corra_proto::EXISTING_PROVIDER).await;
+    let laptop = machine(&hub, EXISTING_PROVIDER).await;
     assert_eq!(
         hub.agent_env_for_machine(AgentKind::Codex, cloud)
             .await
             .unwrap(),
-        [("CORRA_CHATGPT_API".to_string(), API.to_string())]
+        [("CORRA_CHATGPT_AUTH".to_string(), "1".to_string())]
     );
     assert!(
         hub.agent_env_for_machine(AgentKind::Codex, laptop)
@@ -383,49 +407,72 @@ async fn corra_registers_once_with_its_host_and_hands_machines_the_plan_but_neve
             .unwrap()
             .is_empty()
     );
-    let given = hub
-        .agent_env_for_machine(AgentKind::Codex, cloud)
-        .await
-        .unwrap();
-    assert!(!given.iter().any(|(_, v)| v.contains("rt-")));
 
+    token_answers(&hub, &fake, cloud, laptop).await;
+}
+
+async fn token_answers(hub: &HubRef, fake: &Shared, cloud: MachineId, laptop: MachineId) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     for (id, m, agent) in [
         (1, cloud, AgentKind::Codex),
         (2, laptop, AgentKind::Codex),
         (3, cloud, AgentKind::Claude),
     ] {
-        corra_hub::calls::from_runner(&hub, m, &tx, RunnerMsg::AgentToken { id, agent })
-            .await
-            .unwrap();
+        corra_hub::calls::from_runner(
+            hub,
+            m,
+            &tx,
+            RunnerMsg::AgentToken {
+                id,
+                agent,
+                force_refresh: false,
+            },
+        )
+        .await
+        .unwrap();
     }
-    let mut answers = HashMap::new();
+    let mut answers: HashMap<u64, HubMsg> = HashMap::new();
     for _ in 0..3 {
         let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
             .unwrap();
-        let HubMsg::AgentToken { id, token, error } = msg else {
+        let HubMsg::AgentToken { id, .. } = msg else {
             panic!("only token answers come back")
         };
-        answers.insert(id, (token, error));
+        answers.insert(id, msg);
     }
-    assert_eq!(answers[&1], (Some("at-1".into()), None));
-    assert!(
-        answers[&2].0.is_none()
-            && answers[&2]
-                .1
-                .as_deref()
-                .unwrap()
-                .contains("its own agent logins")
+    let HubMsg::AgentToken {
+        token,
+        account_id,
+        plan_type,
+        error,
+        ..
+    } = &answers[&1]
+    else {
+        unreachable!()
+    };
+    assert!(error.is_none());
+    assert_eq!(account_id.as_deref(), Some("acct-1"));
+    assert_eq!(plan_type.as_deref(), Some("plus"));
+    assert_eq!(
+        token.as_deref(),
+        Some(fake.lock().unwrap().access_jwt.as_str())
     );
     assert!(
-        answers[&3].0.is_none()
-            && answers[&3]
-                .1
-                .as_deref()
+        !token.as_ref().unwrap().contains("rt-")
+            && !record(hub)
+                .await
+                .tokens
                 .unwrap()
-                .contains("no sign-in on the hub")
+                .access_token
+                .contains("rt-")
+    );
+    assert!(
+        matches!(&answers[&2], HubMsg::AgentToken { error: Some(e), .. } if e.contains("its own agent logins"))
+    );
+    assert!(
+        matches!(&answers[&3], HubMsg::AgentToken { error: Some(e), .. } if e.contains("no sign-in on the hub"))
     );
 
     hub.set_machine_prefs(
@@ -437,395 +484,287 @@ async fn corra_registers_once_with_its_host_and_hands_machines_the_plan_but_neve
     )
     .await
     .unwrap();
-    assert_eq!(
-        hub.agent_token(laptop, AgentKind::Codex).await.unwrap(),
-        "at-1"
-    );
+    let creds = hub
+        .agent_token(laptop, AgentKind::Codex, false)
+        .await
+        .unwrap();
+    assert_eq!(creds.token, fake.lock().unwrap().access_jwt);
+    assert_eq!(creds.account_id.as_deref(), Some("acct-1"));
+    assert_eq!(creds.plan_type.as_deref(), Some("plus"));
 }
 
-fn held(fake: &Shared) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-    let arrived = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(tokio::sync::Notify::new());
-    fake.lock().unwrap().hold = Some((arrived.clone(), gate.clone()));
-    (arrived, gate)
+fn waiting_expires(status: &ChatgptSignIn) -> i64 {
+    match status {
+        ChatgptSignIn::Waiting { expires_at, .. } => *expires_at,
+        ChatgptSignIn::SignedOut { .. }
+        | ChatgptSignIn::SignedIn { .. }
+        | ChatgptSignIn::Ended { .. } => {
+            panic!("not waiting: {status:?}")
+        }
+    }
 }
 
 #[tokio::test]
-async fn one_refresh_at_a_time_and_nobody_waits_on_it_while_the_stored_token_still_works() {
+async fn a_new_start_cancels_the_old_poll_and_an_expired_code_stops() {
+    let (_dir, hub, fake) = rig().await;
+    fake.lock().unwrap().expires_secs = -10;
+    let _started = hub.chatgpt().start().await.unwrap();
+    let mut expired = String::new();
+    for _ in 0..2000 {
+        if let ChatgptSignIn::SignedOut { error: Some(e) } = hub.chatgpt().status().await
+            && e.contains("expired")
+        {
+            expired = e;
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(25)).await;
+    }
+    assert!(expired.contains("expired"));
+
+    fake.lock().unwrap().expires_secs = 900;
+    let first = hub.chatgpt().start().await.unwrap();
+    assert!(matches!(first, ChatgptSignIn::Waiting { .. }));
+    let second = hub.chatgpt().start().await.unwrap();
+    assert!(matches!(second, ChatgptSignIn::Waiting { .. }));
+    hub.chatgpt().cancel().await;
+    assert_eq!(
+        hub.chatgpt().status().await,
+        ChatgptSignIn::SignedOut { error: None }
+    );
+}
+
+#[tokio::test]
+async fn one_refresh_at_a_time_and_force_refresh_refreshes_again() {
     let (_dir, hub, fake) = rig().await;
     signed_in(&hub, &fake).await;
-    let cloud = machine(&hub, "modal").await;
-    let callers = |n| {
-        (0..n)
-            .map(|_| {
-                let hub = hub.clone();
-                tokio::spawn(async move { hub.agent_token(cloud, AgentKind::Codex).await })
-            })
-            .collect::<Vec<_>>()
-    };
-
-    age(&hub, 5 * 60 * 1000).await;
+    let chatgpt = hub.chatgpt();
+    age(&hub, 60 * 1000).await;
     let (arrived, gate) = held(&fake);
-    let calls = callers(4);
+    let calls: Vec<_> = (0..4)
+        .map(|_| {
+            let c = hub.chatgpt();
+            tokio::spawn(async move { c.credentials(false).await })
+        })
+        .collect();
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
         .await
         .expect("a refresh reaches OpenAI");
-    let meanwhile = tokio::time::timeout(
-        Duration::from_secs(1),
-        hub.agent_token(cloud, AgentKind::Codex),
-    )
-    .await
-    .expect("a caller doesn't wait on a refresh while the stored token works");
-    assert_eq!(meanwhile.unwrap(), "at-1");
+    let blocked =
+        tokio::time::timeout(Duration::from_millis(200), hub.chatgpt().credentials(false)).await;
+    assert!(
+        blocked.is_err(),
+        "concurrent refreshes queue on the writing lock"
+    );
     gate.notify_one();
     let mut got = vec![];
     for c in calls {
-        got.push(c.await.unwrap().unwrap());
+        got.push(c.await.unwrap().unwrap().access_token);
     }
-    assert!(
-        got.iter().all(|t| t == "at-1" || t == "at-2") && got.iter().any(|t| t == "at-2"),
-        "{got:?}"
-    );
-    let refreshes = fake.lock().unwrap().refreshes.clone();
-    assert_eq!(refreshes.len(), 1);
-    assert_eq!(refreshes[0]["refresh_token"], "rt-1");
-    let t = record(&hub).await.tokens.unwrap();
+    assert!(got.iter().all(|t| t == &got[0]), "{got:?}");
+    assert_eq!(fake.lock().unwrap().refreshes.len(), 1);
     assert_eq!(
-        (t.access_token.as_str(), t.refresh_token.as_str()),
-        ("at-2", "rt-2")
+        fake.lock().unwrap().refreshes[0]["scope"],
+        "openid profile email"
     );
-    assert!(t.expires_at > now_ms() + 50 * 60 * 1000);
+    assert_eq!(fake.lock().unwrap().refreshes[0]["client_id"], CLIENT_ID);
 
-    age(&hub, -1000).await;
-    let (arrived, gate) = held(&fake);
-    let calls = callers(3);
-    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
-        .await
-        .expect("a refresh reaches OpenAI");
-    let waits = tokio::time::timeout(
-        Duration::from_millis(200),
-        hub.agent_token(cloud, AgentKind::Codex),
-    )
-    .await;
-    assert!(waits.is_err(), "an expired token isn't handed out");
-    gate.notify_one();
-    for c in calls {
-        assert_eq!(c.await.unwrap().unwrap(), "at-3");
-    }
+    let forced = chatgpt.credentials(true).await.unwrap();
+    assert_ne!(forced.access_token, got[0]);
+    assert_eq!(forced.account_id.as_deref(), Some("acct-1"));
+    assert_eq!(forced.plan_type.as_deref(), Some("plus"));
     assert_eq!(fake.lock().unwrap().refreshes.len(), 2);
+    assert!(
+        record(&hub)
+            .await
+            .tokens
+            .unwrap()
+            .refresh_token
+            .contains("rt-")
+    );
 }
 
 #[tokio::test]
-async fn a_dead_refresh_token_in_any_shape_ends_the_sign_in_and_is_never_sent_again() {
-    for (status, body) in [
-        (400, json!({ "error": "invalid_grant" }).to_string()),
-        (
-            400,
-            json!({ "error": { "code": "refresh_token_expired", "message": "Your refresh token has expired." } })
-                .to_string(),
-        ),
-        (400, json!({ "code": "refresh_token_invalidated" }).to_string()),
-        (401, json!({ "error": { "message": "Unauthorized" } }).to_string()),
-        (401, "Unauthorized".to_string()),
+async fn a_dead_refresh_token_ends_the_sign_in_and_codex_falls_back_to_later_logins() {
+    let (_dir, hub, fake) = rig().await;
+    let cloud = machine(&hub, "modal").await;
+    for body in [
+        json!({ "error": "invalid_grant" }).to_string(),
+        json!({ "error": { "code": "refresh_token_expired", "message": "expired" } }).to_string(),
+        json!({ "code": "token_expired" }).to_string(),
     ] {
-        let (_dir, hub, fake) = rig().await;
         signed_in(&hub, &fake).await;
+        hub.set_credential("codex.access_token", "codex-token-1")
+            .await
+            .unwrap();
         age(&hub, -1000).await;
-        fake.lock().unwrap().refusal = Some((status, body.clone()));
-        hub.chatgpt().keep_fresh().await;
-        assert!(
-            matches!(hub.chatgpt().status().await, ChatgptSignIn::Ended { .. }),
-            "{status} {body}"
-        );
-        hub.chatgpt().keep_fresh().await;
-        let cloud = machine(&hub, "modal").await;
-        let e = hub.agent_token(cloud, AgentKind::Codex).await.unwrap_err();
+        let refreshes_before = fake.lock().unwrap().refreshes.len();
+        fake.lock().unwrap().refusal = Some((400, body.clone()));
+        let e = hub.chatgpt().credentials(false).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), chatgpt::EXPIRED, "{body}");
+        assert!(matches!(
+            hub.chatgpt().status().await,
+            ChatgptSignIn::Ended { .. }
+        ));
+        let e = hub.chatgpt().credentials(false).await.unwrap_err();
         assert_eq!(format!("{e:#}"), chatgpt::EXPIRED);
-        assert_eq!(fake.lock().unwrap().refreshes.len(), 1, "{status} {body}");
+        assert_eq!(
+            fake.lock().unwrap().refreshes.len(),
+            refreshes_before + 1,
+            "{body}"
+        );
+        assert_eq!(
+            hub.agent_env_for_machine(AgentKind::Codex, cloud)
+                .await
+                .unwrap(),
+            [(
+                "CODEX_ACCESS_TOKEN".to_string(),
+                "codex-token-1".to_string()
+            )]
+        );
+        hub.secrets()
+            .set("openai.api_key", "sk-openai")
+            .await
+            .unwrap();
+        hub.secrets().delete("codex.access_token").await.unwrap();
+        assert_eq!(
+            hub.agent_env_for_machine(AgentKind::Codex, cloud)
+                .await
+                .unwrap(),
+            [("OPENAI_API_KEY".to_string(), "sk-openai".to_string())]
+        );
+        hub.secrets().delete("openai.api_key").await.unwrap();
+        fake.lock().unwrap().refusal = None;
+        hub.chatgpt().sign_out().await.unwrap();
     }
 }
 
 #[tokio::test]
-async fn a_passing_refresh_failure_keeps_the_sign_in() {
+async fn a_transient_refresh_failure_keeps_the_sign_in() {
+    let (_dir, hub, fake) = rig().await;
+    signed_in(&hub, &fake).await;
     for (status, body) in [
         (503, "upstream connect error".to_string()),
         (
             500,
             json!({ "error": { "code": "server_error" } }).to_string(),
         ),
-        (429, json!({ "error": "slow_down" }).to_string()),
     ] {
-        let (_dir, hub, fake) = rig().await;
-        signed_in(&hub, &fake).await;
-        let cloud = machine(&hub, "modal").await;
         fake.lock().unwrap().refusal = Some((status, body.clone()));
-        age(&hub, 5 * 60 * 1000).await;
-        assert_eq!(
-            hub.agent_token(cloud, AgentKind::Codex).await.unwrap(),
-            "at-1",
-            "{status} {body}"
-        );
+        age(&hub, 60 * 1000).await;
+        let still = hub.chatgpt().credentials(false).await.unwrap();
+        assert!(!still.access_token.is_empty(), "{status} {body}");
         age(&hub, -1000).await;
-        let e = hub.agent_token(cloud, AgentKind::Codex).await.unwrap_err();
-        assert_ne!(format!("{e:#}"), chatgpt::EXPIRED);
-        assert!(
-            matches!(
-                hub.chatgpt().status().await,
-                ChatgptSignIn::SignedIn { plan: true, .. }
-            ),
-            "{status} {body}"
-        );
+        let e = hub.chatgpt().credentials(false).await.unwrap_err();
+        assert_ne!(format!("{e:#}"), chatgpt::EXPIRED, "{status} {body}");
+        assert!(matches!(
+            hub.chatgpt().status().await,
+            ChatgptSignIn::SignedIn { .. }
+        ));
         fake.lock().unwrap().refusal = None;
-        assert_eq!(
-            hub.agent_token(cloud, AgentKind::Codex).await.unwrap(),
-            "at-2"
-        );
+        assert!(hub.chatgpt().credentials(false).await.is_ok());
     }
 }
 
 #[tokio::test]
-async fn another_account_doesnt_replace_the_working_sign_in_until_it_registers_and_checks_out() {
+async fn codex_access_token_saves_deletes_and_env_priority_is_chatgpt_then_token_then_key() {
     let (_dir, hub, fake) = rig().await;
-    signed_in(&hub, &fake).await;
     let cloud = machine(&hub, "modal").await;
-    let before = record(&hub).await;
-    let q = opened(&hub, &fake, "code-2").await;
-    assert_eq!(q["client_id"], "oaiapp_1");
-    assert_eq!(q["id_token_hint"], before.tokens.as_ref().unwrap().id_token);
-    assert_eq!(q["login_hint"], "me@example.com");
-    {
-        let mut f = fake.lock().unwrap();
-        f.subject = "user-2".into();
-        f.email = "other@example.com".into();
-    }
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-2", None))
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{e:#}").contains("another ChatGPT account"),
-        "{e:#}"
-    );
-    assert_eq!(record(&hub).await, before);
-    assert_eq!(
-        hub.agent_token(cloud, AgentKind::Codex).await.unwrap(),
-        "at-1"
-    );
-
-    let q = opened(&hub, &fake, "code-3").await;
-    assert_eq!(q["client_id"], "dynamic_agent_client");
-    assert_eq!(q["agent_name_hint"], "Corra");
-    assert!(!q.contains_key("login_hint") && !q.contains_key("id_token_hint"));
-    assert_eq!(q["ext_agent_host_id"], before.host_id);
-    fake.lock().unwrap().client = "oaiapp_2".into();
-    fake.lock().unwrap().sign_with_other = true;
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-3", Some("oaiapp_2")))
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("identity token"), "{e:#}");
-    assert_eq!(record(&hub).await, before);
-
-    fake.lock().unwrap().sign_with_other = false;
-    let q = opened(&hub, &fake, "code-4").await;
-    assert_eq!(q["client_id"], "dynamic_agent_client");
-    let done = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-4", Some("oaiapp_2")))
+    hub.set_credential("codex.access_token", "codex-token-1")
         .await
         .unwrap();
-    assert_eq!(
-        done,
-        ChatgptSignIn::SignedIn {
-            email: "other@example.com".into(),
-            plan: true
-        }
-    );
-    let r = record(&hub).await;
-    assert_eq!(
-        (r.client_id.as_deref(), r.subject.as_deref()),
-        (Some("oaiapp_2"), Some("user-2"))
-    );
-    assert_eq!(r.host_id, before.host_id);
-    let q = opened(&hub, &fake, "code-5").await;
-    assert_eq!(q["client_id"], "oaiapp_2");
-}
-
-#[tokio::test]
-async fn an_unusable_refresh_token_ends_the_sign_in_and_codex_falls_back_to_the_api_key() {
-    let (_dir, hub, fake) = rig().await;
-    signed_in(&hub, &fake).await;
-    hub.secrets()
-        .set("openai.api_key", "sk-openai")
+    hub.set_credential("openai.api_key", "sk-openai")
         .await
         .unwrap();
-    let cloud = machine(&hub, "modal").await;
-    age(&hub, 60 * 1000).await;
-    fake.lock().unwrap().refusal =
-        Some((400, json!({ "error": "refresh_token_reused" }).to_string()));
-    let e = hub.agent_token(cloud, AgentKind::Codex).await.unwrap_err();
-    assert_eq!(format!("{e:#}"), chatgpt::EXPIRED);
-    assert!(
-        matches!(hub.chatgpt().status().await, ChatgptSignIn::Ended { email, .. } if email == "me@example.com")
-    );
     assert_eq!(
         hub.agent_env_for_machine(AgentKind::Codex, cloud)
             .await
             .unwrap(),
-        [("OPENAI_API_KEY".to_string(), "sk-openai".to_string())]
+        [(
+            "CODEX_ACCESS_TOKEN".to_string(),
+            "codex-token-1".to_string()
+        )]
     );
-
-    fake.lock().unwrap().refusal = None;
-    let q = opened(&hub, &fake, "code-2").await;
+    signed_in(&hub, &fake).await;
     assert_eq!(
-        q["client_id"], "oaiapp_1",
-        "a later sign-in reuses the registration"
-    );
-    assert_eq!(q["login_hint"], "me@example.com");
-    assert_eq!(
-        q["id_token_hint"],
-        record(&hub).await.tokens.unwrap().id_token
-    );
-    assert!(!q.contains_key("agent_name_hint"));
-    assert_eq!(q["ext_agent_host_id"], record(&hub).await.host_id);
-    let done = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-2", None))
-        .await
-        .unwrap();
-    assert!(matches!(done, ChatgptSignIn::SignedIn { plan: true, .. }));
-    assert_eq!(
-        hub.agent_token(cloud, AgentKind::Codex).await.unwrap(),
-        "at-1"
-    );
-}
-
-#[tokio::test]
-async fn a_forged_or_misdirected_answer_signs_nothing_in() {
-    let (_dir, hub, fake) = rig().await;
-    let q = opened(&hub, &fake, "code-1").await;
-    let mut other = q.clone();
-    other.insert("state".into(), "someone-elses".into());
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&other, "code-1", Some("oaiapp_1")))
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("another sign-in"), "{e:#}");
-
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-1", None))
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{e:#}").contains("didn't finish registering"),
-        "{e:#}"
-    );
-
-    let q = opened(&hub, &fake, "code-1").await;
-    fake.lock().unwrap().sign_with_other = true;
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-1", Some("oaiapp_1")))
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("identity token"), "{e:#}");
-    assert!(record(&hub).await.tokens.is_none());
-
-    fake.lock().unwrap().sign_with_other = false;
-    let q = opened(&hub, &fake, "code-1").await;
-    fake.lock().unwrap().challenge.insert(
-        "code-1".into(),
-        (q["code_challenge"].clone(), "not-the-nonce".into()),
-    );
-    let e = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-1", Some("oaiapp_1")))
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("identity token"), "{e:#}");
-    assert!(record(&hub).await.tokens.is_none());
-    assert!(matches!(
-        hub.chatgpt().status().await,
-        ChatgptSignIn::SignedOut { error: Some(_) }
-    ));
-
-    let q = opened(&hub, &fake, "code-1").await;
-    let mut denied = url::form_urlencoded::Serializer::new(String::new());
-    denied
-        .append_pair("error", "access_denied")
-        .append_pair("state", &q["state"]);
-    let e = hub
-        .chatgpt()
-        .finish(&format!("{}?{}", chatgpt::CALLBACK, denied.finish()))
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
-}
-
-#[tokio::test]
-async fn without_plan_permission_codex_gets_nothing_and_the_next_sign_in_asks_again() {
-    let (_dir, hub, fake) = rig().await;
-    fake.lock().unwrap().granted = "email offline_access openid profile".into();
-    let q = opened(&hub, &fake, "code-1").await;
-    let done = hub
-        .chatgpt()
-        .finish(&landed(&q, "code-1", Some("oaiapp_1")))
-        .await
-        .unwrap();
-    assert_eq!(
-        done,
-        ChatgptSignIn::SignedIn {
-            email: "me@example.com".into(),
-            plan: false
-        }
-    );
-    let cloud = machine(&hub, "modal").await;
-    assert!(
         hub.agent_env_for_machine(AgentKind::Codex, cloud)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [("CORRA_CHATGPT_AUTH".to_string(), "1".to_string())]
     );
-    let e = hub.agent_token(cloud, AgentKind::Codex).await.unwrap_err();
-    assert_eq!(format!("{e:#}"), chatgpt::NO_PLAN);
-    let again = opened(&hub, &fake, "code-2").await;
-    assert_eq!(again["prompt"], "consent");
-
-    fake.lock().unwrap().granted = String::new();
-    let done = hub
-        .chatgpt()
-        .finish(&landed(&again, "code-2", None))
-        .await
-        .unwrap();
+    hub.delete_credential("codex.access_token").await.unwrap();
     assert!(
-        matches!(done, ChatgptSignIn::SignedIn { plan: false, .. }),
-        "the pasted address's scope doesn't count: {done:?}"
+        hub.credential_names()
+            .await
+            .unwrap()
+            .contains(&"openai.api_key".to_string())
+    );
+    assert!(
+        !hub.credential_names()
+            .await
+            .unwrap()
+            .contains(&"codex.access_token".to_string())
     );
 }
 
 #[tokio::test]
-async fn signing_out_ends_the_session_at_openai_and_keeps_the_registration() {
+async fn wham_usage_is_polled_after_sign_in_with_account_header() {
     let (_dir, hub, fake) = rig().await;
-    let q = signed_in(&hub, &fake).await;
+    signed_in(&hub, &fake).await;
+    let loaded = wait_codex_usage(&hub).await;
+    let primary = loaded
+        .windows
+        .iter()
+        .find(|w| w.key == "codex.primary")
+        .unwrap();
+    assert_eq!(primary.used_pct, Some(12.5));
+    assert_eq!(primary.label, "5-hour");
+    let secondary = loaded
+        .windows
+        .iter()
+        .find(|w| w.key == "codex.secondary")
+        .unwrap();
+    assert_eq!(secondary.label, "Weekly");
+    let calls = fake.lock().unwrap().usage_calls.clone();
+    assert!(!calls.is_empty());
+    assert_eq!(calls[0].account, "acct-1");
+    assert!(calls[0].authorization.starts_with("Bearer "));
+}
+
+#[tokio::test]
+async fn a_401_from_wham_usage_retries_once_with_a_forced_refresh() {
+    let (_dir, hub, fake) = rig().await;
+    fake.lock().unwrap().usage_reject_first = true;
+    signed_in(&hub, &fake).await;
+    let loaded = wait_codex_usage(&hub).await;
+    assert_eq!(loaded.windows.len(), 2);
+    let calls = fake.lock().unwrap().usage_calls.clone();
+    assert!(
+        calls.len() >= 2,
+        "usage retried after the 401: {}",
+        calls.len()
+    );
+    assert!(
+        !fake.lock().unwrap().refreshes.is_empty(),
+        "the retry force-refreshes first"
+    );
+}
+
+#[tokio::test]
+async fn signing_out_clears_the_sign_in_and_it_is_not_a_settings_key() {
+    let (_dir, hub, fake) = rig().await;
+    signed_in(&hub, &fake).await;
     assert_eq!(
         hub.chatgpt().sign_out().await.unwrap(),
         ChatgptSignIn::SignedOut { error: None }
     );
-    let revoked = fake.lock().unwrap().revoked.clone();
-    assert_eq!(revoked.len(), 1);
-    assert_eq!(revoked[0]["token"], "rt-1");
-    assert_eq!(revoked[0]["token_type_hint"], "refresh_token");
-    assert_eq!(revoked[0]["client_id"], "oaiapp_1");
     let r = record(&hub).await;
     assert!(r.tokens.is_none());
-    assert_eq!(r.host_id, q["ext_agent_host_id"]);
-    assert_eq!(r.client_id.as_deref(), Some("oaiapp_1"));
+    assert!(r.account_id.is_none());
     let cloud = machine(&hub, "modal").await;
-    let e = hub.agent_token(cloud, AgentKind::Codex).await.unwrap_err();
+    let e = hub
+        .agent_token(cloud, AgentKind::Codex, false)
+        .await
+        .unwrap_err();
     assert_eq!(format!("{e:#}"), chatgpt::SIGNED_OUT);
     let listed = corra_hub::calls::exec_call(&hub, corra_proto::app::AppCall::ListSecrets)
         .await
@@ -846,4 +785,5 @@ async fn signing_out_ends_the_session_at_openai_and_keeps_the_registration() {
     )
     .await;
     assert!(set.is_err(), "the sign-in isn't a key Settings can set");
+    let _ = fake;
 }

@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 
 use crate::db::Db;
 
+#[derive(Clone)]
 pub struct Secrets {
     cipher: XChaCha20Poly1305,
     key: [u8; 32],

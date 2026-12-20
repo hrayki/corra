@@ -327,9 +327,6 @@ pub enum AppCall {
     GithubSignOut,
     ChatgptAuth,
     ChatgptSignIn,
-    ChatgptFinishSignIn {
-        url: String,
-    },
     ChatgptCancelSignIn,
     ChatgptSignOut,
     ListProviders,

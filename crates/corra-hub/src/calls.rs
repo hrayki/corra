@@ -23,15 +23,29 @@ pub async fn from_runner(
             crate::usage::ingest_usage(hub, usage).await;
             Ok(())
         }
-        RunnerMsg::AgentToken { id, agent } => {
+        RunnerMsg::AgentToken {
+            id,
+            agent,
+            force_refresh,
+        } => {
             let hub = hub.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let (token, error) = match hub.agent_token(machine, agent).await {
-                    Ok(t) => (Some(t), None),
-                    Err(e) => (None, Some(format!("{e:#}"))),
-                };
-                crate::hub::tell(&tx, HubMsg::AgentToken { id, token, error });
+                let (token, account_id, plan_type, error) =
+                    match hub.agent_token(machine, agent, force_refresh).await {
+                        Ok(t) => (Some(t.token), t.account_id, t.plan_type, None),
+                        Err(e) => (None, None, None, Some(format!("{e:#}"))),
+                    };
+                crate::hub::tell(
+                    &tx,
+                    HubMsg::AgentToken {
+                        id,
+                        token,
+                        error,
+                        account_id,
+                        plan_type,
+                    },
+                );
             });
             Ok(())
         }
@@ -267,7 +281,6 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
         c @ (AppCall::ChatgptAuth
         | AppCall::ChatgptSignIn
-        | AppCall::ChatgptFinishSignIn { .. }
         | AppCall::ChatgptCancelSignIn
         | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
@@ -308,13 +321,6 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
 
 async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
     let chatgpt = hub.chatgpt();
-    if let AppCall::ChatgptFinishSignIn { url } = &call {
-        let done = chatgpt.finish(url).await?;
-        hub.reset_usage_check(AgentKind::Codex);
-        crate::usage::clear(hub.db(), AgentKind::Codex).await;
-        crate::usage::publish_current(hub, AgentKind::Codex).await;
-        return Ok(done);
-    }
     if matches!(call, AppCall::ChatgptSignIn) {
         return chatgpt.start().await;
     }

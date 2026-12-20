@@ -468,7 +468,9 @@ impl Runner {
                 );
             }
             HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
-            HubMsg::AgentToken { id, token, error } => self.tokens.finish(
+            HubMsg::AgentToken {
+                id, token, error, ..
+            } => self.tokens.finish(
                 id,
                 token.ok_or_else(|| error.unwrap_or_else(|| "the hub gave no token".into())),
             ),
