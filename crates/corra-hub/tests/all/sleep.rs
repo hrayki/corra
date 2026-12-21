@@ -113,19 +113,14 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
         Some("snap-old")
     );
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    let deleted = provider.forgotten.lock().unwrap().clone();
+    assert!(!deleted.is_empty(), "the unrecorded sleep was left behind");
     assert!(
-        !provider
-            .forgotten
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s == "snap-old"),
-        "the sleep the machine still points at was deleted"
+        deleted.iter().all(|s| s == "snap-new"),
+        "the sleep the machine still points at was deleted: {deleted:?}"
     );
-    assert_eq!(
-        hub.db().sleep_cleanups().await.unwrap(),
-        vec![("snapshots".to_string(), "snap-new".to_string())]
-    );
+    assert_eq!(hub.db().sleep_cleanups().await.unwrap(), vec![]);
 }
 
 struct FlakySnapshots {
