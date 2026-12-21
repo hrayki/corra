@@ -738,6 +738,7 @@ async fn an_old_kind_machine_stays_for_its_open_threads_and_goes_once_they_settl
         Some("wake snap-old big 4x8")
     );
 
+    crate::all_quiet().await;
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_ne!(status_of(&hub, old).await, MachineStatus::Destroyed);
     hub.change_thread(
