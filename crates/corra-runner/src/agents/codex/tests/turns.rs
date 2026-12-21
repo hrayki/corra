@@ -315,7 +315,9 @@ async fn send_now_and_stop_reach_the_parent_turn_and_its_running_subagent() {
     rig.until(|events| {
         events.iter().any(
             |o| matches!(o, AgentOut::Event(Event::Status { work: Some(w), .. }) if w.is_empty()),
-        )
+        ) && events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Title(t) if t == "late request answered"))
     })
     .await;
     let (events, log, _) = rig.finish().await;
@@ -479,7 +481,8 @@ async fn a_message_held_for_a_question_shows_once_when_it_is_steered() {
     send(&rig, "while asked");
     rig.auto_answer = true;
     rig.answer_requests();
-    rig.until(turn_completed).await;
+    rig.until(|events| turn_completed(events) && !said_by_user(events, "while asked").is_empty())
+        .await;
     let (events, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "turn/steer").len(), 1, "{log:?}");
     assert_eq!(said_by_user(&events, "while asked").len(), 1, "{events:#?}");

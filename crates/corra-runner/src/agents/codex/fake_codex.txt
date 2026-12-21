@@ -161,6 +161,8 @@ for line in sys.stdin:
             child_command(9401,"child-9","child-turn-9b")
         elif rid == 9401:
             said("child-9","child-turn-9b","msg-2","heard back")
+        elif rid == 9301:
+            notif("thread/name/updated",{"threadId":"thread-1","threadName":"late request answered"})
         continue
     m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
     def result(r, mid=mid):
