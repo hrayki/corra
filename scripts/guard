@@ -1082,6 +1082,25 @@ def tightened(found, ratchets, unsure, modes):
     return dict(sorted(out.items()))
 
 
+def hold(found, ratchets, failures, unsure, modes, messages, tighten):
+    slack = []
+    compare(found, ratchets, failures, slack, unsure, modes, messages)
+    if tighten and failures:
+        failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
+    elif tighten:
+        RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
+    elif slack:
+        failures.append(
+            "\n".join(
+                [
+                    "Debt went down, but scripts/ratchets.json still allows the old counts, so it could grow back.",
+                    *slack,
+                    "  Fix: run scripts/check tighten and commit scripts/ratchets.json.",
+                ]
+            )
+        )
+
+
 def parse_args(args):
     tighten = "--tighten" in args
     rest = [a for a in args if a != "--tighten"] or ["all"]
@@ -1112,23 +1131,7 @@ def main():
         collect_oxlint(mode, proc, found, failures, unsure, messages)
     if clippy is not None and not collect_clippy(clippy, found, failures):
         unsure.update((lint, "rust") for lint in DEBT_LINTS)
-    ratchets = json.loads(RATCHETS.read_text())
-    slack = []
-    compare(found, ratchets, failures, slack, unsure, modes, messages)
-    if tighten and failures:
-        failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
-    elif tighten:
-        RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
-    elif slack:
-        failures.append(
-            "\n".join(
-                [
-                    "Debt went down, but scripts/ratchets.json still allows the old counts, so it could grow back.",
-                    *slack,
-                    "  Fix: run scripts/check tighten and commit scripts/ratchets.json.",
-                ]
-            )
-        )
+    hold(found, json.loads(RATCHETS.read_text()), failures, unsure, modes, messages, tighten)
     for f in failures:
         print(f + "\n", file=sys.stderr)
     if failures:

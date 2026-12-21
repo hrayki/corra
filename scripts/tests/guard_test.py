@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,11 +36,13 @@ class Guard(unittest.TestCase):
         paths += [self.write(f"crates/a/tests/{other}.rs", text) for other, text in others.items()]
         return sorted(guard.scan_rust(paths)["test-sleep"][name])
 
-    def compared(self, have, allowed):
-        failures, slack = [], []
+    def held(self, have, allowed, tighten=False):
+        failures = []
         found = {"comment": {"crates/a.rs": list(range(have))}}
-        guard.compare(found, {"comment": {"crates/a.rs": allowed}}, failures, slack, set(), {"rust"}, {})
-        return bool(failures), bool(slack)
+        ratchets = {"comment": {"crates/a.rs": allowed}}
+        guard.RATCHETS.write_text(json.dumps(ratchets))
+        guard.hold(found, ratchets, failures, set(), {"rust"}, {}, tighten)
+        return "\n".join(failures), json.loads(guard.RATCHETS.read_text())
 
     def test_every_way_to_write_a_doc_test_is_refused(self):
         for source in (
@@ -91,10 +94,16 @@ class Guard(unittest.TestCase):
         self.assertEqual(found["test-sleep"]["web/tests/a.test.ts"], [2])
 
     def test_a_count_must_match_its_allowance_exactly(self):
-        self.assertEqual(self.compared(have=3, allowed=2), (True, False))
-        self.assertEqual(self.compared(have=2, allowed=2), (False, False))
-        self.assertEqual(self.compared(have=1, allowed=2), (False, True))
-        self.assertEqual(self.compared(have=0, allowed=2), (False, True))
+        self.assertIn("crates/a.rs has 3, the ratchet in scripts/ratchets.json allows 2", self.held(3, 2)[0])
+        self.assertEqual(self.held(2, 2)[0], "")
+        for have in (1, 0):
+            self.assertIn(f"crates/a.rs is down from 2 to {have}", self.held(have, 2)[0])
+
+    def test_tighten_lowers_an_allowance_and_never_raises_one(self):
+        self.assertEqual(self.held(1, 2, tighten=True), ("", {"comment": {"crates/a.rs": 1}}))
+        failures, kept = self.held(3, 2, tighten=True)
+        self.assertIn("scripts/ratchets.json is unchanged", failures)
+        self.assertEqual(kept, {"comment": {"crates/a.rs": 2}})
 
 
 if __name__ == "__main__":
