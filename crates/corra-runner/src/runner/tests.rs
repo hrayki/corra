@@ -1826,3 +1826,52 @@ async fn a_message_an_idle_agent_ignores_goes_back_instead_of_holding_the_thread
         "{events:?}"
     );
 }
+
+#[test]
+fn a_thread_started_without_the_hub_follows_the_shared_and_project_rules_last_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let copy = r.log.copy().unwrap().clone();
+    r.copy = Some(crate::copy::Sync::with_copy(copy));
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    let project = Project {
+        rules: "Run the tests.".into(),
+        ..r.local_project(&r.local_machine())
+    };
+    let shared = SharedSession {
+        rules: "Keep it short.".into(),
+        git_name: "Robin".into(),
+        ..Default::default()
+    };
+    r.on_hub(
+        corra_proto::runner::HubMsg::Pulled {
+            items: vec![corra_proto::runner::CopyItem::Project {
+                n: 1,
+                project: project.clone(),
+            }],
+            last: 1,
+            more: false,
+        },
+        &tx,
+    );
+    r.on_hub(
+        corra_proto::runner::HubMsg::Shared {
+            shared: shared.clone(),
+        },
+        &tx,
+    );
+    drop(r);
+    let mut r = test_runner(dir.path());
+    let copy = r.log.copy().unwrap().clone();
+    r.copy = Some(crate::copy::Sync::with_copy(copy));
+    let spec = r.offline_spec(
+        new_id(),
+        project.id,
+        AgentKind::Claude,
+        "~".into(),
+        AgentSettings::default(),
+    );
+    assert_eq!(spec.shared, Some(shared));
+    assert_eq!(spec.rules, "Run the tests.");
+}

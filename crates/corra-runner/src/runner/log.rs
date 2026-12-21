@@ -241,6 +241,19 @@ impl EventLog {
         self.folder(&spec.cwd);
     }
 
+    pub(super) fn shared(&self) -> Option<SharedSession> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.shared(),
+            Storage::Queue(_) => None,
+        }
+    }
+
+    pub(super) fn keep_shared(&self, shared: &SharedSession) {
+        if let Storage::Copy { local, .. } = &self.storage {
+            local.keep_shared(shared);
+        }
+    }
+
     pub(super) fn folder(&self, cwd: &str) {
         if let Storage::Copy { local, .. } = &self.storage {
             noted(local.record_folder(cwd), "record a folder");

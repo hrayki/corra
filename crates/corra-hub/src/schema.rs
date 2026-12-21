@@ -175,6 +175,7 @@ const MIGRATIONS: &[Migration] = &[
     fit_stored_modes,
     usage_by_account,
     lost_sessions,
+    daytona_disks,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2134,6 +2135,14 @@ fn lost_sessions(tx: &Transaction) -> Result<()> {
           WHERE thread IN (SELECT id FROM threads) AND kind = 'turn_completed'
             AND instr(data, 'saved conversation was kept') > 0 AND json_valid(data)",
         [],
+    )?;
+    Ok(())
+}
+
+fn daytona_disks(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE projects SET disk_gb = NULL WHERE provider = 'daytona';
+         UPDATE machines SET disk_gb = NULL WHERE provider = 'daytona';",
     )?;
     Ok(())
 }

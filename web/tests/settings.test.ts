@@ -241,6 +241,22 @@ test('the Android phone switch turns the hub phone on and offers its size', asyn
   }
 })
 
+test('the phone waits for the key it runs on and never shows as another machine', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html?phone-key-missing#/settings/machines`)
+    const toggle = page.getByRole('switch', { name: 'Android phone', exact: true })
+    await toggle.waitFor({ timeout: 5000 })
+    assert.equal(await toggle.isDisabled(), true)
+    await page.getByText('It runs on Agent37: add its key in Keys first.').waitFor({ timeout: 1000 })
+    await page.getByText('orphan-vm').waitFor({ timeout: 1000 })
+    assert.equal(await page.getByText('corra-phone-1').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
 test('shared rules keep unsaved text across tab switches and hub reconnects', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   const page = await context.newPage()

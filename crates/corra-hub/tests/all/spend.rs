@@ -242,21 +242,59 @@ async fn agent37_performance_and_a_chosen_disk_are_priced_as_billed() {
 }
 
 #[tokio::test]
-async fn sprites_and_e2b_are_priced_at_the_shapes_their_providers_make() {
-    let hour = HOUR;
-    let sprites =
-        pricing::machine_cost("sprites", Some("sprite"), "4x8", None, false, hour).unwrap();
-    let expected = (pricing::SPRITES_CPUS * pricing::SPRITES_CPU.usd
-        + pricing::SPRITES_MEMORY_GB * pricing::SPRITES_MEMORY.usd
-        + pricing::SPRITES_DISK_GB * pricing::SPRITES_HOT_STORAGE.usd)
-        * (hour as f64 / 3_600_000.0);
-    assert!(
-        (sprites - expected).abs() < 1e-12,
-        "{sprites} vs {expected}"
-    );
-    let e2b = pricing::machine_cost("e2b", Some("sandbox"), "4x8", None, false, hour).unwrap();
-    let expected = (pricing::E2B_CPUS * pricing::E2B_CPU.usd
-        + pricing::E2B_MEMORY_GB * pricing::E2B_MEMORY.usd)
-        * (hour as f64 / 1000.0);
-    assert!((e2b - expected).abs() < 1e-12, "{e2b} vs {expected}");
+async fn sprites_and_e2b_are_priced_at_the_machine_they_made_not_the_projects_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = open(&path).await;
+    for (provider, kind, usual, info, real) in [
+        ("sprites", "sprite", "8x8", (4, 15_900), "4x15.5"),
+        ("e2b", "sandbox", "2x0.5", (8, 7_950), "8x8"),
+    ] {
+        let id = machine(
+            &db,
+            provider,
+            provider,
+            kind,
+            "4x8",
+            MachineStatus::Creating,
+        )
+        .await;
+        db.set_machine_awake(id, Some(T0)).await.unwrap();
+        let row = |r: corra_proto::app::UsageReport| {
+            r.machines.into_iter().find(|m| m.machine == id).unwrap()
+        };
+        let before = row(report(&db, T0 + HOUR).await);
+        assert_eq!(before.size, usual);
+        let info: MachineInfo = serde_json::from_value(serde_json::json!({
+            "hostname": "h", "os": "Linux", "cpus": info.0, "memory_mb": info.1,
+            "runner_version": "0.1.0", "home": "/root", "agents": []
+        }))
+        .unwrap();
+        db.set_machine_info(id, &info).await.unwrap();
+        let after = row(report(&db, T0 + HOUR).await);
+        assert_eq!(after.size, real);
+        let want = pricing::machine_cost(provider, Some(kind), real, None, false, HOUR).unwrap();
+        assert!((after.usd - want).abs() < 1e-12, "{} vs {want}", after.usd);
+        assert!(after.usd > before.usd, "{after:?} vs {before:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_machines_billed_on_their_use_are_shown_as_at_most() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = open(&path).await;
+    for provider in ["modal", "daytona", "sprites", "e2b", "agent37"] {
+        let id = machine(&db, provider, provider, "", "4x8", MachineStatus::Creating).await;
+        db.set_machine_awake(id, Some(T0)).await.unwrap();
+    }
+    let mut at_most: Vec<String> = report(&db, T0 + HOUR)
+        .await
+        .machines
+        .into_iter()
+        .filter(|m| m.at_most)
+        .map(|m| m.provider)
+        .collect();
+    at_most.sort();
+    assert_eq!(at_most, ["daytona", "modal", "sprites"]);
 }

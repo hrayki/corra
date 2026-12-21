@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
-    MachineId, MachineInfo, Project, ProjectId, RequestResponse, StartSpec, Thread, ThreadId,
-    ThreadStatus,
+    MachineId, MachineInfo, Project, ProjectId, RequestResponse, SharedSession, StartSpec, Thread,
+    ThreadId, ThreadStatus,
 };
 
 pub const MAX_MESSAGE: usize = 64 << 20;
@@ -307,6 +307,9 @@ pub enum HubMsg {
         api: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         github: Option<GhSignIn>,
+    },
+    Shared {
+        shared: SharedSession,
     },
     Ack {
         thread: ThreadId,

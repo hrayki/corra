@@ -7,11 +7,10 @@ use crate::agents::session;
 use crate::agents::{Message, SessionCtx};
 
 pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
-    session::content(
-        input,
-        &crate::images::Shelf::here(),
-        |media_type, data| json!({ "type": "image", "mimeType": media_type, "data": data }),
-    )
+    session::content(input, &crate::images::Shelf::here(), |i, shelf| {
+        let data = session::image_data(i, shelf)?;
+        Ok(json!({ "type": "image", "mimeType": i.media_type, "data": data }))
+    })
 }
 
 pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<u64> {

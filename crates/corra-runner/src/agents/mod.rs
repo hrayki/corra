@@ -420,9 +420,8 @@ pub async fn prepare_input(
     out: &session::Out,
     shelf: &crate::images::Shelf,
     agent: AgentKind,
-    model: Option<&str>,
 ) -> Vec<InputPart> {
-    prepare_input_with(input, out, shelf, agent, model, true).await
+    prepare_input_with(input, out, shelf, agent, true).await
 }
 
 async fn prepare_initial_input(
@@ -430,9 +429,8 @@ async fn prepare_initial_input(
     out: &session::Out,
     shelf: &crate::images::Shelf,
     agent: AgentKind,
-    model: Option<&str>,
 ) -> Vec<InputPart> {
-    prepare_input_with(input, out, shelf, agent, model, false).await
+    prepare_input_with(input, out, shelf, agent, false).await
 }
 
 async fn prepare_input_with(
@@ -440,7 +438,6 @@ async fn prepare_input_with(
     out: &session::Out,
     shelf: &crate::images::Shelf,
     agent: AgentKind,
-    model: Option<&str>,
     mark_running: bool,
 ) -> Vec<InputPart> {
     let mut remaining = input.iter().filter(|p| crate::images::is_image(p)).count();
@@ -451,7 +448,7 @@ async fn prepare_input_with(
         out.status(ThreadStatus::Running);
     }
     let harness = HarnessInfo::of(agent);
-    let limits = harness.images.of(model).clone();
+    let limits = harness.images.of(out.model().as_deref()).clone();
     let mut held = out.held();
     let mut no_room = vec![];
     let mut parts = Vec::with_capacity(input.len());
@@ -512,7 +509,6 @@ fn prepare_sends(ctx: &mut SessionCtx) {
     let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
     let out = ctx.out.clone();
     let agent = ctx.spec.agent;
-    let mut model = ctx.spec.settings.model.clone();
     let shelf = crate::images::Shelf::here();
     tokio::spawn(async move {
         loop {
@@ -530,14 +526,16 @@ fn prepare_sends(ctx: &mut SessionCtx) {
                     input,
                     settings,
                 } => {
-                    if let Some(m) = settings.as_ref().and_then(|s| s.model.clone()) {
-                        model = Some(m);
-                    }
+                    out.uses_model(settings.as_ref().and_then(|s| s.model.as_ref()));
                     SessionCmd::Send {
                         id,
-                        input: prepare_input(input, &out, &shelf, agent, model.as_deref()).await,
+                        input: prepare_input(input, &out, &shelf, agent).await,
                         settings,
                     }
+                }
+                SessionCmd::Settings(s) => {
+                    out.uses_model(s.model.as_ref());
+                    SessionCmd::Settings(s)
                 }
                 other => other,
             };
@@ -550,13 +548,11 @@ fn prepare_sends(ctx: &mut SessionCtx) {
 
 pub fn spawn(mut ctx: SessionCtx) {
     tokio::spawn(async move {
+        ctx.out.uses_model(ctx.spec.settings.model.as_ref());
         prepare_sends(&mut ctx);
         if let Some(Message { id, input }) = ctx.initial.take() {
-            let model = ctx.spec.settings.model.clone();
             let shelf = crate::images::Shelf::here();
-            let input =
-                prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent, model.as_deref())
-                    .await;
+            let input = prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent).await;
             ctx.initial = Some(Message { id, input });
         }
         for p in crate::git::ensure_repos_with_proxy(
@@ -692,7 +688,6 @@ mod tests {
             &out,
             &shelf,
             AgentKind::Claude,
-            None,
         )
         .await;
         let [
@@ -719,18 +714,18 @@ mod tests {
         let said = notices(&mut rx);
         assert!(said.iter().any(|n| n.contains("broken.png")), "{said:?}");
 
-        let blocks = session::content(
-            &got,
-            &shelf,
-            |media_type, data| serde_json::json!({ "image": media_type, "bytes": data.len() }),
-        );
+        let blocks = session::content(&got, &shelf, |i, _| {
+            Ok(serde_json::json!({ "image": i.media_type }))
+        });
         assert!(blocks[0]["text"].as_str().unwrap().contains("shot.png"));
         assert_eq!(blocks[1]["image"], "image/png");
         let gone = InputPart::StoredImage(corra_proto::images::ImageRef {
             sha256: "0".repeat(64),
             ..image.clone()
         });
-        let missing = session::content(&[gone], &shelf, |_, _| serde_json::json!({}));
+        let missing = session::content(&[gone], &shelf, |i, shelf| {
+            Ok(serde_json::json!(session::image_data(i, shelf)?))
+        });
         assert!(
             missing[0]["text"]
                 .as_str()
@@ -754,7 +749,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let out = session::Out::holding(tx, HarnessInfo::of(AgentKind::Claude).images.limits, full);
         let shot = image_file(dir.path(), "late.png", 64, 64);
-        let got = prepare_input(vec![shot.clone()], &out, &shelf, AgentKind::Claude, None).await;
+        let got = prepare_input(vec![shot.clone()], &out, &shelf, AgentKind::Claude).await;
         assert_eq!(got, [shot]);
         let said = notices(&mut rx);
         assert!(
@@ -764,12 +759,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn prepare_sends_closes_upstream_when_the_session_drops_its_receiver() {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (out_tx, _out_rx) = mpsc::unbounded_channel();
-        let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
-        let mut ctx = SessionCtx {
+    fn session(cmds: mpsc::UnboundedReceiver<SessionCmd>) -> SessionCtx {
+        let (out_tx, _) = mpsc::unbounded_channel();
+        let (hub_tx, _) = mpsc::unbounded_channel();
+        SessionCtx {
             baseline: Default::default(),
             tokens: None,
             hub_url: String::new(),
@@ -801,9 +794,49 @@ mod tests {
             cwd: PathBuf::from("/tmp"),
             extra_dirs: vec![],
             out: session::Out::new(out_tx),
-            cmds: rx,
+            cmds,
             initial: None,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_sent_after_a_model_change_is_sized_for_the_new_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut ctx = session(rx);
+        prepare_sends(&mut ctx);
+        let mut longest = vec![];
+        for model in ["claude-opus-5-6", "claude-haiku-4-5"] {
+            tx.send(SessionCmd::Settings(AgentSettings {
+                model: Some(model.into()),
+                ..Default::default()
+            }))
+            .unwrap();
+            tx.send(SessionCmd::Send {
+                id: corra_proto::message_id(None),
+                input: vec![image_file(dir.path(), "wide.png", 2400, 600)],
+                settings: None,
+            })
+            .unwrap();
+            assert!(matches!(
+                ctx.cmds.recv().await,
+                Some(SessionCmd::Settings(_))
+            ));
+            let Some(SessionCmd::Send { input, .. }) = ctx.cmds.recv().await else {
+                panic!("the message was lost");
+            };
+            let [InputPart::StoredImage(image)] = &input[..] else {
+                panic!("{input:?}");
+            };
+            longest.push(image.width.unwrap());
+        }
+        assert_eq!(longest, [2400, 1568]);
+    }
+
+    #[tokio::test]
+    async fn prepare_sends_closes_upstream_when_the_session_drops_its_receiver() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut ctx = session(rx);
         prepare_sends(&mut ctx);
         drop(ctx.cmds);
         assert!(
@@ -821,7 +854,7 @@ mod tests {
         let shot = image_file(dir.path(), "first.png", 64, 64);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let out = session::Out::new(tx);
-        let got = prepare_initial_input(vec![shot], &out, &shelf, AgentKind::Claude, None).await;
+        let got = prepare_initial_input(vec![shot], &out, &shelf, AgentKind::Claude).await;
         assert!(matches!(&got[..], [InputPart::StoredImage(_)]));
         assert!(
             rx.try_recv().is_err(),

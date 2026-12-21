@@ -15,13 +15,16 @@ import type { HarnessInfo } from '../../src/proto/HarnessInfo'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
+const params = new URLSearchParams(location.search)
+
 const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>): ProviderInfo => ({
   ...p,
   about: '',
   credentials: [],
   kinds: [],
   connected: true,
-  sleep_keeps_machine: !p.creates_machines,
+  billed: '',
+  changes: '',
 })
 
 const machine = (m: Partial<Machine> & Pick<Machine, 'id' | 'name' | 'provider' | 'status'>): Machine => ({
@@ -81,6 +84,7 @@ const harnesses = [
 
 const providers = [
   provider({ name: 'modal', label: 'Modal', creates_machines: true }),
+  { ...provider({ name: 'agent37', label: 'Agent37', creates_machines: true }), connected: !params.has('phone-key-missing') },
   provider({ name: 'existing', label: 'Paired machine', creates_machines: false }),
 ]
 
@@ -159,6 +163,7 @@ const machines = [
     ephemeral: true,
     expires_at: Date.now() + 3600_000,
   }),
+  machine({ id: 'm-phone', name: 'corra-phone-1', provider: 'agent37', kind: 'android', status: 'asleep', created_at: 0 }),
 ]
 
 declare global {
@@ -167,7 +172,7 @@ declare global {
   }
 }
 
-const offline = new URLSearchParams(location.search).has('offline')
+const offline = params.has('offline')
 
 setState({
   hubLoaded: !offline,
@@ -175,6 +180,7 @@ setState({
   offline,
   conn: offline ? 'closed' : 'open',
   settings: initialSettings(),
+  phone: { enabled: false, user: false, provider: 'agent37', sizes: ['4x8', '4x16'] },
   local: {
     connected: offline,
     hubConnected: !offline,

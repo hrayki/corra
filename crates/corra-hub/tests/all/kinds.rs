@@ -13,6 +13,7 @@ use corra_proto::*;
 struct Fake {
     calls: Mutex<Vec<String>>,
     shares: bool,
+    fixed: bool,
 }
 
 #[async_trait]
@@ -69,6 +70,9 @@ impl Provider for Fake {
     }
     fn kinds_share_disk(&self) -> bool {
         self.shares
+    }
+    fn resizes_on_wake(&self) -> bool {
+        !self.fixed
     }
     async fn create(&self, _hub: &Hub, req: CreateRequest) -> Result<String> {
         self.calls
@@ -438,7 +442,7 @@ async fn a_project_disk_is_refused_where_no_kind_offers_one() {
     assert!(err.contains("no disk size to choose"), "{err}");
     assert_eq!(modal.disk_gb, None);
 
-    for provider in ["e2b", "sprites"] {
+    for provider in ["e2b", "sprites", "daytona"] {
         let mut other = hub
             .create_project(NewProject {
                 name: provider.into(),
@@ -454,30 +458,6 @@ async fn a_project_disk_is_refused_where_no_kind_offers_one() {
         );
         assert_eq!(other.disk_gb, None);
     }
-
-    let mut daytona = hub
-        .create_project(NewProject {
-            name: "d".into(),
-            provider: Some("daytona".into()),
-            disk_gb: Some(10),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(daytona.disk_gb, Some(10));
-    for disk in [11, 0] {
-        assert!(
-            hub.place_project(&mut daytona, None, None, None, Some(disk))
-                .is_err(),
-            "daytona accepted a {disk} GB disk"
-        );
-    }
-    hub.place_project(&mut daytona, Some("modal".into()), None, None, None)
-        .unwrap();
-    assert_eq!(
-        daytona.disk_gb, None,
-        "a kind with no disk choice clears it"
-    );
 }
 
 #[tokio::test]
@@ -536,11 +516,27 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
 
 #[tokio::test]
 async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
+    assert_eq!(
+        woken_after_a_change(false).await,
+        ("wake snap small 2x4".into(), "small 2x4".into())
+    );
+}
+
+#[tokio::test]
+async fn a_machine_its_provider_cannot_resize_keeps_the_size_it_was_made_with() {
+    assert_eq!(
+        woken_after_a_change(true).await,
+        ("wake snap big 4x8".into(), "big 4x8".into())
+    );
+}
+
+async fn woken_after_a_change(fixed: bool) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake) = setup_with(
         dir.path(),
         Fake {
             shares: true,
+            fixed,
             ..Default::default()
         },
     )
@@ -602,12 +598,9 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
     .await;
 
     let _ = hub.providers().start_for_project(&hub, &p).await;
-    assert_eq!(*fake.calls.lock().unwrap(), ["wake snap small 2x4"]);
     let after = hub.db().machine(m.id).await.unwrap().unwrap();
-    assert_eq!(
-        (after.kind.as_deref(), after.size.as_str()),
-        (Some("small"), "2x4")
-    );
+    let calls = fake.calls.lock().unwrap().join(", ");
+    (calls, format!("{} {}", after.kind.unwrap(), after.size))
 }
 
 async fn old_machine(hub: &HubRef, p: ProjectId, name: &str) -> MachineId {

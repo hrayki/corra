@@ -328,6 +328,7 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
             sync.place_ack(thread, seq, hub_seq).unwrap();
         }
         HubMsg::Welcome { .. }
+        | HubMsg::Shared { .. }
         | HubMsg::SaveSessions { .. }
         | HubMsg::Prompt { .. }
         | HubMsg::Interrupt { .. }

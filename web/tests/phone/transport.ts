@@ -38,7 +38,8 @@ const settings: HubSettings = {
   },
 }
 
-let current: PhoneStatus = { enabled: true, user: false, machine: 'm-phone', holder: 't-phone' }
+const base = { enabled: true, machine: 'm-phone', provider: 'agent37', sizes: ['4x8'] }
+let current: PhoneStatus = { ...base, user: false, holder: 't-phone' }
 let shotGate: Promise<void> | undefined
 let releaseHeldShot: (() => void) | undefined
 
@@ -61,7 +62,7 @@ export function call(c: Call): Promise<unknown> {
   calls.push(c)
   if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return Promise.resolve(structuredClone(current))
   if (c.op === 'phone_take_over') {
-    current = current.user ? { enabled: true, user: false, machine: 'm-phone' } : { enabled: true, user: true, machine: 'm-phone' }
+    current = current.user ? { ...base, user: false } : { ...base, user: true }
     return Promise.resolve(structuredClone(current))
   }
   if (c.op === 'phone') {

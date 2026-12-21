@@ -878,6 +878,7 @@ impl Hub {
         self.publish(Outbound::All(HubToApp::Settings {
             settings: settings.clone(),
         }));
+        self.share_with_copies();
     }
 
     pub fn shared_session(&self) -> SharedSession {
@@ -1500,6 +1501,21 @@ impl Hub {
             }
         }
         self.set_runner_copy(machine, conn_id, true);
+        let shared = self.shared_session();
+        tell(tx, HubMsg::Shared { shared });
+    }
+
+    fn share_with_copies(&self) {
+        let shared = self.shared_session();
+        let runners = self.runners.lock().unwrap();
+        for c in runners.values().filter(|c| c.ready && c.copy) {
+            tell(
+                &c.tx,
+                HubMsg::Shared {
+                    shared: shared.clone(),
+                },
+            );
+        }
     }
 
     pub(crate) async fn poll_changes(&self) -> Result<()> {

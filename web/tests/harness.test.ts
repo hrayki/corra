@@ -126,6 +126,12 @@ test('a remembered agent is kept only when it is installed on the target machine
   assert.equal(defaultAgent(undefined, 'opencode', all, machine([{ kind: 'opencode' }])), 'opencode')
 })
 
+test('a remembered agent Corra installs itself is kept on a machine that lacks it, and is no one else’s first choice', () => {
+  const all = [agy, codex]
+  assert.equal(defaultAgent(undefined, 'antigravity', all, machine([{ kind: 'codex' }])), 'antigravity')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'codex' }])), 'codex')
+})
+
 test('a codex-only machine picks codex and an opencode-only machine picks opencode', () => {
   const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
   const all = [claude, agy, codex, opencode]

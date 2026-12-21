@@ -84,6 +84,16 @@ impl Local {
         id
     }
 
+    pub fn shared(&self) -> Option<SharedSession> {
+        serde_json::from_str(&self.meta_get("shared")?).ok()
+    }
+
+    pub fn keep_shared(&self, shared: &SharedSession) {
+        if let Err(e) = self.meta_set("shared", &corra_core::json(shared)) {
+            tracing::warn!("couldn't save the shared agent settings in the copy: {e:#}");
+        }
+    }
+
     pub fn record_folder(&self, path: &str) -> Result<()> {
         let trimmed = path.trim();
         if trimmed.is_empty() {

@@ -267,8 +267,13 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
     }
     let mut events = vec![];
     let mut turn: Option<String> = None;
+    let mut anchor: Option<String> = None;
     let mut last_ts = 0;
-    let end = |events: &mut Vec<(i64, Event)>, turn: &mut Option<String>, ts: i64| {
+    let end = |events: &mut Vec<(i64, Event)>,
+               turn: &mut Option<String>,
+               anchor: &mut Option<String>,
+               ts: i64| {
+        let anchor = anchor.take();
         if let Some(t) = turn.take() {
             events.push((
                 ts,
@@ -277,7 +282,7 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
                     outcome: TurnOutcome::Completed,
                     usage: None,
                     error: None,
-                    anchor: None,
+                    anchor,
                     resets_at: None,
                     summary: None,
                     session_lost: false,
@@ -306,7 +311,7 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
             continue;
         }
         if let Some(prompt) = prompt_text(v) {
-            end(&mut events, &mut turn, last_ts);
+            end(&mut events, &mut turn, &mut anchor, last_ts);
             let id = uuid::Uuid::now_v7().to_string();
             let input = vec![InputPart::Text { text: prompt }];
             events.push((
@@ -342,6 +347,9 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
             continue;
         };
         let base = v["uuid"].as_str().unwrap_or("").to_string();
+        if !base.is_empty() {
+            anchor = Some(base.clone());
+        }
         for (i, p) in parts.iter().enumerate() {
             let body = match p["type"].as_str() {
                 Some("text") => {
@@ -350,6 +358,13 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
                         continue;
                     }
                     ItemBody::AgentMessage { text }
+                }
+                Some("thinking") => {
+                    let text = p["thinking"].as_str().unwrap_or("").to_string();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    ItemBody::Reasoning { text }
                 }
                 Some("tool_use") => {
                     let id = p["id"].as_str().unwrap_or("");
@@ -390,6 +405,62 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
             ));
         }
     }
-    end(&mut events, &mut turn, last_ts);
+    end(&mut events, &mut turn, &mut anchor, last_ts);
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_imported_session_keeps_its_thinking_and_can_be_rewound_to_each_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("0b9d3f7a-4a54-4c57-9d3a-2f1a6f0c7e11.jsonl");
+        let line = |kind: &str, uuid: &str, content: Value| {
+            json!({
+                "type": kind, "uuid": uuid, "cwd": "/work", "timestamp": "2026-12-01T10:00:00.000Z",
+                "message": { "role": kind, "content": content }
+            })
+            .to_string()
+        };
+        let lines = [
+            line("user", "u1", json!("Fix the bug")),
+            line(
+                "assistant",
+                "a1",
+                json!([{ "type": "thinking", "thinking": "Look at the log.", "signature": "s" }]),
+            ),
+            line(
+                "assistant",
+                "a2",
+                json!([{ "type": "text", "text": "Fixed." }]),
+            ),
+            line("user", "u2", json!("And the docs")),
+            line(
+                "assistant",
+                "a3",
+                json!([{ "type": "text", "text": "Done." }]),
+            ),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let events = history(&describe(&path).unwrap()).unwrap();
+        let mut thoughts = vec![];
+        let mut anchors = vec![];
+        for (_, e) in events {
+            if let Event::ItemCompleted { item, .. } = &e
+                && let ItemBody::Reasoning { text } = &item.body
+            {
+                thoughts.push(text.clone());
+            }
+            if let Event::TurnCompleted { anchor, .. } = e {
+                anchors.push(anchor);
+            }
+        }
+        assert_eq!(thoughts, ["Look at the log."]);
+        assert_eq!(anchors, [Some("a2".into()), Some("a3".into())]);
+    }
 }

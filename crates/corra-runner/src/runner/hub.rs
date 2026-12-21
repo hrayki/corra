@@ -396,6 +396,7 @@ impl Runner {
     pub(super) fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
         match msg {
             HubMsg::Welcome { .. } => {}
+            HubMsg::Shared { shared } => self.log.keep_shared(&shared),
             HubMsg::Ack {
                 thread,
                 seq,
