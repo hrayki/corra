@@ -390,55 +390,40 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{exits, fifo, pids_written};
 
-    fn exits_within(pid: i32, ms: i32) -> bool {
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-        if fd < 0 {
-            return true;
-        }
-        let mut p = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut p, 1, ms) };
-        unsafe { libc::close(fd) };
-        ready == 1
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_setup_past_its_limit_is_stopped_with_what_it_started() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("setup.sh");
         let started = dir.path().join("started");
+        fifo(&started);
         std::fs::write(
             &script,
-            format!(
-                "sleep 600 &\necho $! > {}.tmp && mv {0}.tmp {0}\nwait\n",
-                started.display()
-            ),
+            format!("sleep 600 &\necho $! > {}\nwait\n", started.display()),
         )
         .unwrap();
-        let mut log = String::new();
-        let err = run(
-            Path::new("bash"),
-            &[&script.to_string_lossy()],
-            dir.path(),
-            &[],
-            Duration::from_secs(2),
-            &mut log,
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("took longer"), "{err:#}");
-        let pid: i32 = std::fs::read_to_string(&started)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let limit = Duration::from_secs(1800);
+        let mut pids = pids_written(&started, 1);
+        let running = tokio::spawn(async move {
+            let mut log = String::new();
+            run(
+                Path::new("bash"),
+                &[&script.to_string_lossy()],
+                dir.path(),
+                &[],
+                limit,
+                &mut log,
+            )
+            .await
+        });
+        let pid = pids.recv().await.unwrap();
+        tokio::time::advance(limit).await;
+        let err = running.await.unwrap().unwrap_err();
         assert!(
-            exits_within(pid, 5_000),
-            "the setup's sleep {pid} kept running"
+            err.to_string().contains("took longer than 30 minutes"),
+            "{err:#}"
         );
+        assert!(exits(pid).await, "the setup's sleep {pid} kept running");
     }
 }

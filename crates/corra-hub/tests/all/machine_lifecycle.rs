@@ -177,7 +177,7 @@ async fn attach_paired_machine(hub: &HubRef) -> (Machine, mpsc::UnboundedReceive
     (m, rx)
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(start_paused = true)]
 async fn concurrent_wake_project_runs_setup_once_for_a_paired_machine() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
@@ -289,7 +289,7 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
     assert!(done.ok);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(start_paused = true)]
 async fn rerun_setup_waits_for_an_in_flight_prepare_on_the_same_machine() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;

@@ -130,7 +130,8 @@ fn path_with(bin: &Path) -> std::ffi::OsString {
 fn phone_for_test_parts() -> (Phone, Tunnels, mpsc::UnboundedReceiver<RunnerMsg>) {
     let (tx, rx) = mpsc::unbounded_channel::<RunnerMsg>();
     let tunnels = Tunnels::new(tx.clone());
-    (Phone::new(tx, tunnels.clone()), tunnels, rx)
+    let poll = std::time::Duration::from_millis(1);
+    (Phone::new(tx, tunnels.clone(), poll), tunnels, rx)
 }
 
 fn phone_for_test() -> Phone {

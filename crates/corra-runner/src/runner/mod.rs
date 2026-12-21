@@ -195,7 +195,7 @@ fn phone_parts() -> (
 ) {
     let (phone_tx, phone_rx) = mpsc::unbounded_channel::<RunnerMsg>();
     let tunnels = tunnel::Tunnels::new(phone_tx.clone());
-    let phone = phone::Phone::new(phone_tx, tunnels.clone());
+    let phone = phone::Phone::new(phone_tx, tunnels.clone(), phone::SCREEN_POLL);
     (phone, tunnels, phone_rx)
 }
 

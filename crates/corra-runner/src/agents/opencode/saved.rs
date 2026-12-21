@@ -13,13 +13,30 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{ChildStderr, Command};
 use tokio::task::JoinHandle;
 
-pub(super) const WAIT: Duration = Duration::from_secs(120);
+#[derive(Clone, Copy)]
+pub(super) struct Waits {
+    run: Duration,
+    lock: Duration,
+}
+
+pub(super) const WAITS: Waits = Waits {
+    run: Duration::from_secs(120),
+    lock: Duration::from_millis(100),
+};
+
+impl Waits {
+    fn within(self, left: Duration) -> Waits {
+        Waits {
+            run: self.run.min(left),
+            ..self
+        }
+    }
+}
 const MOST: usize = 500;
 const SAID: usize = 8192;
 const CHILD_KEYS: [&str; 3] = ["sessionID", "sessionId", "childID"];
 const MISSING: &str = "Session not found";
 const LOCK_TRIES: u32 = 3;
-const LOCK_PAUSE: Duration = Duration::from_millis(100);
 
 static PARTS: AtomicU64 = AtomicU64::new(0);
 
@@ -44,10 +61,10 @@ pub(super) async fn export(
     cwd: &Path,
     session: &str,
     dir: &Path,
-    wait: Duration,
+    waits: Waits,
 ) -> Result<Vec<PathBuf>> {
     tokio::fs::create_dir_all(dir).await?;
-    let deadline = tokio::time::Instant::now() + wait * 3;
+    let deadline = tokio::time::Instant::now() + waits.run * 3;
     let mut files = vec![];
     let mut seen = HashSet::from([session.to_string()]);
     let mut queue = VecDeque::from([(session.to_string(), None::<String>)]);
@@ -58,7 +75,7 @@ pub(super) async fn export(
         }
         let to = export_file(dir, &id);
         let Some(children) =
-            export_one(bin, cwd, (&id, parent.as_deref()), &to, wait.min(left)).await?
+            export_one(bin, cwd, (&id, parent.as_deref()), &to, waits.within(left)).await?
         else {
             if parent.is_none() {
                 return Ok(vec![]);
@@ -80,7 +97,7 @@ async fn export_one(
     cwd: &Path,
     (id, parent): (&str, Option<&str>),
     to: &Path,
-    wait: Duration,
+    waits: Waits,
 ) -> Result<Option<BTreeSet<String>>> {
     let part = to.with_file_name(format!(
         ".{id}.{}-{}.part",
@@ -93,7 +110,7 @@ async fn export_one(
         &["session", "export", "--standalone", id][..],
         &["export", id][..],
     ] {
-        match export_as(bin, cwd, form, &part, wait).await {
+        match export_as(bin, cwd, form, &part, waits).await {
             Ok(()) => {
                 let (read, wanted, parent) =
                     (part.clone(), id.to_string(), parent.map(String::from));
@@ -121,22 +138,16 @@ async fn export_one(
     bail!("OpenCode couldn't export session {id}: {said}")
 }
 
-async fn export_as(
-    bin: &Path,
-    cwd: &Path,
-    args: &[&str],
-    part: &Path,
-    wait: Duration,
-) -> Result<()> {
+async fn export_as(bin: &Path, cwd: &Path, args: &[&str], part: &Path, waits: Waits) -> Result<()> {
     let dir = existing(cwd);
     let mut tries = 0;
     loop {
         tries += 1;
         let out = std::fs::File::create(part)?;
-        match run(bin, &dir, args, out.into(), wait).await {
+        match run(bin, &dir, args, out.into(), waits.run).await {
             Ok(()) => return Ok(()),
             Err(e) if locked(&e) && tries < LOCK_TRIES => {
-                tokio::time::sleep(LOCK_PAUSE * tries).await;
+                tokio::time::sleep(waits.lock * tries).await;
             }
             Err(e) => return Err(e.context("exporting the session")),
         }
@@ -325,12 +336,18 @@ impl<'de> Visitor<'de> for Walk<'_> {
     }
 }
 
-pub(super) async fn import(bin: &Path, cwd: &Path, dir: &Path, session: &str) -> Result<()> {
+pub(super) async fn import(
+    bin: &Path,
+    cwd: &Path,
+    dir: &Path,
+    session: &str,
+    waits: Waits,
+) -> Result<()> {
     let first = export_file(dir, session);
     if !first.is_file() {
         return Ok(());
     }
-    import_one(bin, cwd, &first).await?;
+    import_one(bin, cwd, &first, waits).await?;
     let (read, own) = (dir.to_path_buf(), session.to_string());
     let mut left = tokio::task::spawn_blocking(move || saved_children(&read, &own)).await?;
     let mut done = HashSet::from([session.to_string()]);
@@ -342,7 +359,7 @@ pub(super) async fn import(bin: &Path, cwd: &Path, dir: &Path, session: &str) ->
             break;
         }
         for (file, id, _) in ready {
-            match import_one(bin, cwd, &file).await {
+            match import_one(bin, cwd, &file, waits).await {
                 Ok(()) => {
                     done.insert(id);
                 }
@@ -379,7 +396,7 @@ fn saved_children(dir: &Path, session: &str) -> Vec<(PathBuf, String, String)> {
         .collect()
 }
 
-async fn import_one(bin: &Path, cwd: &Path, from: &Path) -> Result<()> {
+async fn import_one(bin: &Path, cwd: &Path, from: &Path, waits: Waits) -> Result<()> {
     let dir = existing(cwd);
     let mut said = String::new();
     let v2 = [
@@ -395,10 +412,10 @@ async fn import_one(bin: &Path, cwd: &Path, from: &Path) -> Result<()> {
         let mut tries = 0;
         loop {
             tries += 1;
-            match run(bin, &dir, form, Stdio::null(), WAIT).await {
+            match run(bin, &dir, form, Stdio::null(), waits.run).await {
                 Ok(()) => return Ok(()),
                 Err(e) if locked(&e) && tries < LOCK_TRIES => {
-                    tokio::time::sleep(LOCK_PAUSE * tries).await;
+                    tokio::time::sleep(waits.lock * tries).await;
                 }
                 Err(e) => {
                     said = format!("{e:#}");
@@ -421,6 +438,12 @@ fn existing(cwd: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{exits, fifo, pids_written};
+
+    const BRISK: Waits = Waits {
+        lock: Duration::from_millis(1),
+        ..WAITS
+    };
 
     fn fake(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -447,13 +470,13 @@ mod tests {
             tmp.path(),
             r#"[ "$1 $2 $3" = "session export --standalone" ] || exit 2; printf '{"info":{"id":"%s"},"messages":[{},{}]}' "$4""#,
         );
-        let files = export(&v2, tmp.path(), "ses_1", &dir, WAIT).await.unwrap();
+        let files = export(&v2, tmp.path(), "ses_1", &dir, WAITS).await.unwrap();
         assert_eq!(files, [dir.join("ses_1.json")]);
         let v1 = fake(
             tmp.path(),
             r#"[ "$1" = "export" ] || { echo 'Unexpected positional argument' >&2; exit 1; }; echo "Exporting session: $2" >&2; printf '{"info":{"id":"%s","directory":"%s"},"messages":[{"info":{"sessionID":"%s"}},{},{}]}' "$2" "$PWD" "$2""#,
         );
-        export(&v1, tmp.path(), "ses_1", &dir, WAIT).await.unwrap();
+        export(&v1, tmp.path(), "ses_1", &dir, WAITS).await.unwrap();
         let saved = std::fs::read_to_string(dir.join("ses_1.json")).unwrap();
         assert!(saved.contains(r#""id":"ses_1""#), "{saved}");
 
@@ -464,7 +487,9 @@ mod tests {
         ] {
             let bin = fake(tmp.path(), broken);
             assert!(
-                export(&bin, tmp.path(), "ses_1", &dir, WAIT).await.is_err(),
+                export(&bin, tmp.path(), "ses_1", &dir, WAITS)
+                    .await
+                    .is_err(),
                 "{broken}"
             );
             assert_eq!(
@@ -477,7 +502,7 @@ mod tests {
 
         let gone = fake(tmp.path(), r#"echo "Session not found: $4" >&2; exit 1"#);
         assert!(
-            export(&gone, tmp.path(), "ses_1", &dir, WAIT)
+            export(&gone, tmp.path(), "ses_1", &dir, WAITS)
                 .await
                 .unwrap()
                 .is_empty()
@@ -495,7 +520,7 @@ mod tests {
                 r#"n=$(cat {export_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {export_count:?}; if [ "$n" -lt 3 ]; then printf 'partial'; echo 'Error: database is locked' >&2; exit 1; fi; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#,
             ),
         );
-        let files = export(&exporter, tmp.path(), "ses_1", &dir, WAIT)
+        let files = export(&exporter, tmp.path(), "ses_1", &dir, BRISK)
             .await
             .unwrap();
         assert_eq!(files, [dir.join("ses_1.json")]);
@@ -512,7 +537,9 @@ mod tests {
                 r#"n=$(cat {import_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {import_count:?}; if [ "$n" -lt 3 ]; then echo 'Failed to execute statement: database is locked' >&2; exit 1; fi"#,
             ),
         );
-        import(&importer, tmp.path(), &dir, "ses_1").await.unwrap();
+        import(&importer, tmp.path(), &dir, "ses_1", BRISK)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&import_count).unwrap().trim(), "3");
     }
 
@@ -527,7 +554,7 @@ mod tests {
                 r#"n=$(cat {export_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {export_count:?}; echo 'Error: database is locked' >&2; exit 1"#,
             ),
         );
-        let err = export(&exporter, tmp.path(), "ses_1", &dir, WAIT)
+        let err = export(&exporter, tmp.path(), "ses_1", &dir, BRISK)
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("database is locked"), "{err:#}");
@@ -550,7 +577,7 @@ mod tests {
                 r#"n=$(cat {import_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {import_count:?}; echo 'Error: database is locked' >&2; exit 1"#,
             ),
         );
-        let err = import(&importer, tmp.path(), &dir, "ses_1")
+        let err = import(&importer, tmp.path(), &dir, "ses_1", BRISK)
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("database is locked"), "{err:#}");
@@ -574,7 +601,9 @@ mod tests {
   *) echo "Session not found: $4" >&2; exit 1 ;;
 esac"#,
         );
-        let mut files = export(&bin, tmp.path(), "ses_p", &dir, WAIT).await.unwrap();
+        let mut files = export(&bin, tmp.path(), "ses_p", &dir, WAITS)
+            .await
+            .unwrap();
         files.sort();
         assert_eq!(
             files,
@@ -593,66 +622,61 @@ esac"#,
                 r#"f="$6"; id=$(basename "$f" .json); parent=$(sed -n 's/.*"parentID":"\([^"]*\)".*/\1/p' "$f"); if [ -n "$parent" ] && ! grep -qx "$parent" {log:?}; then echo "Not Found" >&2; exit 1; fi; echo "$id" >> {log:?}"#,
             ),
         );
-        import(&importer, tmp.path(), &dir, "ses_p").await.unwrap();
+        import(&importer, tmp.path(), &dir, "ses_p", WAITS)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
             "ses_p\nses_c\nses_g\n"
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_hung_export_is_stopped_and_counts_as_failed() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = export_dir(tmp.path(), "ses_1").unwrap();
-        let pid = tmp.path().join("pid");
-        for (body, hangs) in [
-            (format!("echo $$ > {pid:?}; exec sleep 600"), true),
-            (format!("sleep 600 & echo $! > {pid:?}; wait"), true),
-            (
-                format!(
-                    r#"sleep 600 & echo $! > {pid:?}; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#
-                ),
-                false,
-            ),
+        let started = tmp.path().join("started");
+        fifo(&started);
+        for body in [
+            format!("echo $$ > {started:?}; exec sleep 600"),
+            format!("sleep 600 & echo $! > {started:?}; wait"),
         ] {
             let bin = fake(tmp.path(), &body);
-            let done = tokio::time::timeout(
-                Duration::from_secs(30),
-                export(&bin, tmp.path(), "ses_1", &dir, Duration::from_secs(2)),
-            )
-            .await
-            .expect("a hung export is stopped");
-            let pid: i32 = std::fs::read_to_string(&pid)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-            if fd >= 0 {
-                use std::os::fd::FromRawFd;
-                let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
-                let exited = unsafe {
-                    tokio::io::unix::AsyncFd::register_with_interest(
-                        fd,
-                        tokio::io::Interest::READABLE,
-                    )
-                }
-                .unwrap();
-                tokio::time::timeout(Duration::from_secs(5), exited.readable())
-                    .await
-                    .unwrap_or_else(|_| {
-                        panic!("{body}: nothing the export started is left running")
-                    })
-                    .unwrap()
-                    .retain_ready();
+            let mut pids = pids_written(&started, 2);
+            let exporting = {
+                let (cwd, dir) = (tmp.path().to_path_buf(), dir.clone());
+                tokio::spawn(async move { export(&bin, &cwd, "ses_1", &dir, WAITS).await })
+            };
+            for _ in 0..2 {
+                let pid = pids.recv().await.unwrap();
+                tokio::time::advance(WAITS.run).await;
+                assert!(exits(pid).await, "{body}: {pid} is left running");
             }
-            if hangs {
-                assert!(done.is_err(), "{body}");
-            } else {
-                assert_eq!(done.unwrap(), [dir.join("ses_1.json")], "{body}");
-            }
+            let err = exporting.await.unwrap().unwrap_err();
+            assert!(format!("{err:#}").contains("took longer"), "{err:#}");
             assert!(ids(&dir).iter().all(|n| !n.ends_with(".part")), "{body}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_export_that_leaves_something_running_counts_and_what_it_left_is_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(tmp.path(), "ses_1").unwrap();
+        let started = tmp.path().join("started");
+        fifo(&started);
+        let bin = fake(
+            tmp.path(),
+            &format!(
+                r#"sleep 600 & echo $! > {started:?}; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#
+            ),
+        );
+        let mut pids = pids_written(&started, 1);
+        let files = export(&bin, tmp.path(), "ses_1", &dir, WAITS)
+            .await
+            .unwrap();
+        assert_eq!(files, [dir.join("ses_1.json")]);
+        assert!(exits(pids.recv().await.unwrap()).await);
+        assert!(ids(&dir).iter().all(|n| !n.ends_with(".part")));
     }
 
     #[test]

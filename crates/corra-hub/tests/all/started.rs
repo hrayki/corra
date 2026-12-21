@@ -199,7 +199,7 @@ fn fake_runner(s: &mut Setup) -> mpsc::UnboundedReceiver<HubMsg> {
     seen
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn threads_started_together_wake_their_starter_once_with_every_reply() {
     let mut s = setup().await;
     let out = tool(
@@ -320,7 +320,7 @@ async fn after_the_batch(s: &mut Setup, review: ThreadId, docs: ThreadId, title:
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_error_wakes_a_batch_early_and_each_wakes_per_thread() {
     let mut s = setup().await;
     let out = tool(
@@ -379,7 +379,7 @@ async fn an_error_wakes_a_batch_early_and_each_wakes_per_thread() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_worktree_thread_gets_its_own_folder_and_branch_and_deleting_removes_it() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);
@@ -534,7 +534,7 @@ async fn compact(hub: &HubRef, thread: ThreadId) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_hubs_compaction_of_an_idle_thread_doesnt_wake_its_starter() {
     let mut s = setup().await;
     let out = tool(
@@ -561,7 +561,7 @@ async fn the_hubs_compaction_of_an_idle_thread_doesnt_wake_its_starter() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn threads_that_end_before_the_last_one_has_started_wake_their_starter_once() {
     let mut s = setup().await;
     let (hub, machine, lead_id) = (s.hub.clone(), s.machine, s.lead.id);
@@ -619,7 +619,7 @@ async fn trash(hub: &HubRef, thread: ThreadId) {
     .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deleting_a_thread_stops_and_deletes_the_threads_nested_under_it() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);
@@ -741,7 +741,7 @@ async fn a_thread_on_an_offline_machine_still_deletes_with_its_nested_threads() 
     assert!(s.hub.db().thread(s.lead.id).await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deleting_a_project_removes_its_worktrees_reminders_and_fresh_machines() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);

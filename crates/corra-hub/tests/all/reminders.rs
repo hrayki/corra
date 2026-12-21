@@ -8,7 +8,7 @@ use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reminders_schedule_persist_cancel_and_fire_once() {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {

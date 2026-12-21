@@ -33,7 +33,7 @@ fn runner_with(log: EventLog) -> Runner {
     let (bg_tx, _) = mpsc::unbounded_channel();
     let (phone_tx, _) = mpsc::unbounded_channel();
     let tunnels = crate::tunnel::Tunnels::new(phone_tx.clone());
-    let phone = crate::phone::Phone::new(phone_tx, tunnels.clone());
+    let phone = crate::phone::Phone::new(phone_tx, tunnels.clone(), crate::phone::SCREEN_POLL);
     let (link_tx, _) = mpsc::unbounded_channel();
     Runner {
         sessions: HashMap::new(),
