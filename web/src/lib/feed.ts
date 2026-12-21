@@ -117,13 +117,13 @@ export function dropPending(thread: string, id: number) {
   setState(produce((s) => model.dropPending(s, thread, id)))
 }
 
-export function restoreDraft(thread: string, texts: string[], replace = false) {
-  setState(produce((s) => model.restoreDraft(s, thread, texts, replace)))
+export function restoreDraft(thread: string, parts: InputPart[][], replace = false) {
+  setState(produce((s) => model.restoreDraft(s, thread, parts, replace)))
 }
 
 export function takeRestored(thread: string): DraftRestore | null {
   const cur = state.restore[thread]
-  if (!cur?.texts.length) return null
+  if (!cur?.parts.length) return null
   setState('restore', thread, undefined)
   return cur
 }
@@ -131,9 +131,16 @@ export function takeRestored(thread: string): DraftRestore | null {
 export async function stopThread(thread: string) {
   stoppedAt.set(thread, Date.now())
   const { unsent } = await call({ op: 'interrupt', thread })
-  restoreDraft(
-    thread,
-    unsent.map((q) => model.textOf(q.input)),
+  const back = new Set(unsent.map((q) => JSON.stringify(q.input)))
+  setState(
+    produce((s) => {
+      s.pending[thread] = (s.pending[thread] ?? []).filter((p) => p.queued || !back.has(JSON.stringify(p.parts)))
+      model.restoreDraft(
+        s,
+        thread,
+        unsent.map((q) => q.input),
+      )
+    }),
   )
 }
 
@@ -146,17 +153,17 @@ function returnUnread(thread: string, fresh: StoredEvent[]) {
   }
   const v = state.views[thread]
   if (!v) return
-  const texts: string[] = []
+  const parts: InputPart[][] = []
   for (const e of fresh) {
     if (e.kind === 'turn_completed') stoppedAt.delete(thread)
     if (e.kind !== 'unread' || e.ts < at) continue
     for (const t of v.turns) {
-      if (`${t.id}:input` === e.item) texts.push(model.textOf(t.input))
+      if (`${t.id}:input` === e.item) parts.push(t.input)
       for (const x of t.entries)
-        if (x.type === 'item' && x.item.id === e.item && x.item.body.type === 'user_message') texts.push(model.textOf(x.item.body.content))
+        if (x.type === 'item' && x.item.id === e.item && x.item.body.type === 'user_message') parts.push(x.item.body.content)
     }
   }
-  restoreDraft(thread, texts)
+  restoreDraft(thread, parts)
 }
 
 function addEvents(thread: string, events: StoredEvent[]) {

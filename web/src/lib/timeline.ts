@@ -106,8 +106,8 @@ export function hubNote(input: InputPart[]): string | null {
 }
 
 export function openRequest(v?: ThreadView): RequestView | undefined {
-  for (const t of v?.turns.filter((t) => !t.outcome) ?? []) {
-    const e = t.entries.find((e) => e.type === 'request' && !e.request.response)
+  for (const t of v?.turns ?? []) {
+    const e = [...(t.outcome ? [] : t.entries), ...t.after].find((e) => e.type === 'request' && !e.request.response)
     if (e?.type === 'request') return e.request
   }
   return undefined
@@ -270,12 +270,13 @@ export function apply(v: ThreadView, e: StoredEvent) {
     case 'request': {
       const t = turnOf(v, e.turn, e.ts)
       if (!t) break
-      t.entries.push({ type: 'request', request: { id: e.id, request: e.request } })
+      const into = t.outcome ? t.after : t.entries
+      into.push({ type: 'request', request: { id: e.id, request: e.request } })
       break
     }
     case 'request_resolved': {
       for (let i = v.turns.length - 1; i >= 0; i--) {
-        const r = v.turns[i].entries.find((x) => x.type === 'request' && x.request.id === e.id)
+        const r = [...v.turns[i].entries, ...v.turns[i].after].find((x) => x.type === 'request' && x.request.id === e.id)
         if (r && r.type === 'request') {
           r.request.response = e.response
           break

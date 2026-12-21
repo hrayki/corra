@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Page, Route } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -154,3 +154,39 @@ test('a project on a codex-only machine defaults a new thread to Codex', async (
     await context.close()
   }
 })
+
+for (const attached of [false, true])
+  test(`what you type while a new thread ${attached ? 'uploads its file' : 'is created'} stays in the box and isn't sent`, async () => {
+    const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+    const page = await context.newPage()
+    try {
+      await page.goto(`${base}tests/newthread/index.html`)
+      await loadDefault(page)
+      await page.waitForFunction(() => document.querySelector('button[aria-label="Project"]')?.textContent?.includes('alpha'))
+      await page.evaluate(() => {
+        const w = window as unknown as { holdCreate: Promise<void>; releaseCreate: () => void }
+        w.holdCreate = new Promise((resolve) => (w.releaseCreate = resolve))
+      })
+      const box = page.locator('[data-composer]')
+      await box.fill('quick original text')
+      let held: (r: Route) => void = () => {}
+      const reached = new Promise<Route>((resolve) => (held = resolve))
+      if (attached) {
+        await page.route('**/upload/t-created?**', (r) => held(r))
+        await page.getByLabel('Attach files').setInputFiles({ name: 'hello.txt', mimeType: 'text/plain', buffer: Buffer.from('test file') })
+      }
+      await page.getByRole('button', { name: 'Start', exact: true }).click()
+      await page.waitForFunction(() => window.newThreadCalls.some((c) => c.op === 'create_thread'))
+      await box.fill('private follow-up never submitted')
+      await page.evaluate(() => (window as unknown as { releaseCreate: () => void }).releaseCreate())
+      if (attached) await (await reached).fulfill({ json: { name: 'hello.txt', path: '/up/hello.txt', size: 9 } })
+      const op = attached ? 'send' : 'create_thread'
+      const sent = await page.waitForFunction((op) => window.newThreadCalls.find((c) => c.op === op && c.input?.length)?.input, op)
+      const words = ((await sent.jsonValue()) as { type: string; text?: string }[]).filter((p) => p.type === 'text').map((p) => p.text)
+      assert.deepEqual(words, ['quick original text'])
+      await page.waitForFunction(() => !(document.querySelector('button[aria-label="Start"]') as HTMLButtonElement | null)?.disabled)
+      assert.equal(await box.inputValue(), 'private follow-up never submitted')
+    } finally {
+      await context.close()
+    }
+  })

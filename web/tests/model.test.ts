@@ -262,7 +262,7 @@ test('a message the hub could not deliver comes back to the draft', () => {
     s.pending['t'].map((p) => p.id),
     [2],
   )
-  assert.deepEqual(s.restore['t'], { texts: ['first'], replace: false })
+  assert.deepEqual(s.restore['t'], { parts: [[{ type: 'text', text: 'first' }]], replace: false })
   reduce(s, { t: 'queue', thread: 't', items: [] })
   assert.deepEqual(s.pending['t'], [])
 })
@@ -273,7 +273,7 @@ test('a queued offline message the hub rejects comes back to the draft even afte
   reduce(s, { t: 'queue', thread: 't', items: [] })
   reduce(s, { t: 'not_sent', thread: 't', client_id: 'offline', input: [{ type: 'text', text: 'saved offline' }] })
   assert.deepEqual(s.queues['t'], [])
-  assert.deepEqual(s.restore['t'], { texts: ['saved offline'], replace: false })
+  assert.deepEqual(s.restore['t'], { parts: [[{ type: 'text', text: 'saved offline' }]], replace: false })
 })
 
 test('a user message arriving settles the oldest message still sending', () => {

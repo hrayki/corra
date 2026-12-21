@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::super::child::with_output;
 use super::super::{SessionCmd, SessionCtx, mcp};
 use super::auth::Auth;
+use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
 use super::stream::{Ask, AskKind, State, on_item_completed, tool_view};
@@ -25,18 +26,95 @@ impl std::error::Error for EndedTurn {}
 
 enum RpcKind {
     TurnStart,
-    Steer { item: String },
-    Interrupt,
+    Steer { msg: Msg, stopped: bool },
+    Interrupt { thread: String, turn: String },
     Compact,
+}
+
+#[derive(Clone)]
+struct Msg {
+    id: String,
+    seq: u64,
+    input: Vec<InputPart>,
+    shown: bool,
+}
+
+#[derive(PartialEq)]
+enum Native {
+    None,
+    Awaiting,
+    Active(String),
 }
 
 struct Driver {
     thread_id: String,
-    codex_turn_id: Option<String>,
+    native: Native,
+    ended: VecDeque<String>,
+    stop_asked: bool,
+    stopping: bool,
+    early: Vec<Msg>,
     pending: HashMap<u64, RpcKind>,
-    held: VecDeque<(String, Vec<InputPart>)>,
-    reserved: Option<(String, Vec<InputPart>)>,
+    held: VecDeque<Msg>,
+    reserved: Option<Msg>,
+    after: Option<ThreadStatus>,
+    seq: u64,
+    kids: Kids,
     current: mcp::CurrentTurn,
+}
+
+impl Driver {
+    fn msg(&mut self, input: Vec<InputPart>) -> Msg {
+        self.seq += 1;
+        Msg {
+            id: uuid::Uuid::now_v7().to_string(),
+            seq: self.seq,
+            input,
+            shown: false,
+        }
+    }
+
+    fn hold(&mut self, msg: Msg) {
+        let at = self
+            .held
+            .iter()
+            .position(|m| m.seq > msg.seq)
+            .unwrap_or(self.held.len());
+        self.held.insert(at, msg);
+    }
+
+    fn steering(&self) -> bool {
+        self.pending
+            .values()
+            .any(|k| matches!(k, RpcKind::Steer { .. }))
+    }
+
+    fn has_ended(&self, turn: &str) -> bool {
+        self.ended.iter().any(|t| t == turn)
+    }
+
+    fn end(&mut self, turn: &str) {
+        if self.ended.len() >= 64 {
+            self.ended.pop_front();
+        }
+        self.ended.push_back(turn.to_string());
+    }
+
+    fn owns(&self, params: &Value) -> bool {
+        match params["turnId"].as_str() {
+            None => true,
+            Some(t) => match &self.native {
+                Native::Active(a) => a == t,
+                Native::Awaiting => !self.has_ended(t),
+                Native::None => false,
+            },
+        }
+    }
+
+    fn child_of<'a>(&self, params: &'a Value) -> Option<&'a str> {
+        params["threadId"]
+            .as_str()
+            .filter(|t| !self.thread_id.is_empty() && *t != self.thread_id)
+    }
 }
 
 pub async fn run(mut ctx: SessionCtx) {
@@ -143,23 +221,29 @@ async fn talk(
     let mut st = State::new(ctx);
     let mut driver = Driver {
         thread_id: String::new(),
-        codex_turn_id: None,
+        native: Native::None,
+        ended: VecDeque::new(),
+        stop_asked: false,
+        stopping: false,
+        early: vec![],
         pending: HashMap::new(),
         held: VecDeque::new(),
         reserved: None,
+        after: None,
+        seq: 0,
+        kids: Kids::default(),
         current: current.clone(),
     };
     if let Some(input) = ctx.initial.take() {
-        driver.reserved = Some((uuid::Uuid::now_v7().to_string(), input));
+        driver.reserved = Some(driver.msg(input));
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
     if let Err(e) = start(ctx, rpc, &mut st, &mut driver, mcp_servers).await {
         return start_failed(ctx, &mut st, &mut driver, e).await;
     }
-    if let Some((turn, input)) = driver.reserved.take() {
-        start_turn(ctx, &mut st, turn, input.clone());
-        prompt(ctx, rpc, &mut st, &mut driver, &input).await?;
+    if let Some(msg) = driver.reserved.take() {
+        begin(ctx, rpc, &mut st, &mut driver, msg).await?;
     }
     while let Some(msg) = rpc.early.pop_front() {
         on_message(ctx, rpc, &mut st, &mut driver, msg).await?;
@@ -267,12 +351,10 @@ async fn start_failed(
         return Err(e);
     }
     let text = format!("{e:#}");
-    if let Some((turn, input)) = reserved {
-        start_turn(ctx, st, turn, input);
+    if let Some(msg) = reserved {
+        start_turn(ctx, st, msg.id, msg.input);
     }
-    for (id, _) in driver.held.drain(..) {
-        ctx.out.unread(&id);
-    }
+    give_back_all(ctx, st, driver);
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     ctx.out.status(ThreadStatus::Error);
     Err(EndedTurn(text).into())
@@ -287,7 +369,7 @@ async fn step(
     tokio::select! {
         msg = rpc.read() => {
             let Some(msg) = msg? else {
-                return Err(exited(ctx, st));
+                return Err(exited(ctx, st, driver));
             };
             on_message(ctx, rpc, st, driver, msg).await?;
         }
@@ -299,9 +381,40 @@ async fn step(
     Ok(true)
 }
 
-fn exited(ctx: &SessionCtx, st: &mut State) -> anyhow::Error {
+fn exited(ctx: &SessionCtx, st: &mut State, driver: &mut Driver) -> anyhow::Error {
+    give_back_all(ctx, st, driver);
+    driver.kids.clear(ctx);
     finish_turn(ctx, st, TurnOutcome::Failed, Some("Codex exited".into()));
     anyhow!("Codex exited")
+}
+
+fn give_back(ctx: &SessionCtx, st: &State, msg: Msg) {
+    if !msg.shown
+        && let Some(turn) = st.turns.open_or_last()
+    {
+        ctx.out.user_message(&turn, &msg.id, msg.input);
+    }
+    ctx.out.unread(&msg.id);
+}
+
+fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
+    let mut msgs = std::mem::take(&mut driver.early);
+    msgs.extend(driver.held.drain(..));
+    let steering: Vec<u64> = driver
+        .pending
+        .iter()
+        .filter(|(_, k)| matches!(k, RpcKind::Steer { .. }))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in steering {
+        if let Some(RpcKind::Steer { msg, .. }) = driver.pending.remove(&id) {
+            msgs.push(msg);
+        }
+    }
+    msgs.sort_by_key(|m| m.seq);
+    for msg in msgs {
+        give_back(ctx, st, msg);
+    }
 }
 
 fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
@@ -341,6 +454,19 @@ fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPa
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }
 
+async fn begin(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    msg: Msg,
+) -> Result<()> {
+    driver.after = None;
+    driver.kids.resume();
+    start_turn(ctx, st, msg.id, msg.input.clone());
+    prompt(ctx, rpc, st, driver, &msg.input).await
+}
+
 async fn prompt(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
@@ -348,6 +474,7 @@ async fn prompt(
     driver: &mut Driver,
     input: &[InputPart],
 ) -> Result<()> {
+    driver.native = Native::Awaiting;
     if is_compact(input) {
         st.compacting = true;
         let id = rpc
@@ -379,35 +506,127 @@ async fn prompt(
     Ok(())
 }
 
-async fn steer(
+fn show(ctx: &SessionCtx, st: &State, msg: &mut Msg) {
+    if msg.shown {
+        return;
+    }
+    if let Some(turn) = st.turns.open() {
+        ctx.out.user_message(turn, &msg.id, msg.input.clone());
+        msg.shown = true;
+    }
+}
+
+async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -> Result<()> {
+    let id = rpc
+        .request(
+            "turn/steer",
+            json!({
+                "threadId": driver.thread_id,
+                "input": user_input(&msg.input),
+                "expectedTurnId": expected,
+                "clientUserMessageId": msg.id,
+            }),
+        )
+        .await?;
+    driver.pending.insert(
+        id,
+        RpcKind::Steer {
+            msg,
+            stopped: false,
+        },
+    );
+    Ok(())
+}
+
+async fn interrupt(rpc: &mut Rpc, driver: &mut Driver, thread: String, turn: String) -> Result<()> {
+    let id = rpc
+        .request(
+            "turn/interrupt",
+            json!({ "threadId": thread, "turnId": turn }),
+        )
+        .await?;
+    driver
+        .pending
+        .insert(id, RpcKind::Interrupt { thread, turn });
+    Ok(())
+}
+
+async fn on_send(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
     input: Vec<InputPart>,
 ) -> Result<()> {
-    let Some(turn) = st.turns.open().cloned() else {
+    let msg = driver.msg(input);
+    if !st.turns.is_open() {
+        if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
+            return begin(ctx, rpc, st, driver, msg).await;
+        }
+        driver.hold(msg);
         return Ok(());
-    };
-    let item = uuid::Uuid::now_v7().to_string();
-    ctx.out.user_message(&turn, &item, input.clone());
-    let Some(expected) = driver.codex_turn_id.clone() else {
-        ctx.out.unread(&item);
+    }
+    if is_compact(&msg.input) || !st.asks.is_empty() || st.compacting || driver.stopping {
+        driver.hold(msg);
         return Ok(());
-    };
-    let id = rpc
-        .request(
-            "turn/steer",
-            json!({
-                "threadId": driver.thread_id,
-                "input": user_input(&input),
-                "expectedTurnId": expected,
-                "clientUserMessageId": item,
-            }),
-        )
-        .await?;
-    driver.pending.insert(id, RpcKind::Steer { item });
-    Ok(())
+    }
+    match &driver.native {
+        Native::Active(turn) => {
+            let turn = turn.clone();
+            steer(rpc, driver, msg, turn).await
+        }
+        Native::Awaiting => {
+            driver.early.push(msg);
+            Ok(())
+        }
+        Native::None => {
+            driver.hold(msg);
+            Ok(())
+        }
+    }
+}
+
+async fn on_interrupt(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+) -> Result<()> {
+    let mut msgs = std::mem::take(&mut driver.early);
+    msgs.extend(driver.held.drain(..));
+    for msg in msgs {
+        give_back(ctx, st, msg);
+    }
+    for kind in driver.pending.values_mut() {
+        if let RpcKind::Steer { stopped, .. } = kind {
+            *stopped = true;
+        }
+    }
+    let ids: Vec<String> = st.asks.ids();
+    for id in ids {
+        answer(ctx, rpc, st, &id, RequestResponse::Cancelled).await?;
+    }
+    for (child, turn) in driver.kids.stop_all() {
+        interrupt(rpc, driver, child, turn).await?;
+    }
+    if st.turns.is_open() {
+        driver.stopping = true;
+        match &driver.native {
+            Native::Active(turn) => {
+                let (thread, turn) = (driver.thread_id.clone(), turn.clone());
+                interrupt(rpc, driver, thread, turn).await?;
+            }
+            Native::Awaiting => driver.stop_asked = true,
+            Native::None => {
+                finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+                driver.stopping = false;
+                driver.after = Some(ThreadStatus::Idle);
+            }
+        }
+    } else {
+        driver.after = Some(ThreadStatus::Idle);
+    }
+    settle(ctx, rpc, st, driver).await
 }
 
 async fn on_command(
@@ -422,51 +641,20 @@ async fn on_command(
             if let Some(s) = settings {
                 apply_settings(ctx, rpc, st, driver, s).await;
             }
-            if st.turns.is_open() && st.asks.is_empty() && !is_compact(&input) {
-                steer(ctx, rpc, st, driver, input).await?;
-            } else if st.turns.is_open() || !st.asks.is_empty() {
-                let id = uuid::Uuid::now_v7().to_string();
-                if let Some(turn) = st.turns.open().cloned() {
-                    ctx.out.user_message(&turn, &id, input.clone());
-                }
-                driver.held.push_back((id, input));
-            } else {
-                start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
-                prompt(ctx, rpc, st, driver, &input).await?;
-            }
+            on_send(ctx, rpc, st, driver, input).await?;
         }
-        SessionCmd::Interrupt => {
-            for (id, _) in driver.held.drain(..) {
-                ctx.out.unread(&id);
-            }
-            let ids: Vec<String> = st.asks.ids();
-            for id in ids {
-                answer(ctx, rpc, st, &id, RequestResponse::Cancelled).await?;
-            }
-            if st.turns.is_open()
-                && let (Some(thread), Some(turn)) =
-                    (Some(driver.thread_id.clone()), driver.codex_turn_id.clone())
-            {
-                let id = rpc
-                    .request(
-                        "turn/interrupt",
-                        json!({ "threadId": thread, "turnId": turn }),
-                    )
-                    .await?;
-                driver.pending.insert(id, RpcKind::Interrupt);
-            }
-        }
+        SessionCmd::Interrupt => on_interrupt(ctx, rpc, st, driver).await?,
         SessionCmd::Respond { request, response } => {
             answer(ctx, rpc, st, &request, response).await?;
-            flush_held_as_steers(ctx, rpc, st, driver).await?;
+            asks_moved(ctx, rpc, st, driver).await?;
         }
         SessionCmd::Settings(s) => {
             apply_settings(ctx, rpc, st, driver, s).await;
+            asks_moved(ctx, rpc, st, driver).await?;
         }
         SessionCmd::Stop => {
-            for (id, _) in driver.held.drain(..) {
-                ctx.out.unread(&id);
-            }
+            give_back_all(ctx, st, driver);
+            driver.kids.clear(ctx);
             finish_turn(ctx, st, TurnOutcome::Interrupted, None);
             return Ok(false);
         }
@@ -475,21 +663,38 @@ async fn on_command(
     Ok(true)
 }
 
-async fn flush_held_as_steers(
+async fn asks_moved(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
 ) -> Result<()> {
-    if !st.turns.is_open() || !st.asks.is_empty() {
+    if !st.asks.is_empty() {
         return Ok(());
     }
-    while let Some((_, input)) = driver.held.front().cloned() {
-        if is_compact(&input) {
+    if !st.turns.is_open() {
+        driver.after.get_or_insert(ThreadStatus::Idle);
+        return settle(ctx, rpc, st, driver).await;
+    }
+    if driver.stopping || st.compacting {
+        return Ok(());
+    }
+    while let Some(front) = driver.held.front() {
+        if is_compact(&front.input) {
             break;
         }
-        driver.held.pop_front();
-        steer(ctx, rpc, st, driver, input).await?;
+        match &driver.native {
+            Native::Active(turn) => {
+                let turn = turn.clone();
+                let msg = driver.held.pop_front().unwrap();
+                steer(rpc, driver, msg, turn).await?;
+            }
+            Native::Awaiting => {
+                let msg = driver.held.pop_front().unwrap();
+                driver.early.push(msg);
+            }
+            Native::None => break,
+        }
     }
     Ok(())
 }
@@ -559,14 +764,8 @@ async fn answer(
         }
         (AskKind::Question { .. }, _) => json!({ "answers": {} }),
         (AskKind::Permissions { permissions }, RequestResponse::Allow { always }) => {
-            let mut granted = serde_json::Map::new();
-            for key in ["network", "fileSystem"] {
-                if !permissions[key].is_null() {
-                    granted.insert(key.into(), permissions[key].clone());
-                }
-            }
             json!({
-                "permissions": Value::Object(granted),
+                "permissions": granted(permissions),
                 "scope": if *always { "session" } else { "turn" },
             })
         }
@@ -595,18 +794,20 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         .end(&ctx.out, outcome, Some(usage), error, None, None);
 }
 
-async fn next_held(
+async fn settle(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
 ) -> Result<()> {
-    if st.turns.is_open() || !st.asks.is_empty() {
+    if st.turns.is_open() || !st.asks.is_empty() || driver.steering() {
         return Ok(());
     }
-    if let Some((_, input)) = driver.held.pop_front() {
-        start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
-        prompt(ctx, rpc, st, driver, &input).await?;
+    if let Some(msg) = driver.held.pop_front() {
+        return begin(ctx, rpc, st, driver, msg).await;
+    }
+    if let Some(status) = driver.after.take() {
+        ctx.out.status(status);
     }
     Ok(())
 }
@@ -630,17 +831,16 @@ async fn on_message(
             }
             Err(e) => rpc.reply_error(&id, -32000, &e).await?,
         },
-        (Some("item/commandExecution/requestApproval"), Some(id)) => {
-            on_command_approval(ctx, rpc, st, &id, &msg["params"]).await?;
-        }
-        (Some("item/fileChange/requestApproval"), Some(id)) => {
-            on_file_approval(ctx, rpc, st, &id, &msg["params"]).await?;
-        }
-        (Some("item/permissions/requestApproval"), Some(id)) => {
-            on_permissions(ctx, rpc, st, &id, &msg["params"]).await?;
-        }
-        (Some("item/tool/requestUserInput"), Some(id)) => {
-            on_question(ctx, st, id, &msg["params"]);
+        (
+            Some(
+                kind @ ("item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+                | "item/tool/requestUserInput"),
+            ),
+            Some(id),
+        ) => {
+            on_request(ctx, rpc, st, driver, kind, id, &msg["params"]).await?;
         }
         (Some(other), Some(id)) => {
             rpc.reply_error(&id, -32601, &format!("Corra doesn't handle {other}"))
@@ -654,8 +854,8 @@ async fn on_message(
                 return Ok(());
             };
             if let Some(kind) = driver.pending.remove(&n) {
-                on_reply(ctx, st, driver, kind, &msg);
-                next_held(ctx, rpc, st, driver).await?;
+                on_reply(ctx, rpc, st, driver, kind, &msg).await?;
+                settle(ctx, rpc, st, driver).await?;
             }
         }
         (None, None) => {}
@@ -663,52 +863,233 @@ async fn on_message(
     Ok(())
 }
 
-fn on_reply(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, kind: RpcKind, msg: &Value) {
-    if let Some(e) = msg.get("error") {
-        let text = e["message"]
-            .as_str()
-            .unwrap_or("Codex refused the request")
-            .to_string();
-        let is_compact_kind = matches!(kind, RpcKind::Compact);
+struct Route {
+    turn: String,
+    child: Option<String>,
+}
+
+impl Route {
+    fn tool_call(&self, params: &Value) -> Option<String> {
+        let item = params["itemId"].as_str().filter(|s| !s.is_empty())?;
+        Some(match &self.child {
+            Some(c) => children::item_id(c, item),
+            None => item.to_string(),
+        })
+    }
+}
+
+async fn on_request(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    kind: &str,
+    id: Value,
+    params: &Value,
+) -> Result<()> {
+    let child = driver.child_of(params).map(String::from);
+    let refused = driver.stopping || child.as_deref().is_some_and(|c| driver.kids.stopped(c));
+    if refused {
+        let decline = match kind {
+            "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+            "item/tool/requestUserInput" => json!({ "answers": {} }),
+            _ => json!({ "decision": "cancel" }),
+        };
+        return rpc.reply(&id, decline).await;
+    }
+    let turn = match (st.turns.open(), st.turns.last()) {
+        (Some(t), _) | (None, Some(t)) => t.clone(),
+        (None, None) => st.current_turn(ctx),
+    };
+    let route = Route { turn, child };
+    match kind {
+        "item/commandExecution/requestApproval" => {
+            on_command_approval(ctx, rpc, st, &route, &id, params).await
+        }
+        "item/fileChange/requestApproval" => {
+            on_file_approval(ctx, rpc, st, &route, &id, params).await
+        }
+        "item/permissions/requestApproval" => {
+            on_permissions(ctx, rpc, st, &route, &id, params).await
+        }
+        _ => {
+            if on_question(ctx, st, &route, id.clone(), params) {
+                return Ok(());
+            }
+            rpc.reply(&id, json!({ "answers": {} })).await
+        }
+    }
+}
+
+async fn on_reply(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    kind: RpcKind,
+    msg: &Value,
+) -> Result<()> {
+    let Some(e) = msg.get("error") else {
         match kind {
-            RpcKind::Steer { item } => ctx.out.unread(&item),
-            RpcKind::Interrupt => {
+            RpcKind::TurnStart => {
+                if let Some(t) = msg["result"]["turn"]["id"].as_str() {
+                    known(rpc, st, driver, t).await?;
+                }
+            }
+            RpcKind::Steer { mut msg, .. } => {
+                show(ctx, st, &mut msg);
+                if !msg.shown
+                    && let Some(turn) = st.turns.last()
+                {
+                    ctx.out.user_message(turn, &msg.id, msg.input);
+                }
+            }
+            RpcKind::Interrupt { .. } | RpcKind::Compact => {}
+        }
+        return Ok(());
+    };
+    let text = e["message"]
+        .as_str()
+        .unwrap_or("Codex refused the request")
+        .to_string();
+    match kind {
+        RpcKind::Steer { msg, stopped } => {
+            if e["code"].as_i64() == Some(-32600) && !stopped {
+                driver.hold(msg);
+            } else {
+                give_back(ctx, st, msg);
+            }
+        }
+        RpcKind::Interrupt { thread, turn } => {
+            if thread != driver.thread_id || driver.has_ended(&turn) {
+                tracing::debug!("codex didn't interrupt {thread} {turn}: {text}");
+            } else if text.contains("no active turn")
+                && driver.native == Native::Active(turn.clone())
+                && st.turns.is_open()
+            {
+                driver.end(&turn);
+                ended_turn(ctx, st, driver, TurnOutcome::Interrupted, None);
+            } else {
                 ctx.out.notice(
                     NoticeLevel::Warning,
                     format!("Codex didn't interrupt: {text}"),
                 );
             }
-            RpcKind::TurnStart | RpcKind::Compact => {
-                if is_compact_kind {
-                    st.compacting = false;
-                }
-                st.failed = Some(text);
-                if st.turns.is_open() {
-                    finish_turn(ctx, st, TurnOutcome::Failed, st.failed.clone());
-                    ctx.out.status(ThreadStatus::Error);
-                }
+        }
+        RpcKind::TurnStart | RpcKind::Compact => {
+            st.compacting = false;
+            st.failed = Some(text);
+            let early = std::mem::take(&mut driver.early);
+            for m in early {
+                driver.hold(m);
+            }
+            if st.turns.is_open() {
+                let failed = st.failed.clone();
+                ended_turn(ctx, st, driver, TurnOutcome::Failed, failed);
+            } else {
+                driver.native = Native::None;
             }
         }
-        return;
     }
-    if let RpcKind::TurnStart = kind
-        && let Some(t) = msg["result"]["turn"]["id"].as_str()
-    {
-        driver.codex_turn_id = Some(t.to_string());
-    }
+    Ok(())
 }
 
-async fn turn_completed(
+fn ended_turn(
+    ctx: &SessionCtx,
+    st: &mut State,
+    driver: &mut Driver,
+    outcome: TurnOutcome,
+    error: Option<String>,
+) {
+    driver.native = Native::None;
+    driver.stop_asked = false;
+    driver.stopping = false;
+    let early = std::mem::take(&mut driver.early);
+    for m in early {
+        driver.hold(m);
+    }
+    let failed = error.is_some();
+    finish_turn(ctx, st, outcome, error);
+    driver.after = Some(if failed {
+        ThreadStatus::Error
+    } else {
+        ThreadStatus::Idle
+    });
+    st.failed = None;
+    st.compacting = false;
+}
+
+async fn known(rpc: &mut Rpc, st: &mut State, driver: &mut Driver, turn: &str) -> Result<()> {
+    if driver.native != Native::Awaiting || driver.has_ended(turn) {
+        return Ok(());
+    }
+    driver.native = Native::Active(turn.to_string());
+    if driver.stop_asked {
+        driver.stop_asked = false;
+        let thread = driver.thread_id.clone();
+        return interrupt(rpc, driver, thread, turn.to_string()).await;
+    }
+    let early = std::mem::take(&mut driver.early);
+    for msg in early {
+        if st.compacting {
+            driver.hold(msg);
+        } else {
+            steer(rpc, driver, msg, turn.to_string()).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn turn_started(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
     params: &Value,
 ) -> Result<()> {
-    let turn = &params["turn"];
-    if turn["status"] == "inProgress" {
+    let Some(turn) = params["turn"]["id"].as_str() else {
+        return Ok(());
+    };
+    if driver.has_ended(turn) {
         return Ok(());
     }
+    match &driver.native {
+        Native::Awaiting => known(rpc, st, driver, turn).await?,
+        Native::None if !st.turns.is_open() => {
+            st.failed = None;
+            st.last_usage = None;
+            st.began = Some(std::time::Instant::now());
+            driver.after = None;
+            driver.kids.resume();
+            st.turns
+                .wake(&ctx.out, &st.settings, Some("Continued on its own.".into()));
+            driver.native = Native::Active(turn.to_string());
+        }
+        Native::None | Native::Active(_) => {}
+    }
+    Ok(())
+}
+
+fn turn_completed(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, params: &Value) {
+    let turn = &params["turn"];
+    if turn["status"] == "inProgress" {
+        return;
+    }
+    let Some(id) = turn["id"].as_str() else {
+        return;
+    };
+    if driver.has_ended(id) {
+        return;
+    }
+    let ours = match &driver.native {
+        Native::Active(a) => a == id,
+        Native::Awaiting => true,
+        Native::None => false,
+    };
+    if !ours || !st.turns.is_open() {
+        return;
+    }
+    driver.end(id);
     let error = turn["error"]["message"]
         .as_str()
         .map(String::from)
@@ -721,21 +1102,7 @@ async fn turn_completed(
         Some("interrupted") => (TurnOutcome::Interrupted, None),
         _ => (TurnOutcome::Completed, None),
     };
-    if let Some(d) = turn["durationMs"].as_u64()
-        && !st.turns.is_open()
-    {
-        let _ = d;
-    }
-    finish_turn(ctx, st, outcome, error.clone());
-    ctx.out.status(if error.is_some() {
-        ThreadStatus::Error
-    } else {
-        ThreadStatus::Idle
-    });
-    st.failed = None;
-    st.compacting = false;
-    next_held(ctx, rpc, st, driver).await?;
-    Ok(())
+    ended_turn(ctx, st, driver, outcome, error);
 }
 
 async fn on_notification(
@@ -746,19 +1113,87 @@ async fn on_notification(
     method: &str,
     params: &Value,
 ) -> Result<()> {
+    if method == "serverRequest/resolved" {
+        let request_id = params["requestId"].clone();
+        let found = st
+            .asks
+            .iter()
+            .find(|(_, a)| a.rpc == request_id)
+            .map(|(id, _)| id.clone());
+        if let Some(id) = found {
+            st.asks.take(&id);
+            st.asks.resolved(
+                &ctx.out,
+                &id,
+                RequestResponse::Cancelled,
+                st.turns.is_open(),
+            );
+            asks_moved(ctx, rpc, st, driver).await?;
+        }
+        return Ok(());
+    }
+    if method == "account/rateLimits/updated" {
+        if let Some(usage) = super::stream::windows_of(params, account_of(ctx, rpc)) {
+            ctx.out.usage(usage);
+        }
+        return Ok(());
+    }
+    if let Some(child) = driver.child_of(params) {
+        let child = child.to_string();
+        if let Next::Interrupt(turn) = driver
+            .kids
+            .on_notification(ctx, &st.turns, &child, method, params)
+        {
+            interrupt(rpc, driver, child, turn).await?;
+        }
+        return Ok(());
+    }
     match method {
-        "turn/started" => {
-            if let Some(t) = params["turn"]["id"].as_str() {
-                driver.codex_turn_id = Some(t.to_string());
-            }
-        }
+        "turn/started" => return turn_started(ctx, rpc, st, driver, params).await,
         "turn/completed" => {
-            turn_completed(ctx, rpc, st, driver, params).await?;
+            turn_completed(ctx, st, driver, params);
+            return settle(ctx, rpc, st, driver).await;
         }
+        "thread/name/updated" => {
+            if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
+                ctx.out.title(name.trim());
+            }
+            return Ok(());
+        }
+        "thread/tokenUsage/updated" => {
+            let usage = &params["tokenUsage"];
+            if st.turns.is_open() && driver.owns(params) {
+                st.last_usage = Some(usage["last"].clone());
+            }
+            ctx.out.context(
+                usage["total"]["totalTokens"].as_u64().unwrap_or(0),
+                usage["modelContextWindow"].as_u64(),
+            );
+            return Ok(());
+        }
+        "warning" | "configWarning" => {
+            if let Some(summary) = params["summary"].as_str() {
+                tracing::debug!("codex: {summary}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    if !st.turns.is_open() || !driver.owns(params) {
+        tracing::debug!("codex: dropped {method} for a turn that isn't running");
+        return Ok(());
+    }
+    match method {
         "item/started" => {
+            if let Some(turn) = st.turns.open().cloned() {
+                driver.kids.adopt(ctx, &turn, &params["item"]);
+            }
             on_item_started(ctx, st, &params["item"]);
         }
         "item/completed" => {
+            if let Some(turn) = st.turns.open().cloned() {
+                driver.kids.adopt(ctx, &turn, &params["item"]);
+            }
             on_item_completed(ctx, st, &params["item"]);
         }
         "item/agentMessage/delta" | "item/plan/delta" => {
@@ -774,25 +1209,6 @@ async fn on_notification(
                 t.output.push_str(d);
             }
         }
-        "thread/name/updated" => {
-            if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
-                ctx.out.title(name.trim());
-            }
-        }
-        "thread/tokenUsage/updated" => {
-            let usage = &params["tokenUsage"];
-            st.last_usage = Some(usage["last"].clone());
-            ctx.out.context(
-                usage["total"]["totalTokens"].as_u64().unwrap_or(0),
-                usage["modelContextWindow"].as_u64(),
-            );
-        }
-        "account/rateLimits/updated" => {
-            if let Some(usage) = super::stream::windows_of(params, account_of(ctx, rpc)) {
-                ctx.out.usage(usage);
-            }
-        }
-        "thread/compacted" => {}
         "error" => {
             let message = params["error"]["message"]
                 .as_str()
@@ -802,29 +1218,6 @@ async fn on_notification(
                 ctx.out.notice(NoticeLevel::Warning, message);
             } else {
                 st.failed = Some(message);
-            }
-        }
-        "serverRequest/resolved" => {
-            let request_id = params["requestId"].clone();
-            let found = st
-                .asks
-                .iter()
-                .find(|(_, a)| a.rpc == request_id)
-                .map(|(id, _)| id.clone());
-            if let Some(id) = found {
-                st.asks.take(&id);
-                st.asks.resolved(
-                    &ctx.out,
-                    &id,
-                    RequestResponse::Cancelled,
-                    st.turns.is_open(),
-                );
-                flush_held_as_steers(ctx, rpc, st, driver).await?;
-            }
-        }
-        "warning" | "configWarning" => {
-            if let Some(summary) = params["summary"].as_str() {
-                tracing::debug!("codex: {summary}");
             }
         }
         _ => {}
@@ -903,6 +1296,16 @@ fn on_delta(ctx: &SessionCtx, st: &mut State, params: &Value, thought: bool) {
     ctx.out.delta(turn, item_id, None, delta);
 }
 
+fn granted(permissions: &Value) -> Value {
+    let mut granted = serde_json::Map::new();
+    for key in ["network", "fileSystem"] {
+        if !permissions[key].is_null() {
+            granted.insert(key.into(), permissions[key].clone());
+        }
+    }
+    Value::Object(granted)
+}
+
 fn bypassing(st: &State) -> bool {
     st.settings.permission_mode.as_deref() == Some("bypassPermissions")
 }
@@ -911,6 +1314,7 @@ async fn on_command_approval(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
+    route: &Route,
     id: &Value,
     params: &Value,
 ) -> Result<()> {
@@ -918,8 +1322,7 @@ async fn on_command_approval(
         rpc.reply(id, json!({ "decision": "accept" })).await?;
         return Ok(());
     }
-    let item_id = params["itemId"].as_str().unwrap_or_default().to_string();
-    let turn = st.current_turn(ctx);
+    let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     let mut input = json!({
         "command": params["command"],
@@ -942,7 +1345,7 @@ async fn on_command_approval(
             tool: "Bash".into(),
             input,
             reason: None,
-            tool_call: (!item_id.is_empty()).then_some(item_id),
+            tool_call: route.tool_call(params),
         },
         Ask {
             rpc: id.clone(),
@@ -956,6 +1359,7 @@ async fn on_file_approval(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
+    route: &Route,
     id: &Value,
     params: &Value,
 ) -> Result<()> {
@@ -963,12 +1367,15 @@ async fn on_file_approval(
         rpc.reply(id, json!({ "decision": "accept" })).await?;
         return Ok(());
     }
-    let item_id = params["itemId"].as_str().unwrap_or_default().to_string();
-    let tracked = st.tools.get(&item_id);
+    let tracked = route
+        .child
+        .is_none()
+        .then(|| params["itemId"].as_str().and_then(|i| st.tools.get(i)))
+        .flatten();
     let input = tracked
         .map(|t| t.input.clone())
         .unwrap_or_else(|| json!({ "grantRoot": params["grantRoot"] }));
-    let turn = st.current_turn(ctx);
+    let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     st.asks.ask(
         &ctx.out,
@@ -978,7 +1385,7 @@ async fn on_file_approval(
             tool: "Edit".into(),
             input,
             reason: params["reason"].as_str().map(String::from),
-            tool_call: (!item_id.is_empty()).then_some(item_id),
+            tool_call: route.tool_call(params),
         },
         Ask {
             rpc: id.clone(),
@@ -992,26 +1399,19 @@ async fn on_permissions(
     ctx: &SessionCtx,
     rpc: &mut Rpc,
     st: &mut State,
+    route: &Route,
     id: &Value,
     params: &Value,
 ) -> Result<()> {
     if bypassing(st) {
-        let permissions = params["permissions"].clone();
-        let mut granted = serde_json::Map::new();
-        for key in ["network", "fileSystem"] {
-            if !permissions[key].is_null() {
-                granted.insert(key.into(), permissions[key].clone());
-            }
-        }
         rpc.reply(
             id,
-            json!({ "permissions": Value::Object(granted), "scope": "turn" }),
+            json!({ "permissions": granted(&params["permissions"]), "scope": "turn" }),
         )
         .await?;
         return Ok(());
     }
-    let item_id = params["itemId"].as_str().unwrap_or_default().to_string();
-    let turn = st.current_turn(ctx);
+    let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     st.asks.ask(
         &ctx.out,
@@ -1025,7 +1425,7 @@ async fn on_permissions(
                 "permissions": params["permissions"],
             }),
             reason: params["reason"].as_str().map(String::from),
-            tool_call: (!item_id.is_empty()).then_some(item_id),
+            tool_call: route.tool_call(params),
         },
         Ask {
             rpc: id.clone(),
@@ -1037,7 +1437,7 @@ async fn on_permissions(
     Ok(())
 }
 
-fn on_question(ctx: &SessionCtx, st: &mut State, id: Value, params: &Value) {
+fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, params: &Value) -> bool {
     let questions: Vec<Question> = params["questions"]
         .as_array()
         .into_iter()
@@ -1069,7 +1469,7 @@ fn on_question(ctx: &SessionCtx, st: &mut State, id: Value, params: &Value) {
         })
         .collect();
     if questions.is_empty() {
-        return;
+        return false;
     }
     let ids: Vec<String> = params["questions"]
         .as_array()
@@ -1077,7 +1477,7 @@ fn on_question(ctx: &SessionCtx, st: &mut State, id: Value, params: &Value) {
         .flatten()
         .map(|q| q["id"].as_str().unwrap_or_default().to_string())
         .collect();
-    let turn = st.current_turn(ctx);
+    let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     st.asks.ask(
         &ctx.out,
@@ -1089,4 +1489,5 @@ fn on_question(ctx: &SessionCtx, st: &mut State, id: Value, params: &Value) {
             kind: AskKind::Question { ids },
         },
     );
+    true
 }

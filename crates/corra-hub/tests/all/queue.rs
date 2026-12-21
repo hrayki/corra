@@ -1159,3 +1159,43 @@ async fn concurrent_sends_to_idle_threads_never_deliver_more_than_one_now() {
         assert!(matches!(prompt, HubMsg::Prompt { .. }), "{prompt:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_right_after_a_send_takes_the_message_back_before_it_reaches_the_machine() {
+    use corra_proto::runner::HubMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    let machine = new_id();
+    hub.db()
+        .modify_thread(thread, move |t| {
+            t.machine = Some(machine);
+            true
+        })
+        .await
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+
+    hub.send(thread, text("right away"), None, false)
+        .await
+        .unwrap();
+    let unsent = hub.interrupt(thread).await.unwrap();
+    assert_eq!(
+        unsent.iter().map(|q| q.input.clone()).collect::<Vec<_>>(),
+        [text("right away")]
+    );
+    for i in 0..5000 {
+        if !hub.delivering(thread).await {
+            break;
+        }
+        assert!(i < 4999, "delivery stayed in flight after stop");
+        tokio::task::yield_now().await;
+    }
+    while let Ok(m) = rx.try_recv() {
+        assert!(
+            !matches!(m, HubMsg::Prompt { .. }),
+            "the stopped message reached the machine"
+        );
+    }
+    assert_eq!(sent_notices(&hub, thread).await, 0);
+}

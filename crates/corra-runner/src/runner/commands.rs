@@ -94,22 +94,84 @@ impl Runner {
         true
     }
 
-    pub(super) fn interrupt(&mut self, thread: ThreadId) {
-        let active = if let Some(s) = self.sessions.get_mut(&thread) {
+    pub(super) fn interrupt(&mut self, thread: ThreadId, out: Option<&OutTx>) {
+        let active = self.sessions.get_mut(&thread).and_then(|s| {
             if matches!(
                 s.status,
                 ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
             ) {
                 s.interrupting = true;
-                true
+                let held = std::mem::take(&mut s.held);
+                s.returning.extend(held);
+                None
             } else {
-                false
+                Some(s.status)
             }
-        } else {
-            false
+        });
+        match (self.sessions.contains_key(&thread), active) {
+            (true, None) => {
+                self.cmd(thread, SessionCmd::Interrupt);
+                self.give_back(thread, out, false);
+            }
+            (_, status) => {
+                if let Some(out) = out {
+                    out.send(RunnerMsg::ThreadStatus {
+                        thread,
+                        status: status.unwrap_or(ThreadStatus::Idle),
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn give_back(&mut self, thread: ThreadId, out: Option<&OutTx>, ending: bool) {
+        let Some(s) = self.sessions.get_mut(&thread) else {
+            return;
         };
-        if active {
-            self.cmd(thread, SessionCmd::Interrupt);
+        if s.returning.is_empty() || (s.turn.is_none() && !ending) {
+            return;
+        }
+        let turn = s.turn.clone();
+        let returning = std::mem::take(&mut s.returning);
+        for held in returning {
+            let id = uuid::Uuid::now_v7().to_string();
+            let item = format!("{id}:input");
+            let mut events = vec![];
+            let own = turn.clone().unwrap_or_else(|| {
+                events.push(Event::TurnStarted {
+                    turn: id.clone(),
+                    input: held.input.clone(),
+                    settings: held.settings.clone().unwrap_or_default(),
+                    cause: None,
+                });
+                id.clone()
+            });
+            events.push(Event::ItemCompleted {
+                turn: own.clone(),
+                item: Item {
+                    id: item.clone(),
+                    parent: None,
+                    body: ItemBody::UserMessage {
+                        content: held.input,
+                    },
+                },
+            });
+            events.push(Event::Unread { item });
+            if turn.is_none() {
+                events.push(Event::TurnCompleted {
+                    turn: own,
+                    outcome: TurnOutcome::Interrupted,
+                    usage: None,
+                    error: None,
+                    anchor: None,
+                    resets_at: None,
+                    summary: None,
+                });
+            }
+            for event in events {
+                self.on_agent(thread, crate::agents::AgentOut::Event(event), out);
+            }
+            self.took(held.delivery, out);
         }
     }
 

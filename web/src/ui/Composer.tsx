@@ -26,7 +26,7 @@ import { deviceToken } from '../lib/auth'
 import { addPending, dropPending, settlePending, stopThread, takeRestored } from '../lib/feed'
 import { call } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
-import { isLocalThread } from '../lib/model'
+import { isLocalThread, textOf } from '../lib/model'
 import { state } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
@@ -138,6 +138,22 @@ function draftOf(key: string): Draft {
   return d
 }
 
+export type Sent = { text: string; images: Image[]; files: File[]; uploaded: Uploaded[] }
+
+export function giveBack(key: string, sent: Sent, fresh = false) {
+  const d = draftOf(key)
+  const typed = d.text[0]().trimEnd()
+  const text = sent.text.trimEnd()
+  const merged = text && typed ? `${text}\n\n${typed}` : text || typed
+  d.text[1](merged)
+  saveDraftText(key, merged)
+  const images = fresh ? sent.images.map((im) => ({ ...im, url: URL.createObjectURL(im.file) })) : sent.images
+  d.images[1]([...images, ...d.images[0]()])
+  saveDraftImages(key, d.images[0]())
+  d.files[1]([...sent.files, ...d.files[0]()])
+  d.uploaded[1]([...sent.uploaded, ...d.uploaded[0]()])
+}
+
 type Next<T> = T | ((old: T) => T)
 const apply = <T,>(next: Next<T>, old: T): T => (typeof next === 'function' ? (next as (old: T) => T)(old) : next)
 
@@ -187,16 +203,14 @@ export function useInput(key?: () => string) {
     e.preventDefault()
     dropped.forEach(addFile)
   }
-  const parts = (extraFiles: Uploaded[] = []): InputPart[] => [
-    ...[...uploaded(), ...extraFiles].map((f) => ({ type: 'file' as const, ...f })),
-    ...(text().trim() ? [{ type: 'text' as const, text: text().trimEnd() }] : []),
-  ]
+  const parts = (extraFiles: Uploaded[] = []): InputPart[] => partsOf(text(), [...uploaded(), ...extraFiles])
+  const freeze = (): Sent => ({ text: text(), images: images(), files: files(), uploaded: uploaded() })
   const hasContent = () => !!(text().trim() || images().length || files().length || uploaded().length)
-  const clear = (sent?: { images: Image[]; files: File[] }) => {
+  const clear = (sent?: { images: Image[]; files: File[]; uploaded?: Uploaded[] }) => {
     setText('')
     setImages(sent ? (xs) => xs.filter((x) => !sent.images.includes(x)) : [])
     setFiles(sent ? (xs) => xs.filter((f) => !sent.files.includes(f)) : [])
-    setUploaded([])
+    setUploaded(sent?.uploaded ? (xs) => xs.filter((f) => !sent.uploaded!.includes(f)) : [])
   }
   return {
     text,
@@ -211,6 +225,7 @@ export function useInput(key?: () => string) {
     onPaste,
     onDrop,
     parts,
+    freeze,
     hasContent,
     clear,
     addFile,
@@ -219,6 +234,11 @@ export function useInput(key?: () => string) {
     setError,
   }
 }
+
+export const partsOf = (text: string, files: Uploaded[]): InputPart[] => [
+  ...files.map((f) => ({ type: 'file' as const, ...f })),
+  ...(text.trim() ? [{ type: 'text' as const, text: text.trimEnd() }] : []),
+]
 
 function PendingImage(props: { image: Image }) {
   const [broken, setBroken] = createSignal(false)
@@ -502,17 +522,6 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const { error, setError } = input
   const uploading = () => !!uploadOf(props.thread.id)
   const busy = () => holdsTurn(props.thread.status)
-  createEffect(() => {
-    if (!state.restore[props.thread.id]?.texts.length) return
-    const back = takeRestored(props.thread.id)
-    if (!back) return
-    if (back.replace) {
-      input.setText(back.texts.join('\n\n'))
-      return
-    }
-    const now = untrack(input.text).trimEnd()
-    input.setText([...(now ? [now] : []), ...back.texts].join('\n\n'))
-  })
   const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     if (!m || !paired(m.provider) || m.status === 'connected') return null
@@ -523,45 +532,39 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return
     setError('')
-    const sent = { images: input.images(), files: input.files() }
-    const before = input.uploaded()
+    const thread = props.thread.id
+    const queued = busy() && !now
+    const sent = input.freeze()
+    input.clear(sent)
     const items = outgoing(sent.images, sent.files)
     let saved: Uploaded[] = []
     if (items.length) {
       try {
-        saved = await upload(props.thread.id, items)
+        saved = await upload(thread, items)
       } catch (e) {
+        giveBack(thread, sent)
         if (!(e instanceof UploadCancelled)) setError(errorText(e))
         return
       }
     }
-    const parts = input.parts(saved)
+    const parts = partsOf(sent.text, [...sent.uploaded, ...saved])
     if (!parts.length) return
     showSent(sent.images, saved)
-    input.clear(sent)
-    const queued = busy() && !now
     const client = crypto.randomUUID()
-    const pending = addPending(props.thread.id, parts, queued, client)
+    const pending = addPending(thread, parts, queued, client)
     try {
       const r = await call({
         op: 'send',
-        thread: props.thread.id,
+        thread,
         input: parts,
         queue: queued,
         client_id: client,
       })
-      settlePending(props.thread.id, pending, r.queued)
+      settlePending(thread, pending, r.queued)
     } catch (e) {
-      dropPending(props.thread.id, pending)
+      dropPending(thread, pending)
       setError(errorText(e))
-      const t = parts.find((p) => p.type === 'text')
-      if (t && t.type === 'text') {
-        const typed = input.text().trimEnd()
-        input.setText(typed ? `${t.text}\n\n${typed}` : t.text)
-      }
-      const back = sent.images.map((im) => ({ ...im, url: URL.createObjectURL(im.file) }))
-      input.setImages((xs) => [...back, ...xs])
-      input.setUploaded((xs) => [...before, ...saved.filter((f) => !f.media_type), ...xs])
+      giveBack(thread, { ...sent, files: [], uploaded: [...sent.uploaded, ...saved.filter((f) => !f.media_type)] }, true)
     }
   }
   const waking = () => {
@@ -618,6 +621,15 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
       ta?.setSelectionRange(ta.value.length, ta.value.length)
     })
   }
+  createEffect(() => {
+    if (!state.restore[props.thread.id]?.parts.length) return
+    const back = takeRestored(props.thread.id)
+    if (!back) return
+    untrack(() => {
+      if (back.replace) input.setText(back.parts.map((p) => textOf(p)).join('\n\n'))
+      for (const p of back.parts) edit(back.replace ? p.filter((x) => x.type !== 'text') : p)
+    })
+  })
   return (
     <div class="px-4 pt-2 pb-4 sm:px-6">
       <div class="mx-auto max-w-3xl">
@@ -655,25 +667,26 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
           right={
             <>
               {pickers.model}
-              <Show
-                when={busy() && !input.hasContent()}
-                fallback={
-                  <SendButton
-                    disabled={!input.hasContent() || uploading()}
-                    onClick={() => void send()}
-                    label={uploading() ? 'Uploading…' : busy() ? 'Queue' : 'Send'}
-                  />
-                }
-              >
+              <Show when={busy()}>
                 <button
                   data-ui="button"
                   aria-label="Stop"
                   title="Stop"
                   class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
-                  onClick={() => void stopThread(props.thread.id).catch((e) => setError(errorText(e)))}
+                  onClick={() => {
+                    cancelUpload(props.thread.id)
+                    void stopThread(props.thread.id).catch((e) => setError(errorText(e)))
+                  }}
                 >
                   <Square size={12} fill="currentColor" />
                 </button>
+              </Show>
+              <Show when={!busy() || input.hasContent() || uploading()}>
+                <SendButton
+                  disabled={!input.hasContent() || uploading()}
+                  onClick={() => void send()}
+                  label={uploading() ? 'Uploading…' : busy() ? 'Queue' : 'Send'}
+                />
               </Show>
             </>
           }

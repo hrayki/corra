@@ -30,7 +30,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
   const result = createMemo(() => {
     const b = base()
     const last = steps().at(-1)
-    if (!b?.result || b.state === 'running' || last?.body.type === 'agent_message') return undefined
+    if (!b?.result || b.state === 'running' || b.state === 'failed' || last?.body.type === 'agent_message') return undefined
     return b.result
   })
   const resultEntry = createMemo<Entry | undefined>(() => {
@@ -50,6 +50,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
       started: b.started ?? 0,
       ended: b.state === 'running' ? undefined : b.took && b.started ? b.started + b.took : b.ended,
       outcome: b.state === 'running' ? undefined : b.state === 'done' ? 'completed' : b.state === 'failed' ? 'failed' : 'interrupted',
+      error: b.state === 'failed' ? b.result : undefined,
       entries,
       after: [],
     }

@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, applyDelta, buildView, emptyView, folds, isCompactCommand, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
+import {
+  apply,
+  applyDelta,
+  buildView,
+  emptyView,
+  folds,
+  isCompactCommand,
+  openRequest,
+  patchItemDetail,
+  type Entry,
+} from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 let seq = 0
@@ -432,4 +442,29 @@ test('a folded block keeps its place as one work item with its step count', () =
   assert.ok(entries[1].type === 'item' && entries[1].item.id === 'm')
   const [part] = folds('t1', entries)
   assert.deepEqual([part.work.map((e) => e.type), part.rest.map((e) => (e.type === 'item' ? e.item.id : e.type))], [['fold'], ['m']])
+})
+
+test('a request that comes after its turn ended shows after the turn and leaves the reply out of the work', () => {
+  const v = emptyView()
+  for (const e of [
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'review it' }], settings: {} }),
+    tool('t1', 'spawn', 2000),
+    answer('t1', 'm', 3000, 'A subagent is on it.'),
+    ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+    ev(5000, { kind: 'request', id: 'r1', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {} } }),
+  ])
+    apply(v, e)
+  assert.equal(openRequest(v)?.id, 'r1')
+  apply(v, ev(6000, { kind: 'request_resolved', id: 'r1', response: { type: 'allow', always: false } }))
+  const t = v.turns[0]
+  const f = folds(t.id, t.entries)
+  assert.deepEqual(
+    f.map((x) => ({ work: ids(x.work), rest: ids(x.rest) })),
+    [{ work: ['spawn'], rest: ['m'] }],
+  )
+  assert.deepEqual(
+    t.after.map((e) => (e.type === 'request' ? [e.request.id, e.request.response?.type] : e.type)),
+    [['r1', 'allow']],
+  )
+  assert.equal(openRequest(v), undefined)
 })

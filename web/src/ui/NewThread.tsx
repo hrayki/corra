@@ -7,12 +7,24 @@ import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
-import { textOf } from '../lib/model'
 import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
-import { InputBox, SendButton, SettingsPickers, UploadBar, cancelUpload, outgoing, showSent, upload, uploadOf, useInput } from './Composer'
+import {
+  InputBox,
+  SendButton,
+  SettingsPickers,
+  UploadBar,
+  cancelUpload,
+  giveBack,
+  outgoing,
+  partsOf,
+  showSent,
+  upload,
+  uploadOf,
+  useInput,
+} from './Composer'
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
@@ -165,7 +177,6 @@ export function NewThread(props: { project?: string }) {
     try {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
-      const pendingFiles = input.files()
       const cwd = folder().trim() || home()
       prefs.lastProject.set(p.name)
       prefs.lastFolder(p.id).set(cwd)
@@ -181,22 +192,26 @@ export function NewThread(props: { project?: string }) {
         fresh: useFresh || undefined,
         client_id: createId,
       })
-      const pendingImages = input.images()
-      if (pendingFiles.length || pendingImages.length) {
-        const thread = await call(createOpts([]))
+      const sent = input.freeze()
+      input.clear(sent)
+      if (sent.files.length || sent.images.length) {
+        const thread = await call(createOpts([])).catch((e: unknown) => {
+          giveBack('new', sent)
+          throw e
+        })
         const dropEmpty = () =>
           call({ op: 'update_thread', thread: thread.id, hidden: true })
             .then(() => call({ op: 'delete_thread', thread: thread.id }))
             .catch(() => {})
-        const sent = { images: pendingImages, files: pendingFiles }
         setUploading(thread.id)
         const saved = await upload(thread.id, outgoing(sent.images, sent.files))
           .catch(async (e: unknown) => {
             await dropEmpty()
+            giveBack('new', sent)
             throw e
           })
           .finally(() => setUploading(null))
-        const parts = input.parts(saved)
+        const parts = partsOf(sent.text, [...sent.uploaded, ...saved])
         showSent(sent.images, saved)
         const client = crypto.randomUUID()
         const pending = addPending(thread.id, parts, false, client)
@@ -209,19 +224,22 @@ export function NewThread(props: { project?: string }) {
             client_id: client,
           })
           settlePending(thread.id, pending, sentReply.queued)
-          input.clear(sent)
           if (route().kind === 'new') go({ kind: 'thread', id: thread.id })
         } catch (e) {
           dropPending(thread.id, pending)
-          if (route().kind === 'new') await dropEmpty()
-          else restoreDraft(thread.id, [textOf(parts)])
+          if (route().kind === 'new') {
+            await dropEmpty()
+            giveBack('new', sent, true)
+          } else restoreDraft(thread.id, [parts])
           throw e
         }
       } else {
-        const parts = input.parts()
-        const thread = await call(createOpts(parts))
+        const parts = partsOf(sent.text, sent.uploaded)
+        const thread = await call(createOpts(parts)).catch((e: unknown) => {
+          giveBack('new', sent)
+          throw e
+        })
         addPending(thread.id, parts, false, createId)
-        input.clear()
         go({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)
