@@ -9,6 +9,7 @@ REPO = Path(__file__).resolve().parents[2]
 CHECK = """#!/usr/bin/env bash
 cd "$(dirname "$0")/.." || exit
 printf '%s\\n' "$*" >>"$CHECK_LOG"
+printf '%s\\n' "$PWD" "${CARGO_TARGET_DIR-}" "${CARGO_BUILD_BUILD_DIR-}" >"$CHECK_LOG.build"
 [[ ! -f during-check ]] || "$PWD/during-check"
 grep -q good crates/code.rs
 """
@@ -94,6 +95,16 @@ class PrePush(unittest.TestCase):
         self.assertTrue(self.push("work"))
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual((self.repo / "crates/code.rs").read_text(), "broken\n")
+
+    def test_a_separate_copy_never_builds_in_a_folder_another_checkout_uses(self):
+        self.env["CARGO_TARGET_DIR"] = self.env["CARGO_BUILD_BUILD_DIR"] = str(self.repo / "target")
+        self.write("crates/code.rs", "good, more\n")
+        self.commit("improve")
+        self.write("untracked.txt", "untracked\n")
+        self.assertTrue(self.push("work"))
+        tree, *folders = self.log.with_suffix(".build").read_text().splitlines()
+        self.assertNotEqual(tree, str(self.repo))
+        self.assertEqual(folders, [f"{tree}/target"] * 2)
 
     def test_a_branch_that_is_not_checked_out_is_checked_as_pushed(self):
         self.git("switch", "-q", "-c", "other")

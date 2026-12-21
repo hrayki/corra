@@ -38,7 +38,7 @@ reached() {
 }
 
 check() {
-  local tree=$1 sha=$2 suites build
+  local tree=$1 sha=$2 suites
   mapfile -t suites < <(reached "$tree" "$sha" | sort -u)
   if [[ " ${suites[*]} " == *" all "* ]]; then
     suites=(all)
@@ -48,16 +48,25 @@ check() {
     return 0
   fi
   echo "pre-push: checking ${sha:0:9} in $tree: ${suites[*]}" >&2
-  if [[ $tree != "$root" ]] && build=$(build_dir); then
-    CARGO_BUILD_BUILD_DIR=$build "$tree/scripts/check" "${suites[@]}" </dev/null
-  else
+  if [[ $tree == "$root" ]]; then
     "$tree/scripts/check" "${suites[@]}" </dev/null
+  else
+    CARGO_TARGET_DIR=$tree/target CARGO_BUILD_BUILD_DIR=$tree/target "$tree/scripts/check" "${suites[@]}" </dev/null
   fi
 }
 
 build_dir() {
   cargo metadata --format-version 1 --no-deps --offline 2>/dev/null |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["build_directory"])' 2>/dev/null
+}
+
+start_warm() {
+  local from
+  [[ ! -e $tree/target ]] && from=$(build_dir) && [[ -d $from/debug ]] || return 0
+  mkdir "$tree/target" &&
+    tar -C "$from" --exclude='corra*' --exclude='libcorra*' --exclude=incremental -cf - debug |
+    tar -C "$tree/target" -xf - && return
+  rm -rf "$tree/target"
 }
 
 own_tree() {
@@ -74,6 +83,7 @@ own_tree() {
     git worktree prune
     git worktree add --quiet --force --detach "$tree" "$sha" || return
   fi
+  start_warm
   for app in web desktop; do
     [[ ! -f $tree/$app/pnpm-lock.yaml ]] ||
       (cd "$tree/$app" && pnpm install --frozen-lockfile --prefer-offline --silent) || return
