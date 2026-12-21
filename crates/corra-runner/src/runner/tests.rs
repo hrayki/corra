@@ -1964,3 +1964,60 @@ async fn a_parked_thread_comes_back_in_the_mode_chosen_since_it_started() {
     r.change_settings(thread, in_mode("plan"));
     assert_eq!(r.parked[&thread].settings, in_mode("plan"));
 }
+
+#[tokio::test]
+async fn a_message_doesnt_pin_the_model_the_agent_picked_for_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    let spec = s.spec.clone();
+    r.sessions.insert(thread, s);
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    let model = |m: &str| AgentSettings {
+        model: Some(m.into()),
+        ..Default::default()
+    };
+    let session = Event::Session {
+        session_id: "s1".into(),
+        model: Some("its-default".into()),
+        cwd: "/".into(),
+        tools: vec![],
+        slash_commands: vec![],
+        permission_mode: None,
+        models: vec![],
+        efforts: vec![],
+        modes: vec![],
+        harness: None,
+    };
+    r.on_agent(thread, AgentOut::Event(session), Some(&tx));
+    let mut asked = |r: &mut Runner, settings: AgentSettings, id: &str| {
+        let msg = corra_proto::runner::HubMsg::Prompt {
+            spec: Box::new(StartSpec {
+                settings,
+                ..spec.clone()
+            }),
+            input: say(id),
+            delivery: id.into(),
+        };
+        r.on_hub(msg, &tx);
+        r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .find_map(|cmd| {
+                if let SessionCmd::Send { settings, .. } = cmd {
+                    settings
+                } else {
+                    None
+                }
+            })
+            .and_then(|s| s.model)
+    };
+    assert_eq!(asked(&mut r, model("its-default"), "d1"), None);
+    assert_eq!(
+        asked(&mut r, model("picked"), "d2").as_deref(),
+        Some("picked")
+    );
+}

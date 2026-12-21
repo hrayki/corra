@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js'
-import { prefs, type SavedImage } from './prefs'
+import { newUuidV7 } from './conn'
+import { prefs, type SavedImage, type Sending } from './prefs'
 
 export type DraftImage = { file: File; media_type: string; url: string }
 
@@ -28,30 +29,48 @@ export async function persistDrafts() {
 }
 
 export function loadDraft(key: string): { text: string; images: DraftImage[] } {
-  const cut = prefs.sending(key)
-  const unsent = cut.get()
-  if (unsent.length) {
-    saveDraftText(key, [...unsent, prefs.draft(key).get()].filter(Boolean).join('\n\n'))
-    cut.clear()
-  }
   return { text: prefs.draft(key).get(), images: images.get(key) ?? [] }
+}
+
+const page = newUuidV7()
+const lockOf = (owner: string) => `corra-sending-${owner}`
+const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+void locks?.request(lockOf(page), () => new Promise(() => {}))
+
+export async function takeCutOff(key: string): Promise<string[]> {
+  if (!prefs.sending(key).get().length) return []
+  const held = new Set((await locks?.query())?.held?.map((l) => l.name))
+  const all = prefs.sending(key).get()
+  const cutOff = all.filter((s) => s.owner !== page && !held.has(lockOf(s.owner)))
+  if (cutOff.length)
+    keepSending(
+      key,
+      all.filter((s) => !cutOff.includes(s)),
+    )
+  return cutOff.map((s) => s.text)
+}
+
+function keepSending(key: string, list: Sending[]) {
+  if (list.length) prefs.sending(key).set(list)
+  else prefs.sending(key).clear()
 }
 
 const [sending, setSending] = createSignal(0)
 export const isSending = () => sending() > 0
 
 export function holdSending(key: string, text: string): () => void {
-  const held = prefs.sending(key)
-  if (text.trim()) held.set([...held.get(), text])
+  const id = newUuidV7()
+  if (text.trim()) keepSending(key, [...prefs.sending(key).get(), { id, owner: page, text }])
   setSending((n) => n + 1)
   return () => {
     setSending((n) => n - 1)
-    const left = held.get()
-    const at = left.indexOf(text)
-    if (at < 0) return
-    left.splice(at, 1)
-    if (left.length) held.set(left)
-    else held.clear()
+    keepSending(
+      key,
+      prefs
+        .sending(key)
+        .get()
+        .filter((s) => s.id !== id),
+    )
   }
 }
 

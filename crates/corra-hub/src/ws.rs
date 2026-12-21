@@ -310,7 +310,7 @@ fn spawn_writer(
 fn spawn_forwarder(
     hub: HubRef,
     client: Arc<Client>,
-    subs: Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: Arc<std::sync::Mutex<Watched>>,
     tx: AppTx,
     mut sub: broadcast::Receiver<Arc<Outbound>>,
 ) -> tokio::task::JoinHandle<bool> {
@@ -335,7 +335,7 @@ fn spawn_forwarder(
                             m
                         }
                         Outbound::Thread(t, m) => {
-                            if !subs.lock().unwrap().contains(t) {
+                            if !subs.lock().unwrap().threads.contains(t) {
                                 continue;
                             }
                             m
@@ -405,7 +405,7 @@ async fn app_loop(
     };
     let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
     let sub = hub.subscribe();
-    let subs: Arc<std::sync::Mutex<HashSet<ThreadId>>> = Default::default();
+    let subs: Arc<std::sync::Mutex<Watched>> = Default::default();
     let mut writer = spawn_writer(sink, ctrl_rx, data_rx, close_rx);
     let mut forwarder = spawn_forwarder(hub.clone(), client.clone(), subs.clone(), tx.clone(), sub);
 
@@ -537,7 +537,7 @@ async fn app_loop(
         }
     }
     writer.abort();
-    for t in subs.lock().unwrap().drain() {
+    for t in subs.lock().unwrap().close() {
         hub.watch(t, false);
     }
     crate::phone::panel_client_gone(&hub, client.id).await;
@@ -545,16 +545,33 @@ async fn app_loop(
     result
 }
 
+#[derive(Default)]
+struct Watched {
+    threads: HashSet<ThreadId>,
+    closed: bool,
+}
+
+impl Watched {
+    fn add(&mut self, thread: ThreadId) -> bool {
+        !self.closed && self.threads.insert(thread)
+    }
+
+    fn close(&mut self) -> HashSet<ThreadId> {
+        self.closed = true;
+        std::mem::take(&mut self.threads)
+    }
+}
+
 async fn handle_subscribe(
     hub: &HubRef,
     tx: &AppTx,
-    subs: &Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: &Arc<std::sync::Mutex<Watched>>,
     thread: ThreadId,
     after_seq: i64,
     tail: Option<u32>,
     after_ts: Option<i64>,
 ) -> Result<Value> {
-    if subs.lock().unwrap().insert(thread) {
+    if subs.lock().unwrap().add(thread) {
         hub.watch(thread, true);
     }
     hub.thread_ready(thread).await?;
@@ -670,7 +687,7 @@ impl Lines {
 async fn handle_app_call(
     hub: &HubRef,
     tx: &AppTx,
-    subs: &Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: &Arc<std::sync::Mutex<Watched>>,
     client: &Client,
     call: AppCall,
 ) -> Result<Value> {
@@ -731,7 +748,7 @@ async fn handle_app_call(
             after_ts,
         } => handle_subscribe(hub, tx, subs, thread, after_seq, tail, after_ts).await?,
         AppCall::Unsubscribe { thread } => {
-            if subs.lock().unwrap().remove(&thread) {
+            if subs.lock().unwrap().threads.remove(&thread) {
                 hub.watch(thread, false);
             }
             reply((), |r| r.unsubscribe)?
@@ -743,7 +760,7 @@ async fn handle_app_call(
                 if asked {
                     hub.note_sent(id).await;
                 }
-                if subs.lock().unwrap().insert(id) {
+                if subs.lock().unwrap().add(id) {
                     hub.watch(id, true);
                 }
             }

@@ -80,7 +80,8 @@ const isRemembered = (v: unknown) =>
   (v.modes === undefined || isChoices(v.modes))
 
 export type SavedImage = { name?: string; media_type: string; data: string }
-const isTexts = (v: unknown) => Array.isArray(v) && v.every((t) => typeof t === 'string')
+export type Sending = { id: string; owner: string; text: string }
+const isSending = (v: unknown) => Array.isArray(v) && v.every((s) => s && [s.id, s.owner, s.text].every((x) => typeof x === 'string'))
 const isSavedImages = (v: unknown) =>
   Array.isArray(v) &&
   v.every(
@@ -121,7 +122,7 @@ export const prefs = {
   themeName: pref('theme-name', text, '', text),
   omarchy: pref<OmarchyTheme | null>('omarchy', json(isOmarchy), null, JSON.stringify),
   draft: (key: string) => pref('draft:' + key, text, '', text),
-  sending: (key: string) => pref<string[]>('sending:' + key, json(isTexts), [], JSON.stringify),
+  sending: (key: string) => pref<Sending[]>('sending:' + key, json(isSending), [], JSON.stringify),
   draftImages: pref<[string, SavedImage[]][]>('draft-images', json(isSavedImages), [], JSON.stringify, 'session'),
   sidebarWidth: (min: number, max: number, fallback: number) => pref('sidebar-width', number(min, max), fallback, String),
   sidebarCollapsed: pref('sidebar-collapsed', flag, false, bit),

@@ -468,8 +468,14 @@ impl Runner {
         {
             s.turn = None;
         }
-        if let Event::Session { session_id, .. } = &event {
+        if let Event::Session {
+            session_id, model, ..
+        } = &event
+        {
             s.session_id = Some(session_id.clone());
+            if s.spec.settings.model.is_none() {
+                s.spec.settings.model.clone_from(model);
+            }
             self.log.session(thread, session_id);
         }
         let turn_done = if let Event::TurnCompleted { turn, .. } = &event {
@@ -658,10 +664,16 @@ impl Runner {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
+        let settings = prompt.settings.clone().map(|now| AgentSettings {
+            model: now
+                .model
+                .filter(|m| s.spec.settings.model.as_ref() != Some(m)),
+            ..now
+        });
         let sent = s.cmds.send(SessionCmd::Send {
             id: prompt.id.clone(),
             input: prompt.input.clone(),
-            settings: prompt.settings.clone(),
+            settings,
         });
         if sent.is_err() {
             s.held.insert(0, prompt);

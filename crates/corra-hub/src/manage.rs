@@ -459,7 +459,13 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
         ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
     );
     let quiet = busy && hub.follower(t.id).await == Some(caller.id);
-    let marked = busy && hub.stopped_by(t.id, caller.id).await;
+    let marked = if t.status == ThreadStatus::Starting {
+        None
+    } else if busy {
+        hub.stopped_by(t.id, caller.id).await
+    } else {
+        None
+    };
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }
@@ -467,12 +473,15 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
         Ok(unsent) => unsent,
         Err(e) => {
             hub.mark_quiet_stop(t.id, false);
-            if marked {
+            if marked.is_some() {
                 hub.stop_failed(t.id).await;
             }
             return Err(e);
         }
     };
+    if let Some(Some(news)) = marked {
+        hub.say_to(t.id, caller.id, news).await;
+    }
     let texts: Vec<String> = unsent
         .iter()
         .map(|q| crate::hub::input_text(&q.input))
