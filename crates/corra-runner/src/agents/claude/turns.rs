@@ -3,8 +3,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::{Proc, State, ToolInfo};
-use crate::agents::SessionCtx;
 use crate::agents::session::{self};
+use crate::agents::{Message, SessionCtx};
 
 pub(super) async fn apply_settings(
     ctx: &SessionCtx,
@@ -41,15 +41,15 @@ pub(super) async fn send_user(
     ctx: &SessionCtx,
     st: &mut State,
     proc: &mut Proc,
-    input: Vec<InputPart>,
+    msg: Message,
 ) -> Result<()> {
+    let Message { id: turn, input } = msg;
     let content = session::content(&input, &crate::images::Shelf::here(), |media_type, data| {
         json!({
             "type": "image",
             "source": { "type": "base64", "media_type": media_type, "data": data }
         })
     });
-    let turn = uuid::Uuid::now_v7().to_string();
     proc.write(&json!({
         "type": "user",
         "uuid": turn,

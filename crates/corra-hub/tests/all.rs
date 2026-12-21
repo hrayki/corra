@@ -209,3 +209,32 @@ pub(crate) async fn sign_in_to_github(hub: &corra_hub::hub::Hub, token: &str) {
         .await
         .unwrap();
 }
+
+pub(crate) async fn run_turn(
+    hub: &corra_hub::hub::Hub,
+    thread: corra_proto::ThreadId,
+    message: &str,
+    input: &[corra_proto::InputPart],
+) {
+    use corra_proto::{AgentSettings, Event, TurnOutcome, now_ms};
+    for event in [
+        Event::TurnStarted {
+            turn: message.into(),
+            input: input.to_vec(),
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::TurnCompleted {
+            turn: message.into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+            session_lost: false,
+        },
+    ] {
+        hub.append(thread, None, now_ms(), event).await.unwrap();
+    }
+}

@@ -8,7 +8,7 @@ use corra_proto::*;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{OutTx, Runner, settled, tell};
+use super::{Ending, OutTx, Runner, settled, tell};
 use crate::agents::SessionCmd;
 use crate::{agents, update};
 
@@ -173,7 +173,8 @@ impl Runner {
             && self.sessions.values().all(|s| {
                 s.pending.is_empty()
                     && s.held.is_empty()
-                    && (s.parking || settled(s.background, s.idle_since, Duration::from_secs(120)))
+                    && (s.ending == Some(Ending::Parking)
+                        || settled(s.background, s.idle_since, Duration::from_secs(120)))
             })
     }
 
@@ -194,7 +195,7 @@ impl Runner {
             return;
         }
         for s in self.sessions.values_mut() {
-            s.parking = true;
+            s.ending = Some(Ending::Parking);
             tell(&s.cmds, SessionCmd::Stop);
         }
         let delay = if self.upgrade.soon {

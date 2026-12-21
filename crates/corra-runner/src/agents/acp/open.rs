@@ -9,7 +9,7 @@ use super::login::Login;
 use super::settings::apply_settings;
 use super::turn::{drop_held, finish_turn, hold, start_turn, start_wake};
 use super::{Acp, Inject, State, absorb_choice_updates, announce};
-use crate::agents::{SessionCmd, SessionCtx, SessionLost};
+use crate::agents::{Message, SessionCmd, SessionCtx, SessionLost};
 
 pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
     let mut caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {} });
@@ -246,7 +246,7 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
                 give_up_sign_in(ctx, st, request, RequestResponse::Cancelled);
                 return Ok(false);
             }
-            SessionCmd::Send { input, .. } => hold(ctx, st, input),
+            SessionCmd::Send { id, input, .. } => hold(ctx, st, Message { id, input }),
             SessionCmd::Settings(s) => st.settings.merge(&s),
             SessionCmd::SignIn { .. }
             | SessionCmd::Respond { .. }

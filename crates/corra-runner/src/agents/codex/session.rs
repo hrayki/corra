@@ -5,7 +5,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::child::with_output;
-use super::super::{SessionCmd, SessionCtx, SessionLost, mcp};
+use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
@@ -67,10 +67,11 @@ struct Driver {
 }
 
 impl Driver {
-    fn msg(&mut self, input: Vec<InputPart>) -> Msg {
+    fn msg(&mut self, msg: Message) -> Msg {
+        let Message { id, input } = msg;
         self.seq += 1;
         Msg {
-            id: uuid::Uuid::now_v7().to_string(),
+            id,
             seq: self.seq,
             input,
             shown: false,
@@ -216,8 +217,8 @@ async fn talk(
         kids: Kids::default(),
         current: current.clone(),
     };
-    if let Some(input) = ctx.initial.take() {
-        driver.reserved = Some(driver.msg(input));
+    if let Some(msg) = ctx.initial.take() {
+        driver.reserved = Some(driver.msg(msg));
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
@@ -556,9 +557,9 @@ async fn on_send(
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
-    input: Vec<InputPart>,
+    msg: Message,
 ) -> Result<()> {
-    let msg = driver.msg(input);
+    let msg = driver.msg(msg);
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
             return begin(ctx, rpc, st, driver, msg).await;
@@ -637,18 +638,23 @@ async fn on_command(
     cmd: SessionCmd,
 ) -> Result<bool> {
     match cmd {
-        SessionCmd::Send { input, settings } => {
+        SessionCmd::Send {
+            id,
+            input,
+            settings,
+        } => {
+            let msg = Message { id, input };
             if let Some(text) = settings
                 .as_ref()
                 .and_then(|s| refused_mode(s.permission_mode.as_deref()))
             {
-                refuse(ctx, st, driver, input, text);
+                refuse(ctx, st, driver, msg, text);
                 return Ok(true);
             }
             if let Some(s) = settings {
                 apply_settings(ctx, rpc, st, driver, s).await;
             }
-            on_send(ctx, rpc, st, driver, input).await?;
+            on_send(ctx, rpc, st, driver, msg).await?;
         }
         SessionCmd::Interrupt => on_interrupt(ctx, rpc, st, driver).await?,
         SessionCmd::Respond { request, response } => {
@@ -674,14 +680,8 @@ async fn on_command(
     Ok(true)
 }
 
-fn refuse(
-    ctx: &SessionCtx,
-    st: &mut State,
-    driver: &mut Driver,
-    input: Vec<InputPart>,
-    text: String,
-) {
-    let msg = driver.msg(input);
+fn refuse(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, msg: Message, text: String) {
+    let msg = driver.msg(msg);
     if st.turns.is_open() {
         ctx.out.notice(NoticeLevel::Error, text);
         give_back(ctx, st, msg);

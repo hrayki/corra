@@ -13,7 +13,7 @@ use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Found, Places, Release};
 use super::{Brought, Env, Titled, Wanted};
-use super::{SessionCmd, SessionCtx};
+use super::{Message, SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
 
 mod control;
@@ -504,8 +504,8 @@ fn refused_mode(mode: Option<&str>) -> Option<String> {
     corra_proto::settings::refusal(&claude, mode?, &offered)
 }
 
-fn refuse(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>, text: String) {
-    let turn = uuid::Uuid::now_v7().to_string();
+fn refuse(ctx: &SessionCtx, st: &mut State, msg: Message, text: String) {
+    let Message { id: turn, input } = msg;
     match st.turns.open().cloned() {
         Some(running) => {
             ctx.out.notice(NoticeLevel::Error, text);
@@ -525,7 +525,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     let (mut st, session) = new_state(ctx);
     if let Some(text) = refused_mode(st.settings.permission_mode.as_deref()) {
         match ctx.initial.take() {
-            Some(input) => refuse(ctx, &mut st, input, text),
+            Some(msg) => refuse(ctx, &mut st, msg, text),
             None => ctx.out.notice(NoticeLevel::Error, text),
         }
         return Ok(());
@@ -594,17 +594,18 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     st.deferred = Some(deferred_tx);
 
-    if let Some(input) = ctx.initial.take() {
+    if let Some(msg) = ctx.initial.take() {
         if let Some(r) = &mut proc.io.rec {
             r.app(
                 &SessionCmd::Send {
-                    input: input.clone(),
+                    id: msg.id.clone(),
+                    input: msg.input.clone(),
                     settings: None,
                 },
                 true,
             );
         }
-        send_user(ctx, st, proc, input).await?;
+        send_user(ctx, st, proc, msg).await?;
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
@@ -643,15 +644,16 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     r.app(&cmd, false);
                 }
                 match cmd {
-                    SessionCmd::Send { input, settings } => {
+                    SessionCmd::Send { id, input, settings } => {
+                        let msg = Message { id, input };
                         if let Some(text) = settings.as_ref().and_then(|s| refused_mode(s.permission_mode.as_deref())) {
-                            refuse(ctx, st, input, text);
+                            refuse(ctx, st, msg, text);
                             continue;
                         }
                         if let Some(s) = settings {
                             apply_settings(ctx, st, proc, s).await?;
                         }
-                        send_user(ctx, st, proc, input).await?;
+                        send_user(ctx, st, proc, msg).await?;
                     }
                     SessionCmd::StopTask { tool } => {
                         if let Some(id) = st.task_ids.get(&tool) {
@@ -802,7 +804,10 @@ mod env_tests {
                 extra_dirs: vec![],
                 out: super::super::session::Out::new(out_tx),
                 cmds: cmd_rx,
-                initial: Some(vec![InputPart::Text { text: "hi".into() }]),
+                initial: Some(Message {
+                    id: corra_proto::message_id(None),
+                    input: vec![InputPart::Text { text: "hi".into() }],
+                }),
             };
             run(ctx).await;
             let mut failed = None;

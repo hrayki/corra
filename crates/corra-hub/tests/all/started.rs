@@ -128,6 +128,11 @@ async fn finish_turn(
     reply: &str,
     outcome: TurnOutcome,
 ) {
+    for (message, d) in hub.deliveries().await {
+        if d.thread == thread {
+            hub.took(&message).await;
+        }
+    }
     for event in [
         Event::TurnStarted {
             turn: turn.into(),

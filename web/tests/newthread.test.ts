@@ -136,6 +136,25 @@ test('a project passed to the new thread route is chosen instead of the recent o
   }
 })
 
+test('a link to a project that is gone or renamed picks no other project', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await page.evaluate(() => window.newThreadFixture.open('renamed-since'))
+    await loadDefault(page)
+    await page.getByText('No project is called renamed-since').waitFor()
+    assert.match(await projectText(page), /Choose a project/)
+    await page.locator('[data-composer]').fill('ship it')
+    assert.ok(await page.getByRole('button', { name: 'Start' }).isDisabled())
+    await chooseProject(page, 'beta')
+    assert.match(await projectText(page), /beta/)
+    assert.ok(await page.getByRole('button', { name: 'Start' }).isEnabled())
+  } finally {
+    await context.close()
+  }
+})
+
 test('a project on a codex-only machine defaults a new thread to Codex', async () => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
   const page = await context.newPage()

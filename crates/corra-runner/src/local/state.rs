@@ -50,6 +50,10 @@ impl Local {
         Ok(())
     }
 
+    pub(crate) fn note_hub(&self, hub: &crate::copy::hubs::Hub) -> Result<()> {
+        hub.note(&self.lock())
+    }
+
     pub fn machine_id(&self) -> MachineId {
         if let Some(raw) = self.meta_get("machine_id")
             && let Ok(id) = raw.parse::<MachineId>()
@@ -151,9 +155,15 @@ impl Local {
     }
 
     pub fn append_event(&self, thread: ThreadId, seq: i64, ts: i64, event: &Event) -> Result<()> {
-        let conn = self.lock();
-        queue::append(&conn, thread, seq, ts, event)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        queue::append(&tx, thread, seq, ts, event)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn has_message(&self, id: &str) -> Result<bool> {
+        Ok(queue::has_message(&self.lock(), id)?)
     }
 
     pub(crate) fn queue_events_after_batch(

@@ -154,6 +154,24 @@ impl Event {
         matches!(self, Event::Status { .. })
     }
 
+    pub fn message(&self) -> Option<&str> {
+        if let Event::TurnStarted {
+            turn, cause: None, ..
+        } = self
+        {
+            return Some(turn);
+        }
+        let Event::ItemCompleted { item, .. } = self else {
+            return None;
+        };
+        let ItemBody::UserMessage { .. } = item.body else {
+            return None;
+        };
+        item.id
+            .strip_suffix(":input")
+            .filter(|_| item.parent.is_none())
+    }
+
     pub fn work(work: Vec<BackgroundWork>) -> Event {
         let agents = work.iter().map(|w| w.id.clone()).collect();
         let working = work.iter().filter(|w| w.kind == WorkKind::Agent).count() as u32;

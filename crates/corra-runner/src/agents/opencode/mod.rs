@@ -298,7 +298,7 @@ fn prune_old_context(dir: &Path, keep: &Path) {
 }
 
 fn context(cmd: &mut Command, ctx: &SessionCtx) {
-    let content = crate::agents::runtime_context(ctx);
+    let content = crate::agents::context_for_many_threads(ctx);
     let path = context_path(ctx, &content);
     let written = path
         .parent()
@@ -705,21 +705,21 @@ mod context_tests {
     }
 
     #[test]
-    fn opencode_context_includes_the_project_folder_and_extra_folders() {
+    fn threads_sharing_a_process_share_a_context_that_names_no_threads_folders() {
         let project = new_id();
         let a = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
         let same = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
         let b = ctx(project, new_id(), "/tmp/b", "/tmp/up-b", "Run tests.");
         let other_project = ctx(new_id(), new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
         let other_rules = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Push freely.");
-        let path = |ctx: &SessionCtx| context_path(ctx, &crate::agents::runtime_context(ctx));
+        let words = crate::agents::context_for_many_threads;
+        let path = |ctx: &SessionCtx| context_path(ctx, &words(ctx));
         assert_eq!(path(&a), path(&same));
-        assert_ne!(path(&a), path(&b));
+        assert_eq!(path(&a), path(&b));
         assert_ne!(path(&a), path(&other_project));
         assert_ne!(path(&a), path(&other_rules));
-        let text = crate::agents::runtime_context(&a);
-        assert!(text.contains("The project folder is /tmp/a."), "{text}");
-        assert!(text.contains("/tmp/up-a"), "{text}");
+        let text = words(&a);
+        assert!(!text.contains("/tmp/"), "{text}");
         assert!(text.contains("Corra runtime for this thread:"), "{text}");
         assert!(text.contains("Be plain."), "{text}");
         assert!(text.contains("Run tests."), "{text}");

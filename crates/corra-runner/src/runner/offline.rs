@@ -292,6 +292,16 @@ impl Runner {
         needs_hub(client);
     }
 
+    pub(super) fn runs_offline(&self, call: &AppCall) -> bool {
+        let AppCall::CreateThread {
+            project, machine, ..
+        } = call
+        else {
+            return true;
+        };
+        self.create_is_local(*project, *machine)
+    }
+
     fn offline_create_call(
         &mut self,
         client: &Client,
@@ -306,6 +316,7 @@ impl Runner {
             cwd,
             settings,
             input,
+            client_id,
             ..
         } = call
         else {
@@ -315,6 +326,7 @@ impl Runner {
             return needs_hub(client);
         }
         let new = NewThread {
+            client_id,
             agent,
             cwd,
             settings,
@@ -336,7 +348,7 @@ impl Runner {
             return;
         };
         if self.is_own_thread(thread) {
-            self.local_send(client, thread, input, settings, tx);
+            self.local_send(client, thread, client_id.as_deref(), input, settings, tx);
         } else if self.copy_has_thread(thread) {
             let call = AppCall::Send {
                 thread,

@@ -1310,3 +1310,71 @@ async fn an_event_acked_through_welcome_stays_visible_until_the_copy_has_it() {
     subscribe_welcome_event(&mut reader, &mut wh, 3, thread_id).await;
     abort_runner(runner).await;
 }
+
+#[tokio::test]
+async fn a_create_and_a_send_the_app_repeats_after_losing_the_answer_run_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
+    write_fake_claude(&mut env, dir.path());
+    let sock_path = dir.path().join("local.sock");
+    let data_dir = dir.path().join("data");
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
+    let said = |s: &str| vec![InputPart::Text { text: s.into() }];
+    let create = AppCall::CreateThread {
+        project: new_id(),
+        agent: AgentKind::Claude,
+        machine: None,
+        cwd: Some(dir.path().to_string_lossy().into()),
+        settings: AgentSettings::default(),
+        input: said("first"),
+        fresh: None,
+        max_hours: None,
+        client_id: Some(new_id().to_string()),
+    };
+    let (mut reader, mut wh, _) = connect_client(&sock_path).await;
+    let (made, pushed) = call_app(&mut reader, &mut wh, 1, create.clone()).await;
+    let made: Thread = serde_json::from_value(made).unwrap();
+    events_until_complete(&mut reader, made.id, pushed).await;
+    let send = AppCall::Send {
+        thread: made.id,
+        input: said("second"),
+        settings: None,
+        queue: false,
+        client_id: Some(new_id().to_string()),
+    };
+    let (_, pushed) = call_app(&mut reader, &mut wh, 2, send.clone()).await;
+    events_until_complete(&mut reader, made.id, pushed).await;
+    let ran = queue_events(&data_dir, made.id, 0).len();
+
+    abort_runner(runner).await;
+    std::fs::remove_file(&sock_path).ok();
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
+    let (mut reader, mut wh, _) = connect_client(&sock_path).await;
+    let (again, _) = call_app(&mut reader, &mut wh, 1, create).await;
+    let again: Thread = serde_json::from_value(again).unwrap();
+    assert_eq!(again.id, made.id, "the repeat made a second thread");
+    call_app(&mut reader, &mut wh, 2, send).await;
+    let last = AppCall::Send {
+        thread: made.id,
+        input: said("third"),
+        settings: None,
+        queue: false,
+        client_id: Some(new_id().to_string()),
+    };
+    let (_, pushed) = call_app(&mut reader, &mut wh, 3, last).await;
+    let events = events_until_complete(&mut reader, made.id, pushed).await;
+    let asked: Vec<_> = events
+        .iter()
+        .filter_map(|e| {
+            let Event::TurnStarted { input, .. } = &e.event else {
+                return None;
+            };
+            Some(input.clone())
+        })
+        .collect();
+    assert_eq!(asked, [said("third")], "a repeated message ran again");
+    assert!(queue_events(&data_dir, made.id, 0).len() > ran);
+    abort_runner(runner).await;
+}

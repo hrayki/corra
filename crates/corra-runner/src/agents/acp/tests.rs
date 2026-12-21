@@ -209,9 +209,12 @@ fn launch_out(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: "fix the build".into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "fix the build".into(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -311,9 +314,12 @@ fn launch_shared(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: input.to_string(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: input.to_string(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -560,6 +566,7 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
     } })).await;
     drain(&mut rx, asked).await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "and this".into(),
         }],
@@ -862,6 +869,7 @@ async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
 
     cmd.send(SessionCmd::Interrupt).unwrap();
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "next after idle stop".into(),
         }],
@@ -894,6 +902,7 @@ async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
     open(&mut agy).await;
     let first = agy.expect("session/prompt").await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "cancelled steer".into(),
         }],
@@ -943,6 +952,7 @@ async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_pro
     agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Working on it." } })).await;
     drain(&mut rx, |o| matches!(o, AgentOut::Delta { .. })).await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "also update the docs".into(),
         }],
@@ -1002,6 +1012,7 @@ async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on(
     open(&mut agy).await;
     let first = agy.expect("session/prompt").await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "also update the docs".into(),
         }],
@@ -1569,9 +1580,12 @@ fn launch_with_bin(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: "fix the build".into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "fix the build".into(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -1654,6 +1668,7 @@ async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
     assert_eq!(req_turn, started_turn);
 
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "queued during sign in".into(),
         }],

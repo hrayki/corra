@@ -407,7 +407,10 @@ fn start(
         extra_dirs: vec![],
         out: out.clone(),
         cmds: cmd_rx,
-        initial: Some(initial),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: initial,
+        }),
     };
     let handle = tokio::spawn(super::session::run(ctx));
     Rig {
@@ -759,6 +762,7 @@ async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
         .await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("second"),
             settings: None,
         })
@@ -898,6 +902,7 @@ async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
         .await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("/compact"),
             settings: None,
         })
@@ -923,6 +928,7 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
     rig.until(turn_completed).await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("hello again"),
             settings: None,
         })

@@ -162,28 +162,6 @@ impl Out {
     pub fn work(&self, work: Vec<BackgroundWork>) {
         self.event(Event::work(work));
     }
-
-    pub fn turn_completed(
-        &self,
-        turn: String,
-        outcome: TurnOutcome,
-        usage: Option<Usage>,
-        error: Option<String>,
-        anchor: Option<String>,
-        resets_at: Option<i64>,
-        session_lost: bool,
-    ) {
-        self.event(Event::TurnCompleted {
-            turn,
-            outcome,
-            usage,
-            error,
-            anchor,
-            resets_at,
-            summary: None,
-            session_lost,
-        });
-    }
 }
 
 #[derive(Default)]
@@ -255,8 +233,16 @@ impl Turns {
         resets_at: Option<i64>,
     ) {
         if let Some(turn) = self.open.take() {
-            let lost = std::mem::take(&mut self.session_lost);
-            out.turn_completed(turn, outcome, usage, error, anchor, resets_at, lost);
+            out.event(Event::TurnCompleted {
+                turn,
+                outcome,
+                usage,
+                error,
+                anchor,
+                resets_at,
+                summary: None,
+                session_lost: std::mem::take(&mut self.session_lost),
+            });
         }
     }
 }

@@ -93,7 +93,7 @@ async fn got(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> HubMsg {
 
 fn delivery_of(m: &HubMsg) -> Option<String> {
     match m {
-        HubMsg::Prompt { delivery, .. } => delivery.clone(),
+        HubMsg::Prompt { delivery, .. } => Some(delivery.clone()),
         _ => None,
     }
 }
@@ -118,19 +118,15 @@ async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
     let again = got(&mut rx).await;
     assert_eq!(delivery_of(&again).as_deref(), Some(id.as_str()));
 
-    hub.took(&id).await;
+    report(&hub, machine, status(thread, ThreadStatus::Starting)).await;
+    assert_eq!(
+        hub.deliveries().await.len(),
+        1,
+        "forgotten before anything saved it"
+    );
+    report(&hub, machine, turn_event(thread, &id, 1, None)).await;
     assert!(hub.deliveries().await.is_empty());
-    assert!(
-        hub.delivering(thread).await,
-        "free before the runner reported the turn"
-    );
-    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
     assert!(!hub.delivering(thread).await);
-    hub.took(&id).await;
-    assert!(
-        !hub.delivering(thread).await,
-        "held again by a message already taken"
-    );
 }
 
 #[tokio::test]
@@ -159,10 +155,7 @@ async fn a_prompt_keeps_resume_at_until_the_runner_takes_it() {
     hub.set_resume_at(thread, "msg-1").await.unwrap();
     let mut rx = connect(&hub, machine, &[thread]).await;
     let notes = |m: &HubMsg| match m {
-        HubMsg::Prompt { spec, delivery, .. } => (
-            spec.resume_at.clone(),
-            delivery.clone().expect("delivery id"),
-        ),
+        HubMsg::Prompt { spec, delivery, .. } => (spec.resume_at.clone(), delivery.clone()),
         other => panic!("expected HubMsg::Prompt, got {other:?}"),
     };
     hub.send(thread, text("hello"), None, false).await.unwrap();
@@ -328,18 +321,19 @@ fn status(thread: ThreadId, status: ThreadStatus) -> corra_proto::runner::Runner
 
 fn turn_event(
     thread: ThreadId,
+    turn: &str,
     seq: i64,
     outcome: Option<TurnOutcome>,
 ) -> corra_proto::runner::RunnerMsg {
     let event = match outcome {
         None => Event::TurnStarted {
-            turn: "a".into(),
+            turn: turn.into(),
             input: vec![],
             settings: AgentSettings::default(),
             cause: None,
         },
         Some(outcome) => Event::TurnCompleted {
-            turn: "a".into(),
+            turn: turn.into(),
             outcome,
             usage: None,
             error: None,
@@ -375,12 +369,11 @@ async fn idle_and_connected(
 }
 
 #[tokio::test]
-async fn a_message_sent_while_a_taken_one_starts_its_turn_waits_for_that_turn() {
+async fn a_message_sent_while_an_earlier_one_starts_its_turn_waits_for_that_turn() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
     assert!(!queued(&hub, thread, "first").await);
     let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    hub.took(&first).await;
     report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
 
     assert!(
@@ -390,11 +383,11 @@ async fn a_message_sent_while_a_taken_one_starts_its_turn_waits_for_that_turn() 
     assert!(rx.try_recv().is_err());
 
     report(&hub, machine, status(thread, ThreadStatus::Running)).await;
-    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
     report(
         &hub,
         machine,
-        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+        turn_event(thread, &first, 2, Some(TurnOutcome::Completed)),
     )
     .await;
     let next = got(&mut rx).await;
@@ -410,7 +403,6 @@ async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
     assert!(!queued(&hub, thread, "first").await);
     let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    hub.took(&first).await;
     assert!(hub.interrupt(thread).await.unwrap().is_empty());
     assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
 
@@ -419,11 +411,11 @@ async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped
         "sent into the stopped turn"
     );
 
-    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
     report(
         &hub,
         machine,
-        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+        turn_event(thread, &first, 2, Some(TurnOutcome::Interrupted)),
     )
     .await;
     let next = got(&mut rx).await;
@@ -479,8 +471,7 @@ async fn a_message_sent_now_after_a_stop_waits_for_the_stopped_turn() {
                     .unwrap()
             );
             let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-            hub.took(&first).await;
-            report(&hub, machine, turn_event(thread, 1, None)).await;
+            report(&hub, machine, turn_event(thread, &first, 1, None)).await;
             assert!(hub.interrupt(thread).await.unwrap().is_empty());
             assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
 
@@ -493,7 +484,7 @@ async fn a_message_sent_now_after_a_stop_waits_for_the_stopped_turn() {
             report(
                 &hub,
                 machine,
-                turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+                turn_event(thread, &first, 2, Some(TurnOutcome::Interrupted)),
             )
             .await;
             let next = got(&mut rx).await;
@@ -516,7 +507,6 @@ async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
                 .unwrap()
         );
         let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-        hub.took(&first).await;
 
         assert!(
             send_via(&hub, thread, "second", false, through).await,
@@ -527,11 +517,11 @@ async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
             rx.try_recv().is_err(),
             "a prompt slipped into the starting turn"
         );
-        report(&hub, machine, turn_event(thread, 2, None)).await;
+        report(&hub, machine, turn_event(thread, &first, 2, None)).await;
         report(
             &hub,
             machine,
-            turn_event(thread, 3, Some(TurnOutcome::Completed)),
+            turn_event(thread, &first, 3, Some(TurnOutcome::Completed)),
         )
         .await;
         let next = got(&mut rx).await;
@@ -552,7 +542,6 @@ async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
             .unwrap()
     );
     let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    hub.took(&first).await;
     assert!(hub.interrupt(thread).await.unwrap().is_empty());
     assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
     assert!(
@@ -560,6 +549,7 @@ async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
         "a message sent after a stop must wait"
     );
     assert!(rx.try_recv().is_err());
+    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
     report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
     let next = got(&mut rx).await;
     assert!(
@@ -585,11 +575,11 @@ async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
             rx.try_recv().is_err(),
             "a prompt went out while the thread was starting"
         );
-        report(&hub, machine, turn_event(thread, 1, None)).await;
+        report(&hub, machine, turn_event(thread, "a", 1, None)).await;
         report(
             &hub,
             machine,
-            turn_event(thread, 2, Some(TurnOutcome::Completed)),
+            turn_event(thread, "a", 2, Some(TurnOutcome::Completed)),
         )
         .await;
         let next = got(&mut rx).await;
@@ -601,39 +591,35 @@ async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
 }
 
 #[tokio::test]
-async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_its_thread() {
+async fn a_message_added_to_a_running_turn_is_kept_until_the_runner_shows_it() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
-    hub.set_thread_status(thread, ThreadStatus::Error)
-        .await
-        .unwrap();
     assert!(!queued(&hub, thread, "first").await);
     let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    hub.took(&first).await;
-    report(
-        &hub,
-        machine,
-        corra_proto::runner::RunnerMsg::ThreadEnded {
-            thread,
-            error: Some("the agent wouldn't start".into()),
-        },
-    )
-    .await;
+    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
     assert!(
-        !queued(&hub, thread, "second").await,
-        "held after a failed start"
+        !send_via(&hub, thread, "second", false, Through::App).await,
+        "a message for the running turn was queued"
     );
-
     let second = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    hub.took(&second).await;
-    assert!(hub.delivering(thread).await);
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(11)).await;
-    assert!(
-        !hub.delivering(thread).await,
-        "a runner that never reports holds the thread for good"
-    );
-    assert!(!queued(&hub, thread, "third").await);
+    assert_eq!(hub.deliveries().await[0].0, second);
+    let shown = corra_proto::runner::RunnerMsg::Event {
+        thread,
+        seq: 2,
+        ts: now_ms(),
+        event: Event::ItemCompleted {
+            turn: first,
+            item: Item {
+                id: format!("{second}:input"),
+                parent: None,
+                body: ItemBody::UserMessage {
+                    content: text("second"),
+                },
+            },
+        },
+    };
+    report(&hub, machine, shown).await;
+    assert!(hub.deliveries().await.is_empty());
 }
 
 #[tokio::test]
@@ -732,14 +718,14 @@ async fn creating_a_thread_cannot_commit_without_its_first_prompt() {
 async fn a_failed_queue_promotion_keeps_the_message_for_retry() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
-    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
     assert!(queued(&hub, thread, "next").await);
     let c = crate::db_file(dir.path());
     c.execute_batch("CREATE TRIGGER unavailable BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'delivery offline'); END;").unwrap();
     report(
         &hub,
         machine,
-        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+        turn_event(thread, "a", 2, Some(TurnOutcome::Completed)),
     )
     .await;
     assert_eq!(hub.queued(thread).await.len(), 1);
@@ -786,7 +772,7 @@ async fn promoting_a_queue_does_not_dispatch_over_an_in_flight_delivery() {
     report(
         &hub,
         machine,
-        turn_event(thread, 1, Some(TurnOutcome::Completed)),
+        turn_event(thread, "a", 1, Some(TurnOutcome::Completed)),
     )
     .await;
     let first = got(&mut rx).await;

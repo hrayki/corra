@@ -1387,13 +1387,25 @@ async fn an_offline_thread_is_seeded_in_the_copy_and_reaches_the_hub() {
     let seeded = copy.thread(made.id).unwrap().unwrap();
     assert_eq!(seeded.machine, Some(rig.laptop));
     assert!(copy.seeded().unwrap().contains(&made.id));
+    let empty = rig
+        .hub
+        .db()
+        .project_of_computer(rig.laptop)
+        .await
+        .unwrap()
+        .map(|p| p.id);
+    assert_ne!(empty, Some(rig.project));
     rig.gate.set(true);
     wait_until("the hub replaces the seeded thread", || {
         (!copy.seeded().ok()?.contains(&made.id) && copy.thread(made.id).ok().flatten().is_some())
             .then_some(())
     })
     .await;
-    assert!(rig.hub.db().thread(made.id).await.unwrap().is_some());
+    let there = rig.hub.db().thread(made.id).await.unwrap().unwrap();
+    assert_eq!(
+        there.project, rig.project,
+        "the thread left the project it was made in"
+    );
     abort_runner(runner).await;
 }
 
@@ -1989,5 +2001,89 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
     let (threads, _) = snapshot_parts(&app.next().await).expect("a snapshot on connect");
     assert!(!threads.iter().any(|t| t.id == made.id));
     assert!(!data_dir_has_thread(&data_dir, made.id));
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let data_dir = home.path().join("data");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    wait_copy_cloud(&open_copy(&data_dir), cloud.id).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let said = |s: &str| vec![InputPart::Text { text: s.into() }];
+    let new_thread = new_id();
+
+    rig.gate.hold_replies();
+    let sent = app
+        .send_call(AppCall::Send {
+            thread: cloud.id,
+            input: said("once"),
+            settings: None,
+            queue: false,
+            client_id: Some(new_id().to_string()),
+        })
+        .await;
+    let created = app
+        .send_call(AppCall::CreateThread {
+            project: rig.project,
+            agent: AgentKind::Claude,
+            machine: Some(rig.cloud),
+            cwd: None,
+            settings: AgentSettings::default(),
+            input: said("start"),
+            fresh: None,
+            max_hours: None,
+            client_id: Some(new_thread.to_string()),
+        })
+        .await;
+    let hub = rig.hub.clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.queued(cloud.id).await.is_empty() || hub.queued(new_thread).await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the hub took both");
+    rig.gate.set(false);
+    rig.gate.release_replies();
+    let reply = app
+        .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == sent))
+        .await;
+    assert!(
+        matches!(&reply, HubToApp::Reply { err: None, .. }),
+        "a message that wasn't lost was called lost: {reply:?}"
+    );
+    rig.gate.set(true);
+    let reply = app
+        .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == created))
+        .await;
+    let HubToApp::Reply { ok: Some(ok), .. } = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(ok["id"], serde_json::json!(new_thread));
+    let copy = open_copy(&data_dir);
+    wait_until("the kept message reaches the hub", || {
+        copy.queued_sends(None).ok()?.is_empty().then_some(())
+    })
+    .await;
+    assert_eq!(rig.hub.queued(cloud.id).await.len(), 1);
+    assert_eq!(rig.hub.queued(new_thread).await.len(), 1);
+    let threads = rig.hub.db().threads().await.unwrap();
+    assert_eq!(threads.len(), 2, "{threads:?}");
     abort_runner(runner).await;
 }

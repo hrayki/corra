@@ -55,6 +55,7 @@ async fn a_turn_counts_every_request_and_its_subagents_and_context_is_only_the_l
     rig.until(|e| turns(e).len() == 1).await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("/compact"),
             settings: None,
         })

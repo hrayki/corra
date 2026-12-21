@@ -18,8 +18,29 @@ CREATE TABLE event_queue (
 CREATE INDEX event_queue_by_acked ON event_queue(acked, thread, seq);
 ";
 
+const MESSAGES: &str = "
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX messages_by_at ON messages(at);
+";
+const MESSAGES_KEPT_MS: i64 = 30 * 86_400_000;
+
 pub(crate) fn tables(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(TABLES)
+}
+
+pub(crate) fn add_messages(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(MESSAGES)
+}
+
+pub(crate) fn has_message(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )
 }
 
 pub(crate) fn append(
@@ -29,6 +50,16 @@ pub(crate) fn append(
     ts: i64,
     event: &Event,
 ) -> rusqlite::Result<()> {
+    if let Some(id) = event.message() {
+        c.execute(
+            "INSERT OR IGNORE INTO messages(id, at) VALUES (?1, ?2)",
+            params![id, ts],
+        )?;
+        c.execute(
+            "DELETE FROM messages WHERE at < ?1",
+            [ts - MESSAGES_KEPT_MS],
+        )?;
+    }
     c.execute(
         "INSERT OR IGNORE INTO event_queue(thread, seq, ts, event, acked) VALUES (?1, ?2, ?3, ?4, 0)",
         params![thread.to_string(), seq, ts, corra_core::json(event)],
@@ -331,9 +362,15 @@ impl EventQueue {
     }
 
     pub(crate) fn append(&self, thread: ThreadId, seq: i64, ts: i64, event: &Event) -> Result<()> {
-        let conn = self.lock();
-        append(&conn, thread, seq, ts, event)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        append(&tx, thread, seq, ts, event)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn has_message(&self, id: &str) -> Result<bool> {
+        Ok(has_message(&self.lock(), id)?)
     }
 
     pub(crate) fn acked(&self, thread: ThreadId, up_to: i64) -> Result<()> {
@@ -413,17 +450,21 @@ fn table_exists(c: &Connection, name: &str) -> rusqlite::Result<bool> {
 fn migrate(conn: &mut Connection) -> Result<()> {
     let old = table_exists(conn, "events")?;
     let current = table_exists(conn, "event_queue")?;
-    if current && !old {
+    let messages = table_exists(conn, "messages")?;
+    if current && messages && !old {
         return Ok(());
     }
     if old {
         super::old::migrate(conn)?;
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !current {
+        tables(&tx)?;
+    }
+    if !messages {
+        add_messages(&tx)?;
+    }
     if old {
-        if !current {
-            tables(&tx)?;
-        }
         tx.execute(
             "INSERT OR IGNORE INTO event_queue(thread, seq, ts, event, acked)
              SELECT thread_id, seq, ts, event, 0 FROM events WHERE synced = 0",
@@ -436,10 +477,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
              DROP TABLE IF EXISTS folders;
              DROP INDEX IF EXISTS idx_events_unsynced;",
         )?;
-    } else if !current {
-        tables(&tx)?;
     }
-    tx.pragma_update(None, "user_version", 1)?;
+    tx.pragma_update(None, "user_version", 2)?;
     tx.commit()?;
     Ok(())
 }

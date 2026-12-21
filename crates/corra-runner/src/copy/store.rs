@@ -391,9 +391,9 @@ impl Copy {
         if let Some(current) = current {
             let change = ThreadChange {
                 title: title.filter(|value| value != &current.title),
-                pinned: (pinned != current.pinned_at.is_some()).then_some(pinned),
-                settled: (settled != current.settled_at.is_some()).then_some(settled),
-                hidden: (hidden != current.hidden_at.is_some()).then_some(hidden),
+                pinned: (pinned && current.pinned_at.is_none()).then_some(true),
+                settled: (settled && current.settled_at.is_none()).then_some(true),
+                hidden: (hidden && current.hidden_at.is_none()).then_some(true),
                 settings: (t.settings != current.settings).then(|| t.settings.clone()),
             };
             if change.title.is_none()
@@ -424,9 +424,9 @@ impl Copy {
         let wire = CopyChange::Update {
             thread: t.id,
             title,
-            pinned: Some(pinned),
-            settled: Some(settled),
-            hidden: Some(hidden),
+            pinned: pinned.then_some(true),
+            settled: settled.then_some(true),
+            hidden: hidden.then_some(true),
             settings: Some(t.settings.clone()),
         };
         self.add_outbox(tx, &at, wire, now)?;

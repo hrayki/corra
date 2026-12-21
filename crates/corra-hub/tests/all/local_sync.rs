@@ -91,7 +91,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         .db()
         .insert_machine(NewMachine {
             name: "laptop-a".into(),
-            provider: "existing".into(),
+            provider: EXISTING_PROVIDER.into(),
             kind: None,
             project: None,
             size: String::new(),
@@ -107,7 +107,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         .db()
         .insert_machine(NewMachine {
             name: "laptop-b".into(),
-            provider: "existing".into(),
+            provider: EXISTING_PROVIDER.into(),
             kind: None,
             project: None,
             size: String::new(),
@@ -126,6 +126,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     let tid = new_id();
     let now = now_ms();
     let sync_msg = RunnerMsg::SyncLocalThread {
+        project: None,
         thread: tid,
         title: "Offline refactor".into(),
         agent: AgentKind::Claude,
@@ -252,6 +253,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
 
     let mut ws_b = connect_runner(&base_ws, &tok_b).await;
     let hijack = RunnerMsg::SyncLocalThread {
+        project: None,
         thread: tid,
         title: "Hijack".into(),
         agent: AgentKind::Claude,
@@ -399,6 +401,7 @@ async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connectio
         next_ack(&mut ws).await
     };
     let synced = send(RunnerMsg::SyncLocalThread {
+        project: None,
         thread,
         title: "Big output".into(),
         agent: AgentKind::Claude,
@@ -474,6 +477,7 @@ async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
     let thread = new_id();
     let now = now_ms();
     let sync = RunnerMsg::SyncLocalThread {
+        project: None,
         thread,
         title: "Screenshot".into(),
         agent: AgentKind::Claude,
@@ -585,6 +589,7 @@ async fn a_local_thread_settled_pinned_or_hidden_before_pairing_stays_that_way_o
     for (pinned_at, settled_at, hidden_at) in kept {
         let thread = new_id();
         let sync = RunnerMsg::SyncLocalThread {
+            project: None,
             thread,
             title: "Before pairing".into(),
             agent: AgentKind::Claude,
@@ -607,4 +612,99 @@ async fn a_local_thread_settled_pinned_or_hidden_before_pairing_stays_that_way_o
         let t = hub.db().thread(thread).await.unwrap().unwrap();
         assert_eq!((t.pinned_at, t.settled_at, t.hidden_at), want);
     }
+}
+
+#[tokio::test]
+async fn an_offline_thread_keeps_its_project_unless_that_project_isnt_for_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap()
+    .state
+    .hub;
+    let computer = |name: &str| NewMachine {
+        name: name.into(),
+        provider: EXISTING_PROVIDER.into(),
+        kind: None,
+        project: None,
+        size: String::new(),
+        disk_gb: None,
+        token_hash: hash_token(&new_token("cm")),
+        provider_ref: None,
+        status: MachineStatus::Offline,
+    };
+    let laptop = hub
+        .db()
+        .insert_machine(computer("laptop"))
+        .await
+        .unwrap()
+        .id;
+    let desk = hub.db().insert_machine(computer("desk")).await.unwrap().id;
+    let project = async |name: &str, provider: &str, machine: Option<MachineId>, trusted: bool| {
+        hub.create_project(corra_hub::hub::NewProject {
+            name: name.into(),
+            provider: Some(provider.into()),
+            machine,
+            trusted,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .id
+    };
+    let own = hub.computer_project(laptop).await.unwrap().id;
+    let anywhere = project("anywhere", EXISTING_PROVIDER, None, false).await;
+    let cloud = project("cloud", "modal", None, false).await;
+    let manager = project("manager", EXISTING_PROVIDER, None, true).await;
+    let desks = project("desks", EXISTING_PROVIDER, Some(desk), false).await;
+    let sync = async |asked: Option<ProjectId>| {
+        let thread = new_id();
+        let now = now_ms();
+        hub.sync_local_thread(
+            laptop,
+            corra_hub::hub::LocalThreadSync {
+                thread,
+                project: asked,
+                title: "offline".into(),
+                agent: AgentKind::Claude,
+                cwd: "~".into(),
+                settings: AgentSettings::default(),
+                session_id: None,
+                created_at: now,
+                updated_at: now,
+                pinned_at: None,
+                settled_at: None,
+                hidden_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        hub.db().thread(thread).await.unwrap().unwrap().project
+    };
+    assert_eq!(sync(Some(anywhere)).await, anywhere);
+    assert_eq!(sync(None).await, own);
+    assert_eq!(sync(Some(new_id())).await, own);
+    assert_eq!(sync(Some(desks)).await, own);
+    assert_eq!(
+        sync(Some(manager)).await,
+        own,
+        "a computer gave itself a manager thread"
+    );
+    assert_eq!(sync(Some(cloud)).await, own);
+    let mut ran = hub
+        .db()
+        .thread(hub.db().threads().await.unwrap()[0].id)
+        .await
+        .unwrap()
+        .unwrap();
+    ran.id = new_id();
+    ran.project = cloud;
+    ran.machine = Some(laptop);
+    hub.db().insert_thread(&ran).await.unwrap();
+    assert_eq!(sync(Some(cloud)).await, cloud);
 }

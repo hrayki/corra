@@ -152,6 +152,8 @@ pub enum RunnerMsg {
     },
     SyncLocalThread {
         thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
         title: String,
         agent: AgentKind,
         cwd: String,
@@ -338,8 +340,7 @@ pub enum HubMsg {
     Prompt {
         spec: Box<StartSpec>,
         input: Vec<InputPart>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
+        delivery: String,
     },
     Interrupt {
         thread: ThreadId,

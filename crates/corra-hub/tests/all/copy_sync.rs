@@ -685,6 +685,7 @@ async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
     let now = now_ms();
     let forged = corra_hub::hub::LocalThreadSync {
         thread: new_id(),
+        project: None,
         title: "Forged".into(),
         agent: AgentKind::Claude,
         cwd: "~".into(),

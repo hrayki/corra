@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 use corra_proto::*;
 
+use crate::copy::hubs::{self, Hub};
 use crate::copy::{Copy, OwnThread};
 use crate::local;
 use crate::local::queue::{EventQueue, EventsPage, QueueCursor, UnsentPage};
@@ -28,12 +29,23 @@ fn noted(r: Result<()>, what: &str) {
 }
 
 impl EventLog {
-    pub(super) fn open(data_dir: Option<&Path>, serving: bool) -> Result<EventLog> {
+    pub(super) fn open(
+        data_dir: Option<&Path>,
+        serving: bool,
+        hub: Option<Hub>,
+    ) -> Result<EventLog> {
         let dir = data_dir
             .map(Path::to_path_buf)
             .unwrap_or_else(local::default_data_dir);
         if serving {
-            let (copy, local) = Copy::open_shared(&dir.join("copy.db"))?;
+            let path = match &hub {
+                Some(hub) => hub.copy_in(&dir)?,
+                None => hubs::last_used_in(&dir)?,
+            };
+            let (copy, local) = Copy::open_shared(&path)?;
+            if let Some(hub) = &hub {
+                local.note_hub(hub)?;
+            }
             if let Err(e) = copy.settle_interrupted() {
                 tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
             }
@@ -162,6 +174,17 @@ impl EventLog {
             Storage::Copy { local, .. } => local.append_event(thread, seq, ts, event),
             Storage::Queue(queue) => queue.append(thread, seq, ts, event),
         }
+    }
+
+    pub(super) fn has_message(&self, id: &str) -> bool {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.has_message(id),
+            Storage::Queue(queue) => queue.has_message(id),
+        }
+        .unwrap_or_else(|e| {
+            tracing::warn!("couldn't check whether a message already ran: {e:#}");
+            false
+        })
     }
 
     pub(super) fn acked(&self, thread: ThreadId, seq: i64) {

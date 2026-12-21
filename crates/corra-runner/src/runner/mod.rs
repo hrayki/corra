@@ -11,7 +11,7 @@ mod outgoing;
 mod sessions;
 mod upgrade;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -53,11 +53,19 @@ impl OutTx {
     }
 }
 
+#[derive(Clone)]
 struct HeldPrompt {
+    id: String,
     spec: Option<StartSpec>,
     input: Vec<InputPart>,
     settings: Option<AgentSettings>,
-    delivery: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Parking,
+    Restarting,
+    Asked,
 }
 
 struct Session {
@@ -71,12 +79,12 @@ struct Session {
     spec: StartSpec,
     idle_since: Option<std::time::Instant>,
     background: (u32, u32),
-    parking: bool,
-    stopping: bool,
+    ending: Option<Ending>,
     interrupting: bool,
     pending: std::collections::VecDeque<(i64, AgentOut)>,
     persist_attempts: u8,
     held: Vec<HeldPrompt>,
+    handed: Vec<HeldPrompt>,
     returning: Vec<HeldPrompt>,
     turn: Option<String>,
     restart: Option<StartSpec>,
@@ -86,6 +94,7 @@ impl Session {
     fn busy(&self) -> bool {
         !self.pending.is_empty()
             || !self.held.is_empty()
+            || !self.handed.is_empty()
             || matches!(
                 self.status,
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
@@ -172,7 +181,6 @@ struct Runner {
     bg_tx: mpsc::UnboundedSender<term::OutItem>,
     parked: HashMap<ThreadId, StartSpec>,
     upgrade: Upgrade,
-    took: VecDeque<String>,
     hub_up: bool,
     log: EventLog,
     copy: Option<crate::copy::Sync>,
@@ -236,7 +244,11 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-    let log = EventLog::open(cli.data_dir.as_deref(), cli.local_socket.is_some())?;
+    let log = EventLog::open(
+        cli.data_dir.as_deref(),
+        cli.local_socket.is_some(),
+        crate::copy::hubs::Hub::of(&cli.hub, &cli.token),
+    )?;
     let copy = open_copy(&log)?;
     #[cfg(unix)]
     if has_hub {
@@ -266,7 +278,6 @@ pub async fn run(cli: Options) -> Result<()> {
         bg_tx,
         parked: HashMap::new(),
         upgrade: Upgrade::new(cli.update),
-        took: Default::default(),
         hub_up: false,
         log,
         copy,
@@ -315,6 +326,7 @@ fn open_copy(log: &EventLog) -> Result<Option<crate::copy::Sync>> {
 pub(super) fn sync_local_thread_msg(thread: &Thread) -> RunnerMsg {
     RunnerMsg::SyncLocalThread {
         thread: thread.id,
+        project: Some(thread.project),
         title: thread.title.clone(),
         agent: thread.agent,
         cwd: thread.cwd.clone(),

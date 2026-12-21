@@ -24,6 +24,7 @@ const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
 
 pub struct LocalThreadSync {
     pub thread: ThreadId,
+    pub project: Option<ProjectId>,
     pub title: String,
     pub agent: AgentKind,
     pub cwd: String,
@@ -40,6 +41,7 @@ impl LocalThreadSync {
     fn of(msg: RunnerMsg) -> Option<Self> {
         let RunnerMsg::SyncLocalThread {
             thread,
+            project,
             title,
             agent,
             cwd,
@@ -56,6 +58,7 @@ impl LocalThreadSync {
         };
         Some(Self {
             thread,
+            project,
             title,
             agent,
             cwd,
@@ -108,7 +111,7 @@ impl Hub {
             }
             return self.db.runner_seq(s.thread).await;
         }
-        let project = self.computer_project(machine).await?;
+        let (project, notice) = self.offline_project(machine, s.project).await?;
         let title = if s.title.trim().is_empty() {
             "Local thread".to_string()
         } else {
@@ -142,7 +145,42 @@ impl Hub {
         };
         self.db.insert_thread(&t).await?;
         self.publish_thread(&t);
+        if let Some(notice) = notice {
+            self.hub_notice(t.id, NoticeLevel::Info, notice).await;
+        }
         Ok(0)
+    }
+
+    async fn offline_project(
+        &self,
+        machine: MachineId,
+        asked: Option<ProjectId>,
+    ) -> Result<(Project, Option<String>)> {
+        let asked = match asked {
+            Some(id) => self.db.project(id).await?,
+            None => None,
+        };
+        let Some(asked) = asked else {
+            return Ok((self.computer_project(machine).await?, None));
+        };
+        let on_this_computer =
+            asked.computer == Some(machine) || asked.default_machine == Some(machine);
+        let anywhere = asked.provider == EXISTING_PROVIDER
+            && asked.computer.is_none()
+            && asked.default_machine.is_none();
+        let ran_here = async || -> Result<bool> {
+            let threads = self.db.threads_on_machine(machine).await?;
+            Ok(threads.iter().any(|t| t.project == asked.id))
+        };
+        if on_this_computer || (!asked.trusted && (anywhere || ran_here().await?)) {
+            return Ok((asked, None));
+        }
+        let own = self.computer_project(machine).await?;
+        let notice = format!(
+            "This thread was started offline in {}, which has never run on this computer, so it's in {} instead.",
+            asked.name, own.name
+        );
+        Ok((own, Some(notice)))
     }
 
     pub fn send_runner_pub(&self, machine: MachineId, msg: HubMsg) -> Result<()> {
@@ -305,13 +343,13 @@ impl Hub {
         let mut drain = false;
         if let Some((t, (drains, moved))) = changed {
             drain = drains;
-            if moved {
-                self.status_moved(thread);
-                if matches!(t.status, ThreadStatus::Idle | ThreadStatus::Error) {
-                    self.clear_stopping(thread);
-                }
+            if moved && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Error) {
+                self.clear_stopping(thread);
             }
             self.publish_thread(&t);
+        }
+        if let Some(id) = event.message() {
+            self.took(id).await;
         }
         self.publish(Outbound::Thread(
             thread,
@@ -622,7 +660,6 @@ impl Hub {
             None => self.set_thread_status(thread, status).await?,
         }
         if stopped && status == ThreadStatus::Idle {
-            self.status_moved(thread);
             self.send_next_queued(thread).await;
         }
         Ok(())
@@ -1521,7 +1558,6 @@ impl Hub {
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
                 if owned {
-                    self.status_moved(thread);
                     let status = if error.is_some() {
                         ThreadStatus::Error
                     } else {

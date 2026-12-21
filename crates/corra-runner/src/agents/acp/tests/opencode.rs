@@ -327,6 +327,7 @@ async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() 
         "a stale tool update started a turn: {stray:#?}"
     );
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "again".into(),
         }],
@@ -395,6 +396,7 @@ async fn spend_like_opencode_go(
 
 fn again(cmd: &mpsc::UnboundedSender<SessionCmd>) {
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "again".into(),
         }],

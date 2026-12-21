@@ -306,6 +306,7 @@ pub fn harness(kind: AgentKind) -> &'static dyn Harness {
 #[serde(rename_all = "snake_case")]
 pub enum SessionCmd {
     Send {
+        id: String,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
     },
@@ -343,6 +344,12 @@ pub enum AgentOut {
     },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub input: Vec<InputPart>,
+}
+
 pub struct HubCall {
     pub thread: ThreadId,
     pub turn: String,
@@ -363,23 +370,29 @@ pub struct SessionCtx {
     pub extra_dirs: Vec<std::path::PathBuf>,
     pub out: session::Out,
     pub cmds: mpsc::UnboundedReceiver<SessionCmd>,
-    pub initial: Option<Vec<InputPart>>,
+    pub initial: Option<Message>,
     pub tokens: Option<crate::agent_token::Client>,
 }
 
 pub fn runtime_context(ctx: &SessionCtx) -> String {
-    let mut out = format!(
-        "You are working in a Corra thread on this machine. The project folder is {}.",
-        ctx.cwd.display()
-    );
+    let mut folders = format!(" The project folder is {}.", ctx.cwd.display());
     if !ctx.extra_dirs.is_empty() {
         let dirs: Vec<String> = ctx
             .extra_dirs
             .iter()
             .map(|d| d.display().to_string())
             .collect();
-        out.push_str(&format!(" You can also use {}.", dirs.join(", ")));
+        folders.push_str(&format!(" You can also use {}.", dirs.join(", ")));
     }
+    context_with(ctx, &folders)
+}
+
+pub fn context_for_many_threads(ctx: &SessionCtx) -> String {
+    context_with(ctx, "")
+}
+
+fn context_with(ctx: &SessionCtx, folders: &str) -> String {
+    let mut out = format!("You are working in a Corra thread on this machine.{folders}");
     if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
@@ -512,11 +525,16 @@ fn prepare_sends(ctx: &mut SessionCtx) {
                 },
             };
             let cmd = match cmd {
-                SessionCmd::Send { input, settings } => {
+                SessionCmd::Send {
+                    id,
+                    input,
+                    settings,
+                } => {
                     if let Some(m) = settings.as_ref().and_then(|s| s.model.clone()) {
                         model = Some(m);
                     }
                     SessionCmd::Send {
+                        id,
                         input: prepare_input(input, &out, &shelf, agent, model.as_deref()).await,
                         settings,
                     }
@@ -533,13 +551,13 @@ fn prepare_sends(ctx: &mut SessionCtx) {
 pub fn spawn(mut ctx: SessionCtx) {
     tokio::spawn(async move {
         prepare_sends(&mut ctx);
-        if let Some(input) = ctx.initial.take() {
+        if let Some(Message { id, input }) = ctx.initial.take() {
             let model = ctx.spec.settings.model.clone();
             let shelf = crate::images::Shelf::here();
-            ctx.initial = Some(
+            let input =
                 prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent, model.as_deref())
-                    .await,
-            );
+                    .await;
+            ctx.initial = Some(Message { id, input });
         }
         for p in crate::git::ensure_repos_with_proxy(
             &ctx.cwd,

@@ -3,8 +3,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
-use crate::agents::SessionCtx;
 use crate::agents::session;
+use crate::agents::{Message, SessionCtx};
 
 pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
     session::content(
@@ -201,8 +201,8 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
     usage
 }
 
-pub(super) fn hold(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>) {
-    let id = uuid::Uuid::now_v7().to_string();
+pub(super) fn hold(ctx: &SessionCtx, st: &mut State, msg: Message) {
+    let Message { id, input } = msg;
     if let Some(turn) = st.turns.open().cloned() {
         close_text(ctx, st);
         ctx.out.user_message(&turn, &id, input.clone());

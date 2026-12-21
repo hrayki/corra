@@ -189,8 +189,10 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         .await
         .unwrap()
         .unwrap();
-    let input = match msg {
-        HubMsg::Prompt { input, .. } => input,
+    let (delivery, input) = match msg {
+        HubMsg::Prompt {
+            input, delivery, ..
+        } => (delivery, input),
         other => panic!("unexpected msg: {other:?}"),
     };
     assert_eq!(
@@ -199,6 +201,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
             text: "[corra] Reminder: check CI status".into()
         }]
     );
+    crate::run_turn(&hub, thread.id, &delivery, &input).await;
 
     let again = corra_hub::reminders::fire_due(&hub, first_at + 60_000)
         .await
@@ -245,9 +248,11 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         1
     );
     let mut sent = vec![];
-    while let Ok(Some(HubMsg::Prompt { input, .. })) =
-        tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+    while let Ok(Some(HubMsg::Prompt {
+        input, delivery, ..
+    })) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
     {
+        crate::run_turn(&hub, thread.id, &delivery, &input).await;
         sent.extend(input);
     }
     assert_eq!(sent.len(), 2, "{sent:?}");

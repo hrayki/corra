@@ -139,6 +139,15 @@ async fn replay_until_exit(name: &str, lines: usize) -> Vec<AgentOut> {
     replay_entries(name, entries, Duration::ZERO).await
 }
 
+fn command(recorded: &Value) -> serde_json::Result<SessionCmd> {
+    let mut cmd = recorded.clone();
+    if let Some(send) = cmd.get_mut("send").and_then(Value::as_object_mut) {
+        send.entry("id")
+            .or_insert_with(|| corra_proto::message_id(None).into());
+    }
+    serde_json::from_value(cmd)
+}
+
 async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Vec<AgentOut> {
     let start = entries
         .iter()
@@ -148,9 +157,9 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
     let initial = entries
         .iter()
         .find(|e| e["from"] == "app" && e["initial"] == true)
-        .and_then(|e| serde_json::from_value::<SessionCmd>(e["cmd"].clone()).ok())
+        .and_then(|e| command(&e["cmd"]).ok())
         .and_then(|c| match c {
-            SessionCmd::Send { input, .. } => Some(input),
+            SessionCmd::Send { id, input, .. } => Some(crate::agents::Message { id, input }),
             _ => None,
         });
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
@@ -213,7 +222,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
     for (n, e) in entries.iter().enumerate() {
         match e["from"].as_str().unwrap_or("") {
             "app" if e["initial"] != true => {
-                let cmd: SessionCmd = serde_json::from_value(e["cmd"].clone()).unwrap();
+                let cmd = command(&e["cmd"]).unwrap();
                 cmd_tx.send(cmd).unwrap();
             }
             "runner" => {
@@ -540,9 +549,12 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
         extra_dirs: vec![],
         out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: "list my threads".into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "list my threads".into(),
+            }],
+        }),
     };
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (runner_reads, runner_writes) = tokio::io::split(theirs);
@@ -1246,9 +1258,12 @@ async fn record_with(
         extra_dirs: vec![],
         out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: prompt.into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: prompt.into(),
+            }],
+        }),
     };
     let session = tokio::spawn(super::claude::Claude.run(ctx));
     let mut steps = steps.into_iter();
@@ -1290,10 +1305,12 @@ async fn record_with(
                         tool: last_agent.clone().unwrap(),
                     },
                     Then::Send(t) => SessionCmd::Send {
+                        id: corra_proto::message_id(None),
                         input: vec![InputPart::Text { text: (*t).into() }],
                         settings: None,
                     },
                     Then::SendIn(mode, t) => SessionCmd::Send {
+                        id: corra_proto::message_id(None),
                         input: vec![InputPart::Text { text: (*t).into() }],
                         settings: Some(AgentSettings {
                             permission_mode: Some((*mode).into()),
@@ -1388,9 +1405,9 @@ async fn session_left_with_a_background_command(
         extra_dirs: vec![],
         out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
+        initial: Some(crate::agents::Message { id: corra_proto::message_id(None), input: vec![InputPart::Text {
             text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),
-        }]),
+        }] }),
     };
     let run = tokio::spawn(super::claude::Claude.run(ctx));
     let mut session = None;
@@ -1874,13 +1891,16 @@ async fn a_conversation_claude_no_longer_has_is_marked_lost() {
     let out = replay_entries("lost_conversation", entries, Duration::ZERO).await;
     let ended: Vec<_> = out
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::TurnCompleted {
+        .filter_map(|o| {
+            let AgentOut::Event(Event::TurnCompleted {
                 outcome,
                 session_lost,
                 ..
-            }) => Some((*outcome, *session_lost)),
-            _ => None,
+            }) = o
+            else {
+                return None;
+            };
+            Some((*outcome, *session_lost))
         })
         .collect();
     assert_eq!(ended, [(TurnOutcome::Failed, true)], "{out:?}");

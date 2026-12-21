@@ -36,6 +36,24 @@ pub fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
 }
 
+pub fn client_thread(client_id: &str) -> Result<ThreadId, &'static str> {
+    client_id
+        .parse::<ThreadId>()
+        .ok()
+        .filter(|id| {
+            id.get_version() == Some(uuid::Version::SortRand)
+                && id.get_variant() == uuid::Variant::RFC4122
+        })
+        .ok_or("client_id must be a v7 UUID")
+}
+
+pub fn message_id(client_id: Option<&str>) -> String {
+    client_id
+        .and_then(|id| id.parse::<uuid::Uuid>().ok())
+        .unwrap_or_else(new_id)
+        .to_string()
+}
+
 pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
