@@ -21,7 +21,7 @@ const thread = (id: string): Thread => ({
   nested: false,
 })
 
-setState({ hubLoaded: true, threads: { a: thread('a'), b: thread('b') } })
+setState({ hubLoaded: true, threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } } })
 
 function Fixture() {
   const [open, setOpen] = createSignal('a')
@@ -29,6 +29,7 @@ function Fixture() {
     <main>
       <button onClick={() => setOpen('a')}>Open a</button>
       <button onClick={() => setOpen('b')}>Open b</button>
+      <button onClick={() => setOpen('c')}>Open c</button>
       <Switch>
         <Match when={open()} keyed>
           {(id) => <Composer thread={state.threads[id]!} />}

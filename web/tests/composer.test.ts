@@ -75,3 +75,209 @@ test('a message still uploading is sent after you switch to another thread, and 
     await context.close()
   }
 })
+
+type Recorded = { calls: { op: string; thread: string; input: unknown; queue?: boolean }[]; replies: Record<string, unknown> }
+
+test('Stop stays in reach while a running thread has text or only an image in its box', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.getByRole('button', { name: 'Open c' }).click()
+    const stop = page.getByRole('button', { name: 'Stop', exact: true })
+    await stop.waitFor()
+    await page.locator('[data-composer]').fill('one more thing')
+    assert.equal(await stop.count(), 1, 'a typed draft hid Stop')
+    assert.equal(await page.getByRole('button', { name: 'Queue', exact: true }).count(), 1)
+    await page.locator('[data-composer]').fill('')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
+    assert.equal(await stop.count(), 1, 'an image-only draft hid Stop')
+    await stop.click()
+    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'interrupt' && c.thread === 'c'))
+  } finally {
+    await context.close()
+  }
+})
+
+test('what you type while a message uploads is neither sent with it nor erased', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    let held: (r: Route) => void = () => {}
+    const reached = new Promise<Route>((resolve) => (held = resolve))
+    await page.route('**/upload/a?**', (r) => held(r))
+    await page.goto(`${base}tests/composer/index.html`)
+    const box = page.locator('[data-composer]')
+    await box.fill('the original')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('stops') })
+    await page.getByRole('button', { name: 'Send' }).click()
+    const upload = await reached
+    await box.fill('a follow-up for later')
+    await upload.fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
+    const sent = await page.waitForFunction(
+      () => (window as unknown as Recorded).calls.find((c) => c.op === 'send' && c.thread === 'a')?.input,
+      undefined,
+      { timeout: 5000 },
+    )
+    assert.deepEqual(await sent.jsonValue(), [
+      { type: 'file', name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 },
+      { type: 'text', text: 'the original' },
+    ])
+    assert.equal(await box.inputValue(), 'a follow-up for later')
+  } finally {
+    await context.close()
+  }
+})
+
+test('Stop gives back a queued message with its attachment beside the draft', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.evaluate(() => {
+      ;(window as unknown as Recorded).replies.interrupt = {
+        unsent: [
+          {
+            id: 'q1',
+            at: 1,
+            input: [
+              { type: 'file', name: 'plan.md', path: '/tmp/up/plan.md', size: 9 },
+              { type: 'text', text: 'queued words' },
+            ],
+          },
+        ],
+      }
+    })
+    await page.getByRole('button', { name: 'Open c' }).click()
+    const box = page.locator('[data-composer]')
+    await box.fill('typed meanwhile')
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await page.getByLabel('Remove plan.md').waitFor({ timeout: 5000 })
+    assert.equal(await box.inputValue(), 'typed meanwhile\n\nqueued words')
+  } finally {
+    await context.close()
+  }
+})
+
+test('a Stop answered after you open another thread gives its messages back to the stopped thread', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.evaluate(() => {
+      const w = window as unknown as Recorded & { answer?: () => void }
+      w.replies.interrupt = () =>
+        new Promise((resolve) => {
+          w.answer = () =>
+            resolve({
+              unsent: [
+                {
+                  id: 'q1',
+                  at: 1,
+                  input: [{ type: 'file', name: 'shot.png', path: '/tmp/up/shot.png', size: 3, media_type: 'image/png' }],
+                },
+              ],
+            })
+        })
+    })
+    await page.getByRole('button', { name: 'Open c' }).click()
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await page.getByRole('button', { name: 'Open a' }).click()
+    await page.locator('[data-composer]').fill('notes for a')
+    await page.evaluate(() => (window as unknown as { answer: () => void }).answer())
+    await page.getByRole('button', { name: 'Open c' }).click()
+    await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Open a' }).click()
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'notes for a')
+    assert.equal(await page.getByLabel('Remove shot.png').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('a failed upload puts the message back in its own thread after you switch away', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    let held: (r: Route) => void = () => {}
+    const reached = new Promise<Route>((resolve) => (held = resolve))
+    await page.route('**/upload/a?**', (r) => held(r))
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.locator('[data-composer]').fill('with a picture')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
+    await page.getByRole('button', { name: 'Send' }).click()
+    const upload = await reached
+    await page.getByRole('button', { name: 'Open b' }).click()
+    await upload.fulfill({ status: 500, body: 'disk full' })
+    await page.getByRole('button', { name: 'Open a' }).click()
+    await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'with a picture')
+    await page.getByRole('button', { name: 'Open b' }).click()
+    assert.equal(await page.locator('[data-composer]').inputValue(), '')
+    assert.equal(await page.getByLabel('Remove shot.png').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('a failed send gives its file back once, ready to send again', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    let held: (r: Route) => void = () => {}
+    const reached = new Promise<Route>((resolve) => (held = resolve))
+    await page.route('**/upload/a?**', (r) => held(r))
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.evaluate(() => {
+      ;(window as unknown as Recorded).replies.send = () => Promise.reject(new Error('hub away'))
+    })
+    await page.locator('[data-composer]').fill('try this')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('stops') })
+    await page.getByRole('button', { name: 'Send' }).click()
+    await (await reached).fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
+    await page.getByText('hub away').waitFor({ timeout: 5000 })
+    assert.equal(await page.getByLabel('Remove notes.txt').count(), 1, 'the file came back twice')
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'try this')
+    await page.evaluate(() => delete (window as unknown as Recorded).replies.send)
+    await page.getByRole('button', { name: 'Send' }).click()
+    const sent = await page.waitForFunction(
+      () => (window as unknown as Recorded).calls.filter((c) => c.op === 'send').at(-1)?.input,
+      undefined,
+      { timeout: 5000 },
+    )
+    assert.deepEqual(await sent.jsonValue(), [
+      { type: 'file', name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 },
+      { type: 'text', text: 'try this' },
+    ])
+  } finally {
+    await context.close()
+  }
+})
+
+test('Stop while a queued message uploads keeps it in the box and never sends it', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    let held: (r: Route) => void = () => {}
+    const reached = new Promise<Route>((resolve) => (held = resolve))
+    await page.route('**/upload/c?**', (r) => held(r))
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.getByRole('button', { name: 'Open c' }).click()
+    await page.locator('[data-composer]').fill('after this turn')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
+    await page.getByRole('button', { name: 'Queue', exact: true }).click()
+    const upload = await reached
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
+    await upload.fulfill({ json: { name: 'shot.png', path: '/tmp/up/shot.png', size: 3, media_type: 'image/png' } }).catch(() => {})
+    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'interrupt'))
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'after this turn')
+    assert.equal(
+      await page.evaluate(() => (window as unknown as Recorded).calls.filter((c) => c.op === 'send').length),
+      0,
+      'the message went out after Stop',
+    )
+  } finally {
+    await context.close()
+  }
+})

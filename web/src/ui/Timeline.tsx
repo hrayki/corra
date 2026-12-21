@@ -539,7 +539,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
     try {
       await call({ op: 'rewind_thread', thread: props.thread, turn: props.turn.id })
       const t = text()?.text ?? ''
-      if (t) restoreDraft(props.thread, [t], true)
+      if (t) restoreDraft(props.thread, [[{ type: 'text', text: t }]], true)
       setConfirmRewind(false)
     } catch (e) {
       pushToast(errorText(e))

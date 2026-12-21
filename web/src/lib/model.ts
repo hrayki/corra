@@ -45,7 +45,7 @@ export type LiveStatus = {
   reminders?: ReminderItem[]
 }
 
-export type DraftRestore = { texts: string[]; replace: boolean }
+export type DraftRestore = { parts: InputPart[][]; replace: boolean }
 
 export type Pending = { id: number; parts: InputPart[]; queued: boolean; client?: string }
 
@@ -225,11 +225,13 @@ export const textOf = (parts: InputPart[]) =>
     .map((p) => (p.type === 'text' ? p.text : ''))
     .join('\n')
 
-export function restoreDraft(s: State, thread: string, texts: string[], replace = false) {
-  const clean = texts.filter((x) => x.trim())
+const hasParts = (parts: InputPart[]) => parts.some((p) => p.type !== 'text' || p.text.trim())
+
+export function restoreDraft(s: State, thread: string, parts: InputPart[][], replace = false) {
+  const clean = parts.filter(hasParts)
   if (!clean.length) return
   const prev = s.restore[thread]
-  s.restore[thread] = replace || !prev ? { texts: clean, replace } : { texts: [...prev.texts, ...clean], replace: prev.replace }
+  s.restore[thread] = replace || !prev ? { parts: clean, replace } : { parts: [...prev.parts, ...clean], replace: prev.replace }
 }
 
 export function dropPending(s: State, thread: string, id: number) {
@@ -350,7 +352,7 @@ export function reduce(s: State, m: StateMessage) {
       if (!parts) return
       if (p) dropPending(s, m.thread, p.id)
       if (q) s.queues[m.thread] = (s.queues[m.thread] ?? []).filter((x) => x.id !== m.client_id)
-      restoreDraft(s, m.thread, [textOf(parts)])
+      restoreDraft(s, m.thread, [parts])
       return
     }
   }
