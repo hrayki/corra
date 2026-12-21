@@ -28,6 +28,24 @@ struct Fake {
     require_wake: Mutex<bool>,
     wake_calls: std::sync::atomic::AtomicUsize,
     create_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    waking: tokio::sync::Notify,
+    awake: tokio::sync::Notify,
+}
+
+impl Fake {
+    async fn asked_to_wake(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.waking.notified())
+            .await
+            .expect("the hub never asked for a wake");
+    }
+
+    async fn wakes(&self) -> String {
+        self.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), self.awake.notified())
+            .await
+            .expect("the machine never woke");
+        self.token.lock().unwrap().clone().unwrap()
+    }
 }
 
 fn machine_token(req: CreateRequest) -> Option<String> {
@@ -74,11 +92,13 @@ impl Provider for Fake {
         self.calls.lock().unwrap().push(format!("wake {sleep_ref}"));
         self.wake_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.waking.notify_one();
         if *self.fail_wake.lock().unwrap() {
             anyhow::bail!("wake refused");
         }
         self.release.notified().await;
         *self.token.lock().unwrap() = machine_token(req);
+        self.awake.notify_one();
         if self.sleep_keeps_machine() {
             Ok(sleep_ref.into())
         } else {
@@ -160,6 +180,8 @@ async fn build(
         require_wake: Mutex::new(false),
         wake_calls: Default::default(),
         create_gate: Mutex::new(None),
+        waking: tokio::sync::Notify::new(),
+        awake: tokio::sync::Notify::new(),
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
@@ -1630,10 +1652,7 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
         .unwrap();
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Starting);
 
     let unsent = hub.interrupt(t).await.unwrap();
@@ -1642,12 +1661,7 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
         [text("oops")]
     );
 
-    fake.release.notify_one();
-    until("the woken machine's token", async || {
-        fake.token.lock().unwrap().is_some()
-    })
-    .await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = fake.wakes().await;
     let ws = fresh_runner(&url, &token).await;
     let runner = answering(ws, t);
     until("the delivery ending", async || !hub.delivering(t).await).await;
@@ -1669,26 +1683,14 @@ async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up(
         .unwrap();
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     hub.interrupt(t).await.unwrap();
     hub.send(t, text("this instead"), None, false)
         .await
         .unwrap();
-    fake.release.notify_one();
-    until("the woken machine's token", async || {
-        fake.token.lock().unwrap().is_some()
-    })
-    .await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
-    let ws = fresh_runner(&url, &token).await;
-    let (_runner, prompted) = answering(ws, t);
-    until("the second message", async || {
-        prompted.load(std::sync::atomic::Ordering::SeqCst)
-    })
-    .await;
+    let token = fake.wakes().await;
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("this instead"));
     assert!(hub.queued(t).await.is_empty());
 }
 
@@ -1709,25 +1711,11 @@ async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
     hub.send(t, text("go"), Some(mode("bypassPermissions")), false)
         .await
         .unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
-    fake.release.notify_one();
-    until("the woken machine's token", async || {
-        fake.token.lock().unwrap().is_some()
-    })
-    .await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    fake.asked_to_wake().await;
+    let token = fake.wakes().await;
     let mut ws = fresh_runner(&url, &token).await;
     let given = loop {
-        let m = tokio::time::timeout(Duration::from_secs(20), ws.next())
-            .await
-            .expect("the hub went quiet")
-            .expect("the hub hung up")
-            .unwrap();
-        let Message::Text(text) = m else { continue };
-        let msg = serde_json::from_str::<HubMsg>(&text).unwrap();
+        let msg = heard(&mut ws).await;
         if let HubMsg::Prompt { spec, .. } = msg {
             break spec.settings.permission_mode;
         } else if let HubMsg::Request { id, .. } = msg {
@@ -1736,12 +1724,7 @@ async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
                 ..Default::default()
             };
             hub.change_thread(t, change).await.unwrap();
-            let reply = RunnerMsg::Reply {
-                id,
-                ok: Some(serde_json::json!({})),
-                err: None,
-            };
-            say(&mut ws, &reply).await;
+            set_up(&mut ws, id).await;
         }
     };
     assert_eq!(given.as_deref(), Some("plan"));
@@ -1767,13 +1750,10 @@ async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() 
             .unwrap();
     }
     hub.send(worker, text("go"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     hub.interrupt(worker).await.unwrap();
     for t in [manager, follower] {
-        until("word of the stop", async || {
+        crate::until(&hub, "word of the stop", || async {
             hub.queued(t)
                 .await
                 .iter()
@@ -1801,10 +1781,7 @@ async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
     };
     hub.append(t, None, now_ms(), started).await.unwrap();
     hub.send(t, text("keep me"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     hub.interrupt(t).await.unwrap_err();
     let kept: Vec<_> = hub
         .deliveries()
@@ -1826,10 +1803,7 @@ async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later(
         .unwrap();
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     let unsent = hub.interrupt(t).await.unwrap();
     assert_eq!(unsent.len(), 1);
     *fake.status.lock().unwrap() = ProviderStatus::Gone;

@@ -158,7 +158,7 @@
     "crates/corra-hub/tests/all/restart.rs": 4,
     "crates/corra-hub/tests/all/shared_agents.rs": 1,
     "crates/corra-hub/tests/all/started.rs": 1,
-    "crates/corra-hub/tests/all/wake.rs": 40,
+    "crates/corra-hub/tests/all/wake.rs": 36,
     "crates/corra-launcher/src/main.rs": 1,
     "crates/corra-runner/src/agents/acp/tests.rs": 3,
     "crates/corra-runner/src/agents/mod.rs": 1,
