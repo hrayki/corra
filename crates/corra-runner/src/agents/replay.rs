@@ -1636,28 +1636,6 @@ async fn record_usage_limit() {
 
 #[tokio::test]
 #[ignore]
-async fn dump() {
-    let name = std::env::var("REPLAY").unwrap();
-    for o in replay(&name).await {
-        match o {
-            AgentOut::Delta { .. } => {}
-            AgentOut::Event(Event::Status {
-                context: Some(_), ..
-            }) => {}
-            AgentOut::Event(Event::Status {
-                rate_limit: Some(_),
-                ..
-            }) => println!("Status(rate_limit)"),
-            other => println!(
-                "{}",
-                format!("{other:?}").chars().take(260).collect::<String>()
-            ),
-        }
-    }
-}
-
-#[tokio::test]
-#[ignore]
 async fn record_resume_after_lost_background() {
     let token = std::fs::read_to_string(std::env::var("CORRA_RECORD_TOKEN_FILE").unwrap())
         .unwrap()
