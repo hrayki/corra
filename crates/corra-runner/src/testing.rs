@@ -1,6 +1,12 @@
 use std::path::Path;
+use std::sync::Once;
 
 use tokio::sync::mpsc;
+
+pub fn no_home() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe { std::env::set_var("HOME", "/dev/null") });
+}
 
 pub fn fifo(path: &Path) {
     let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();

@@ -28,6 +28,7 @@ fn test_runner(dir: &std::path::Path) -> Runner {
 }
 
 fn runner_with(log: EventLog) -> Runner {
+    crate::testing::no_home();
     let (agent_tx, _) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
