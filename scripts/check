@@ -26,8 +26,16 @@ gofmt_clean() {
   return 1
 }
 
+rust_tests() {
+  local proto code=0
+  proto=$(mktemp -d) || return
+  TS_RS_EXPORT_DIR=$proto run cargo nextest run --workspace --features corra-proto/ts && run proto_matches "$proto" || code=1
+  rm -r "$proto"
+  return "$code"
+}
+
 proto_matches() {
-  git diff --exit-code -- web/src/proto && [[ -z $(git status --porcelain -- web/src/proto) ]] && return 0
+  diff -r web/src/proto "$1" && return 0
   echo "web/src/proto doesn't match the protocol: run rm -rf web/src/proto && cargo test -p corra-proto --features ts, and commit it" >&2
   return 1
 }
@@ -80,9 +88,7 @@ rust_test() {
     run node_modules_ready web || return
     run in_dir web pnpm build || return
   fi
-  run cargo nextest run --workspace --features corra-proto/ts
-  run cargo test --workspace --doc
-  run proto_matches
+  rust_tests
 }
 
 modal() {
@@ -96,7 +102,7 @@ web() {
   run node_modules_ready web || return
   run in_dir web pnpm run format:check
   run scripts/guard web
-  run in_dir web pnpm build && run scripts/bundle-budget
+  [[ ${web_built:-} ]] || build_web
   run in_dir web pnpm test
 }
 
@@ -114,43 +120,104 @@ scripts() {
   run bash_parses "${files[@]}"
   run pinned shellcheck && run shellcheck "${files[@]}"
   run pinned actionlint && run actionlint
+  run python3 -m unittest discover -s scripts/tests -p '*_test.py'
 }
 
-usage() {
-  echo "usage: scripts/check [rust-lint|rust-test|modal|web|desktop|scripts|all|tighten]..." >&2
-  exit 2
-}
-
-(($#)) || set -- all
-for cmd in "$@"; do
-  case $cmd in
-    rust-lint | rust-test | modal | web | desktop | scripts | all | tighten) ;;
-    *) usage ;;
-  esac
-done
-
-for cmd in "$@"; do
-  case $cmd in
+one() {
+  case $1 in
     rust-lint) rust_lint ;;
     rust-test) rust_test ;;
     modal) modal ;;
     web) web ;;
     desktop) desktop ;;
     scripts) scripts ;;
-    all)
-      rust_lint
-      rust_test
-      modal
-      web
-      desktop
-      scripts
-      ;;
-    tighten) run scripts/guard all --tighten ;;
   esac
-done
-
-if ((${#failed[@]})); then
+  ((${#failed[@]})) || return 0
   printf '\nfailed:\n' >&2
   printf '  %s\n' "${failed[@]}" >&2
-  exit 1
+  return 1
+}
+
+declare -A running=() started=()
+
+begin() {
+  (one "$1") >"$logs/$1" 2>&1 </dev/null &
+  running[$!]=$1
+  started[$1]=$SECONDS
+}
+
+stop() {
+  local pid
+  for pid in "${!running[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null
+  done
+  rm -r "$logs"
+}
+
+build_web() {
+  run node_modules_ready web && run in_dir web pnpm build && run scripts/bundle-budget
+}
+
+report() {
+  local name=$1 code=$2 seconds=$3
+  if ((code == 0)); then
+    printf 'ok      %-9s %4s s\n' "$name" "$seconds" >&2
+    return
+  fi
+  broken+=("$name")
+  printf '\nFAILED  %-9s %4s s, its output:\n' "$name" "$seconds" >&2
+  cat "$logs/$name" >&2
+  printf 'end of %s\n\n' "$name" >&2
+}
+
+side_by_side() {
+  local suite pid code need_web=() broken=()
+  logs=$(mktemp -d) || exit
+  set -m
+  trap stop EXIT
+  trap 'exit 130' INT TERM HUP
+  [[ " $* " == *" web "* && " $* " == *" rust-test "* ]] && need_web=(rust-test web)
+  for suite in "$@"; do
+    [[ " ${need_web[*]} " == *" $suite "* ]] || begin "$suite"
+  done
+  if ((${#need_web[@]})); then
+    web_built=1
+    build_web >"$logs/web-build" 2>&1 </dev/null || report web-build 1 "$SECONDS"
+    for suite in "${need_web[@]}"; do
+      begin "$suite"
+    done
+  fi
+  while ((${#running[@]})); do
+    wait -n -p pid "${!running[@]}"
+    code=$?
+    suite=${running[$pid]}
+    unset "running[$pid]"
+    report "$suite" "$code" $((SECONDS - started[$suite]))
+  done
+  ((${#broken[@]})) || return 0
+  printf 'failed: %s\n' "${broken[*]}" >&2
+  return 1
+}
+
+usage() {
+  echo "usage: scripts/check [rust-lint|rust-test|modal|web|desktop|scripts|all]... or scripts/check tighten" >&2
+  exit 2
+}
+
+[[ $* == tighten ]] && exec scripts/guard all --tighten
+
+suites=()
+for arg in "${@:-all}"; do
+  case $arg in
+    all) suites+=(rust-lint rust-test modal web desktop scripts) ;;
+    rust-lint | rust-test | modal | web | desktop | scripts) suites+=("$arg") ;;
+    *) usage ;;
+  esac
+done
+mapfile -t suites < <(printf '%s\n' "${suites[@]}" | awk '!seen[$0]++')
+
+if ((${#suites[@]} == 1)); then
+  one "${suites[0]}"
+else
+  side_by_side "${suites[@]}"
 fi

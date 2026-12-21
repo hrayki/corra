@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITES = ("rust-lint", "rust-test", "modal", "web", "desktop", "scripts")
+RUST = ("rust-lint", "rust-test")
+REACH = [
+    (r"(docs/.*|[^/]+\.md|LICENSE)", ()),
+    (r"(crates|machines|\.cargo|\.config)/.*|Cargo\.(toml|lock)|rust-toolchain\.toml", RUST),
+    (r"helpers/modal/testdata/.*", ("modal", *RUST)),
+    (r"helpers/modal/.*", ("modal", "rust-lint")),
+    (r"web/csp\.json", ("web", "desktop", *RUST)),
+    (r"web/tests/.*|web/\.[^/]+|web/tsconfig[^/]*\.json", ("web",)),
+    (r"web/.*", ("web", "desktop", "rust-test")),
+    (r"desktop/src/shared/.*", ("desktop", "web")),
+    (r"desktop/.*", ("desktop",)),
+    (r"scripts/dev/.*", ("web", "scripts")),
+    (r"scripts/(guard|ratchets\.json)", ("rust-lint", "web", "desktop", "scripts")),
+    (r"scripts/bundle-budget", ("web", "scripts")),
+    (r"scripts/install-desktop\.sh", ("desktop", "scripts")),
+    (r"scripts/(tests/.*|build|ci-tools|dev-hub|release|release-version|shots)", ("scripts",)),
+    (r"(\.github|\.githooks)/.*|\.shellcheckrc", ("scripts",)),
+]
+
+
+def suites_for(path):
+    return next((suites for pattern, suites in REACH if re.fullmatch(pattern, path)), SUITES)
+
+
+def affected(paths):
+    reached = {suite for path in paths for suite in suites_for(path)}
+    return [suite for suite in SUITES if suite in reached]
+
+
+def changed(base, head):
+    cmd = ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}^{{commit}}", f"{head}^{{commit}}", "--"]
+    out = subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    return [path.decode(errors="surrogateescape") for path in out.split(b"\0") if path]
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: scripts/affected BASE HEAD")
+    for suite in affected(changed(*sys.argv[1:])):
+        print(suite)
+
+
+if __name__ == "__main__":
+    main()
