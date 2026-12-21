@@ -43,12 +43,14 @@ fn stopped(events: &[AgentOut]) -> usize {
 fn said_by_user(events: &[AgentOut], text: &str) -> Vec<String> {
     events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::ItemCompleted { item, .. }) => match &item.body {
-                ItemBody::UserMessage { content } if *content == say(text) => Some(item.id.clone()),
-                _ => None,
-            },
-            _ => None,
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
+                && let ItemBody::UserMessage { content } = &item.body
+                && *content == say(text)
+            {
+                return Some(item.id.clone());
+            }
+            None
         })
         .collect()
 }
@@ -56,9 +58,11 @@ fn said_by_user(events: &[AgentOut], text: &str) -> Vec<String> {
 fn unread(events: &[AgentOut]) -> Vec<String> {
     events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::Unread { item }) => Some(item.clone()),
-            _ => None,
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Unread { item }) = o else {
+                return None;
+            };
+            Some(item.clone())
         })
         .collect()
 }
@@ -66,24 +70,22 @@ fn unread(events: &[AgentOut]) -> Vec<String> {
 fn nested(events: &[AgentOut], needle: &str) -> Vec<Option<String>> {
     let mut out = vec![];
     for o in events {
-        match o {
-            AgentOut::Event(Event::ItemCompleted { item, .. })
-            | AgentOut::Event(Event::ItemStarted { item, .. }) => {
-                let text = match &item.body {
-                    ItemBody::AgentMessage { text } => text.clone(),
-                    ItemBody::TaskResult { text, .. } => text.clone(),
-                    other => serde_json::to_string(other).unwrap_or_default(),
-                };
-                if text.contains(needle) {
-                    out.push(item.parent.clone());
-                }
-            }
-            AgentOut::Delta {
-                parent,
-                delta: corra_proto::Delta::Text { text },
-                ..
-            } if text.contains(needle) => out.push(parent.clone()),
-            _ => {}
+        if let AgentOut::Event(Event::ItemCompleted { item, .. })
+        | AgentOut::Event(Event::ItemStarted { item, .. }) = o
+            && serde_json::to_string(&item.body)
+                .unwrap_or_default()
+                .contains(needle)
+        {
+            out.push(item.parent.clone());
+        }
+        if let AgentOut::Delta {
+            parent,
+            delta: corra_proto::Delta::Text { text },
+            ..
+        } = o
+            && text.contains(needle)
+        {
+            out.push(parent.clone());
         }
     }
     out
@@ -104,11 +106,12 @@ fn turn_pairs(log: &[Value], method: &str, key: &str) -> Vec<(String, String)> {
 fn idle_between_turns(events: &[AgentOut]) -> bool {
     let mut ended = false;
     for o in events {
-        match o {
-            AgentOut::Event(Event::TurnCompleted { .. }) => ended = true,
-            AgentOut::Event(Event::TurnStarted { .. }) if ended => return false,
-            AgentOut::Status(ThreadStatus::Idle) if ended => return true,
-            _ => {}
+        if matches!(o, AgentOut::Event(Event::TurnCompleted { .. })) {
+            ended = true;
+        } else if ended && matches!(o, AgentOut::Event(Event::TurnStarted { .. })) {
+            return false;
+        } else if ended && matches!(o, AgentOut::Status(ThreadStatus::Idle)) {
+            return true;
         }
     }
     false
@@ -123,11 +126,11 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
     assert_eq!(starts(&events), 1, "a subagent opened a turn: {events:#?}");
     let outcomes: Vec<_> = events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::TurnCompleted { outcome, error, .. }) => {
-                Some((*outcome, error.clone()))
-            }
-            _ => None,
+        .filter_map(|o| {
+            let AgentOut::Event(Event::TurnCompleted { outcome, error, .. }) = o else {
+                return None;
+            };
+            Some((*outcome, error.clone()))
         })
         .collect();
     assert_eq!(outcomes.first(), Some(&(TurnOutcome::Completed, None)));
@@ -160,11 +163,14 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
     );
     let contexts: Vec<u64> = events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::Status {
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Status {
                 context: Some(c), ..
-            }) => Some(c.used_tokens),
-            _ => None,
+            }) = o
+            else {
+                return None;
+            };
+            Some(c.used_tokens)
         })
         .collect();
     assert!(
@@ -173,9 +179,11 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
     );
     let work: Vec<usize> = events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::Status { work: Some(w), .. }) => Some(w.len()),
-            _ => None,
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Status { work: Some(w), .. }) = o else {
+                return None;
+            };
+            Some(w.len())
         })
         .collect();
     assert!(work.iter().any(|n| *n > 0), "{work:?}");
@@ -335,9 +343,11 @@ async fn a_message_sent_during_compaction_waits_and_becomes_the_next_turn() {
     assert!(unread(&events).is_empty(), "{events:#?}");
     let ids = said_by_user(&events, "after compact");
     assert_eq!(ids.len(), 1, "the held message showed twice: {events:#?}");
-    let second = events.iter().rev().find_map(|o| match o {
-        AgentOut::Event(Event::TurnStarted { turn, .. }) => Some(turn.clone()),
-        _ => None,
+    let second = events.iter().rev().find_map(|o| {
+        let AgentOut::Event(Event::TurnStarted { turn, .. }) = o else {
+            return None;
+        };
+        Some(turn.clone())
     });
     let second = second.unwrap();
     assert!(
@@ -370,9 +380,11 @@ async fn only_a_new_parent_turn_wakes_the_thread_and_stale_output_is_dropped() {
     let (events, _log, _) = rig.finish().await;
     let causes: Vec<_> = events
         .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::TurnStarted { cause, .. }) => Some(cause.clone()),
-            _ => None,
+        .filter_map(|o| {
+            let AgentOut::Event(Event::TurnStarted { cause, .. }) = o else {
+                return None;
+            };
+            Some(cause.clone())
         })
         .collect();
     assert_eq!(

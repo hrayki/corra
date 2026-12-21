@@ -1520,14 +1520,16 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
         let msgs: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok())
             .map(|(m, _)| m)
             .collect();
-        let shown = msgs.iter().find_map(|m| match m {
-            RunnerMsg::Event {
+        let shown = msgs.iter().find_map(|m| {
+            if let RunnerMsg::Event {
                 event: Event::ItemCompleted { turn, item },
                 ..
-            } if matches!(&item.body, ItemBody::UserMessage { content } if *content == say("sent before stop")) => {
-                Some((turn.clone(), item.id.clone()))
+            } = m
+                && matches!(&item.body, ItemBody::UserMessage { content } if *content == say("sent before stop"))
+            {
+                return Some((turn.clone(), item.id.clone()));
             }
-            _ => None,
+            None
         });
         let (turn, item) = shown.unwrap_or_else(|| panic!("{agent:?}: {msgs:?}"));
         assert_eq!(turn, "t1");
@@ -1558,9 +1560,11 @@ async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
     r.on_hub(HubMsg::Interrupt { thread: gone }, &tx);
     assert!(sent.try_recv().is_err());
     let told: Vec<(ThreadId, ThreadStatus)> = std::iter::from_fn(|| out.try_recv().ok())
-        .filter_map(|(m, _)| match m {
-            RunnerMsg::ThreadStatus { thread, status } => Some((thread, status)),
-            _ => None,
+        .filter_map(|(m, _)| {
+            let RunnerMsg::ThreadStatus { thread, status } = m else {
+                return None;
+            };
+            Some((thread, status))
         })
         .collect();
     assert_eq!(
@@ -1584,7 +1588,7 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
     let tx = OutTx(tx);
     let picture = vec![InputPart::File {
         name: "shot.png".into(),
-        path: "~/.corra/uploads/shot.png".into(),
+        path: "/uploads/shot.png".into(),
         size: 3,
         media_type: Some("image/png".into()),
         hub_copy: None,
@@ -1603,14 +1607,20 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
     assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
     r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
     let events: Vec<Event> = std::iter::from_fn(|| out.try_recv().ok())
-        .filter_map(|(m, _)| match m {
-            RunnerMsg::Event { event, .. } => Some(event),
-            _ => None,
+        .filter_map(|(m, _)| {
+            let RunnerMsg::Event { event, .. } = m else {
+                return None;
+            };
+            Some(event)
         })
         .collect();
-    let turn = events.iter().find_map(|e| match e {
-        Event::TurnStarted { turn, input, .. } if *input == picture => Some(turn.clone()),
-        _ => None,
+    let turn = events.iter().find_map(|e| {
+        if let Event::TurnStarted { turn, input, .. } = e
+            && *input == picture
+        {
+            return Some(turn.clone());
+        }
+        None
     });
     let turn = turn.unwrap_or_else(|| panic!("the picture was lost: {events:?}"));
     let unread = format!("{turn}:input");

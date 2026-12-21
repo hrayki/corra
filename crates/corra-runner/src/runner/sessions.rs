@@ -427,13 +427,14 @@ impl Runner {
         }
         s.persist_attempts = 0;
         s.next_seq += 1;
-        match &event {
-            Event::TurnStarted { turn, .. } => {
-                s.turn = Some(turn.clone());
-                s.last_turn = Some(turn.clone());
-            }
-            Event::TurnCompleted { turn, .. } if s.turn.as_ref() == Some(turn) => s.turn = None,
-            _ => {}
+        if let Event::TurnStarted { turn, .. } = &event {
+            s.turn = Some(turn.clone());
+            s.last_turn = Some(turn.clone());
+        }
+        if let Event::TurnCompleted { turn, .. } = &event
+            && s.turn.as_ref() == Some(turn)
+        {
+            s.turn = None;
         }
         if let Event::Session { session_id, .. } = &event {
             s.session_id = Some(session_id.clone());
