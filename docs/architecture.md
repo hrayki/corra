@@ -522,24 +522,26 @@ another address. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no
 focus goes to the composer. Paste follows the shortcut rather than the paste event, because a middle click on Linux also
 pastes the selected text. Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking
 it if needed, before the message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message
-carries only their paths. While the thread's machine is a paired computer that's offline, the hub streams each upload of
-up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer before
-the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub.
-Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside
-the message; the hub and the runner each take the bytes out where they read them (the runner also when it moves an old
-`local.db` into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits each
-image to what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF,
-TIFF, BMP) becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one that
-already fits goes as it is. It decodes as many images at once as fit in a quarter of the box's memory at 192 MiB each,
-up to one per core (one on a 1 GB box), each HEIF image on its share of the cores (up to four threads), scaling down
-while it decodes where the format allows. Images share the room a request has left: the hub counts the images each
-thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
-agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
-and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
-The agent gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
-`~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
-Desktop shows a local thread's images from without the hub. A message to the hub over its 64 MiB limit goes without its
-largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
+carries only their paths. The message is fixed when you send it: text and files you add while it uploads stay in the
+composer, and Stop during the upload cancels it and leaves the message there unsent. While the thread's machine is a
+paired computer that's offline, the hub streams each upload of up to 64 MiB into its blob store, a queued message names
+that copy, and the hub hands the copy to the computer before the message once it's back. Desktop writes a local thread's
+attachments into that folder itself, so they need no hub. Runners and Desktops older than the hub, and messages queued
+before an update, can still carry an image's bytes inside the message; the hub and the runner each take the bytes out
+where they read them (the runner also when it moves an old `local.db` into its copy), into a blob, the runner's shelf or
+an upload, and pass a reference on. The runner fits each image to what the thread's agent and model take, as their
+`HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG or PNG, and no image is larger
+than the model's native size or over its byte limit; one that already fits goes as it is. It decodes as many images at
+once as fit in a quarter of the box's memory at 192 MiB each, up to one per core (one on a 1 GB box), each HEIF image on
+its share of the cores (up to four threads), scaling down while it decodes where the format allows. Images share the
+room a request has left: the hub counts the images each thread's agent holds (count, bytes and tokens), and after a
+compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each new image
+gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images past the
+agent's count or with too little room go as files, with a notice. The agent gets each image with its original's path.
+The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an
+event not yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the
+hub. A message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread
+shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. A message to a thread whose paired computer is offline goes into the same queue, marked as
@@ -549,8 +551,9 @@ case it waits its turn as it would have online. The rest follow one per turn, an
 meanwhile. Removing the computer takes its waiting messages out of the queue and shows each one's text in a notice in
 its thread, and the thread then refuses new messages, since it has nowhere to run. The app's snapshot keeps a removed
 computer that any thread still names, so those threads go on saying it was removed after a reload; other removed
-machines are left out. The queue survives restarts and shows on every device. Stop works like the harness's own: nothing
-runs after it, and anything queued or unread goes back to the composer.
+machines are left out. The queue survives restarts and shows on every device. Stop shows while the thread is busy, even
+with a draft in the composer. It works like the harness's own: nothing runs after it, and anything queued, unread or not
+yet on the machine goes back to the composer with its attachments.
 
 The hub keeps each message it sends a machine until the runner confirms it, and each carries an id from the app, so one
 sent twice goes once. A confirmed message still counts as on its way until the thread's status next changes or its
