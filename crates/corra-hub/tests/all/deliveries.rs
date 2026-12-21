@@ -851,3 +851,58 @@ async fn resolving_a_post_turn_request_clears_stopping() {
         "stopping stayed stuck after RequestResolved returned the thread to Idle"
     );
 }
+
+#[tokio::test]
+async fn a_sessions_limits_show_under_the_login_the_hub_gave_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    hub.set_credential("claude.token", "sk-ant-oat01-one")
+        .await
+        .unwrap();
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.send(thread, text("hello"), None, false).await.unwrap();
+    let account = loop {
+        if let HubMsg::Prompt { spec, .. } = got(&mut rx).await {
+            break spec.account;
+        }
+    };
+    let (tx, _answers) = mpsc::unbounded_channel();
+    corra_hub::calls::from_runner(
+        &hub,
+        machine,
+        &tx,
+        corra_proto::runner::RunnerMsg::AgentUsage {
+            usage: AgentUsage {
+                source: None,
+                account,
+                agent: AgentKind::Claude,
+                updated_at: now_ms(),
+                windows: vec![UsageWindow {
+                    source: None,
+                    key: "five_hour".into(),
+                    label: "5-hour".into(),
+                    used_pct: Some(34.0),
+                    resets_at: Some(now_ms() + 3_600_000),
+                    blocked: false,
+                    detail: None,
+                }],
+                error: None,
+                refreshable: false,
+                complete: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let read = corra_hub::tools::call(
+        &hub,
+        machine,
+        thread,
+        "t1",
+        "usage.limits",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read[0]["windows"][0]["used_pct"], 34.0, "{read}");
+}

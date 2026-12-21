@@ -351,6 +351,7 @@ async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() 
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,

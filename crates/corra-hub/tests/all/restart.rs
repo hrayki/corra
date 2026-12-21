@@ -824,7 +824,7 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     .await;
 
     corra_hub::usage::antigravity::check(&hub, true).await;
-    corra_hub::usage::refresh_for(&hub, None).await.unwrap();
+    corra_hub::usage::refresh_for(&hub, None).await;
     let again = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
             if let HubMsg::Request {

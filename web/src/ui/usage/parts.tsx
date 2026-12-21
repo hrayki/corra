@@ -68,7 +68,7 @@ export function UsageFigures(props: { totals: UsageTotals; by?: string; compact?
         <Figure
           label="Tokens"
           value={tokens(allTokens(t()))}
-          detail={`${tokens(t().input_tokens)} in · ${tokens(t().output_tokens)} out${t().reasoning_tokens > 0 ? ` · ${tokens(t().reasoning_tokens)} reasoning` : ''}`}
+          detail={`${tokens(t().input_tokens)} in · ${tokens(t().output_tokens)} out${t().reasoning_tokens > 0 ? `, ${tokens(t().reasoning_tokens)} of it reasoning` : ''}`}
         />
         <Figure
           label="Cache hits"

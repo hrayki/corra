@@ -160,6 +160,10 @@ impl AcpAgent for Opencode {
         context(cmd, ctx);
     }
 
+    fn output_leaves_out_thinking(&self) -> bool {
+        true
+    }
+
     fn signed_out(&self) -> String {
         SIGN_IN.into()
     }
@@ -680,6 +684,7 @@ mod context_tests {
                 tools: vec![],
                 repos: vec![],
                 agent_env: vec![],
+                account: None,
                 resume_at: None,
                 fork_of: None,
                 context: Some("Corra runtime for this thread:\n- Project: demo.\n".into()),

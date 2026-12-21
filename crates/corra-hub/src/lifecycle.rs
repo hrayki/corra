@@ -20,15 +20,13 @@ pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 
-pub fn on_chatgpt_signed_in(me: std::sync::Weak<Hub>) {
+pub fn on_chatgpt_login(me: std::sync::Weak<Hub>) {
     if let Some(hub) = me.upgrade() {
-        hub.set_chatgpt_on_signed_in(move || {
+        hub.set_chatgpt_on_login(move || {
             let me = me.clone();
             tokio::spawn(async move {
                 let Some(hub) = me.upgrade() else { return };
-                hub.reset_usage_check(AgentKind::Codex);
-                crate::usage::clear(hub.db(), AgentKind::Codex).await;
-                crate::usage::publish_current(&hub, AgentKind::Codex).await;
+                crate::usage::login_changed(&hub, AgentKind::Codex).await;
                 crate::usage::poll(&hub, Some(AgentKind::Codex), false).await;
             });
         });
@@ -36,7 +34,7 @@ pub fn on_chatgpt_signed_in(me: std::sync::Weak<Hub>) {
 }
 
 pub async fn spawn(hub: Arc<Hub>) {
-    on_chatgpt_signed_in(Arc::downgrade(&hub));
+    on_chatgpt_login(Arc::downgrade(&hub));
     if let Ok(machines) = hub.db().machines().await {
         for m in machines {
             if m.status == MachineStatus::Connected

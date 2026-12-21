@@ -21,7 +21,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 4;
+pub const RUNNER_API: u32 = 5;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -102,9 +102,6 @@ impl AgentKind {
     }
     pub fn harness(&self) -> HarnessInfo {
         HarnessInfo::of(*self)
-    }
-    pub fn reasoning_outside_output(&self) -> bool {
-        matches!(self, AgentKind::Opencode)
     }
     pub fn logins(&self) -> &'static [&'static [LoginKey]] {
         const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
@@ -767,24 +764,6 @@ pub struct AgentUsage {
     pub account: Option<String>,
 }
 
-pub fn usage_account(parts: &[(String, String)]) -> Option<String> {
-    if parts.is_empty() {
-        return None;
-    }
-    let mut parts: Vec<&(String, String)> = parts.iter().collect();
-    parts.sort();
-    let mut joined = String::new();
-    for (name, value) in parts {
-        joined.push_str(name);
-        joined.push('=');
-        joined.push_str(value);
-        joined.push('\n');
-    }
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(joined.as_bytes());
-    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -978,6 +957,9 @@ pub struct StartSpec {
     pub repos: Vec<Repo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

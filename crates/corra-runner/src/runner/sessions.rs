@@ -362,7 +362,11 @@ impl Runner {
                     tx.send(RunnerMsg::ThreadStatus { thread, status });
                 }
             }
-            AgentOut::Usage(usage) => {
+            AgentOut::Usage(mut usage) => {
+                usage.account = self
+                    .sessions
+                    .get(&thread)
+                    .and_then(|s| s.spec.account.clone());
                 if let Some(tx) = tx {
                     tx.send(RunnerMsg::AgentUsage { usage });
                 }

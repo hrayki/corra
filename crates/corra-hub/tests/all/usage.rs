@@ -2,7 +2,7 @@ use corra_hub::db::{Db, SCHEMA_VERSION, schema_of};
 use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
-use corra_hub::usage;
+use corra_hub::usage::{self, accounts};
 use corra_proto::app::{HubToApp, LimitCause};
 use corra_proto::{
     AgentKind, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow, new_id, now_ms,
@@ -10,6 +10,48 @@ use corra_proto::{
 use serde_json::json;
 
 use super::schema::{fixture_of, migrate};
+
+async fn ingest(hub: &HubRef, u: AgentUsage) -> AgentUsage {
+    let account = match u.account.clone() {
+        Some(account) => account,
+        None => hub
+            .hub_account(u.agent)
+            .await
+            .unwrap_or_else(|| accounts::of_machine(None)),
+    };
+    usage::ingest_usage(hub, account, u).await
+}
+
+async fn is_blocked(hub: &HubRef, agent: AgentKind, now: i64) -> bool {
+    usage::load(hub, agent, now)
+        .await
+        .is_some_and(|u| u.windows.iter().any(|w| w.blocked))
+}
+
+fn some_thread(agent: AgentKind) -> Thread {
+    Thread {
+        id: new_id(),
+        project: new_id(),
+        title: "a thread".into(),
+        agent,
+        machine: None,
+        session_id: None,
+        cwd: "/tmp".into(),
+        settings: Default::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    }
+}
 
 async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
@@ -53,7 +95,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     assert!(usage::load(&hub, AgentKind::Claude, now).await.is_none());
 
     let mut rx = hub.subscribe();
-    let ingested = usage::ingest_usage(
+    let ingested = ingest(
         &hub,
         AgentUsage {
             source: None,
@@ -137,7 +179,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
     let reset = now_ms() + 3_600_000;
     let mut blocked = window("five_hour", "5-hour", 100.0, reset);
     blocked.blocked = true;
-    usage::ingest_usage(
+    ingest(
         &hub,
         reading(vec![blocked, window("seven_day", "Weekly", 30.0, reset)]),
     )
@@ -163,26 +205,8 @@ async fn one_agents_limit_leaves_the_others_alone() {
         .await
         .unwrap();
     let t = Thread {
-        id: new_id(),
         project: p.id,
-        title: "agy thread".into(),
-        agent: AgentKind::Antigravity,
-        machine: None,
-        session_id: None,
-        cwd: "/tmp".into(),
-        settings: Default::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: now_ms(),
-        updated_at: now_ms(),
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
+        ..some_thread(AgentKind::Antigravity)
     };
     hub.db().insert_thread(&t).await.unwrap();
 
@@ -240,8 +264,14 @@ async fn one_agents_limit_leaves_the_others_alone() {
 fn store(dir: &tempfile::TempDir, u: &AgentUsage) {
     crate::db_file(dir.path())
         .execute(
-            "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
-            [u.agent.as_str(), &serde_json::to_string(u).unwrap()],
+            "INSERT INTO usage_readings (agent, account, at, reading) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(agent, account) DO UPDATE SET at = excluded.at, reading = excluded.reading",
+            rusqlite::params![
+                u.agent.as_str(),
+                accounts::of_machine(None),
+                u.updated_at,
+                serde_json::to_string(u).unwrap()
+            ],
         )
         .unwrap();
 }
@@ -287,7 +317,7 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
     let now = now_ms();
     let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
 
-    usage::ingest_usage(
+    ingest(
         &hub,
         reading(vec![
             window("five_hour", "5-hour", 60.0, h5),
@@ -296,15 +326,17 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
         ]),
     )
     .await;
-    usage::ingest_rate_limit(
+    ingest(
         &hub,
-        AgentKind::Claude,
-        &json!({ "type": "rate_limit_event", "rate_limit_info": {
-            "status": "allowed", "rateLimitType": "seven_day_overage_included",
-            "utilization": 0.02, "resetsAt": d7 / 1000 } }),
+        reading(vec![window(
+            "seven_day_overage_included",
+            "Weekly (Fable)",
+            2.0,
+            d7,
+        )]),
     )
     .await;
-    usage::ingest_usage(
+    ingest(
         &hub,
         reading(vec![
             window("five_hour", "5-hour", 65.0, h5),
@@ -370,7 +402,7 @@ async fn everything(
 async fn an_agent_filter_keeps_only_that_agents_limits() {
     let (_dir, hub) = test_hub().await;
     let resets = now_ms() + 3_600_000;
-    usage::ingest_usage(
+    ingest(
         &hub,
         reading(vec![window("five_hour", "5-hour", 30.0, resets)]),
     )
@@ -378,8 +410,10 @@ async fn an_agent_filter_keeps_only_that_agents_limits() {
     let thread = opencode_thread(&hub).await;
     usage::record_limit_hit(
         &hub,
-        AgentKind::Codex,
-        thread,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Codex)
+        },
         None,
         Some("usage limit reached"),
     )
@@ -426,9 +460,9 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         window("five_hour", "5-hour", 30.0, resets),
         window("seven_day", "Weekly", 50.0, week),
     ]);
-    usage::ingest_usage(&hub, first.clone()).await;
-    usage::ingest_usage(&hub, first).await;
-    usage::ingest_usage(
+    ingest(&hub, first.clone()).await;
+    ingest(&hub, first).await;
+    ingest(
         &hub,
         reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
     )
@@ -436,21 +470,25 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     let thread = opencode_thread(&hub).await;
     usage::record_limit_hit(
         &hub,
-        AgentKind::Codex,
-        thread,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Codex)
+        },
         None,
         Some("usage limit reached"),
     )
     .await;
     usage::record_limit_hit(
         &hub,
-        AgentKind::Codex,
-        thread,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Codex)
+        },
         None,
         Some("usage limit reached"),
     )
     .await;
-    usage::note_turn_completed(&hub, AgentKind::Codex).await;
+    usage::note_turn_completed(&hub, &some_thread(AgentKind::Codex)).await;
     let report = everything(&hub, None).await;
     let kept: Vec<(AgentKind, &str, Option<f64>, bool)> = report
         .limits
@@ -680,11 +718,11 @@ async fn opencode_go_usage_is_read_with_the_key_and_replaces_the_last_reading() 
         now_ms() + 86_400_000,
     )]);
     old.agent = AgentKind::Opencode;
-    usage::ingest_usage(&hub, old).await;
+    ingest(&hub, old).await;
     let mut now = reading(windows);
     now.agent = AgentKind::Opencode;
     now.complete = true;
-    usage::ingest_usage(&hub, now).await;
+    ingest(&hub, now).await;
     let shown: Vec<(String, Option<f64>)> = usage::load(&hub, AgentKind::Opencode, now_ms())
         .await
         .unwrap()
@@ -711,26 +749,8 @@ async fn opencode_thread(hub: &HubRef) -> corra_proto::ThreadId {
         .await
         .unwrap();
     let t = Thread {
-        id: new_id(),
         project: p.id,
-        title: "oc thread".into(),
-        agent: AgentKind::Opencode,
-        machine: None,
-        session_id: None,
-        cwd: "/tmp".into(),
-        settings: Default::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: now_ms(),
-        updated_at: now_ms(),
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
+        ..some_thread(AgentKind::Opencode)
     };
     hub.db().insert_thread(&t).await.unwrap();
     t.id
@@ -764,8 +784,8 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
         blocked,
         ..window("plan.meter", "Plan · Meter", used, 0)
     };
-    usage::ingest_usage(&hub, complete("acp-quota", vec![meter(60.0, false)])).await;
-    usage::ingest_usage(
+    ingest(&hub, complete("acp-quota", vec![meter(60.0, false)])).await;
+    ingest(
         &hub,
         AgentUsage {
             source: Some("hit".into()),
@@ -775,7 +795,7 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
         },
     )
     .await;
-    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    ingest(&hub, complete("acp-quota", vec![])).await;
     let meter_now = |limits: Vec<(String, Option<f64>, bool)>| {
         limits
             .into_iter()
@@ -787,7 +807,7 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
         Some(true),
         "a blocked window with no reset stays through its source's reading that leaves it out"
     );
-    usage::note_turn_completed(&hub, AgentKind::Opencode).await;
+    usage::note_turn_completed(&hub, &some_thread(AgentKind::Opencode)).await;
     assert_eq!(
         meter_now(opencode_limits(&hub).await),
         Some(false),
@@ -800,7 +820,7 @@ async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
     let (_dir, hub) = test_hub().await;
     let now = now_ms();
     let reset = now + 3 * 3_600_000;
-    usage::ingest_usage(
+    ingest(
         &hub,
         AgentUsage {
             source: Some("codex".into()),
@@ -814,7 +834,7 @@ async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
         },
     )
     .await;
-    usage::ingest_usage(
+    ingest(
         &hub,
         AgentUsage {
             source: Some("codex".into()),
@@ -860,9 +880,9 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
             vec![window("plan.credits", "Plan · Credits", used, week)],
         )
     };
-    usage::ingest_usage(&hub, go(70.0)).await;
-    usage::ingest_usage(&hub, quota(10.0)).await;
-    usage::ingest_usage(&hub, go(75.0)).await;
+    ingest(&hub, go(70.0)).await;
+    ingest(&hub, quota(10.0)).await;
+    ingest(&hub, go(75.0)).await;
     assert_eq!(
         opencode_limits(&hub).await,
         [
@@ -873,14 +893,16 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
     );
     usage::record_limit_hit(
         &hub,
-        AgentKind::Opencode,
-        thread,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Opencode)
+        },
         Some(five),
         Some("rate limited"),
     )
     .await;
-    usage::ingest_usage(&hub, go(100.0)).await;
-    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    ingest(&hub, go(100.0)).await;
+    ingest(&hub, complete("acp-quota", vec![])).await;
     assert_eq!(
         opencode_limits(&hub).await,
         [
@@ -890,18 +912,20 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
         ],
         "a reading at 100% doesn't clear the hit, and an empty quota reading keeps Go's windows"
     );
-    assert!(usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
-    usage::ingest_usage(&hub, go(20.0)).await;
-    assert!(!usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
+    assert!(is_blocked(&hub, AgentKind::Opencode, now_ms()).await);
+    ingest(&hub, go(20.0)).await;
+    assert!(!is_blocked(&hub, AgentKind::Opencode, now_ms()).await);
     usage::record_limit_hit(
         &hub,
-        AgentKind::Opencode,
-        thread,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Opencode)
+        },
         None,
         Some("429 Too Many Requests"),
     )
     .await;
-    usage::ingest_usage(
+    ingest(
         &hub,
         complete(
             "opencode-go",
@@ -925,8 +949,17 @@ async fn a_hit_with_no_window_of_its_own_stays_through_a_full_reading() {
     let (_dir, hub) = test_hub().await;
     let thread = opencode_thread(&hub).await;
     let five = now_ms() + 3_600_000;
-    usage::record_limit_hit(&hub, AgentKind::Antigravity, thread, None, Some("quota")).await;
-    usage::ingest_usage(
+    usage::record_limit_hit(
+        &hub,
+        &Thread {
+            id: thread,
+            ..some_thread(AgentKind::Antigravity)
+        },
+        None,
+        Some("quota"),
+    )
+    .await;
+    ingest(
         &hub,
         AgentUsage {
             agent: AgentKind::Antigravity,
@@ -958,7 +991,7 @@ async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work(
     let week = window("seven_day", "Weekly", 97.64, reset);
     let mut hit = window("five_hour", "5-hour", 100.0, reset);
     hit.blocked = true;
-    usage::ingest_usage(
+    ingest(
         &hub,
         AgentUsage {
             agent: AgentKind::Antigravity,
@@ -1086,8 +1119,7 @@ async fn opencode_go_turns_are_priced_from_their_tokens_including_reasoning_and_
         .iter()
         .find(|m| m.key == "opencode-go/deepseek-v4.1-flash")
         .expect("the OpenCode Go model is not listed");
-    let expected =
-        (7420.0 * 0.15 + (119.0 + 22.0) * 0.6 + 1920.0 * 0.003 + 100.0 * 0.15) / 1_000_000.0;
+    let expected = (7420.0 * 0.15 + 119.0 * 0.6 + 1920.0 * 0.003 + 100.0 * 0.15) / 1_000_000.0;
     assert!(
         (model.totals.estimated_usd - expected).abs() < 1e-12,
         "{}",
@@ -1238,77 +1270,6 @@ async fn opencode_turns_kept_with_a_clearly_wrong_cost_are_repriced_from_their_t
 }
 
 #[tokio::test]
-async fn reasoning_tokens_are_only_added_to_output_for_opencode_estimates() {
-    let dir = fixture_of("corra-v58.db");
-    let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute(
-        "INSERT INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
-         VALUES ('openai', 'gpt-5-codex', 'GPT-5 Codex', 1.0, 10.0, 0.0, 0.0),
-                ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek', 1.0, 10.0, 0.0, 0.0)",
-        [],
-    )
-    .unwrap();
-    let project: String = c
-        .query_row("SELECT id FROM projects LIMIT 1", [], |r| r.get(0))
-        .unwrap();
-    let codex_thread = corra_proto::ThreadId::now_v7();
-    c.execute(
-        "INSERT INTO threads(id, project, title, cwd, status, created_at, updated_at, agent)
-         VALUES (?1, ?2, 'c', '/tmp', 'idle', 0, 0, 'codex')",
-        [codex_thread.to_string(), project.clone()],
-    )
-    .unwrap();
-    let event = corra_proto::Event::TurnCompleted {
-        turn: "live-codex".into(),
-        outcome: corra_proto::TurnOutcome::Completed,
-        usage: Some(corra_proto::Usage {
-            input_tokens: 1_000_000,
-            output_tokens: 1_000_000,
-            reasoning_tokens: Some(500_000),
-            models: vec![corra_proto::ModelUsage {
-                model: "gpt-5-codex".into(),
-                input_tokens: 1_000_000,
-                output_tokens: 1_000_000,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_usd: None,
-                reasoning_tokens: Some(500_000),
-            }],
-            ..Default::default()
-        }),
-        error: None,
-        summary: None,
-        anchor: None,
-        resets_at: None,
-    };
-    corra_hub::usage_stats::record(&c, codex_thread, 1, 1, &event).unwrap();
-    c.execute(
-        "INSERT INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens,
-             cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
-         VALUES ('backfill-codex', 2, 'gpt-5-codex', ?1, ?2, 'codex', 1000000, 1000000, 0, 0, NULL, 1, 0, 0, 500000, NULL),
-                ('backfill-opencode', 3, 'opencode-go/deepseek-v4.1-flash', ?1, ?2, 'opencode', 1000000, 1000000, 0, 0, NULL, 1, 0, 0, 500000, NULL)",
-        [codex_thread.to_string(), project],
-    )
-    .unwrap();
-    corra_hub::model_prices::estimate_unpriced(&c).unwrap();
-    let rows: Vec<(String, f64)> = c
-        .prepare("SELECT turn, estimate_usd FROM usage_turns WHERE thread = ?1 ORDER BY turn")
-        .unwrap()
-        .query_map([codex_thread.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(rows.len(), 3, "{rows:?}");
-    assert!((rows[0].1 - 11.0).abs() < 1e-9, "backfill-codex: {rows:?}");
-    assert!(
-        (rows[1].1 - 16.0).abs() < 1e-9,
-        "backfill-opencode: {rows:?}"
-    );
-    assert!((rows[2].1 - 11.0).abs() < 1e-9, "live-codex: {rows:?}");
-}
-
-#[tokio::test]
 async fn a_v58_database_gains_the_usage_report_indexes() {
     let dir = super::schema::fixture_of("corra-v58.db");
     let path = dir.path().join("corra.db");
@@ -1360,111 +1321,166 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
 }
 
 #[tokio::test]
-async fn changing_a_login_key_clears_the_stored_usage_for_its_agents() {
+async fn limits_show_only_for_the_login_in_use_and_come_back_with_it() {
     let (_dir, hub) = test_hub().await;
     let now = now_ms();
-    let mut blocked_window = window("five_hour", "5-hour", 100.0, now + 3_600_000);
-    blocked_window.blocked = true;
-    let blocked_reading = || AgentUsage {
-        agent: AgentKind::Claude,
-        windows: vec![blocked_window.clone()],
-        ..reading(vec![])
+    let reset = now + 3_600_000;
+    let claude = AgentKind::Claude;
+    let used = |pct: f64| AgentUsage {
+        agent: claude,
+        ..reading(vec![window("five_hour", "5-hour", pct, reset)])
     };
-    usage::ingest_usage(&hub, blocked_reading()).await;
-    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
-    hub.set_credential("anthropic.api_key", "sk-one")
-        .await
-        .unwrap();
-    assert!(
-        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
-        "putting the first key in clears the machine account's windows"
+    let set = |key: &'static str| {
+        let hub = hub.clone();
+        async move {
+            hub.set_credential("anthropic.api_key", key).await.unwrap();
+            hub.hub_account(claude).await.unwrap()
+        }
+    };
+    let five_hour = || async { shown(&hub, now).await.first().and_then(|w| w.2) };
+    let on_the_machine = accounts::of_machine(None);
+
+    usage::ingest_usage(&hub, on_the_machine.clone(), used(90.0)).await;
+    assert_eq!(five_hour().await, Some(90.0));
+
+    let one = set("sk-one").await;
+    assert_eq!(five_hour().await, None, "the first key has no reading yet");
+    usage::ingest_usage(&hub, one.clone(), used(42.0)).await;
+    usage::ingest_usage(&hub, on_the_machine, used(95.0)).await;
+    assert_eq!(five_hour().await, Some(42.0));
+
+    set("sk-two").await;
+    assert_eq!(five_hour().await, None);
+    usage::ingest_usage(&hub, one, used(43.0)).await;
+    assert_eq!(
+        five_hour().await,
+        None,
+        "a late reading of the old key showed for the new one"
     );
-    usage::ingest_usage(&hub, blocked_reading()).await;
-    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
-    hub.set_credential("anthropic.api_key", "sk-two")
-        .await
-        .unwrap();
-    assert!(
-        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
-        "changing the key clears the old key's windows"
-    );
-    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
-    usage::ingest_usage(&hub, blocked_reading()).await;
+
+    set("sk-one").await;
+    assert_eq!(five_hour().await, Some(43.0));
     hub.delete_credential("anthropic.api_key").await.unwrap();
-    assert!(
-        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
-        "removing the key clears its windows too"
+    assert_eq!(
+        five_hour().await,
+        Some(95.0),
+        "without a key the machine's own login is the one in use"
+    );
+    let history: Vec<Option<f64>> = everything(&hub, None)
+        .await
+        .limits
+        .iter()
+        .map(|l| l.used_pct)
+        .collect();
+    assert_eq!(
+        history,
+        [Some(90.0), None, Some(42.0), None, Some(43.0), Some(95.0)]
     );
 }
 
 #[tokio::test]
-async fn a_reading_from_another_account_clears_the_previous_accounts_windows() {
+async fn two_computers_with_their_own_logins_keep_their_own_limits() {
     let (_dir, hub) = test_hub().await;
     let now = now_ms();
-    let mut blocked_window = window("five_hour", "5-hour", 100.0, now + 3_600_000);
-    blocked_window.blocked = true;
-    usage::ingest_usage(
-        &hub,
-        AgentUsage {
-            source: Some("acp-quota".into()),
-            account: Some("old-account".into()),
-            agent: AgentKind::Claude,
-            updated_at: now,
-            windows: vec![blocked_window],
-            error: None,
-            refreshable: false,
-            complete: true,
-        },
-    )
-    .await;
-    assert!(usage::blocked(&hub, AgentKind::Claude, now).await);
-    let shown = usage::ingest_usage(
-        &hub,
-        AgentUsage {
-            source: Some("acp-quota".into()),
-            account: Some("new-account".into()),
-            agent: AgentKind::Claude,
-            updated_at: now + 1,
-            windows: vec![window("five_hour", "5-hour", 10.0, now + 3_600_000)],
-            error: None,
-            refreshable: false,
-            complete: true,
-        },
-    )
-    .await;
-    assert_eq!(shown.account.as_deref(), Some("new-account"));
-    let loaded = usage::load(&hub, AgentKind::Claude, now).await.unwrap();
-    assert_eq!(loaded.windows.len(), 1);
-    assert_eq!(loaded.windows[0].used_pct, Some(10.0));
-    assert!(!loaded.windows[0].blocked);
-    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
+    let (busy, free) = (new_id(), new_id());
+    let on = |machine| Thread {
+        machine: Some(machine),
+        ..some_thread(AgentKind::Codex)
+    };
+    let used = |pct: f64| AgentUsage {
+        agent: AgentKind::Codex,
+        ..reading(vec![UsageWindow {
+            blocked: pct >= 100.0,
+            ..window("codex.primary", "5-hour", pct, now + 3_600_000)
+        }])
+    };
+    usage::ingest_usage(&hub, accounts::of_machine(Some(busy)), used(100.0)).await;
+    usage::ingest_usage(&hub, accounts::of_machine(Some(free)), used(5.0)).await;
+    assert!(usage::blocked(&hub, &on(busy), now).await);
+    assert!(!usage::blocked(&hub, &on(free), now).await);
 }
 
 #[tokio::test]
-async fn stored_usage_stops_showing_when_the_hub_login_changes_under_it() {
-    let (_dir, hub) = test_hub().await;
-    let now = now_ms();
-    hub.secrets()
-        .set("anthropic.api_key", "sk-one")
-        .await
+async fn stored_token_counts_and_context_move_to_the_shared_meaning() {
+    let dir = fixture_of("corra-v60.db");
+    let c = crate::db_file(dir.path());
+    let project: String = c
+        .query_row("SELECT id FROM projects LIMIT 1", [], |r| r.get(0))
         .unwrap();
-    usage::ingest_usage(
-        &hub,
-        AgentUsage {
-            agent: AgentKind::Claude,
-            windows: vec![window("five_hour", "5-hour", 42.0, now + 3_600_000)],
-            ..reading(vec![])
-        },
+    c.execute_batch(
+        "INSERT OR REPLACE INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
+         VALUES ('openai', 'gpt-x', 'GPT X', 1.0, 10.0, 0.0, 0.0);",
     )
-    .await;
-    assert!(usage::load(&hub, AgentKind::Claude, now).await.is_some());
-    hub.secrets()
-        .set("anthropic.api_key", "sk-two")
-        .await
+    .unwrap();
+    let thread = |agent: &str| {
+        let id = new_id().to_string();
+        c.execute(
+            "INSERT INTO threads(id, project, title, cwd, status, created_at, updated_at, agent, cache_tokens, cache_at, cache_tried)
+             VALUES (?1, ?2, 'c', '/tmp', 'idle', 0, 0, ?3, 23400000, 5, 1)",
+            [&id, &project, agent],
+        )
         .unwrap();
-    assert!(
-        usage::load(&hub, AgentKind::Claude, now).await.is_none(),
-        "readings kept under the old key stop showing once the login changes"
+        id
+    };
+    let (codex, opencode, claude) = (thread("codex"), thread("opencode"), thread("claude"));
+    for (seq, ts, protocol) in [(1, 100, "acp"), (2, 200, "codex_app_server")] {
+        c.execute(
+            "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'session', ?4)",
+            rusqlite::params![
+                codex,
+                seq,
+                ts,
+                json!({ "kind": "session", "harness": { "protocol": protocol } }).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    for (turn, ts, thread, agent) in [
+        ("codex-before", 150, &codex, "codex"),
+        ("codex-native", 250, &codex, "codex"),
+        ("opencode", 250, &opencode, "opencode"),
+        ("claude", 250, &claude, "claude"),
+    ] {
+        c.execute(
+            "INSERT INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+                 cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+             VALUES (?1, ?2, 'gpt-x', ?3, ?4, ?5, 0, 100000, 0, 0, NULL, 1, 0, 0, 40000, 1.0)",
+            rusqlite::params![turn, ts, thread, project, agent],
+        )
+        .unwrap();
+    }
+    drop(c);
+    let hub = migrate(dir.path()).await;
+    let c = crate::db_file(dir.path());
+    let turns: Vec<(String, i64, f64)> = c
+        .prepare("SELECT turn, output_tokens, ROUND(estimate_usd, 6) FROM usage_turns WHERE model = 'gpt-x' ORDER BY turn")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        turns,
+        [
+            ("claude".to_string(), 100_000, 1.0),
+            ("codex-before".to_string(), 100_000, 1.0),
+            ("codex-native".to_string(), 140_000, 1.4),
+            ("opencode".to_string(), 140_000, 1.0),
+        ]
     );
-    assert!(!usage::blocked(&hub, AgentKind::Claude, now).await);
+    let context = |id: &str| {
+        let id = id.parse().unwrap();
+        let hub = hub.clone();
+        async move {
+            corra_hub::schedule::cache_use(&hub, id)
+                .await
+                .map(|c| c.tokens)
+        }
+    };
+    assert_eq!(
+        context(&codex).await,
+        None,
+        "a lifetime total kept as the context size would compact the thread at once"
+    );
+    assert_eq!(context(&claude).await, Some(23_400_000));
 }

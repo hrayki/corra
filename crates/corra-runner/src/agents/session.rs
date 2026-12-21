@@ -151,7 +151,6 @@ impl Out {
                 used_tokens: used,
                 window_tokens: window,
             }),
-            rate_limit: None,
             background: None,
             agents: None,
             working: None,

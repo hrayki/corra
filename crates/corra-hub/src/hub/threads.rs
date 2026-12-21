@@ -1266,6 +1266,9 @@ impl Hub {
         let context = self.runtime_context(&p, &given);
         let mut agent_env = self.agent_env_for_machine(t.agent, machine).await?;
         agent_env.extend(given);
+        let account = self
+            .session_account(t.agent, Some(machine), &agent_env)
+            .await;
         let notes = self.launch_notes(thread).await?;
         Ok(StartSpec {
             thread,
@@ -1279,6 +1282,7 @@ impl Hub {
             tools,
             repos: p.repos.clone(),
             agent_env,
+            account: Some(account),
             fork_of: notes.fork_of,
             resume_at: notes.resume_at,
             context: Some(context),

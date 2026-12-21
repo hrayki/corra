@@ -81,6 +81,43 @@ def child_command(rid, child, child_turn):
 def big_usage():
     b={"totalTokens":9000000,"inputTokens":8999000,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":1000,"reasoningOutputTokens":0}
     return {"total":b,"last":b,"modelContextWindow":272000}
+def tokens(tid, turn, total, last, estimate=0):
+    def b(t):
+        i, c, o, r = t
+        return {"totalTokens":i+o,"inputTokens":i,"cachedInputTokens":c,"cacheWriteInputTokens":0,"outputTokens":o,"reasoningOutputTokens":r}
+    last = b(last)
+    if estimate: last["totalTokens"] = estimate
+    notif("thread/tokenUsage/updated",{"threadId":tid,"turnId":turn,"tokenUsage":{"total":b(total),"last":last,"modelContextWindow":272000}})
+def spend_turn():
+    tokens("thread-1","turn-old",(100000,60000,2000,1000),(30000,20000,500,200))
+    began("thread-1","turn-1")
+    tokens("thread-1","turn-1",(110000,64000,3000,1400),(10000,4000,1000,400))
+    tokens("thread-1","turn-1",(110000,64000,3000,1400),(10000,4000,1000,400))
+    spawn("turn-1","col-1","child-1","child-turn-1")
+    tokens("child-1","child-turn-1",(5000,1000,300,100),(5000,1000,300,100))
+    tokens("child-1","child-turn-1",(12000,5000,700,200),(7000,4000,400,100))
+    ended("child-1","child-turn-1")
+    tokens("thread-1","turn-1",(122000,74000,3500,1500),(12000,10000,500,100))
+    item("thread-1","turn-1","completed",msg_item("msg-1","all done"))
+    ended("thread-1","turn-1")
+def spend_compact():
+    began("thread-1","turn-2")
+    item("thread-1","turn-2","started",{"type":"contextCompaction","id":"compact-1"})
+    tokens("thread-1","turn-2",(122000,74000,3500,1500),(12000,10000,500,100))
+    tokens("thread-1","turn-2",(135000,80000,4500,1500),(13000,6000,1000,0))
+    tokens("thread-1","turn-2",(135000,80000,4500,1500),(0,0,0,0),6963)
+    item("thread-1","turn-2","completed",{"type":"contextCompaction","id":"compact-1"})
+    ended("thread-1","turn-2")
+def limited():
+    began("thread-1","turn-1")
+    hit = snapshot()
+    hit["primary"]["usedPercent"] = 100
+    hit["secondary"] = None
+    hit["rateLimitReachedType"] = "rate_limit_reached"
+    notif("account/rateLimits/updated",{"rateLimits":hit})
+    e = {"message":"You've hit your usage limit.","codexErrorInfo":"usageLimitExceeded","additionalDetails":None}
+    notif("error",{"threadId":"thread-1","turnId":"turn-1","willRetry":False,"error":e})
+    ended("thread-1","turn-1","failed",e)
 def children():
     began("thread-1","turn-1")
     spawn("turn-1","col-1","child-1","child-turn-1")
@@ -237,6 +274,10 @@ for line in sys.stdin:
             basic_items()
             notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":13,"item":{"type":"contextCompaction","id":"compact-auto"}})
             complete_turn()
+        elif scenario == "spend":
+            spend_turn()
+        elif scenario == "limited":
+            limited()
         elif scenario == "children":
             children()
         elif scenario == "child_ask":
@@ -330,6 +371,9 @@ for line in sys.stdin:
             error(-32000, "compact boom")
             continue
         result({})
+        if scenario == "spend":
+            spend_compact()
+            continue
         began("thread-1","turn-compact")
         notif("item/started",{"threadId":"thread-1","turnId":"turn-compact","startedAtMs":1,"item":{"type":"contextCompaction","id":"compact-1"}})
         notif("item/completed",{"threadId":"thread-1","turnId":"turn-compact","completedAtMs":2,"item":{"type":"contextCompaction","id":"compact-1"}})

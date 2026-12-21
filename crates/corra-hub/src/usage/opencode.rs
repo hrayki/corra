@@ -3,11 +3,12 @@ use corra_proto::{AgentKind, AgentUsage, ThreadStatus, UsageWindow, now_ms};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage, parse_rfc3339_ms};
+use super::{DURING_TURNS_MS, ON_OPEN_MS, accounts, ingest_usage, parse_rfc3339_ms};
 use crate::hub::HubRef;
 
 pub const GO_USAGE: &str = "https://opencode.ai/zen/go/v1/usage";
 const KEY: &str = "opencode.api_key";
+const VAR: &str = "OPENCODE_API_KEY";
 const WINDOWS: [(&str, &str, &str); 3] = [
     ("rolling", "five_hour", "Go · 5-hour"),
     ("weekly", "seven_day", "Go · Weekly"),
@@ -43,6 +44,7 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
                 Ok(Some(windows)) => {
                     ingest_usage(
                         &hub,
+                        accounts::of_login(VAR, key.trim()),
                         AgentUsage {
                             source: Some("opencode-go".into()),
                             account: None,

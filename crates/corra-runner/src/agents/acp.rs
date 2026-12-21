@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::child::{JsonlChild, with_output};
-use super::session::{Asks, Turns, Work};
+use super::session::{Asks, Turns, Work, add_usage};
 use super::{SessionCmd, SessionCtx, mcp};
 
 mod agent;
@@ -1218,8 +1218,10 @@ async fn on_prompt_reply(
         }
         st.stop = Some(r.to_string());
     }
-    if let Some(u) = msg["result"]["usage"].as_object() {
-        add_prompt_usage(st, u);
+    let used = &msg["result"]["usage"];
+    if used.is_object() {
+        let so_far = st.turn_usage.take().unwrap_or_default();
+        st.turn_usage = Some(add_usage(so_far, prompt_usage(st.agent, used)));
     }
     if !st.prompts.is_empty() || !st.asks.is_empty() {
         return Ok(());
@@ -1262,15 +1264,21 @@ fn prompt_failed(ctx: &SessionCtx, st: &mut State, e: &Value, steer: Option<Stri
     }
 }
 
-fn add_prompt_usage(st: &mut State, u: &serde_json::Map<String, Value>) {
-    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let total = st.turn_usage.get_or_insert_default();
-    total.input_tokens += n("inputTokens");
-    total.output_tokens += n("outputTokens");
-    total.cache_read_tokens += n("cachedReadTokens");
-    total.cache_write_tokens += n("cachedWriteTokens");
-    if u.contains_key("thoughtTokens") {
-        *total.reasoning_tokens.get_or_insert(0) += n("thoughtTokens");
+fn prompt_usage(agent: &dyn AcpAgent, u: &Value) -> Usage {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let thinking = u["thoughtTokens"].as_u64();
+    let beside_output = if agent.output_leaves_out_thinking() {
+        thinking.unwrap_or(0)
+    } else {
+        0
+    };
+    Usage {
+        input_tokens: n("inputTokens"),
+        output_tokens: n("outputTokens") + beside_output,
+        cache_read_tokens: n("cachedReadTokens"),
+        cache_write_tokens: n("cachedWriteTokens"),
+        reasoning_tokens: thinking,
+        ..Usage::default()
     }
 }
 

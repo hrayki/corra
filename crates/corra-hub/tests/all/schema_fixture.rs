@@ -356,6 +356,7 @@ async fn fixture_hub_records(hub: &HubRef) {
     assert!(hub.first_send("fixture-send").await);
     corra_hub::usage::ingest_usage(
         hub,
+        "machine:".into(),
         AgentUsage {
             source: None,
             account: None,

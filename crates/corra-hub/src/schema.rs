@@ -173,6 +173,7 @@ const MIGRATIONS: &[Migration] = &[
     opencode_turn_costs,
     usage_report_indexes,
     fit_stored_modes,
+    usage_by_account,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2075,6 +2076,53 @@ fn fit_stored_modes(tx: &Transaction) -> Result<()> {
                 params![agent, settings],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn usage_by_account(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE usage_readings RENAME TO usage_readings_old;
+         CREATE TABLE usage_readings (
+             agent TEXT NOT NULL,
+             account TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             reading TEXT NOT NULL,
+             PRIMARY KEY (agent, account)
+         ) WITHOUT ROWID;
+         INSERT INTO usage_readings (agent, account, at, reading)
+           SELECT agent, COALESCE(json_extract(reading, '$.account'), 'machine:'),
+             COALESCE(json_extract(reading, '$.updated_at'), 0), reading
+             FROM usage_readings_old WHERE json_valid(reading);
+         DROP TABLE usage_readings_old;
+
+         CREATE TEMP TABLE beside_output AS
+           SELECT u.turn, u.ts, u.model FROM usage_turns u
+            WHERE u.reasoning_tokens > 0 AND (u.agent = 'opencode' OR u.agent = 'codex' AND u.ts >= (
+              SELECT MIN(e.ts) FROM events e INDEXED BY events_by_kind
+               WHERE e.thread = u.thread AND e.kind = 'session'
+                 AND json_extract(e.data, '$.harness.protocol') = 'codex_app_server'));
+         UPDATE usage_turns SET output_tokens = output_tokens + reasoning_tokens,
+             estimate_usd = CASE WHEN agent = 'codex' THEN NULL ELSE estimate_usd END
+          WHERE (turn, ts, model) IN (SELECT turn, ts, model FROM temp.beside_output);
+         DROP TABLE temp.beside_output;",
+    )?;
+    let mut n: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    let stale: Vec<String> = tx
+        .prepare("SELECT id FROM threads WHERE agent = 'codex' AND cache_tokens IS NOT NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in stale {
+        n += 1;
+        tx.execute(
+            "UPDATE threads SET cache_tokens = NULL, cache_at = NULL, cache_tried = 0 WHERE id = ?1",
+            [&id],
+        )?;
+        tx.execute(
+            "INSERT INTO changes(kind, id, n) VALUES ('thread', ?1, ?2)
+             ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+            params![id, n],
+        )?;
     }
     Ok(())
 }

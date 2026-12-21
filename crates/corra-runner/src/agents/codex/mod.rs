@@ -4,6 +4,7 @@ pub mod client;
 mod found;
 mod install;
 mod session;
+mod spend;
 mod stream;
 mod titled;
 

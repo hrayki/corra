@@ -59,29 +59,6 @@ impl Secrets {
         Ok(s)
     }
 
-    pub async fn usage_fingerprint(
-        &self,
-        chatgpt_part: Option<String>,
-        agent: corra_proto::AgentKind,
-    ) -> Option<String> {
-        for group in agent.logins() {
-            for key in group.iter() {
-                let value = if key.on_hub {
-                    chatgpt_part.clone()
-                } else {
-                    self.get(key.key).await.ok().flatten()
-                };
-                if let Some(value) = value
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                {
-                    return corra_proto::usage_account(&[(key.var.to_string(), value)]);
-                }
-            }
-        }
-        None
-    }
-
     pub fn derive_hex(&self, label: &str, data: &[u8]) -> String {
         let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(&self.key), data);
         let mut out = [0u8; 32];

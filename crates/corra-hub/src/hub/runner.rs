@@ -358,7 +358,10 @@ impl Hub {
 
     async fn after_turn_started(&self, thread: ThreadId, input: &[InputPart]) {
         crate::schedule::cancel_continue(self, thread).await;
-        if !matches!(input, [InputPart::Text { text }] if text == crate::schedule::COMPACT) {
+        if matches!(input, [InputPart::Text { text }] if text.trim() == crate::schedule::COMPACT) {
+            self.compacting.lock().unwrap().insert(thread);
+        } else {
+            self.compacting.lock().unwrap().remove(&thread);
             self.quiet_turns.lock().unwrap().remove(&thread);
             if let Some(m) = self.machine_of(thread).await {
                 self.used_beyond_compacting(m);
@@ -378,7 +381,7 @@ impl Hub {
             } => {
                 crate::schedule::reset_resumes(&self.db, thread).await;
                 if let Ok(Some(t)) = self.db.thread(thread).await {
-                    crate::usage::note_turn_completed(self, t.agent).await;
+                    crate::usage::note_turn_completed(self, &t).await;
                 }
                 self.note_context(thread).await;
                 self.send_next_queued(thread).await;
@@ -397,14 +400,7 @@ impl Hub {
                 ..
             } => {
                 if let Ok(Some(t)) = self.db.thread(thread).await {
-                    crate::usage::record_limit_hit(
-                        self,
-                        t.agent,
-                        thread,
-                        Some(*at),
-                        error.as_deref(),
-                    )
-                    .await;
+                    crate::usage::record_limit_hit(self, &t, Some(*at), error.as_deref()).await;
                 }
                 self.note_context(thread).await;
                 crate::schedule::plan_continue(self, thread, *at).await
@@ -420,8 +416,7 @@ impl Hub {
                     .is_some_and(corra_proto::turn_error::hits_a_limit)
                     && let Ok(Some(t)) = self.db.thread(thread).await
                 {
-                    crate::usage::record_limit_hit(self, t.agent, thread, None, error.as_deref())
-                        .await;
+                    crate::usage::record_limit_hit(self, &t, None, error.as_deref()).await;
                 }
                 self.note_context(thread).await;
             }
@@ -468,10 +463,14 @@ impl Hub {
     }
 
     async fn note_context(&self, thread: ThreadId) {
-        let Some((tokens, at)) = self.context_seen.lock().unwrap().remove(&thread) else {
-            return;
-        };
-        crate::schedule::note_cache_use(self, thread, tokens, at).await;
+        let compacted = self.compacting.lock().unwrap().remove(&thread);
+        let seen = self.context_seen.lock().unwrap().remove(&thread);
+        if let Some((tokens, at)) = seen {
+            crate::schedule::note_cache_use(self, thread, tokens, at).await;
+        }
+        if compacted {
+            crate::schedule::note_compacted(self, thread).await;
+        }
     }
 
     pub async fn answer_secret(

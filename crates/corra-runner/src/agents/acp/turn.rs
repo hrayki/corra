@@ -196,15 +196,7 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
         .filter(|m| !m.is_empty())
         .or_else(|| st.settings.model.clone());
     if let Some(model) = model {
-        usage.models = vec![ModelUsage {
-            model,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            cost_usd: usage.cost_usd,
-            reasoning_tokens: usage.reasoning_tokens,
-        }];
+        usage.models = vec![usage.of_model(model)];
     }
     usage
 }

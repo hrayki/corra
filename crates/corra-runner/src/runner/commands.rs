@@ -206,6 +206,7 @@ impl Runner {
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
+            account: None,
             resume_at,
             context: None,
             shared: None,

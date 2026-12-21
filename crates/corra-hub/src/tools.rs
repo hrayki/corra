@@ -631,7 +631,7 @@ async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> 
     let now = now_ms();
     let mut out = vec![];
     for agent in agents {
-        let Some(u) = crate::usage::load(hub, agent, now).await else {
+        let Some(u) = crate::usage::load_for(hub, t, agent, now).await else {
             out.push(json!({ "agent": agent, "windows": [], "note": "Corra has no reading of its limits" }));
             continue;
         };

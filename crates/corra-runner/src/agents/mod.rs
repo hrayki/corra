@@ -757,6 +757,7 @@ mod tests {
                 tools: vec![],
                 repos: vec![],
                 agent_env: vec![],
+                account: None,
                 resume_at: None,
                 fork_of: None,
                 context: None,

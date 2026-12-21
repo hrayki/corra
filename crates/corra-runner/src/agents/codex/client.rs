@@ -15,7 +15,6 @@ pub struct Rpc {
     next: u64,
     pub early: VecDeque<Value>,
     pub auth: Auth,
-    pub account_id: Option<String>,
 }
 
 pub fn command(bin: &Path, cwd: &Path, env: &[(String, String)], telemetry_off: bool) -> Command {
@@ -52,7 +51,6 @@ impl Rpc {
             next: 0,
             early: VecDeque::new(),
             auth,
-            account_id: None,
         })
     }
 
@@ -128,12 +126,7 @@ impl Rpc {
     async fn answer_refresh(&mut self, msg: &Value) -> Result<()> {
         let id = msg["id"].clone();
         match self.auth.refresh().await {
-            Ok(creds) => {
-                if creds.account_id.is_some() {
-                    self.account_id = creds.account_id.clone();
-                }
-                self.reply(&id, super::auth::refresh_result(&creds)).await
-            }
+            Ok(creds) => self.reply(&id, super::auth::refresh_result(&creds)).await,
             Err(e) => self.reply_error(&id, -32000, &e).await,
         }
     }
@@ -185,8 +178,7 @@ pub async fn authenticate(rpc: &mut Rpc) -> Result<()> {
         return Ok(());
     }
     let auth = rpc.auth.clone();
-    let (params, account_id) = auth.login_params().await?;
-    rpc.account_id = account_id;
+    let params = auth.login_params().await?;
     match rpc.call("account/login/start", params).await? {
         Ok(_) => Ok(()),
         Err((_, m)) => bail!("{}", auth.login_refused(&m)),

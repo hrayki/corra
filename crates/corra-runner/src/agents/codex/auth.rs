@@ -67,30 +67,27 @@ pub fn jwt_claims(token: &str) -> (Option<String>, Option<String>) {
 }
 
 impl Auth {
-    pub async fn login_params(&self) -> Result<(Value, Option<String>)> {
+    pub async fn login_params(&self) -> Result<Value> {
         match self {
             Auth::ChatgptTokens { client } => {
                 let creds = client
                     .get(AgentKind::Codex, false)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))?;
-                Ok((tokens_login(&creds), creds.account_id.clone()))
+                Ok(tokens_login(&creds))
             }
             Auth::AccessToken {
                 token,
                 account_id,
                 plan_type,
-            } => Ok((
-                json!({
-                    "type": "chatgptAuthTokens",
-                    "accessToken": token,
-                    "chatgptAccountId": account_id.clone().unwrap_or_default(),
-                    "chatgptPlanType": plan_type,
-                }),
-                account_id.clone(),
-            )),
-            Auth::ApiKey { key } => Ok((json!({ "type": "apiKey", "apiKey": key }), None)),
-            Auth::Local => Ok((Value::Null, None)),
+            } => Ok(json!({
+                "type": "chatgptAuthTokens",
+                "accessToken": token,
+                "chatgptAccountId": account_id.clone().unwrap_or_default(),
+                "chatgptPlanType": plan_type,
+            })),
+            Auth::ApiKey { key } => Ok(json!({ "type": "apiKey", "apiKey": key })),
+            Auth::Local => Ok(Value::Null),
         }
     }
 

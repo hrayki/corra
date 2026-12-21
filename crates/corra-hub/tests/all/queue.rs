@@ -579,6 +579,60 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_thread_that_was_just_compacted_isnt_compacted_again_until_its_used() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    for change in [
+        corra_proto::app::SettingChange::CompactIdle(true),
+        corra_proto::app::SettingChange::CompactOver(100_000),
+    ] {
+        hub.change_setting(change).await.unwrap();
+    }
+    let run = |id: &'static str, said: &'static str, context: Option<u64>| {
+        let hub = hub.clone();
+        async move {
+            let started = Event::TurnStarted {
+                turn: id.into(),
+                input: text(said),
+                settings: AgentSettings::default(),
+                cause: None,
+            };
+            hub.append(thread, None, now_ms(), started).await.unwrap();
+            if let Some(used) = context {
+                hub.set_live_status(
+                    thread,
+                    serde_json::json!({ "context": { "used_tokens": used } }),
+                )
+                .await;
+            }
+            turn(&hub, thread, id, Some(TurnOutcome::Completed)).await;
+            hub.set_thread_status(thread, ThreadStatus::Idle)
+                .await
+                .unwrap();
+        }
+    };
+    let soon = || now_ms() + 52 * 60 * 1000;
+
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
+    run("a", "/compact", None).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 0, "no size was reported");
+
+    run("b", "/compact", Some(140_000)).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "the size reported was the compaction's own request"
+    );
+
+    run("c", "carry on", Some(140_000)).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();
@@ -690,8 +744,7 @@ async fn no_thread_compacts_while_claude_is_limited() {
 
     record_limit_hit(
         &hub,
-        AgentKind::Claude,
-        thread,
+        &hub.db().thread(thread).await.unwrap().unwrap(),
         Some(minutes(90)),
         Some("You've hit your limit"),
     )
@@ -713,7 +766,13 @@ async fn no_thread_compacts_while_claude_is_limited() {
         .await
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms()).await;
-    record_limit_hit(&hub, AgentKind::Claude, thread, Some(minutes(53)), None).await;
+    record_limit_hit(
+        &hub,
+        &hub.db().thread(thread).await.unwrap().unwrap(),
+        Some(minutes(53)),
+        None,
+    )
+    .await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,

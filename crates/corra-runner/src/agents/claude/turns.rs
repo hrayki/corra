@@ -178,7 +178,6 @@ pub(super) fn turn_for(ctx: &SessionCtx, st: &mut State, parent: &Option<String>
 pub(super) fn background(ctx: &SessionCtx, at: i64) {
     ctx.out.event(Event::Status {
         context: None,
-        rate_limit: None,
         background: Some(at),
         agents: None,
         working: None,

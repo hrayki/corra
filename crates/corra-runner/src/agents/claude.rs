@@ -20,6 +20,7 @@ mod control;
 mod files;
 mod import;
 mod install;
+mod limits;
 mod proxy;
 mod stream;
 mod system;
@@ -584,7 +585,6 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
     st.init_request = Some(proc.control(init).await?);
     ctx.out.event(Event::Status {
         context: None,
-        rate_limit: None,
         background: Some(0),
         agents: Some(vec![]),
         working: Some(0),
@@ -734,22 +734,22 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         "rate_limit_event" => {
             let info = &msg["rate_limit_info"];
             st.limit_resets = match (info["status"].as_str(), info["resetsAt"].as_i64()) {
-                (Some("rejected"), Some(at)) => Some(if at < 1_000_000_000_000 {
-                    at * 1000
-                } else {
-                    at
-                }),
+                (Some("rejected"), Some(at)) => limits::epoch_ms(at),
                 _ => None,
             };
-            ctx.out.event(Event::Status {
-                context: None,
-                rate_limit: Some(msg.clone()),
-                background: None,
-                agents: None,
-                working: None,
-                commands: None,
-                work: None,
-            });
+            let windows = limits::in_event(info);
+            if !windows.is_empty() {
+                ctx.out.usage(AgentUsage {
+                    source: None,
+                    account: None,
+                    agent: AgentKind::Claude,
+                    updated_at: now_ms(),
+                    windows,
+                    error: None,
+                    refreshable: false,
+                    complete: false,
+                });
+            }
         }
         _ => tracing::debug!("unhandled claude message type {ty}"),
     }
@@ -788,6 +788,7 @@ mod env_tests {
                     tools: vec![],
                     repos: vec![],
                     agent_env: vec![],
+                    account: None,
                     resume_at: None,
                     fork_of: None,
                     context: None,

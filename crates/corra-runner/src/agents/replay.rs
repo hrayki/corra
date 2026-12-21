@@ -172,6 +172,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         tools: serde_json::from_value(start["tools"].clone()).unwrap_or_default(),
         repos: vec![],
         agent_env: vec![],
+        account: None,
         resume_at: None,
         fork_of: None,
         context: None,
@@ -525,6 +526,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
             }],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -1230,6 +1232,7 @@ async fn record_with(
             tools: vec![],
             repos: vec![],
             agent_env,
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -1371,6 +1374,7 @@ async fn session_left_with_a_background_command(
             tools: vec![],
             repos: vec![],
             agent_env,
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -1644,10 +1648,7 @@ async fn dump() {
             AgentOut::Event(Event::Status {
                 context: Some(_), ..
             }) => {}
-            AgentOut::Event(Event::Status {
-                rate_limit: Some(_),
-                ..
-            }) => println!("Status(rate_limit)"),
+            AgentOut::Usage(_) => println!("Usage"),
             other => println!(
                 "{}",
                 format!("{other:?}").chars().take(260).collect::<String>()

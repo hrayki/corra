@@ -205,7 +205,7 @@ pub fn estimate_unpriced(c: &Connection) -> rusqlite::Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     let mut put = c.prepare(
         "UPDATE usage_turns
-            SET estimate_usd = (input_tokens * ?1 + (CASE WHEN agent = 'opencode' THEN output_tokens + reasoning_tokens ELSE output_tokens END) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+            SET estimate_usd = (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
           WHERE model = ?5 AND cost_usd IS NULL AND estimate_usd IS NULL",
     )?;
     let mut n = 0;
@@ -228,17 +228,17 @@ pub fn reprice_opencode(c: &Connection) -> rusqlite::Result<usize> {
     let models: Vec<String> = c
         .prepare(
             "SELECT DISTINCT model FROM usage_turns WHERE agent = 'opencode'
-              AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0",
+              AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut put = c.prepare(
         "UPDATE usage_turns
             SET cost_usd = NULL,
-                estimate_usd = (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+                estimate_usd = (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
           WHERE model = ?5 AND agent = 'opencode'
-            AND input_tokens + output_tokens + reasoning_tokens + cache_read_tokens + cache_write_tokens > 0
-            AND COALESCE(cost_usd, estimate_usd, 0) * 4 < (input_tokens * ?1 + (output_tokens + reasoning_tokens) * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0",
+            AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0
+            AND COALESCE(cost_usd, estimate_usd, 0) * 4 < (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0",
     )?;
     let mut n = 0;
     for model in models {

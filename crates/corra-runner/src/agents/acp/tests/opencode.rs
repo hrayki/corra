@@ -428,7 +428,7 @@ async fn opencode_go_turns_are_left_for_the_hub_to_price_from_their_tokens() {
             first.cache_write_tokens,
             first.reasoning_tokens
         ),
-        (4616, 3, 2560, 0, Some(11))
+        (4616, 14, 2560, 0, Some(11))
     );
     again(&cmd);
     let second = spend_like_opencode_go(
@@ -1179,6 +1179,7 @@ fn second_shared_ctx(project: ProjectId) -> SessionCtx {
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,

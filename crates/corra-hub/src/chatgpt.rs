@@ -79,7 +79,7 @@ struct Attempt {
 }
 
 type Publish = Box<dyn Fn(ChatgptSignIn) + Send + Sync>;
-type SignedInHook = Arc<dyn Fn() + Send + Sync>;
+type LoginHook = Arc<dyn Fn() + Send + Sync>;
 
 pub struct ChatgptAuth {
     issuer: Mutex<String>,
@@ -89,7 +89,7 @@ pub struct ChatgptAuth {
     writing: tokio::sync::Mutex<()>,
     last_refresh: Mutex<Option<tokio::time::Instant>>,
     publish: Publish,
-    on_signed_in: Mutex<Option<SignedInHook>>,
+    on_login: Mutex<Option<LoginHook>>,
 }
 
 #[derive(Clone)]
@@ -116,12 +116,12 @@ impl ChatgptAuth {
             writing: tokio::sync::Mutex::new(()),
             last_refresh: Mutex::new(None),
             publish: Box::new(publish),
-            on_signed_in: Mutex::new(None),
+            on_login: Mutex::new(None),
         }
     }
 
-    pub fn set_on_signed_in(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *self.on_signed_in.lock().unwrap() = Some(Arc::new(hook));
+    pub fn set_on_login(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_login.lock().unwrap() = Some(Arc::new(hook));
     }
 
     pub fn point_at(&self, issuer: &str, backend: &str) {
@@ -248,7 +248,19 @@ impl Chatgpt {
     }
 
     async fn publish(&self) {
-        (self.auth.publish)(self.status().await);
+        let status = self.status().await;
+        let ended = matches!(status, ChatgptSignIn::Ended { .. });
+        (self.auth.publish)(status);
+        if ended {
+            self.login_changed();
+        }
+    }
+
+    fn login_changed(&self) {
+        let hook = self.auth.on_login.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub async fn start(&self) -> Result<ChatgptSignIn> {
@@ -382,9 +394,7 @@ impl Chatgpt {
         drop(writing);
         self.auth.set_error(None);
         self.publish().await;
-        if let Some(hook) = self.auth.on_signed_in.lock().unwrap().clone() {
-            hook();
-        }
+        self.login_changed();
     }
 
     async fn poll_once(

@@ -1,5 +1,6 @@
 use super::auth::jwt_claims;
-use super::stream::{model_usage, models_of, tool_view, usage_of, windows_of};
+use super::spend::Meter;
+use super::stream::{models_of, tool_view, windows_of};
 use super::*;
 use serde_json::json;
 
@@ -151,7 +152,7 @@ fn jwt_claims_read_the_openai_auth_object_without_verifying() {
 }
 
 #[test]
-fn token_usage_does_not_double_count_reasoning_or_cached_input() {
+fn output_tokens_include_reasoning_and_input_tokens_leave_out_the_cache() {
     let b = json!({
         "totalTokens": 1000,
         "inputTokens": 800,
@@ -160,14 +161,13 @@ fn token_usage_does_not_double_count_reasoning_or_cached_input() {
         "outputTokens": 200,
         "reasoningOutputTokens": 50,
     });
-    let m = model_usage(&b, "gpt-6".into());
+    let mut meter = Meter::default();
+    meter.read("thread-1", &json!({ "total": b, "last": b }), "gpt-6", true);
+    let m = meter.take().models.remove(0);
     assert_eq!(m.input_tokens, 600);
     assert_eq!(m.cache_read_tokens, 200);
-    assert_eq!(m.output_tokens, 150);
+    assert_eq!(m.output_tokens, 200);
     assert_eq!(m.reasoning_tokens, Some(50));
-    let u = usage_of(&b, "gpt-6", Some(12));
-    assert_eq!(u.models.len(), 1);
-    assert_eq!(u.duration_ms, Some(12));
 }
 
 #[test]
@@ -198,9 +198,8 @@ fn rate_limit_snapshots_become_usage_windows() {
         "primary": { "usedPercent": 42.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
         "secondary": { "usedPercent": 100.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 },
     }});
-    let usage = windows_of(&snapshot, Some("acct-fp".into())).unwrap();
+    let usage = windows_of(&snapshot, true).unwrap();
     assert_eq!(usage.agent, corra_proto::AgentKind::Codex);
-    assert_eq!(usage.account.as_deref(), Some("acct-fp"));
     assert_eq!(usage.windows.len(), 2);
     assert_eq!(usage.windows[0].key, "codex.primary");
     assert_eq!(usage.windows[0].label, "5-hour");
@@ -210,7 +209,7 @@ fn rate_limit_snapshots_become_usage_windows() {
     assert_eq!(usage.windows[1].key, "codex.secondary");
     assert_eq!(usage.windows[1].label, "Weekly");
     assert!(usage.windows[1].blocked);
-    assert!(windows_of(&json!({ "rateLimits": null }), None).is_none());
+    assert!(windows_of(&json!({ "rateLimits": null }), true).is_none());
     let by_id = json!({ "rateLimitsByLimitId": {
         "codex": { "limitId": "codex", "limitName": null, "rateLimitReachedType": null,
             "primary": { "usedPercent": 1.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
@@ -219,7 +218,7 @@ fn rate_limit_snapshots_become_usage_windows() {
             "primary": { "usedPercent": 3.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
             "secondary": { "usedPercent": 4.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
     }});
-    let usage = windows_of(&by_id, None).unwrap();
+    let usage = windows_of(&by_id, true).unwrap();
     let keys: Vec<&str> = usage.windows.iter().map(|w| w.key.as_str()).collect();
     assert_eq!(
         keys,
@@ -350,6 +349,7 @@ struct Rig {
     hub_calls: Arc<Mutex<Vec<bool>>>,
     answered: Vec<String>,
     auto_answer: bool,
+    out: crate::agents::session::Out,
 }
 
 fn start(
@@ -372,6 +372,7 @@ fn start(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
+    let out = crate::agents::session::Out::new(out_tx);
     let mut spec = StartSpec {
         thread: corra_proto::new_id(),
         project: None,
@@ -388,6 +389,7 @@ fn start(
         tools: vec![],
         repos: vec![],
         agent_env: env,
+        account: None,
         resume_at: None,
         fork_of: None,
         context: None,
@@ -408,7 +410,7 @@ fn start(
         spec,
         cwd: std::path::PathBuf::from("/tmp"),
         extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
+        out: out.clone(),
         cmds: cmd_rx,
         initial: Some(initial),
     };
@@ -422,6 +424,7 @@ fn start(
         hub_calls,
         answered: vec![],
         auto_answer: false,
+        out,
     }
 }
 
@@ -590,7 +593,7 @@ async fn chatgpt_tokens_login_and_the_mid_turn_refresh_round_trip_through_the_hu
     let usage = usage.expect("turn usage");
     assert_eq!(usage.input_tokens, 600);
     assert_eq!(usage.cache_read_tokens, 200);
-    assert_eq!(usage.output_tokens, 150);
+    assert_eq!(usage.output_tokens, 200);
     assert_eq!(usage.reasoning_tokens, Some(50));
 }
 
@@ -790,6 +793,37 @@ async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
 }
 
 #[tokio::test]
+async fn an_image_a_corra_tool_returned_shows_on_its_call() {
+    let mut rig = start(
+        "basic",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("hi"),
+    );
+    let image: corra_proto::images::ImageRef = serde_json::from_value(json!({
+        "sha256": "a".repeat(64), "media_type": "image/png", "size": 8,
+    }))
+    .unwrap();
+    rig.out
+        .park_tool_image("corra.threads_list".into(), json!({}), image.clone());
+    rig.until(turn_completed).await;
+    let (events, _, _) = rig.finish().await;
+    let shown = events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
+            && item.id == "mcp-1"
+            && let ItemBody::ToolCall {
+                output: Some(output),
+                ..
+            } = &item.body
+        {
+            return Some(output.images.clone());
+        }
+        None
+    });
+    assert_eq!(shown, Some(vec![InputPart::StoredImage(image)]));
+}
+
+#[tokio::test]
 async fn slash_compact_starts_codex_compaction() {
     let mut rig = start(
         "basic",
@@ -916,7 +950,8 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
         }
     });
     assert_eq!(
-        trigger, None,
+        trigger.as_deref(),
+        Some("auto"),
         "a later auto compaction isn't manual: {events:?}"
     );
 }
@@ -982,4 +1017,5 @@ async fn titles_come_from_an_ephemeral_thread() {
 }
 
 mod modes;
+mod spend;
 mod turns;
