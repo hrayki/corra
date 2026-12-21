@@ -7,10 +7,11 @@ unset "${git_env[@]}"
 cd "$root" || exit
 
 none='^0+$'
-declare -A bases=()
+declare -A bases=() pushed=()
 order=()
-while read -r _ sha remote_ref remote_sha; do
+while read -r local_ref sha remote_ref remote_sha; do
   [[ $sha =~ $none ]] && continue
+  pushed[$local_ref]=$sha
   sha=$(git rev-parse --verify --quiet "$sha^{commit}") || continue
   [[ -v "bases[$sha]" ]] || order+=("$sha")
   base=$remote_sha
@@ -90,4 +91,10 @@ for sha in "${order[@]}"; do
     exit 1
   }
   check "$tree" "$sha" || exit 1
+done
+
+for ref in "${!pushed[@]}"; do
+  [[ $(git rev-parse --verify --quiet "$ref") == "${pushed[$ref]}" ]] && continue
+  echo "pre-push: $ref moved while ${pushed[$ref]:0:9} was checked, and git could push the unchecked commit: push again" >&2
+  exit 1
 done

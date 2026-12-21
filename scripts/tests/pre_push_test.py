@@ -111,6 +111,14 @@ class PrePush(unittest.TestCase):
         self.commit("change files only in the working folder")
         self.assertFalse(self.push("work"))
 
+    def test_a_commit_made_while_the_checks_run_is_not_pushed_unchecked(self):
+        self.write("during-check", "#!/bin/sh\ngit commit -q --no-verify --allow-empty -m later\n")
+        (self.repo / "during-check").chmod(0o755)
+        self.write("scripts/check", CHECK.replace("during-check ]] ||", "during-check || $PWD != */repo ]] ||"))
+        self.commit("commit during the checks")
+        self.assertFalse(self.push("work"))
+        self.assertTrue(self.push("work~1:refs/heads/other"))
+
     def test_only_the_suites_a_push_reaches_run(self):
         self.write("docs/a.md", "b\n")
         self.commit("docs")
