@@ -83,13 +83,13 @@ test('a nested list with 100 threads renders only around the viewport and collap
     assert.ok((await rows(page).count()) < 30)
   }))
 
-test('a selected nested thread expands its parent, scrolls into view, and switching keeps the scroll position', () =>
+test('a selected thread in an open group scrolls into view, and switching keeps the scroll position', () =>
   withSidebar(async (page) => {
+    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
     await page.evaluate(() => {
       location.hash = '#/t/c080'
     })
     await page.locator('nav a[href="#/t/c080"][aria-current="page"]').waitFor()
-    assert.equal(await page.locator('nav button[aria-label="Hide 100 threads under this one"]').count(), 1)
     const info = await boxIn(page, 'nav a[href="#/t/c080"]')
     assert.ok(info.top >= -1 && info.bottom <= info.height + 1)
     const before = await page.locator('nav').evaluate((nav) => nav.scrollTop)

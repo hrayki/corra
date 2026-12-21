@@ -18,6 +18,8 @@ declare global {
       unloadBefore(id: string, turn: string): void
       sendPending(id: string, text: string): void
       confirmPending(id: string, n: number, text: string): void
+      askApproval(id: string): void
+      answerApproval(id: string): void
     }
   }
 }
@@ -147,7 +149,30 @@ window.threadFixture = {
     )
     publish(id)
   },
+  askApproval(id) {
+    const turn = `asked-${id}`
+    events[id].push(
+      { ...next(), kind: 'turn_started', turn, input: [{ type: 'text', text: 'Clean up' }], settings: {} },
+      { ...next(), kind: 'item_started', turn, item: { id: 'agent-1', ...agent } },
+      { ...next(), kind: 'item_started', turn, item: { id: 'child-1', parent: 'agent-1', ...child } },
+      {
+        ...next(),
+        kind: 'request',
+        id: 'ask-1',
+        turn,
+        request: { type: 'tool_approval', tool: 'Bash', input: child.input, tool_call: 'child-1' },
+      },
+    )
+    publish(id)
+  },
+  answerApproval(id) {
+    events[id].push({ ...next(), kind: 'request_resolved', id: 'ask-1', response: { type: 'allow', always: false } })
+    publish(id)
+  },
 }
+
+const child = { type: 'tool_call' as const, name: 'Bash', input: { command: 'rm -r build' }, status: 'running' as const }
+const agent = { ...child, name: 'Agent', input: {}, subagent: { description: 'Clean the build', prompt: '', background: true } }
 
 function Fixture() {
   const show = (id: string) => {

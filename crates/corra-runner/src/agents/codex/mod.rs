@@ -203,7 +203,8 @@ fn with_config(existing: Option<&str>, made: &Made) -> (Value, bool) {
         if n > 244_800 && config.get("model_context_window").is_none() {
             let window = n.saturating_mul(10).div_ceil(9).min(872_000);
             config["model_context_window"] = window.into();
-            config["model_auto_compact_token_limit"] = n.min(784_800).into();
+            let most = AgentKind::Codex.harness().compaction.auto_window_max;
+            config["model_auto_compact_token_limit"] = n.min(most.unwrap_or(n)).into();
         } else {
             config["model_auto_compact_token_limit"] = n.into();
         }

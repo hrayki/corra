@@ -2,11 +2,12 @@ export * from '../../src/lib/transport'
 
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 
-export type Call = { op: string; settings?: unknown; name?: string }
+export type Call = { op: string; settings?: unknown; name?: string; version?: string }
 
 declare global {
   interface Window {
     settingsCalls: Call[]
+    appInstalls?: number
     settingsRules: { hold: boolean; release: () => void }
   }
 }
@@ -78,7 +79,9 @@ function applySettings(change: Partial<HubSettings> & Record<string, unknown>): 
 export function call(c: Call): Promise<unknown> {
   calls.push(c)
   if (c.op === 'hub_version') {
+    const update = new URLSearchParams(location.search).has('updates') ? { update: 'v0.18.0', changes: 'https://hub.test/changes' } : {}
     return Promise.resolve({
+      ...update,
       version: '2026.12.17-120000-abcdef0',
       managed: true,
       latest: '2026.12.17-120000-abcdef0',

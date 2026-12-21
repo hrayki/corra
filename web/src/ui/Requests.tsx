@@ -3,7 +3,8 @@ import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
 import { call } from '../lib/transport'
-import type { RequestView } from '../lib/timeline'
+import { state } from '../lib/state'
+import { askedBy, type RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
@@ -172,6 +173,9 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               return (
                 <>
                   <div class="text-[14px] font-medium">{heading}</div>
+                  <Show when={askedBy(state.views[props.thread], x)}>
+                    {(name) => <div class="mt-0.5 text-[12.5px] text-mute">Asked by its subagent: {name()}</div>}
+                  </Show>
                   <Show
                     when={tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write'}
                     fallback={

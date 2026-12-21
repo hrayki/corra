@@ -199,6 +199,23 @@ test('a settled child of an open parent shows in Settled and an open child of a 
   }
 })
 
+test('a group of nested threads folds to the one that is open', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html?family`)
+    await page.getByRole('button', { name: 'Show 2 threads under this one' }).click()
+    await page.locator('nav a[href="#/t/c1"]').click()
+    await page.locator('nav a[href="#/t/c1"][aria-current]').waitFor()
+    assert.equal(await page.locator('nav a[href="#/t/c2"]').count(), 1)
+    await page.getByRole('button', { name: 'Hide 2 threads under this one' }).click()
+    await page.locator('nav a[href="#/t/c2"]').waitFor({ state: 'detached', timeout: 2000 })
+    assert.equal(await page.locator('nav a[href="#/t/c1"]').count(), 1, 'folding hid the open thread')
+  } finally {
+    await context.close()
+  }
+})
+
 test('settling a nested child moves it to Settled and reopening it nests it under its open parent again', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

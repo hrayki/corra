@@ -612,3 +612,22 @@ async fn subagents_of_a_turn_that_wakes_after_stop_are_left_to_run() {
         "{events:#?}"
     );
 }
+
+#[tokio::test]
+async fn an_outage_is_told_once_and_a_single_reconnect_not_at_all() {
+    let mut rig = start("reconnecting", key(), |_| {}, say("go"));
+    rig.until(turn_completed).await;
+    let (events, _, _) = rig.finish().await;
+    let told: Vec<&String> = events
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::Notice { text, .. }) = o {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("stream disconnected"), "{told:?}");
+}

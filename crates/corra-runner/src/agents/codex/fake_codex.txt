@@ -118,6 +118,17 @@ def limited():
     e = {"message":"You've hit your usage limit.","codexErrorInfo":"usageLimitExceeded","additionalDetails":None}
     notif("error",{"threadId":"thread-1","turnId":"turn-1","willRetry":False,"error":e})
     ended("thread-1","turn-1","failed",e)
+def drop_connection(times):
+    for n in range(times):
+        e = {"message":"Reconnecting... %d/5"%(n+1),"codexErrorInfo":"other","additionalDetails":"stream disconnected before completion"}
+        notif("error",{"threadId":"thread-1","turnId":"turn-1","willRetry":True,"error":e})
+def reconnecting():
+    began("thread-1","turn-1")
+    drop_connection(1)
+    item("thread-1","turn-1","completed",msg_item("msg-1","back"))
+    drop_connection(4)
+    item("thread-1","turn-1","completed",msg_item("msg-2","back again"))
+    ended("thread-1","turn-1")
 def children():
     began("thread-1","turn-1")
     spawn("turn-1","col-1","child-1","child-turn-1")
@@ -282,6 +293,8 @@ for line in sys.stdin:
             spend_turn()
         elif scenario == "limited":
             limited()
+        elif scenario == "reconnecting":
+            reconnecting()
         elif scenario == "children":
             children()
         elif scenario == "child_ask":

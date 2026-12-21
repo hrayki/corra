@@ -174,6 +174,24 @@ test('a project on a codex-only machine defaults a new thread to Codex', async (
   }
 })
 
+test('every control of a new cloud thread fits a 320 px wide phone', async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 640 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await loadDefault(page)
+    await page.evaluate(() => window.newThreadFixture.setMachineAgents('p-alpha', ['claude']))
+    for (const name of ['Project', 'Fresh machine', 'Agent', 'Permissions', 'Model and effort', 'Start']) {
+      const box = await page.getByRole('button', { name, exact: true }).boundingBox()
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.width >= 32, `${name} is cut off: ${JSON.stringify(box)}`)
+    }
+    const model = page.getByRole('button', { name: 'Model and effort', exact: true }).locator('span').first()
+    assert.ok((await model.boundingBox())!.width >= 24, 'the model’s name has no room')
+  } finally {
+    await context.close()
+  }
+})
+
 for (const attached of [false, true])
   test(`what you type while a new thread ${attached ? 'uploads its file' : 'is created'} stays in the box and isn't sent`, async () => {
     const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })

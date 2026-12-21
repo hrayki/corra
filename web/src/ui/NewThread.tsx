@@ -285,6 +285,9 @@ export function NewThread(props: { project?: string }) {
     get agent() {
       return agent()
     },
+    get harness() {
+      return offered()?.harness
+    },
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
   const ready = loaded
@@ -340,7 +343,7 @@ export function NewThread(props: { project?: string }) {
       >
         <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
           <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
-            <div class="mb-3 flex items-center gap-2">
+            <div class="mb-3 flex flex-wrap items-center gap-2">
               <Menu label="Project" items={projectItems()} class={pill}>
                 <span class="text-mute max-md:hidden">Project</span>
                 <ProjectIcon project={project()} size={16} />
@@ -354,7 +357,7 @@ export function NewThread(props: { project?: string }) {
                   <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
                     {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
                   </span>
-                  <Show when={machine()}>
+                  <Show when={!fresh() && machine()}>
                     {(m) => (
                       <>
                         <span class="text-faint max-md:hidden">·</span>
@@ -363,6 +366,23 @@ export function NewThread(props: { project?: string }) {
                     )}
                   </Show>
                 </span>
+              </Show>
+              <Show when={makes()}>
+                <button
+                  data-ui="button"
+                  type="button"
+                  aria-pressed={fresh()}
+                  title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"
+                  onClick={() => setFresh(!fresh())}
+                  class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] whitespace-nowrap max-md:h-10"
+                  classList={{
+                    'border-accent/40 bg-accent/10 font-medium text-accent': fresh(),
+                    'border-line text-mute hover:border-faint hover:text-ink': !fresh(),
+                  }}
+                >
+                  <Cloud size={13} class="shrink-0" />
+                  Fresh machine
+                </button>
               </Show>
               <Menu
                 label="Agent"
@@ -519,28 +539,7 @@ export function NewThread(props: { project?: string }) {
               autofocus
               placeholder="What should the agent do?"
               onSubmit={() => void start()}
-              left={
-                <>
-                  {pickers.mode}
-                  <Show when={makes()}>
-                    <button
-                      data-ui="button"
-                      type="button"
-                      aria-pressed={fresh()}
-                      title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"
-                      onClick={() => setFresh(!fresh())}
-                      class="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
-                      classList={{
-                        'border-accent/40 bg-accent/10 font-medium text-accent': fresh(),
-                        'border-line text-mute hover:border-faint hover:text-ink': !fresh(),
-                      }}
-                    >
-                      <Cloud size={12} class="shrink-0" />
-                      Fresh machine
-                    </button>
-                  </Show>
-                </>
-              }
+              left={pickers.mode}
               right={
                 <>
                   {pickers.model}

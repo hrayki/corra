@@ -531,6 +531,15 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         1,
         "compacted other than once"
     );
+    let told = hub
+        .db()
+        .events_after(thread, 0, 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(&e.event, Event::Notice { text, .. } if text.contains("holds 150k tokens, over the 100k")))
+        .count();
+    assert_eq!(told, 1, "the thread doesn't say who compacted it and why");
     assert_eq!(
         tried_to_send(&hub, small).await,
         0,

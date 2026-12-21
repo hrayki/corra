@@ -4,12 +4,12 @@ import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import RefreshCw from 'lucide-solid/icons/refresh-cw'
 import Check from 'lucide-solid/icons/check'
-import { call } from '../lib/transport'
 import { state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
+import { checkForUpdates } from '../lib/updates'
 import { Btn } from './controls'
 import { escapeCloses } from '../lib/keymap'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
@@ -46,19 +46,11 @@ export function UpdateButton() {
     setChecking(true)
     setCurrent(false)
     try {
-      const [hubRes, deskRes] = await Promise.allSettled([
-        state.hubUpdate !== null ? call({ op: 'hub_version', check: true }) : Promise.resolve(null),
-        desk() ? desk()!.updates.check() : Promise.resolve(null),
-      ])
-      const hubVal = hubRes.status === 'fulfilled' ? hubRes.value : null
-      const deskVal = deskRes.status === 'fulfilled' ? deskRes.value : null
-      const hubErr = hubRes.status === 'rejected' ? errorText(hubRes.reason) : hubVal?.check_error ? hubVal.check_error : undefined
-      const deskErr = deskRes.status === 'rejected' ? errorText(deskRes.reason) : deskVal?.status === 'error' ? deskVal.error : undefined
-      const anyUpdate = !!hubVal?.update || desktopUpdateReady(deskVal)
-      if (anyUpdate) {
+      const got = await checkForUpdates(state.hubUpdate !== null)
+      if (got.found) {
         setFound(true)
-      } else if (hubErr || deskErr) {
-        pushToast(`Couldn't check for updates: ${hubErr || deskErr}`)
+      } else if (got.error) {
+        pushToast(`Couldn't check for updates: ${got.error}`)
       } else {
         setCurrent(true)
         pushToast('Corra is up to date.', 'info')

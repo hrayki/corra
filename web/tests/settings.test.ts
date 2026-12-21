@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import type { UpdateState } from '../src/lib/bridge.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -57,6 +58,13 @@ test('the hub settings show while the hub is still working out its version', asy
 
 const installDesktopBridge = () => {
   const listen = () => () => {}
+  let update: UpdateState = { status: 'idle', currentVersion: 'v0.17.0' }
+  let tell: ((state: UpdateState) => void) | undefined
+  const move = (status: UpdateState['status']) => {
+    update = { ...update, status, availableVersion: status === 'up_to_date' ? undefined : 'v0.18.0' }
+    tell?.(update)
+    return update
+  }
   window.corraDesktop = {
     info: async () => ({ version: '2026.12.17-120000-abcdef0', platform: 'linux' }),
     hubs: {
@@ -85,10 +93,13 @@ const installDesktopBridge = () => {
       autoPairFailed: async () => false,
     },
     updates: {
-      state: async () => ({ status: 'idle', currentVersion: '2026.12.17-120000-abcdef0' }),
-      check: async () => ({ status: 'up_to_date', currentVersion: '2026.12.17-120000-abcdef0' }),
-      install: async () => ({ status: 'up_to_date', currentVersion: '2026.12.17-120000-abcdef0' }),
-      onState: listen,
+      state: async () => update,
+      check: async () => move(location.search.includes('updates') ? 'available' : 'up_to_date'),
+      install: async () => {
+        window.appInstalls = (window.appInstalls ?? 0) + 1
+        return move('downloading')
+      },
+      onState: (heard) => ((tell = heard), () => {}),
     },
     windows: {
       popOutThread: async () => false,
@@ -119,13 +130,11 @@ test('the desktop app card is on the Hub page and not on General', async () => {
     assert.equal(await page.getByRole('heading', { name: 'Desktop app' }).count(), 0)
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
     await page.getByRole('heading', { name: 'Desktop app' }).waitFor({ timeout: 5000 })
-    await page.getByRole('heading', { name: 'Hub version' }).waitFor({ timeout: 5000 })
+    await page.getByRole('heading', { name: 'Updates' }).waitFor({ timeout: 5000 })
     await page.getByText('https://hub.test').waitFor({ timeout: 5000 })
     await page.getByText('Local runner').waitFor({ timeout: 5000 })
-    await page.getByText('App version').waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
-    const desktopApp = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Desktop app' }) })
-    await desktopApp.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByRole('button', { name: 'Check now' }).count(), 1)
   })
 })
 
@@ -136,7 +145,7 @@ test('the desktop app card stays on the Hub page when the hub is offline', async
     await page.getByRole('heading', { name: 'Desktop app' }).waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Restart' }).waitFor({ timeout: 5000 })
-    assert.equal(await page.getByRole('heading', { name: 'Hub version' }).count(), 0)
+    await page.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
     assert.equal(await page.getByRole('heading', { name: 'General' }).count(), 0)
   })
 })
@@ -446,19 +455,32 @@ test('thread behaviour lives on Agents, the phone on Machines, and General keeps
   }
 })
 
-test('the auto-compact help names what each harness does with Custom and Off', async () => {
+test('the compaction settings say what each agent does with them', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/agents`)
     const threads = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Threads' }) })
-    await threads.getByText(/784,800/).waitFor({ timeout: 5000 })
-    const detail = await threads.getByText(/Compacts a long thread/).innerText()
-    assert.match(detail, /Custom and Off apply to Claude Code/)
-    assert.match(detail, /Custom applies to Codex: larger windows widen its context window/)
-    assert.match(detail, /Off doesn't change it/)
-    assert.match(detail, /Off applies to OpenCode; Custom doesn't/)
-    assert.match(detail, /Antigravity keeps its own compaction, unchanged by Custom and Off/)
+    const says = (agent: string, text: string) =>
+      threads
+        .locator('dt', { hasText: agent })
+        .locator('xpath=following-sibling::dd[1]')
+        .and(threads.getByText(text, { exact: true }))
+        .waitFor({ timeout: 5000 })
+    const full = 'when its context is nearly full'
+    const idle = ', and when idle over 200,000 tokens'
+    await says('Claude Code', full + idle)
+    await says('Antigravity', full)
+
+    await threads.getByRole('button', { name: 'Custom' }).click()
+    await threads.getByRole('button', { name: '1M', exact: true }).click()
+    await says('Claude Code', `at 1,000,000 tokens${idle}`)
+    await says('Codex', `at 784,800 tokens, its highest${idle}`)
+    await says('OpenCode', `${full}, as it takes no custom size`)
+
+    await threads.getByRole('button', { name: 'Off' }).click()
+    await says('OpenCode', 'never when long')
+    await says('Codex', `${full}, as it can't turn that off${idle}`)
   } finally {
     await context.close()
   }
@@ -505,18 +527,24 @@ test('saving a key shows Saved beside its row', async () => {
   }
 })
 
-test('checking the hub version shows Checked beside Check now', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
-  const page = await context.newPage()
-  try {
+test('one check covers the hub and the app, and each offers its own update', async () => {
+  await withDesktopPage(async (page) => {
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
-    const version = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Hub version' }) })
-    await version.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
-    await version.getByRole('button', { name: 'Check now' }).click()
-    await version.getByRole('status').filter({ hasText: 'Checked' }).waitFor({ timeout: 3000 })
-  } finally {
-    await context.close()
-  }
+    const updates = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Updates' }) })
+    await updates.getByText('Not checked yet').waitFor({ timeout: 5000 })
+    await updates.getByRole('button', { name: 'Check now' }).click()
+    await updates.getByText('The hub and the app are up to date').waitFor({ timeout: 3000 })
+    await updates.getByText('Checked just now').waitFor({ timeout: 3000 })
+
+    await page.goto(`${base}tests/settings/index.html?updates=1#/settings/hub`)
+    await updates.getByRole('button', { name: 'Check now' }).click()
+    await updates.getByText('The hub and the app have updates').waitFor({ timeout: 5000 })
+    await updates.getByRole('button', { name: 'Update app' }).click()
+    await page.waitForFunction(() => window.appInstalls === 1)
+    await updates.getByRole('button', { name: 'Update hub' }).click()
+    await updates.getByRole('button', { name: 'Update now' }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'switch_hub' && c.version === 'v0.18.0'))
+  })
 })
 
 test('every settings page fits a 320px wide screen without sideways scrolling', async () => {

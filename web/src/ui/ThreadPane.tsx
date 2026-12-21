@@ -153,6 +153,7 @@ export function ThreadPane(props: { id: string }) {
     const top = scroller.getBoundingClientRect().top
     const room = scroller.clientHeight - 64
     scroller.scrollTop += r.height + 16 <= room ? r.bottom - top - room : r.top - top - 16
+    setStick(fromBottom() < 8)
     checkAsk()
   }
   let landed = ''
@@ -174,6 +175,7 @@ export function ThreadPane(props: { id: string }) {
   }
   const pin = (content: HTMLDivElement) => {
     const ro = new ResizeObserver(() => {
+      if (scroller && !pending && fromBottom() < 1) setStick(true)
       if (scroller && stick()) {
         scroller.scrollTop = scroller.scrollHeight
         lastTop = scroller.scrollTop
