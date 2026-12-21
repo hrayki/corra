@@ -826,6 +826,7 @@ fn finish_turn_at(
     resets_at: Option<i64>,
 ) {
     st.close_text(ctx);
+    st.retries = 0;
     let failed = outcome == TurnOutcome::Failed;
     st.complete_open_tools(ctx, failed);
     let usage = st.usage();
@@ -1279,6 +1280,7 @@ async fn on_notification(
             if let Some(turn) = st.turns.open().cloned() {
                 driver.kids.adopt(ctx, &turn, &params["item"]);
             }
+            st.retries = 0;
             on_item_completed(ctx, st, &params["item"]);
         }
         "item/agentMessage/delta" | "item/plan/delta" => {
@@ -1300,7 +1302,18 @@ async fn on_notification(
                 .unwrap_or("Codex reported an error")
                 .to_string();
             if params["willRetry"] == true {
-                ctx.out.notice(NoticeLevel::Warning, message);
+                st.retries += 1;
+                if st.retries == 2 {
+                    let why = params["error"]["additionalDetails"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("\n\n{s}"))
+                        .unwrap_or_default();
+                    ctx.out.notice(
+                        NoticeLevel::Warning,
+                        format!("Codex lost its connection to OpenAI and keeps retrying.{why}"),
+                    );
+                }
             } else {
                 st.failed = Some(message);
                 st.limited = hit_limit(&params["error"]);

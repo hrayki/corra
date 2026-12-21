@@ -10,7 +10,7 @@ import { StatusMark } from './status'
 import { href } from '../lib/route'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
-  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false)
+  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false, !!props.t.settled_at)
   const word = () => statusWord(shown(), { settled: !!props.t.settled_at })
   return (
     <a

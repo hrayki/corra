@@ -27,7 +27,7 @@ import { addPending, dropPending, settlePending, stopThread, takeRestored } from
 import { call } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { isLocalThread, textOf } from '../lib/model'
-import { state } from '../lib/state'
+import { state, threadHarness } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
@@ -581,6 +581,9 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     },
     get agent() {
       return props.thread.agent
+    },
+    get harness() {
+      return threadHarness(props.thread.id)
     },
     get model() {
       return state.views[props.thread.id]?.model

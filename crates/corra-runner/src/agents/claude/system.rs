@@ -139,11 +139,11 @@ fn on_compact_boundary(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 fn on_api_retry(ctx: &SessionCtx, msg: &Value) {
     let attempt = msg["attempt"].as_u64().unwrap_or(0);
     let max = msg["max_retries"].as_u64().unwrap_or(0);
-    if attempt >= 2 {
-        ctx.out.event(Event::Notice {
-            level: NoticeLevel::Warning,
-            text: format!("Anthropic's API failed; retry {attempt} of {max}."),
-        });
+    if attempt == 2 {
+        ctx.out.notice(
+            NoticeLevel::Warning,
+            format!("Anthropic's API keeps failing. Claude Code retries up to {max} times."),
+        );
     }
 }
 

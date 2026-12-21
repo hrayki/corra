@@ -1,37 +1,12 @@
 import { For, Show, createSignal } from 'solid-js'
 import { state } from '../../lib/state'
+import { compactsWhen } from '../../lib/compaction'
 import { updateSettings } from '../../lib/hub'
 import { Segmented, Toggle, inputClass } from '../controls'
 import { Card, Problem, Row, Section } from '../kit'
 import { DaysField, FlashNote, useFlash } from './shared'
 import { useAction } from '../../lib/action'
 import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
-import type { Compaction } from '../../proto/Compaction'
-
-function harnessNames(pick: (c: Compaction) => boolean, last: 'and' | 'or'): string {
-  const list = state.harnesses.filter((h) => pick(h.compaction)).map((h) => h.name)
-  return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} ${last} ${list[list.length - 1]}`
-}
-
-function autoCompactDetail(): string {
-  const both = harnessNames((c) => c.auto_window && c.auto_off, 'and')
-  const windowOnly = harnessNames((c) => c.auto_window && !c.auto_off, 'and')
-  const offOnly = harnessNames((c) => !c.auto_window && c.auto_off, 'and')
-  const neither = harnessNames((c) => !c.auto_window && !c.auto_off, 'and')
-  const parts = ['Compacts a long thread on its own.']
-  if (both) parts.push(`Custom and Off apply to ${both}.`)
-  if (windowOnly)
-    parts.push(`Custom applies to ${windowOnly}: larger windows widen its context window, capped at 784,800. Off doesn't change it.`)
-  if (offOnly) parts.push(`Off applies to ${offOnly}; Custom doesn't.`)
-  if (neither) parts.push(`${neither} keeps its own compaction, unchanged by Custom and Off.`)
-  if (!both && !windowOnly && !offOnly && !neither) parts.push('Custom and Off apply where supported.')
-  return parts.join(' ')
-}
-
-function idleDetail(): string {
-  const which = harnessNames((c) => !!c.command && !!c.cache_minutes, 'or')
-  return `Sends /compact to a ${which ? `${which} ` : ''}thread just before its prompt cache expires, while the summary is cheap.`
-}
 
 export function Threads() {
   const [error, setError] = createSignal('')
@@ -40,6 +15,23 @@ export function Threads() {
       <Card>
         <AutoCompact onError={setError} />
         <CompactIdle onError={setError} />
+        <Show when={state.settings}>
+          {(chosen) => (
+            <div class="bg-panel px-4 py-3 text-[12.5px]">
+              <div class="text-mute">With these settings, each agent compacts a thread:</div>
+              <dl class="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+                <For each={state.harnesses}>
+                  {(h) => (
+                    <>
+                      <dt class="font-medium">{h.name}</dt>
+                      <dd class="text-mute">{compactsWhen(h, chosen())}</dd>
+                    </>
+                  )}
+                </For>
+              </dl>
+            </div>
+          )}
+        </Show>
         <AutoResume onError={setError} />
         <Row title="Auto-settle idle threads" detail="Leave blank to never settle them.">
           <span class="text-mute">after</span>
@@ -127,7 +119,10 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row title="Auto-compact" detail={autoCompactDetail()}>
+      <Row
+        title="Auto-compact"
+        detail="Summarizes a long thread to make room. A model with a smaller context than your custom size compacts sooner."
+      >
         <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
         <FlashNote show={flash.on()} />
       </Row>
@@ -201,7 +196,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
     })
   }
   return (
-    <Row title="Compact idle threads" detail={idleDetail()}>
+    <Row title="Compact idle threads" detail="Summarizes a big idle thread just before its prompt cache expires, while that's still cheap.">
       <span class="text-mute" classList={{ 'opacity-40': !enabled() }}>
         over
       </span>

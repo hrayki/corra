@@ -257,6 +257,9 @@ pub struct Compaction {
     pub auto_off: bool,
     #[serde(default)]
     pub auto_window: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auto_window_max: Option<u64>,
 }
 
 pub const AUTO_COMPACT_VAR: &str = "CORRA_AUTO_COMPACT";
@@ -275,6 +278,7 @@ impl Compaction {
             key_cache_minutes,
             auto_off,
             auto_window,
+            auto_window_max: None,
         }
     }
 }
@@ -427,7 +431,10 @@ impl HarnessInfo {
                 supports_subagents: true,
                 supports_fork: true,
                 supports_fork_at_turn: true,
-                compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
+                compaction: Compaction {
+                    auto_window_max: Some(784_800),
+                    ..Compaction::of("/compact", Some(30), Some(30), false, true)
+                },
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
                 modes: vec![

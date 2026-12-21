@@ -447,6 +447,16 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         {
             hub.woke_to_compact(m);
         }
+        hub.hub_notice(
+            thread,
+            NoticeLevel::Info,
+            format!(
+                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Agents.",
+                c.tokens / 1000,
+                over / 1000
+            ),
+        )
+        .await;
         hub.send(thread, vec![InputPart::Text { text: command }], None, false)
             .await?;
     }

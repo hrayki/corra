@@ -1,3 +1,4 @@
+import { initDesktopBridge } from '../../src/lib/desktop'
 import '../../src/index.css'
 import { lazy } from 'solid-js'
 import { render } from 'solid-js/web'
@@ -77,7 +78,14 @@ const harness = (kind: AgentKind, name: string, compaction: Compaction): Harness
 
 const harnesses = [
   harness('claude', 'Claude Code', { command: '/compact', cache_minutes: 60, key_cache_minutes: 5, auto_off: true, auto_window: true }),
-  harness('codex', 'Codex', { command: '/compact', cache_minutes: 30, key_cache_minutes: 30, auto_off: false, auto_window: true }),
+  harness('codex', 'Codex', {
+    command: '/compact',
+    cache_minutes: 30,
+    key_cache_minutes: 30,
+    auto_off: false,
+    auto_window: true,
+    auto_window_max: 784_800,
+  }),
   harness('opencode', 'OpenCode', { command: '/compact', auto_off: true, auto_window: false }),
   harness('antigravity', 'Antigravity', { auto_off: false, auto_window: false }),
 ]
@@ -173,6 +181,7 @@ declare global {
 }
 
 const offline = params.has('offline')
+initDesktopBridge()
 
 setState({
   hubLoaded: !offline,

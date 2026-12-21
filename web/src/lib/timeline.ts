@@ -113,6 +113,15 @@ export function openRequest(v?: ThreadView): RequestView | undefined {
   return undefined
 }
 
+export function askedBy(v: ThreadView | undefined, request: AgentRequest): string | undefined {
+  if (request.type !== 'tool_approval' || !request.tool_call) return undefined
+  const items = (v?.turns ?? []).flatMap((t) => [...t.entries, ...t.after]).flatMap((e) => (e.type === 'item' ? [e.item] : []))
+  const parent = items.find((i) => i.id === request.tool_call)?.parent
+  const agent = parent && items.find((i) => i.id === parent)
+  if (!agent || agent.body.type !== 'tool_call') return undefined
+  return agent.body.subagent?.description || 'unnamed'
+}
+
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
 
 export function folds(turn: string, entries: Entry[]): Fold[] {
