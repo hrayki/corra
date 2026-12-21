@@ -65,6 +65,23 @@ struct Asked {
     env: Vec<(String, String)>,
 }
 
+async fn prompted(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    thread: ThreadId,
+) {
+    loop {
+        match rx.recv().await.expect("the runner's channel closed") {
+            HubMsg::Prompt { spec, .. } if spec.thread == thread => return,
+            HubMsg::Request { id, .. } => {
+                hub.resolve_pending(machine, id, Ok(json!({})));
+            }
+            other => assert!(!matches!(other, HubMsg::Prompt { .. }), "{other:?}"),
+        }
+    }
+}
+
 async fn title_asked(
     hub: &HubRef,
     machine: MachineId,
@@ -255,6 +272,7 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_and_only_its_own_agen
             )
             .await
             .unwrap();
+        prompted(&hub, machine, &mut rx, t.id).await;
         let (tx, _) = mpsc::unbounded_channel();
         corra_hub::calls::from_runner(
             &hub,
