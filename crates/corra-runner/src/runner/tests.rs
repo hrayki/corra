@@ -1568,3 +1568,62 @@ async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
         [(idle, ThreadStatus::Idle), (gone, ThreadStatus::Idle)]
     );
 }
+
+#[tokio::test]
+async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started() {
+    use corra_proto::runner::{HubMsg, RunnerMsg};
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.status = ThreadStatus::Starting;
+    s.parking = false;
+    r.sessions.insert(thread, s);
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    let picture = vec![InputPart::File {
+        name: "shot.png".into(),
+        path: "~/.corra/uploads/shot.png".into(),
+        size: 3,
+        media_type: Some("image/png".into()),
+        hub_copy: None,
+    }];
+    assert!(r.send(
+        commands::Send {
+            thread,
+            spec: None,
+            input: picture.clone(),
+            settings: None,
+            delivery: Some("d1".into()),
+        },
+        Some(&tx)
+    ));
+    r.on_hub(HubMsg::Interrupt { thread }, &tx);
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+    let events: Vec<Event> = std::iter::from_fn(|| out.try_recv().ok())
+        .filter_map(|(m, _)| match m {
+            RunnerMsg::Event { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    let turn = events.iter().find_map(|e| match e {
+        Event::TurnStarted { turn, input, .. } if *input == picture => Some(turn.clone()),
+        _ => None,
+    });
+    let turn = turn.unwrap_or_else(|| panic!("the picture was lost: {events:?}"));
+    let unread = format!("{turn}:input");
+    let at = |f: &dyn Fn(&Event) -> bool| events.iter().position(f);
+    let read = at(&|e| matches!(e, Event::Unread { item } if *item == unread));
+    let shown = at(
+        &|e| matches!(e, Event::ItemCompleted { item, .. } if item.id == unread && matches!(&item.body, ItemBody::UserMessage { content } if *content == picture)),
+    );
+    let ended = at(
+        &|e| matches!(e, Event::TurnCompleted { turn: t, outcome: TurnOutcome::Interrupted, .. } if *t == turn),
+    );
+    assert!(
+        shown < read && read < ended && shown.is_some(),
+        "{events:?}"
+    );
+}

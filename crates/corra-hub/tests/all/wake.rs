@@ -1591,3 +1591,98 @@ async fn a_detached_runner_socket_closes_before_the_machine_starts_again() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    hub.send(t, text("oops"), None, false).await.unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    assert_eq!(thread_status(&hub, t).await, ThreadStatus::Starting);
+
+    let unsent = hub.interrupt(t).await.unwrap();
+    assert_eq!(
+        unsent.iter().map(|q| q.input.clone()).collect::<Vec<_>>(),
+        [text("oops")]
+    );
+
+    fake.release.notify_one();
+    until("the woken machine's token", async || {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let ws = fresh_runner(&url, &token).await;
+    let (_runner, prompted) = answering(ws, t);
+    until("the delivery ending", async || !hub.delivering(t).await).await;
+    assert!(
+        !prompted.load(std::sync::atomic::Ordering::SeqCst),
+        "the stopped message reached the machine"
+    );
+    assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    let started = Event::TurnStarted {
+        turn: "open".into(),
+        input: text("earlier"),
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    hub.append(t, None, now_ms(), started).await.unwrap();
+    hub.send(t, text("keep me"), None, false).await.unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    hub.interrupt(t).await.unwrap_err();
+    let kept: Vec<_> = hub
+        .deliveries()
+        .await
+        .into_iter()
+        .map(|(_, d)| d.input)
+        .collect();
+    assert_eq!(kept, [text("keep me")], "a failed stop dropped the message");
+}
+
+#[tokio::test]
+async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    hub.send(t, text("oops"), None, false).await.unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    let unsent = hub.interrupt(t).await.unwrap();
+    assert_eq!(unsent.len(), 1);
+    *fake.status.lock().unwrap() = ProviderStatus::Gone;
+    fake.release.notify_one();
+    until("the delivery ending", async || !hub.delivering(t).await).await;
+    assert_eq!(notices(&hub, t).await, Vec::<String>::new());
+    assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
+}

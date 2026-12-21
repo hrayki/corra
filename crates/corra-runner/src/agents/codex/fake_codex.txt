@@ -117,6 +117,12 @@ def child_stop():
     spawn("turn-1","col-1","child-1","child-turn-1")
     said("child-1","child-turn-1","msg-1","child working")
     item("thread-1","turn-1","started",collab("col-2","wait",["child-1"],"inProgress"))
+def child_late():
+    began("thread-1","turn-1")
+    began("child-9","child-turn-9")
+    said("child-9","child-turn-9","msg-1","early child")
+    spawn("turn-1","col-9","child-9","child-turn-9b")
+    send({"jsonrpc":"2.0","id":9402,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"q","questions":[],"isBlocking":True,"autoResolutionMs":None}})
 def wake_later():
     said("thread-1","turn-1","msg-9","stale words")
     began("thread-1","turn-wake")
@@ -139,6 +145,12 @@ for line in sys.stdin:
             approvals_next(rid)
         elif rid == 9201:
             child_ask_done()
+        elif rid == 9402:
+            item("thread-1","turn-1","completed",msg_item("msg-1","parent done"))
+            ended("thread-1","turn-1")
+            child_command(9401,"child-9","child-turn-9b")
+        elif rid == 9401:
+            said("child-9","child-turn-9b","msg-2","heard back")
         continue
     m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
     def result(r, mid=mid):
@@ -212,6 +224,11 @@ for line in sys.stdin:
             child_ask()
         elif scenario == "child_stop":
             child_stop()
+        elif scenario == "child_late":
+            child_late()
+        elif scenario in ("child_after_stop", "steer_stop"):
+            began("thread-1","turn-1")
+            said("thread-1","turn-1","msg-1","working")
         elif scenario == "wake":
             began("thread-1","turn-1")
             item("thread-1","turn-1","completed",msg_item("msg-1","first done"))
@@ -223,6 +240,18 @@ for line in sys.stdin:
             notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"working"})
         else:
             basic_items(); complete_turn()
+    elif m == "turn/steer" and scenario == "steer_stop":
+        state["steer"] = mid
+    elif m == "turn/interrupt" and scenario == "steer_stop":
+        result({}); ended("thread-1","turn-1","interrupted")
+        error(-32600, "no active turn to steer", state["steer"])
+    elif m == "turn/interrupt" and scenario == "child_after_stop":
+        result({})
+        if p.get("threadId") == "thread-1":
+            ended("thread-1","turn-1","interrupted")
+            began("child-7","child-turn-7")
+        else:
+            ended("child-7","child-turn-7","interrupted")
     elif m == "turn/steer" and scenario == "steer_race":
         ended("thread-1", state["active"]); state["active"] = None
         error(-32600, "no active turn to steer")

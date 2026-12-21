@@ -26,7 +26,7 @@ impl std::error::Error for EndedTurn {}
 
 enum RpcKind {
     TurnStart,
-    Steer { msg: Msg },
+    Steer { msg: Msg, stopped: bool },
     Interrupt { thread: String, turn: String },
     Compact,
 }
@@ -407,7 +407,7 @@ fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
         .map(|(id, _)| *id)
         .collect();
     for id in steering {
-        if let Some(RpcKind::Steer { msg }) = driver.pending.remove(&id) {
+        if let Some(RpcKind::Steer { msg, .. }) = driver.pending.remove(&id) {
             msgs.push(msg);
         }
     }
@@ -516,15 +516,7 @@ fn show(ctx: &SessionCtx, st: &State, msg: &mut Msg) {
     }
 }
 
-async fn steer(
-    ctx: &SessionCtx,
-    rpc: &mut Rpc,
-    st: &State,
-    driver: &mut Driver,
-    mut msg: Msg,
-    expected: String,
-) -> Result<()> {
-    show(ctx, st, &mut msg);
+async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -> Result<()> {
     let id = rpc
         .request(
             "turn/steer",
@@ -536,7 +528,13 @@ async fn steer(
             }),
         )
         .await?;
-    driver.pending.insert(id, RpcKind::Steer { msg });
+    driver.pending.insert(
+        id,
+        RpcKind::Steer {
+            msg,
+            stopped: false,
+        },
+    );
     Ok(())
 }
 
@@ -560,7 +558,7 @@ async fn on_send(
     driver: &mut Driver,
     input: Vec<InputPart>,
 ) -> Result<()> {
-    let mut msg = driver.msg(input);
+    let msg = driver.msg(input);
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
             return begin(ctx, rpc, st, driver, msg).await;
@@ -568,7 +566,6 @@ async fn on_send(
         driver.hold(msg);
         return Ok(());
     }
-    show(ctx, st, &mut msg);
     if is_compact(&msg.input) || !st.asks.is_empty() || st.compacting || driver.stopping {
         driver.hold(msg);
         return Ok(());
@@ -576,7 +573,7 @@ async fn on_send(
     match &driver.native {
         Native::Active(turn) => {
             let turn = turn.clone();
-            steer(ctx, rpc, st, driver, msg, turn).await
+            steer(rpc, driver, msg, turn).await
         }
         Native::Awaiting => {
             driver.early.push(msg);
@@ -599,6 +596,11 @@ async fn on_interrupt(
     msgs.extend(driver.held.drain(..));
     for msg in msgs {
         give_back(ctx, st, msg);
+    }
+    for kind in driver.pending.values_mut() {
+        if let RpcKind::Steer { stopped, .. } = kind {
+            *stopped = true;
+        }
     }
     let ids: Vec<String> = st.asks.ids();
     for id in ids {
@@ -685,11 +687,10 @@ async fn asks_moved(
             Native::Active(turn) => {
                 let turn = turn.clone();
                 let msg = driver.held.pop_front().unwrap();
-                steer(ctx, rpc, st, driver, msg, turn).await?;
+                steer(rpc, driver, msg, turn).await?;
             }
             Native::Awaiting => {
-                let mut msg = driver.held.pop_front().unwrap();
-                show(ctx, st, &mut msg);
+                let msg = driver.held.pop_front().unwrap();
                 driver.early.push(msg);
             }
             Native::None => break,
@@ -763,14 +764,8 @@ async fn answer(
         }
         (AskKind::Question { .. }, _) => json!({ "answers": {} }),
         (AskKind::Permissions { permissions }, RequestResponse::Allow { always }) => {
-            let mut granted = serde_json::Map::new();
-            for key in ["network", "fileSystem"] {
-                if !permissions[key].is_null() {
-                    granted.insert(key.into(), permissions[key].clone());
-                }
-            }
             json!({
-                "permissions": Value::Object(granted),
+                "permissions": granted(permissions),
                 "scope": if *always { "session" } else { "turn" },
             })
         }
@@ -902,14 +897,25 @@ async fn on_request(
         };
         return rpc.reply(&id, decline).await;
     }
-    let turn = child
-        .as_deref()
-        .and_then(|c| driver.kids.turn_of(c))
-        .or_else(|| st.turns.open().cloned())
-        .or_else(|| st.turns.last().cloned());
-    let turn = match turn {
-        Some(t) => t,
-        None => st.current_turn(ctx),
+    let turn = match (st.turns.open(), &child) {
+        (Some(t), _) => t.clone(),
+        (None, Some(_)) => {
+            let auto = bypassing(st) && kind != "item/tool/requestUserInput";
+            let reply = match kind {
+                "item/permissions/requestApproval" if auto => {
+                    json!({ "permissions": granted(&params["permissions"]), "scope": "turn" })
+                }
+                "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+                "item/tool/requestUserInput" => json!({ "answers": {} }),
+                _ if auto => json!({ "decision": "accept" }),
+                _ => json!({ "decision": "cancel" }),
+            };
+            return rpc.reply(&id, reply).await;
+        }
+        (None, None) => match st.turns.last() {
+            Some(t) => t.clone(),
+            None => st.current_turn(ctx),
+        },
     };
     let route = Route { turn, child };
     match kind {
@@ -923,8 +929,10 @@ async fn on_request(
             on_permissions(ctx, rpc, st, &route, &id, params).await
         }
         _ => {
-            on_question(ctx, st, &route, id, params);
-            Ok(())
+            if on_question(ctx, st, &route, id.clone(), params) {
+                return Ok(());
+            }
+            rpc.reply(&id, json!({ "answers": {} })).await
         }
     }
 }
@@ -938,10 +946,21 @@ async fn on_reply(
     msg: &Value,
 ) -> Result<()> {
     let Some(e) = msg.get("error") else {
-        if let RpcKind::TurnStart = kind
-            && let Some(t) = msg["result"]["turn"]["id"].as_str()
-        {
-            known(ctx, rpc, st, driver, t).await?;
+        match kind {
+            RpcKind::TurnStart => {
+                if let Some(t) = msg["result"]["turn"]["id"].as_str() {
+                    known(rpc, st, driver, t).await?;
+                }
+            }
+            RpcKind::Steer { mut msg, .. } => {
+                show(ctx, st, &mut msg);
+                if !msg.shown
+                    && let Some(turn) = st.turns.last()
+                {
+                    ctx.out.user_message(turn, &msg.id, msg.input);
+                }
+            }
+            RpcKind::Interrupt { .. } | RpcKind::Compact => {}
         }
         return Ok(());
     };
@@ -950,11 +969,11 @@ async fn on_reply(
         .unwrap_or("Codex refused the request")
         .to_string();
     match kind {
-        RpcKind::Steer { msg } => {
-            if e["code"].as_i64() == Some(-32600) {
+        RpcKind::Steer { msg, stopped } => {
+            if e["code"].as_i64() == Some(-32600) && !stopped {
                 driver.hold(msg);
             } else {
-                ctx.out.unread(&msg.id);
+                give_back(ctx, st, msg);
             }
         }
         RpcKind::Interrupt { thread, turn } => {
@@ -1016,13 +1035,7 @@ fn ended_turn(
     st.compacting = false;
 }
 
-async fn known(
-    ctx: &SessionCtx,
-    rpc: &mut Rpc,
-    st: &mut State,
-    driver: &mut Driver,
-    turn: &str,
-) -> Result<()> {
+async fn known(rpc: &mut Rpc, st: &mut State, driver: &mut Driver, turn: &str) -> Result<()> {
     if driver.native != Native::Awaiting || driver.has_ended(turn) {
         return Ok(());
     }
@@ -1037,7 +1050,7 @@ async fn known(
         if st.compacting {
             driver.hold(msg);
         } else {
-            steer(ctx, rpc, st, driver, msg, turn.to_string()).await?;
+            steer(rpc, driver, msg, turn.to_string()).await?;
         }
     }
     Ok(())
@@ -1057,7 +1070,7 @@ async fn turn_started(
         return Ok(());
     }
     match &driver.native {
-        Native::Awaiting => known(ctx, rpc, st, driver, turn).await?,
+        Native::Awaiting => known(rpc, st, driver, turn).await?,
         Native::None if !st.turns.is_open() => {
             st.failed = None;
             st.last_usage = None;
@@ -1188,13 +1201,13 @@ async fn on_notification(
     match method {
         "item/started" => {
             if let Some(turn) = st.turns.open().cloned() {
-                driver.kids.adopt(&turn, &params["item"]);
+                driver.kids.adopt(ctx, &turn, &params["item"]);
             }
             on_item_started(ctx, st, &params["item"]);
         }
         "item/completed" => {
             if let Some(turn) = st.turns.open().cloned() {
-                driver.kids.adopt(&turn, &params["item"]);
+                driver.kids.adopt(ctx, &turn, &params["item"]);
             }
             on_item_completed(ctx, st, &params["item"]);
         }
@@ -1298,6 +1311,16 @@ fn on_delta(ctx: &SessionCtx, st: &mut State, params: &Value, thought: bool) {
     ctx.out.delta(turn, item_id, None, delta);
 }
 
+fn granted(permissions: &Value) -> Value {
+    let mut granted = serde_json::Map::new();
+    for key in ["network", "fileSystem"] {
+        if !permissions[key].is_null() {
+            granted.insert(key.into(), permissions[key].clone());
+        }
+    }
+    Value::Object(granted)
+}
+
 fn bypassing(st: &State) -> bool {
     st.settings.permission_mode.as_deref() == Some("bypassPermissions")
 }
@@ -1396,16 +1419,9 @@ async fn on_permissions(
     params: &Value,
 ) -> Result<()> {
     if bypassing(st) {
-        let permissions = params["permissions"].clone();
-        let mut granted = serde_json::Map::new();
-        for key in ["network", "fileSystem"] {
-            if !permissions[key].is_null() {
-                granted.insert(key.into(), permissions[key].clone());
-            }
-        }
         rpc.reply(
             id,
-            json!({ "permissions": Value::Object(granted), "scope": "turn" }),
+            json!({ "permissions": granted(&params["permissions"]), "scope": "turn" }),
         )
         .await?;
         return Ok(());
@@ -1436,7 +1452,7 @@ async fn on_permissions(
     Ok(())
 }
 
-fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, params: &Value) {
+fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, params: &Value) -> bool {
     let questions: Vec<Question> = params["questions"]
         .as_array()
         .into_iter()
@@ -1468,7 +1484,7 @@ fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, param
         })
         .collect();
     if questions.is_empty() {
-        return;
+        return false;
     }
     let ids: Vec<String> = params["questions"]
         .as_array()
@@ -1488,4 +1504,5 @@ fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, param
             kind: AskKind::Question { ids },
         },
     );
+    true
 }

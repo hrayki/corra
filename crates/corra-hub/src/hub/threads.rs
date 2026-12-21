@@ -912,21 +912,74 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+        let unhanded = self.unhanded_of(thread);
+        let open = self.db.open_turn(thread).await?.is_some();
         let active = matches!(
             t.status,
             ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
         ) || self.delivering(thread).await
-            || self.db.open_turn(thread).await?.is_some();
+            || open;
         if active {
             self.stopping.lock().unwrap().insert(thread);
         }
-        if let Err(e) = self.send_runner(m, HubMsg::Interrupt { thread }) {
+        let reached = self.send_runner(m, HubMsg::Interrupt { thread });
+        if let Err(e) = &reached {
             if active {
                 self.stopping.lock().unwrap().remove(&thread);
             }
-            return Err(e);
+            if unhanded.is_empty() || open {
+                return Err(anyhow!("{e:#}"));
+            }
         }
-        self.take_queue(thread).await
+        let mut unsent = self.take_unhanded(unhanded).await?;
+        if reached.is_err() && !self.delivering(thread).await {
+            self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
+                .await?;
+        }
+        unsent.extend(self.take_queue(thread).await?);
+        Ok(unsent)
+    }
+
+    fn unhanded_of(&self, thread: ThreadId) -> Vec<String> {
+        self.unhanded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t)| **t == thread)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn take_unhanded(&self, ids: Vec<String>) -> Result<Vec<Queued>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let taken = self
+            .db
+            .write(move |tx| -> rusqlite::Result<Vec<Queued>> {
+                let mut taken = vec![];
+                for id in ids {
+                    let row: Option<(String, i64)> = tx
+                        .query_row(
+                            "DELETE FROM deliveries WHERE id = ?1 RETURNING input, at",
+                            [&id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((input, at)) = row {
+                        taken.push(Queued {
+                            id,
+                            input: from_json(0, input)?,
+                            at,
+                            waits_for: None,
+                        });
+                    }
+                }
+                taken.sort_by_key(|q| q.at);
+                Ok(taken)
+            })
+            .await?;
+        Ok(taken)
     }
 
     pub async fn send(
@@ -1032,7 +1085,12 @@ impl Hub {
         let hub = self.clone();
         let thread = d.thread;
         self.claim_delivery(thread);
+        self.unhanded.lock().unwrap().insert(id.clone(), thread);
         tokio::spawn(async move {
+            let unhanded = Unhanded {
+                hub: &hub,
+                id: Some(id.clone()),
+            };
             let input = d.input.clone();
             let first = hub
                 .unstarted(thread, &d.input)
@@ -1041,7 +1099,9 @@ impl Hub {
             if let Some(first) = &first {
                 hub.title_from_first(thread, first).await;
             }
-            match hub.deliver_tracked_claimed(id, d).await {
+            let delivered = hub.deliver_tracked_claimed(id, d).await;
+            drop(unhanded);
+            match delivered {
                 Ok(true) => {
                     if let Some(first) = first {
                         hub.name_thread(thread, &first).await;
@@ -1101,6 +1161,19 @@ impl Hub {
         let r = self
             .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
             .await;
+        if r.is_err()
+            && !self
+                .pending_delivery(Some(id.clone()))
+                .await
+                .unwrap_or(true)
+        {
+            self.release_delivery(thread);
+            if !self.delivering(thread).await {
+                self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
+                    .await?;
+            }
+            return Ok(false);
+        }
         if r.is_err()
             && let Err(e) = self
                 .db
@@ -1231,6 +1304,7 @@ impl Hub {
         if !self.pending_delivery(delivery.clone()).await? {
             return Ok(false);
         }
+        let unhanded = Unhanded::new(self, delivery.clone(), thread);
         let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
         drop(guard);
         if let Some(m) = t.machine
@@ -1268,6 +1342,7 @@ impl Hub {
         if !self.still_delivering(thread, &delivery).await? {
             return Ok(false);
         }
+        drop(unhanded);
         self.send_runner(
             machine,
             HubMsg::Prompt {
@@ -1850,5 +1925,27 @@ impl Hub {
                         )
             )
         })
+    }
+}
+
+struct Unhanded<'a> {
+    hub: &'a Hub,
+    id: Option<String>,
+}
+
+impl<'a> Unhanded<'a> {
+    fn new(hub: &'a Hub, id: Option<String>, thread: ThreadId) -> Unhanded<'a> {
+        if let Some(id) = &id {
+            hub.unhanded.lock().unwrap().insert(id.clone(), thread);
+        }
+        Unhanded { hub, id }
+    }
+}
+
+impl Drop for Unhanded<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            self.hub.unhanded.lock().unwrap().remove(id);
+        }
     }
 }

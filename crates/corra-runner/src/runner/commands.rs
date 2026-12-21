@@ -128,40 +128,26 @@ impl Runner {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
-        if s.returning.is_empty() {
+        if s.returning.is_empty() || (s.turn.is_none() && !ending) {
             return;
         }
-        let turn = match (&s.turn, ending) {
-            (Some(t), _) => Some(t.clone()),
-            (None, true) => s.last_turn.clone(),
-            (None, false) => return,
-        };
-        let Some(turn) = turn else {
-            let returning = std::mem::take(&mut s.returning);
-            for held in returning {
-                let text = held
-                    .input
-                    .iter()
-                    .filter_map(|p| match p {
-                        InputPart::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let notice = Event::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("This message was sent before Stop, so it didn't run:\n\n{text}"),
-                };
-                self.on_agent(thread, crate::agents::AgentOut::Event(notice), out);
-                self.took(held.delivery, out);
-            }
-            return;
-        };
+        let turn = s.turn.clone();
         let returning = std::mem::take(&mut s.returning);
         for held in returning {
-            let item = format!("{}:input", uuid::Uuid::now_v7());
-            let shown = Event::ItemCompleted {
-                turn: turn.clone(),
+            let id = uuid::Uuid::now_v7().to_string();
+            let item = format!("{id}:input");
+            let mut events = vec![];
+            let own = turn.clone().unwrap_or_else(|| {
+                events.push(Event::TurnStarted {
+                    turn: id.clone(),
+                    input: held.input.clone(),
+                    settings: held.settings.clone().unwrap_or_default(),
+                    cause: None,
+                });
+                id.clone()
+            });
+            events.push(Event::ItemCompleted {
+                turn: own.clone(),
                 item: Item {
                     id: item.clone(),
                     parent: None,
@@ -169,13 +155,22 @@ impl Runner {
                         content: held.input,
                     },
                 },
-            };
-            self.on_agent(thread, crate::agents::AgentOut::Event(shown), out);
-            self.on_agent(
-                thread,
-                crate::agents::AgentOut::Event(Event::Unread { item }),
-                out,
-            );
+            });
+            events.push(Event::Unread { item });
+            if turn.is_none() {
+                events.push(Event::TurnCompleted {
+                    turn: own,
+                    outcome: TurnOutcome::Interrupted,
+                    usage: None,
+                    error: None,
+                    anchor: None,
+                    resets_at: None,
+                    summary: None,
+                });
+            }
+            for event in events {
+                self.on_agent(thread, crate::agents::AgentOut::Event(event), out);
+            }
             self.took(held.delivery, out);
         }
     }

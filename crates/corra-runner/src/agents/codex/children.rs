@@ -23,6 +23,7 @@ struct Kid {
 pub struct Kids {
     map: HashMap<String, Kid>,
     work: Work,
+    stopped: bool,
 }
 
 pub enum Next {
@@ -46,7 +47,7 @@ pub fn item_id(child: &str, id: &str) -> String {
 }
 
 impl Kids {
-    pub fn adopt(&mut self, turn: &str, item: &Value) {
+    pub fn adopt(&mut self, ctx: &SessionCtx, turn: &str, item: &Value) {
         if item["type"] != "collabAgentToolCall" {
             return;
         }
@@ -65,6 +66,7 @@ impl Kids {
         ) {
             for child in receivers {
                 if let Some(kid) = self.map.get_mut(child).filter(|k| k.turn != turn) {
+                    release(ctx, kid);
                     kid.turn = turn.to_string();
                     kid.anchor = anchor.to_string();
                     kid.label = description(item);
@@ -83,12 +85,13 @@ impl Kids {
                 label: description(item),
                 owned: false,
                 native: None,
-                stop: false,
+                stop: self.stopped,
                 text: HashMap::new(),
                 last: String::new(),
                 error: None,
             });
             if kid.owned {
+                release(ctx, kid);
                 kid.turn = turn.to_string();
                 kid.anchor = anchor.to_string();
                 kid.owned = false;
@@ -96,15 +99,12 @@ impl Kids {
         }
     }
 
-    pub fn turn_of(&self, child: &str) -> Option<String> {
-        self.map.get(child).map(|k| k.turn.clone())
-    }
-
     pub fn stopped(&self, child: &str) -> bool {
         self.map.get(child).is_some_and(|k| k.stop)
     }
 
     pub fn stop_all(&mut self) -> Vec<(String, String)> {
+        self.stopped = true;
         let mut out = vec![];
         for (child, kid) in &mut self.map {
             kid.stop = true;
@@ -116,6 +116,7 @@ impl Kids {
     }
 
     pub fn resume(&mut self) {
+        self.stopped = false;
         for kid in self.map.values_mut() {
             kid.stop = false;
         }
@@ -160,7 +161,7 @@ impl Kids {
                     label: "Subagent".into(),
                     owned: true,
                     native: None,
-                    stop: false,
+                    stop: self.stopped,
                     text: HashMap::new(),
                     last: String::new(),
                     error: None,
@@ -305,6 +306,27 @@ impl Kids {
         }
         self.work.end(&ctx.out, &anchor);
     }
+}
+
+fn release(ctx: &SessionCtx, kid: &mut Kid) {
+    if !kid.owned {
+        return;
+    }
+    kid.owned = false;
+    ctx.out.completed(
+        kid.turn.clone(),
+        Item {
+            id: kid.anchor.clone(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: "Agent".into(),
+                input: json!({ "description": kid.label }),
+                output: None,
+                status: ToolStatus::Completed,
+                subagent: None,
+            },
+        },
+    );
 }
 
 fn started(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {

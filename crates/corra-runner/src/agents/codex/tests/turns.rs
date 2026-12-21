@@ -334,6 +334,7 @@ async fn a_message_sent_during_compaction_waits_and_becomes_the_next_turn() {
     );
     assert!(unread(&events).is_empty(), "{events:#?}");
     let ids = said_by_user(&events, "after compact");
+    assert_eq!(ids.len(), 1, "the held message showed twice: {events:#?}");
     let second = events.iter().rev().find_map(|o| match o {
         AgentOut::Event(Event::TurnStarted { turn, .. }) => Some(turn.clone()),
         _ => None,
@@ -359,9 +360,7 @@ async fn a_steer_that_lost_the_race_with_the_turn_end_becomes_the_next_turn() {
     assert_eq!(starts_logged[1]["params"]["input"][0]["text"], "racing");
     assert!(unread(&events).is_empty(), "{events:#?}");
     assert!(!idle_between_turns(&events), "{events:#?}");
-    let ids = said_by_user(&events, "racing");
-    assert!(!ids.is_empty());
-    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(said_by_user(&events, "racing").len(), 1, "{events:#?}");
 }
 
 #[tokio::test]
@@ -390,12 +389,77 @@ async fn a_message_held_for_a_question_shows_once_when_it_is_steered() {
     rig.until(|events| count(events, |e| matches!(e, Event::Request { .. })) == 1)
         .await;
     send(&rig, "while asked");
-    rig.until(|events| !said_by_user(events, "while asked").is_empty())
-        .await;
     rig.auto_answer = true;
     rig.answer_requests();
     rig.until(turn_completed).await;
     let (events, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "turn/steer").len(), 1, "{log:?}");
     assert_eq!(said_by_user(&events, "while asked").len(), 1, "{events:#?}");
+}
+
+#[tokio::test]
+async fn a_steer_still_in_flight_when_stop_lands_comes_back_instead_of_starting_a_turn() {
+    let mut rig = start("steer_stop", key(), |_| {}, say("first"));
+    rig.until(|events| texts(events).join("").contains("working"))
+        .await;
+    send(&rig, "too late");
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| !unread(events).is_empty()).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(logged(&log, "turn/start").len(), 1, "{log:?}");
+    assert_eq!(starts(&events), 1, "{events:#?}");
+    let shown = said_by_user(&events, "too late");
+    assert_eq!(shown.len(), 1, "{events:#?}");
+    assert_eq!(unread(&events), shown);
+}
+
+#[tokio::test]
+async fn subagents_seen_early_or_late_are_anchored_stopped_and_never_left_waiting() {
+    let mut rig = start("child_late", key(), |_| {}, say("review it"));
+    rig.until(|events| turn_completed(events) && texts(events).join("").contains("heard back"))
+        .await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(
+        replies(&log, 9402).first().map(|r| r["result"].clone()),
+        Some(json!({ "answers": {} })),
+        "an empty question was left unanswered: {log:?}"
+    );
+    assert_eq!(
+        replies(&log, 9401)
+            .first()
+            .map(|r| r["result"]["decision"].clone()),
+        Some(json!("cancel")),
+        "a background subagent's approval was left waiting: {log:?}"
+    );
+    assert_eq!(count(&events, |e| matches!(e, Event::Request { .. })), 0);
+    assert_eq!(starts(&events), 1, "{events:#?}");
+    assert!(
+        nested(&events, "early child")
+            .iter()
+            .all(|p| p.as_deref() == Some("subagent:child-9"))
+    );
+    assert!(
+        events.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if item.id == "subagent:child-9")),
+        "the stand-in for an early subagent was left running"
+    );
+}
+
+#[tokio::test]
+async fn a_subagent_first_seen_after_stop_is_stopped_too() {
+    let mut rig = start("child_after_stop", key(), |_| {}, say("review it"));
+    rig.until(|events| texts(events).join("").contains("working"))
+        .await;
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| {
+        events.iter().any(
+            |o| matches!(o, AgentOut::Event(Event::Status { work: Some(w), .. }) if w.is_empty()),
+        )
+    })
+    .await;
+    let (_events, log, _) = rig.finish().await;
+    assert!(
+        turn_pairs(&log, "turn/interrupt", "turnId")
+            .contains(&("child-7".to_string(), "child-turn-7".to_string())),
+        "{log:?}"
+    );
 }
