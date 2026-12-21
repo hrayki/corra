@@ -1683,12 +1683,8 @@ async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up(
     })
     .await;
     let token = fake.token.lock().unwrap().clone().unwrap();
-    let ws = fresh_runner(&url, &token).await;
-    let (_runner, prompted) = answering(ws, t);
-    until("the second message", async || {
-        prompted.load(std::sync::atomic::Ordering::SeqCst)
-    })
-    .await;
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("this instead"));
     assert!(hub.queued(t).await.is_empty());
 }
 
@@ -1773,7 +1769,7 @@ async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() 
     .await;
     hub.interrupt(worker).await.unwrap();
     for t in [manager, follower] {
-        until("word of the stop", async || {
+        crate::until(&hub, "word of the stop", async || {
             hub.queued(t)
                 .await
                 .iter()
