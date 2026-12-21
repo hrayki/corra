@@ -649,6 +649,8 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
     let p = project(&hub, "p").await;
     let t = add_thread(&hub, p.id, Some(laptop.id), "own").await;
     let mut ws = connect(&base, &token, false).await;
+    let (_, copying) = machine(&hub, "desk", EXISTING_PROVIDER).await;
+    let mut copying = connect(&base, &copying, true).await;
     send(&mut ws, &RunnerMsg::Pull { after: 7 }).await;
     let pulled = loop {
         let msg = recv(&mut ws).await;
@@ -669,7 +671,11 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
     )
     .await
     .unwrap();
-    assert!(crate::comes_once_quiet(ws.next()).await.is_none());
+    wait_for(&mut copying, |m| {
+        matches!(m, HubMsg::Changed { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(crate::heard_once_quiet(&mut ws).await, Vec::<String>::new());
 }
 
 #[tokio::test]

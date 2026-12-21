@@ -481,8 +481,11 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
         .expect("my message wasn't timed");
     assert_eq!(thread, mine.id.to_string());
     assert!(at >= before);
-    let another = crate::comes_once_quiet(sent()).await;
-    assert_eq!(another, None, "an agent's message counted as mine");
+    let after = crate::heard_once_quiet(&mut fresh).await;
+    assert!(
+        !after.iter().any(|m| m.contains(r#""t":"sent""#)),
+        "an agent's message counted as mine: {after:?}"
+    );
 }
 
 struct FakeCloud {

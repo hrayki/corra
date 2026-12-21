@@ -77,7 +77,8 @@ async fn prompted(
         {
             return;
         }
-        if let HubMsg::Request { id, .. } = msg {
+        if let HubMsg::Request { id, body } = msg {
+            assert!(!matches!(body, RunnerRequest::Title { .. }), "asked early");
             hub.resolve_pending(machine, id, Ok(json!({})));
         }
     }
@@ -295,6 +296,7 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_and_only_its_own_agen
         .await
         .unwrap();
         if own {
+            tokio::time::sleep(Duration::from_secs(60)).await;
             corra_hub::calls::from_runner(
                 &hub,
                 machine,
