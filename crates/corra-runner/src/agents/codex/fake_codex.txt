@@ -2,8 +2,10 @@
 import sys, json, os, threading
 log_path = os.environ.get("FAKE_CODEX_LOG", "")
 scenario = os.environ.get("FAKE_CODEX_SCENARIO", "basic")
+lock = threading.Lock()
 def send(o):
-    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+    with lock:
+        sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 def log(o):
     if log_path:
         with open(log_path, "a") as f: f.write(json.dumps(o) + "\n")
@@ -57,7 +59,71 @@ def approvals_next(rid):
     elif rid == 9103:
         notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":8,"item":{"type":"agentMessage","id":"msg-1","text":"Approved","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
         complete_turn()
-state = {"awaiting": None}
+def msg_item(mid, text=""):
+    return {"type":"agentMessage","id":mid,"text":text,"phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}
+def turn_of(turn, status, error=None):
+    t = turn_obj(status); t["id"] = turn; t["error"] = error; return t
+def began(tid, turn): notif("turn/started",{"threadId":tid,"turn":turn_of(turn,"inProgress")})
+def ended(tid, turn, status="completed", error=None): notif("turn/completed",{"threadId":tid,"turn":turn_of(turn,status,error)})
+def item(tid, turn, kind, it): notif("item/"+kind,{"threadId":tid,"turnId":turn,"item":it})
+def said(tid, turn, mid, text): notif("item/agentMessage/delta",{"threadId":tid,"turnId":turn,"itemId":mid,"delta":text})
+def collab(cid, tool, receivers, status):
+    return {"type":"collabAgentToolCall","id":cid,"tool":tool,"status":status,"senderThreadId":"thread-1","receiverThreadIds":receivers,"prompt":"Review the change","model":"gpt-test","reasoningEffort":"low","agentsStates":{}}
+def spawn(turn, cid, child, child_turn):
+    item("thread-1",turn,"started",collab(cid,"spawnAgent",[],"inProgress"))
+    notif("thread/status/changed",{"threadId":child,"status":{"type":"idle"}})
+    item("thread-1",turn,"completed",collab(cid,"spawnAgent",[child],"completed"))
+    notif("thread/status/changed",{"threadId":child,"status":{"type":"active","activeFlags":[]}})
+    began(child, child_turn)
+def child_command(rid, child, child_turn):
+    item(child,child_turn,"started",{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"rm y","cwd":"/tmp","processId":None,"source":"agent","status":"inProgress","commandActions":[],"aggregatedOutput":None,"exitCode":None,"durationMs":None})
+    send({"jsonrpc":"2.0","id":rid,"method":"item/commandExecution/requestApproval","params":{"threadId":child,"turnId":child_turn,"itemId":"cmd-1","startedAtMs":1,"reason":"child needs shell","command":"rm y","cwd":"/tmp","commandActions":None}})
+def big_usage():
+    b={"totalTokens":9000000,"inputTokens":8999000,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":1000,"reasoningOutputTokens":0}
+    return {"total":b,"last":b,"modelContextWindow":272000}
+def children():
+    began("thread-1","turn-1")
+    spawn("turn-1","col-1","child-1","child-turn-1")
+    item("child-1","child-turn-1","started",msg_item("msg-1"))
+    said("child-1","child-turn-1","msg-1","child says hi")
+    notif("thread/name/updated",{"threadId":"child-1","threadName":"Child name"})
+    notif("thread/tokenUsage/updated",{"threadId":"child-1","turnId":"child-turn-1","tokenUsage":big_usage()})
+    item("thread-1","turn-1","started",collab("col-2","wait",["child-1"],"inProgress"))
+    notif("error",{"threadId":"child-1","turnId":"child-turn-1","willRetry":False,"error":{"message":"Child boom"}})
+    ended("child-1","child-turn-1","failed",{"message":"Child boom"})
+    item("thread-1","turn-1","completed",collab("col-2","wait",["child-1"],"completed"))
+    spawn("turn-1","col-3","child-2","child-turn-2")
+    said("child-2","child-turn-2","msg-2","background working")
+    item("thread-1","turn-1","started",msg_item("msg-1"))
+    said("thread-1","turn-1","msg-1","parent done")
+    item("thread-1","turn-1","completed",msg_item("msg-1","parent done"))
+    ended("thread-1","turn-1")
+    said("thread-1","turn-1","msg-9","stale parent")
+    item("child-2","child-turn-2","completed",msg_item("msg-2","background result"))
+    ended("child-2","child-turn-2")
+def child_ask():
+    began("thread-1","turn-1")
+    spawn("turn-1","col-1","child-1","child-turn-1")
+    item("thread-1","turn-1","started",collab("col-2","wait",["child-1"],"inProgress"))
+    child_command(9201,"child-1","child-turn-1")
+def child_ask_done():
+    item("child-1","child-turn-1","completed",{"type":"commandExecution","id":"cmd-1","pluginId":None,"scriptPath":None,"command":"rm y","cwd":"/tmp","processId":None,"source":"agent","status":"completed","commandActions":[],"aggregatedOutput":"","exitCode":0,"durationMs":5})
+    ended("child-1","child-turn-1")
+    item("thread-1","turn-1","completed",collab("col-2","wait",["child-1"],"completed"))
+    item("thread-1","turn-1","completed",msg_item("msg-1","child finished"))
+    ended("thread-1","turn-1")
+def child_stop():
+    began("thread-1","turn-1")
+    spawn("turn-1","col-1","child-1","child-turn-1")
+    said("child-1","child-turn-1","msg-1","child working")
+    item("thread-1","turn-1","started",collab("col-2","wait",["child-1"],"inProgress"))
+def wake_later():
+    said("thread-1","turn-1","msg-9","stale words")
+    began("thread-1","turn-wake")
+    said("thread-1","turn-wake","msg-w","woke up")
+    item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
+    ended("thread-1","turn-wake")
+state = {"awaiting": None, "n": 0, "active": None}
 for line in sys.stdin:
     line = line.strip()
     if not line: continue
@@ -71,6 +137,8 @@ for line in sys.stdin:
             basic_items(); complete_turn()
         elif rid in (9101, 9102, 9103):
             approvals_next(rid)
+        elif rid == 9201:
+            child_ask_done()
         continue
     m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
     def result(r, mid=mid):
@@ -97,6 +165,19 @@ for line in sys.stdin:
         result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
     elif m == "account/rateLimits/read":
         result({"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None})
+    elif m == "turn/start" and scenario in ("late_start", "steer_race", "compact_hold"):
+        state["n"] += 1
+        turn = "turn-%d" % state["n"]
+        def go(turn=turn, mid=mid):
+            state["active"] = turn
+            result({"turn":turn_of(turn,"inProgress")}, mid)
+            began("thread-1", turn)
+            said("thread-1", turn, "msg-" + turn, "working " + turn)
+            if scenario == "compact_hold" or (scenario == "steer_race" and turn != "turn-1"):
+                state["active"] = None
+                ended("thread-1", turn)
+        if scenario == "late_start": threading.Timer(0.3, go).start()
+        else: go()
     elif m == "turn/start":
         result({"turn":turn_obj("inProgress")})
         if p.get("threadId") == "title-thread":
@@ -125,26 +206,70 @@ for line in sys.stdin:
             basic_items()
             notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":13,"item":{"type":"contextCompaction","id":"compact-auto"}})
             complete_turn()
+        elif scenario == "children":
+            children()
+        elif scenario == "child_ask":
+            child_ask()
+        elif scenario == "child_stop":
+            child_stop()
+        elif scenario == "wake":
+            began("thread-1","turn-1")
+            item("thread-1","turn-1","completed",msg_item("msg-1","first done"))
+            ended("thread-1","turn-1")
+            threading.Timer(0.2, wake_later).start()
         elif scenario == "hold_open":
             notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
             notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"msg-1","text":"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
             notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"working"})
         else:
             basic_items(); complete_turn()
+    elif m == "turn/steer" and scenario == "steer_race":
+        ended("thread-1", state["active"]); state["active"] = None
+        error(-32600, "no active turn to steer")
+    elif m == "turn/steer" and scenario == "compact_hold":
+        error(-32600, "cannot steer a compact turn")
+    elif m == "turn/steer" and scenario in ("late_start", "child_stop"):
+        want = state["active"] if scenario == "late_start" else "turn-1"
+        if p.get("threadId") == "thread-1" and want and p.get("expectedTurnId") == want: result({"turnId":want})
+        else: error(-32600, "expected active turn id `%s` but found `%s`" % (p.get("expectedTurnId"), want))
+    elif m == "turn/interrupt" and scenario == "late_start":
+        if state["active"] and p.get("turnId") == state["active"]:
+            turn = state["active"]; state["active"] = None
+            result({}); ended("thread-1", turn, "interrupted")
+        else: error(-32600, "no active turn to interrupt")
+    elif m == "turn/interrupt" and scenario == "child_stop":
+        if p.get("threadId") == "thread-1" and p.get("turnId") == "turn-1":
+            result({}); ended("thread-1","turn-1","interrupted")
+        elif p.get("threadId") == "child-1" and p.get("turnId") == "child-turn-1":
+            result({})
+            said("child-1","child-turn-1","msg-1"," late child")
+            child_command(9301,"child-1","child-turn-1")
+            ended("child-1","child-turn-1","interrupted")
+        else: error(-32600, "expected active turn id but found another")
     elif m == "turn/steer":
         result({"turnId":"turn-1"})
     elif m == "turn/interrupt":
         result({}); complete_turn("interrupted")
+    elif m == "thread/compact/start" and scenario == "compact_hold":
+        state["n"] += 1
+        turn = "turn-%d" % state["n"]
+        result({})
+        began("thread-1", turn)
+        item("thread-1", turn, "started", {"type":"contextCompaction","id":"compact-1"})
+        def done(turn=turn):
+            item("thread-1", turn, "completed", {"type":"contextCompaction","id":"compact-1"})
+            ended("thread-1", turn)
+        threading.Timer(1.0, done).start()
     elif m == "thread/compact/start":
         if scenario == "compact_fail_auto":
             error(-32000, "compact boom")
             continue
         result({})
-        notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
-        notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"contextCompaction","id":"compact-1"}})
-        notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":2,"item":{"type":"contextCompaction","id":"compact-1"}})
-        notif("thread/compacted",{"threadId":"thread-1","turnId":"turn-1"})
-        complete_turn()
+        began("thread-1","turn-compact")
+        notif("item/started",{"threadId":"thread-1","turnId":"turn-compact","startedAtMs":1,"item":{"type":"contextCompaction","id":"compact-1"}})
+        notif("item/completed",{"threadId":"thread-1","turnId":"turn-compact","completedAtMs":2,"item":{"type":"contextCompaction","id":"compact-1"}})
+        notif("thread/compacted",{"threadId":"thread-1","turnId":"turn-compact"})
+        ended("thread-1","turn-compact")
     elif m == "thread/list":
         result({"data":[thread_obj("thread-1",False,"First thread","/tmp"),thread_obj("thread-2",False,"","/tmp/work")],"nextCursor":None,"backwardsCursor":None})
     elif m == "thread/read":

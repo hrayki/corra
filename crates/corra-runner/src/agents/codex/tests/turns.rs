@@ -1,0 +1,401 @@
+use super::*;
+
+fn key() -> Vec<(String, String)> {
+    vec![("OPENAI_API_KEY".into(), "sk-test".into())]
+}
+
+fn send(rig: &Rig, text: &str) {
+    rig.cmds
+        .send(SessionCmd::Send {
+            input: say(text),
+            settings: None,
+        })
+        .unwrap();
+}
+
+fn count(events: &[AgentOut], f: impl Fn(&Event) -> bool) -> usize {
+    events
+        .iter()
+        .filter(|o| matches!(o, AgentOut::Event(e) if f(e)))
+        .count()
+}
+
+fn starts(events: &[AgentOut]) -> usize {
+    count(events, |e| matches!(e, Event::TurnStarted { .. }))
+}
+
+fn ends(events: &[AgentOut]) -> usize {
+    count(events, |e| matches!(e, Event::TurnCompleted { .. }))
+}
+
+fn stopped(events: &[AgentOut]) -> usize {
+    count(events, |e| {
+        matches!(
+            e,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            }
+        )
+    })
+}
+
+fn said_by_user(events: &[AgentOut], text: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::ItemCompleted { item, .. }) => match &item.body {
+                ItemBody::UserMessage { content } if *content == say(text) => Some(item.id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn unread(events: &[AgentOut]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::Unread { item }) => Some(item.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn nested(events: &[AgentOut], needle: &str) -> Vec<Option<String>> {
+    let mut out = vec![];
+    for o in events {
+        match o {
+            AgentOut::Event(Event::ItemCompleted { item, .. })
+            | AgentOut::Event(Event::ItemStarted { item, .. }) => {
+                let text = match &item.body {
+                    ItemBody::AgentMessage { text } => text.clone(),
+                    ItemBody::TaskResult { text, .. } => text.clone(),
+                    other => serde_json::to_string(other).unwrap_or_default(),
+                };
+                if text.contains(needle) {
+                    out.push(item.parent.clone());
+                }
+            }
+            AgentOut::Delta {
+                parent,
+                delta: corra_proto::Delta::Text { text },
+                ..
+            } if text.contains(needle) => out.push(parent.clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn turn_pairs(log: &[Value], method: &str, key: &str) -> Vec<(String, String)> {
+    logged(log, method)
+        .iter()
+        .map(|m| {
+            (
+                m["params"]["threadId"].as_str().unwrap_or("").to_string(),
+                m["params"][key].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn idle_between_turns(events: &[AgentOut]) -> bool {
+    let mut ended = false;
+    for o in events {
+        match o {
+            AgentOut::Event(Event::TurnCompleted { .. }) => ended = true,
+            AgentOut::Event(Event::TurnStarted { .. }) if ended => return false,
+            AgentOut::Status(ThreadStatus::Idle) if ended => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[tokio::test]
+async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_parent_turn() {
+    let mut rig = start("children", key(), |_| {}, say("review it"));
+    rig.until(|events| !nested(events, "background result").is_empty())
+        .await;
+    let (events, _log, _) = rig.finish().await;
+    assert_eq!(starts(&events), 1, "a subagent opened a turn: {events:#?}");
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::TurnCompleted { outcome, error, .. }) => {
+                Some((*outcome, error.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes.first(), Some(&(TurnOutcome::Completed, None)));
+    assert!(
+        !events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Status(ThreadStatus::Error))),
+        "{events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Title(t) if t == "Child name")),
+        "a subagent renamed the thread"
+    );
+    for needle in ["child says hi", "Child boom"] {
+        let parents = nested(&events, needle);
+        assert!(!parents.is_empty(), "{needle} missing: {events:#?}");
+        assert!(
+            parents.iter().all(|p| p.as_deref() == Some("col-1")),
+            "{needle} escaped its task: {parents:?}"
+        );
+    }
+    assert_eq!(nested(&events, "parent done"), vec![None, None]);
+    assert!(nested(&events, "stale parent").is_empty(), "{events:#?}");
+    let background = nested(&events, "background result");
+    assert!(
+        background.iter().all(|p| p.as_deref() == Some("col-3")),
+        "{background:?}"
+    );
+    let contexts: Vec<u64> = events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::Status {
+                context: Some(c), ..
+            }) => Some(c.used_tokens),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !contexts.contains(&9_000_000),
+        "a subagent's usage became the thread's context: {contexts:?}"
+    );
+    let work: Vec<usize> = events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::Status { work: Some(w), .. }) => Some(w.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(work.iter().any(|n| *n > 0), "{work:?}");
+    assert_eq!(work.last(), Some(&0), "{work:?}");
+}
+
+#[tokio::test]
+async fn a_subagent_approval_reaches_the_user_and_its_answer_unblocks_it() {
+    let mut rig = start("child_ask", key(), |_| {}, say("review it"));
+    rig.auto_answer = true;
+    rig.until(turn_completed).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(
+        replies(&log, 9201)
+            .first()
+            .map(|r| r["result"]["decision"].clone()),
+        Some(json!("accept")),
+        "{log:?}"
+    );
+    assert_eq!(
+        count(&events, |e| matches!(e, Event::Request { .. })),
+        1,
+        "{events:#?}"
+    );
+    assert_eq!(starts(&events), 1, "{events:#?}");
+    assert_eq!(nested(&events, "child finished"), vec![None]);
+}
+
+#[tokio::test]
+async fn a_subagent_approval_in_bypass_mode_is_accepted_without_asking() {
+    let mut rig = start(
+        "child_ask",
+        key(),
+        |s| s.settings.permission_mode = Some("bypassPermissions".into()),
+        say("review it"),
+    );
+    rig.until(turn_completed).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(
+        replies(&log, 9201)
+            .first()
+            .map(|r| r["result"]["decision"].clone()),
+        Some(json!("accept")),
+        "{log:?}"
+    );
+    assert_eq!(count(&events, |e| matches!(e, Event::Request { .. })), 0);
+    assert_eq!(starts(&events), 1, "{events:#?}");
+}
+
+#[tokio::test]
+async fn send_now_and_stop_reach_the_parent_turn_and_its_running_subagent() {
+    let mut rig = start("child_stop", key(), |_| {}, say("review it"));
+    rig.until(|events| texts(events).join("").contains("child working"))
+        .await;
+    send(&rig, "also check the tests");
+    rig.until(|events| !said_by_user(events, "also check the tests").is_empty())
+        .await;
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| stopped(events) == 1 && texts(events).join("").contains("late child"))
+        .await;
+    rig.until(|events| {
+        events.iter().any(
+            |o| matches!(o, AgentOut::Event(Event::Status { work: Some(w), .. }) if w.is_empty()),
+        )
+    })
+    .await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(
+        turn_pairs(&log, "turn/steer", "expectedTurnId"),
+        vec![("thread-1".to_string(), "turn-1".to_string())]
+    );
+    let interrupts = turn_pairs(&log, "turn/interrupt", "turnId");
+    assert!(
+        interrupts.contains(&("thread-1".into(), "turn-1".into())),
+        "{interrupts:?}"
+    );
+    assert!(
+        interrupts.contains(&("child-1".into(), "child-turn-1".into())),
+        "{interrupts:?}"
+    );
+    assert!(unread(&events).is_empty(), "{events:#?}");
+    assert_eq!(starts(&events), 1, "{events:#?}");
+    assert_eq!(count(&events, |e| matches!(e, Event::Request { .. })), 0);
+    let late = replies(&log, 9301);
+    assert_eq!(late.len(), 1, "a late subagent request hung: {log:?}");
+    assert_eq!(late[0]["result"]["decision"], "cancel");
+    assert!(
+        nested(&events, "late child")
+            .iter()
+            .all(|p| p.as_deref() == Some("col-1"))
+    );
+}
+
+#[tokio::test]
+async fn stop_and_send_now_before_codex_names_the_turn_wait_for_its_id() {
+    let mut rig = start("late_start", key(), |_| {}, say("first"));
+    rig.until(|events| starts(events) == 1).await;
+    send(&rig, "now");
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| stopped(events) == 1).await;
+    let (events, log, _) = rig.finish().await;
+    assert!(logged(&log, "turn/steer").is_empty(), "{log:?}");
+    assert_eq!(
+        turn_pairs(&log, "turn/interrupt", "turnId"),
+        vec![("thread-1".to_string(), "turn-1".to_string())]
+    );
+    let shown = said_by_user(&events, "now");
+    assert_eq!(shown.len(), 1, "{events:#?}");
+    assert_eq!(unread(&events), shown);
+}
+
+#[tokio::test]
+async fn send_now_before_the_turn_id_steers_once_it_arrives_and_later_turns_never_reuse_an_old_id()
+{
+    let mut rig = start("late_start", key(), |_| {}, say("first"));
+    rig.until(|events| starts(events) == 1).await;
+    send(&rig, "early");
+    rig.until(|events| texts(events).join("").contains("working turn-1"))
+        .await;
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| stopped(events) == 1).await;
+    send(&rig, "second");
+    rig.until(|events| starts(events) == 2).await;
+    send(&rig, "now2");
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| stopped(events) == 2).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(
+        turn_pairs(&log, "turn/steer", "expectedTurnId"),
+        vec![("thread-1".to_string(), "turn-1".to_string())]
+    );
+    assert_eq!(
+        turn_pairs(&log, "turn/interrupt", "turnId"),
+        vec![
+            ("thread-1".to_string(), "turn-1".to_string()),
+            ("thread-1".to_string(), "turn-2".to_string())
+        ]
+    );
+    assert_eq!(said_by_user(&events, "early").len(), 1);
+    assert_eq!(unread(&events), said_by_user(&events, "now2"));
+}
+
+#[tokio::test]
+async fn a_message_sent_during_compaction_waits_and_becomes_the_next_turn() {
+    let mut rig = start("compact_hold", key(), |_| {}, say("/compact"));
+    rig.until(|events| starts(events) == 1).await;
+    send(&rig, "after compact");
+    rig.until(|events| ends(events) == 2).await;
+    let (events, log, _) = rig.finish().await;
+    assert!(logged(&log, "turn/steer").is_empty(), "{log:?}");
+    let starts_logged = logged(&log, "turn/start");
+    assert_eq!(starts_logged.len(), 1, "{log:?}");
+    assert_eq!(
+        starts_logged[0]["params"]["input"][0]["text"],
+        "after compact"
+    );
+    assert!(unread(&events).is_empty(), "{events:#?}");
+    let ids = said_by_user(&events, "after compact");
+    let second = events.iter().rev().find_map(|o| match o {
+        AgentOut::Event(Event::TurnStarted { turn, .. }) => Some(turn.clone()),
+        _ => None,
+    });
+    let second = second.unwrap();
+    assert!(
+        ids.iter().all(|id| *id == format!("{second}:input")),
+        "{ids:?} vs {second}"
+    );
+    assert!(!idle_between_turns(&events), "{events:#?}");
+}
+
+#[tokio::test]
+async fn a_steer_that_lost_the_race_with_the_turn_end_becomes_the_next_turn() {
+    let mut rig = start("steer_race", key(), |_| {}, say("first"));
+    rig.until(|events| texts(events).join("").contains("working turn-1"))
+        .await;
+    send(&rig, "racing");
+    rig.until(|events| ends(events) == 2).await;
+    let (events, log, _) = rig.finish().await;
+    let starts_logged = logged(&log, "turn/start");
+    assert_eq!(starts_logged.len(), 2, "{log:?}");
+    assert_eq!(starts_logged[1]["params"]["input"][0]["text"], "racing");
+    assert!(unread(&events).is_empty(), "{events:#?}");
+    assert!(!idle_between_turns(&events), "{events:#?}");
+    let ids = said_by_user(&events, "racing");
+    assert!(!ids.is_empty());
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+}
+
+#[tokio::test]
+async fn only_a_new_parent_turn_wakes_the_thread_and_stale_output_is_dropped() {
+    let mut rig = start("wake", key(), |_| {}, say("first"));
+    rig.until(|events| ends(events) == 2).await;
+    let (events, _log, _) = rig.finish().await;
+    let causes: Vec<_> = events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::TurnStarted { cause, .. }) => Some(cause.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        causes,
+        vec![None, Some("Continued on its own.".to_string())]
+    );
+    assert!(nested(&events, "stale words").is_empty(), "{events:#?}");
+    assert!(!nested(&events, "woke up").is_empty());
+}
+
+#[tokio::test]
+async fn a_message_held_for_a_question_shows_once_when_it_is_steered() {
+    let mut rig = start("question", key(), |_| {}, say("do it"));
+    rig.until(|events| count(events, |e| matches!(e, Event::Request { .. })) == 1)
+        .await;
+    send(&rig, "while asked");
+    rig.until(|events| !said_by_user(events, "while asked").is_empty())
+        .await;
+    rig.auto_answer = true;
+    rig.answer_requests();
+    rig.until(turn_completed).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(logged(&log, "turn/steer").len(), 1, "{log:?}");
+    assert_eq!(said_by_user(&events, "while asked").len(), 1, "{events:#?}");
+}

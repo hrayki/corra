@@ -1,4 +1,5 @@
 pub mod auth;
+mod children;
 pub mod client;
 mod found;
 mod install;
