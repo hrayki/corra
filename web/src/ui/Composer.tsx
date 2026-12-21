@@ -34,7 +34,7 @@ import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
-import { continueList, holdSending, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
+import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
@@ -134,6 +134,7 @@ function draftOf(key: string): Draft {
     const saved = loadDraft(key)
     d = blank(saved.text, saved.images)
     drafts.set(key, d)
+    void takeCutOff(key).then((texts) => texts.length && giveBack(key, { text: texts.join('\n\n'), images: [], files: [], uploaded: [] }))
   }
   return d
 }

@@ -1021,6 +1021,30 @@ async fn deleting_the_last_working_thread_of_a_batch_still_wakes_its_starter() {
 }
 
 #[tokio::test]
+async fn stopping_the_last_working_thread_of_a_batch_still_brings_the_others_results() {
+    let mut s = setup().await;
+    let (_, docs) = two_started(&mut s).await;
+    let running = Event::TurnStarted {
+        turn: "t1".into(),
+        input: vec![],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    s.hub.append(docs, None, now_ms(), running).await.unwrap();
+    tool(&s, "threads.stop", json!({ "thread": docs.to_string() }))
+        .await
+        .unwrap();
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .expect("the starter never heard");
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:")
+            && woke.contains("Looks right."),
+        "{woke}"
+    );
+}
+
+#[tokio::test]
 async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
     let mut s = setup().await;
     let (_, docs) = two_started(&mut s).await;
