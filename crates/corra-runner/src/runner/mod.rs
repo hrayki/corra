@@ -77,6 +77,9 @@ struct Session {
     pending: std::collections::VecDeque<(i64, AgentOut)>,
     persist_attempts: u8,
     held: Vec<HeldPrompt>,
+    returning: Vec<HeldPrompt>,
+    turn: Option<String>,
+    last_turn: Option<String>,
     restart: Option<StartSpec>,
 }
 

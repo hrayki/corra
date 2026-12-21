@@ -114,6 +114,9 @@ impl Runner {
                 pending: Default::default(),
                 persist_attempts: 0,
                 held: vec![],
+                returning: vec![],
+                turn: None,
+                last_turn: None,
                 restart: None,
             },
         );
@@ -290,7 +293,11 @@ impl Runner {
                 out,
                 AgentOut::Status(ThreadStatus::Idle | ThreadStatus::Error)
             );
+            let started = matches!(out, AgentOut::Event(Event::TurnStarted { .. }));
             self.process_output(thread, out, now_ms(), tx);
+            if started {
+                self.give_back(thread, tx, false);
+            }
             if ready {
                 self.release_held(thread, tx);
             }
@@ -420,6 +427,14 @@ impl Runner {
         }
         s.persist_attempts = 0;
         s.next_seq += 1;
+        match &event {
+            Event::TurnStarted { turn, .. } => {
+                s.turn = Some(turn.clone());
+                s.last_turn = Some(turn.clone());
+            }
+            Event::TurnCompleted { turn, .. } if s.turn.as_ref() == Some(turn) => s.turn = None,
+            _ => {}
+        }
         if let Event::Session { session_id, .. } = &event {
             s.session_id = Some(session_id.clone());
             self.log.session(thread, session_id);
@@ -468,6 +483,7 @@ impl Runner {
                 }
             });
         }
+        self.give_back(thread, tx, true);
         let ended = self.sessions.remove(&thread);
         if let Some(s) = ended
             .filter(|s| s.restart.is_some() || !s.held.is_empty() || (s.parking && error.is_none()))

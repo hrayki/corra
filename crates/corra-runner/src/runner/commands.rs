@@ -94,22 +94,89 @@ impl Runner {
         true
     }
 
-    pub(super) fn interrupt(&mut self, thread: ThreadId) {
-        let active = if let Some(s) = self.sessions.get_mut(&thread) {
+    pub(super) fn interrupt(&mut self, thread: ThreadId, out: Option<&OutTx>) {
+        let active = self.sessions.get_mut(&thread).and_then(|s| {
             if matches!(
                 s.status,
                 ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
             ) {
                 s.interrupting = true;
-                true
+                let held = std::mem::take(&mut s.held);
+                s.returning.extend(held);
+                None
             } else {
-                false
+                Some(s.status)
             }
-        } else {
-            false
+        });
+        match (self.sessions.contains_key(&thread), active) {
+            (true, None) => {
+                self.cmd(thread, SessionCmd::Interrupt);
+                self.give_back(thread, out, false);
+            }
+            (_, status) => {
+                if let Some(out) = out {
+                    out.send(RunnerMsg::ThreadStatus {
+                        thread,
+                        status: status.unwrap_or(ThreadStatus::Idle),
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn give_back(&mut self, thread: ThreadId, out: Option<&OutTx>, ending: bool) {
+        let Some(s) = self.sessions.get_mut(&thread) else {
+            return;
         };
-        if active {
-            self.cmd(thread, SessionCmd::Interrupt);
+        if s.returning.is_empty() {
+            return;
+        }
+        let turn = match (&s.turn, ending) {
+            (Some(t), _) => Some(t.clone()),
+            (None, true) => s.last_turn.clone(),
+            (None, false) => return,
+        };
+        let Some(turn) = turn else {
+            let returning = std::mem::take(&mut s.returning);
+            for held in returning {
+                let text = held
+                    .input
+                    .iter()
+                    .filter_map(|p| match p {
+                        InputPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let notice = Event::Notice {
+                    level: NoticeLevel::Warning,
+                    text: format!("This message was sent before Stop, so it didn't run:\n\n{text}"),
+                };
+                self.on_agent(thread, crate::agents::AgentOut::Event(notice), out);
+                self.took(held.delivery, out);
+            }
+            return;
+        };
+        let returning = std::mem::take(&mut s.returning);
+        for held in returning {
+            let item = format!("{}:input", uuid::Uuid::now_v7());
+            let shown = Event::ItemCompleted {
+                turn: turn.clone(),
+                item: Item {
+                    id: item.clone(),
+                    parent: None,
+                    body: ItemBody::UserMessage {
+                        content: held.input,
+                    },
+                },
+            };
+            self.on_agent(thread, crate::agents::AgentOut::Event(shown), out);
+            self.on_agent(
+                thread,
+                crate::agents::AgentOut::Event(Event::Unread { item }),
+                out,
+            );
+            self.took(held.delivery, out);
         }
     }
 
