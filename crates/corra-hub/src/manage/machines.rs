@@ -51,6 +51,7 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
             "status": state(&m),
             "project": m.project.and_then(|p| projects.iter().find(|x| x.id == p)).map(|p| p.name.clone()),
             "provider": m.provider,
+            "kind": m.kind,
             "size": m.size,
             "disk_gb": m.disk_gb,
         });
@@ -99,23 +100,31 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
     }))
 }
 
-async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)> {
+async fn sleeper(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)> {
     let m = find_machine(hub, &text(input, "machine")?).await?;
+    if hub
+        .db()
+        .phone_machine()
+        .await?
+        .is_some_and(|p| p.id == m.id)
+    {
+        bail!(
+            "{} is the phone; phone.stop puts it to sleep and phone.start wakes it",
+            m.name
+        );
+    }
     if hub.paired(&m) {
         bail!(
             "{} is a paired computer, which Corra doesn't sleep or wake",
             m.name
         );
     }
-    if m.ephemeral {
-        bail!(
-            "{} is a fresh machine, which doesn't sleep; settling its thread deletes it",
-            m.name
-        );
-    }
     let p = m
         .project
         .ok_or_else(|| anyhow!("{} belongs to no project", m.name))?;
+    if m.ephemeral {
+        return Ok((m, p));
+    }
     let current = hub
         .db()
         .machines()
@@ -134,9 +143,18 @@ async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)
 }
 
 pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
-    let (m, p) = own_project(hub, input).await?;
+    let (m, p) = sleeper(hub, input).await?;
     let asked = now_ms();
-    hub.sleep_project(p).await?;
+    if m.ephemeral {
+        crate::lifecycle::sleep_machine(
+            hub,
+            m.id,
+            Some("The machine was put to sleep. Send a message to wake it."),
+        )
+        .await?;
+    } else {
+        hub.sleep_project(p).await?;
+    }
     let mut now = hub.db().machine(m.id).await?.unwrap_or(m);
     hub.decorate_machine(&mut now);
     let mut done = json!({ "machine": now.name, "status": state(&now) });
@@ -166,8 +184,23 @@ pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
 }
 
 pub async fn wake(hub: &HubRef, input: &Value) -> Result<Value> {
-    let (m, p) = own_project(hub, input).await?;
-    let woke = hub.wake_project(p).await?;
+    let (m, p) = sleeper(hub, input).await?;
+    let woke = if m.ephemeral {
+        let project = hub
+            .db()
+            .project(p)
+            .await?
+            .ok_or_else(|| anyhow!("{}'s project was deleted", m.name))?;
+        let woke = hub
+            .providers()
+            .ensure_ephemeral(hub, &project, m.id)
+            .await?;
+        hub.used_beyond_compacting(woke);
+        hub.touch_machine(woke);
+        woke
+    } else {
+        hub.wake_project(p).await?
+    };
     let name = hub.db().machine(woke).await?.map_or(m.name, |w| w.name);
     Ok(json!({ "awake": name }))
 }

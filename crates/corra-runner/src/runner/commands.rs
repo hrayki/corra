@@ -187,26 +187,57 @@ impl Runner {
             .and_then(|own| own.session_id)
             .or(t.session_id);
         Some(StartSpec {
-            thread,
-            agent: t.agent,
-            cwd: t.cwd,
-            extra_dirs: vec![],
             resume_session: session_id,
-            settings: settings.unwrap_or(t.settings),
             next_seq: t.last_seq + 1,
+            resume_at,
+            ..self.offline_spec(
+                thread,
+                t.project,
+                t.agent,
+                t.cwd,
+                settings.unwrap_or(t.settings),
+            )
+        })
+    }
+
+    pub(super) fn offline_spec(
+        &self,
+        thread: ThreadId,
+        project: ProjectId,
+        agent: AgentKind,
+        cwd: String,
+        settings: AgentSettings,
+    ) -> StartSpec {
+        let projects = self.copy.as_ref().map(|copy| copy.projects());
+        let rules = match projects {
+            Some(Ok(all)) => all.into_iter().find(|p| p.id == project).map(|p| p.rules),
+            Some(Err(e)) => {
+                tracing::warn!(%thread, "couldn't read the project's rules from the copy: {e:#}");
+                None
+            }
+            None => None,
+        };
+        StartSpec {
+            thread,
+            agent,
+            cwd,
+            extra_dirs: vec![],
+            resume_session: None,
+            settings,
+            next_seq: 1,
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
             account: None,
-            resume_at,
+            resume_at: None,
             context: None,
-            shared: None,
-            rules: String::new(),
+            shared: self.log.shared(),
+            rules: rules.unwrap_or_default(),
             github_sign_in: false,
             images: Default::default(),
             project: None,
-        })
+        }
     }
 
     pub(super) fn stop(&mut self, thread: ThreadId) {

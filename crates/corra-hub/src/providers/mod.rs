@@ -193,6 +193,24 @@ pub fn disk_range(limits: &SizeLimits, size: &str) -> Option<DiskLimits> {
         .or_else(|| limits.disk_gb.clone())
 }
 
+fn changes_note(provider: &dyn Provider, kinds: &[KindInfo]) -> String {
+    let size = match kinds.iter().any(|k| k.limits.is_some()) {
+        true if provider.resizes_on_wake() => "A change to its size applies at its next wake.",
+        true => "A change to its size applies once its machine is deleted and made again.",
+        false => "",
+    };
+    let kind = match kinds.len() > 1 {
+        true if provider.kinds_share_disk() => "A change to its kind applies at its next wake.",
+        true => "Another kind starts on a new machine, without this one's files.",
+        false => "",
+    };
+    [size, kind]
+        .into_iter()
+        .filter(|note| !note.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn check_disk(limits: &SizeLimits, size: &str, disk_gb: u32) -> Result<()> {
     let Some(range) = disk_range(limits, size) else {
         bail!("this kind has no disk size to choose");
@@ -287,6 +305,9 @@ pub trait Provider: Send + Sync {
     fn name(&self) -> &'static str;
     fn describe(&self) -> Description;
     fn creates_machines(&self) -> bool;
+    fn billed(&self) -> String {
+        String::new()
+    }
     fn max_lifetime(&self) -> Option<Duration> {
         None
     }
@@ -301,6 +322,9 @@ pub trait Provider: Send + Sync {
     }
     fn sleep_keeps_machine(&self) -> bool {
         false
+    }
+    fn resizes_on_wake(&self) -> bool {
+        true
     }
     fn kinds_share_disk(&self) -> bool {
         false
@@ -689,6 +713,7 @@ impl Providers {
                             optional: c.optional,
                         })
                         .collect();
+                    let changes = changes_note(p.as_ref(), &d.kinds);
                     ProviderInfo {
                         name: p.name().into(),
                         label: d.label.into(),
@@ -698,7 +723,8 @@ impl Providers {
                         credentials,
                         kinds: d.kinds,
                         keys_url: d.keys_url.map(String::from),
-                        sleep_keeps_machine: p.sleep_keeps_machine(),
+                        billed: p.billed(),
+                        changes,
                     }
                 })
             })
@@ -849,7 +875,7 @@ impl Providers {
                 (m, false)
             }
         };
-        let m = if woke {
+        let m = if woke && provider.resizes_on_wake() {
             let disk_gb = effective_wake_disk(m.disk_gb, p.disk_gb);
             hub.db()
                 .set_machine_kind_size(m.id, &kind, &p.size, disk_gb)
@@ -1226,7 +1252,8 @@ impl Providers {
                 Turn::Ready(id) => return Ok(id),
                 Turn::Follow(n) => self.project_starts.follow(key, n).await,
                 Turn::Lead(_leading) => {
-                    if let Some(owner) = hub.db().project(key).await?
+                    if self.get(&m.provider).is_some_and(|p| p.resizes_on_wake())
+                        && let Some(owner) = hub.db().project(key).await?
                         && self.ours(&owner, m)
                         && m.status == MachineStatus::Asleep
                     {

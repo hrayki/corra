@@ -7,7 +7,7 @@ import { fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/cata
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
-import { machineLook, projectMachine } from '../lib/machines'
+import { isPhone, machineLook, projectMachine } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, formPill, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
@@ -69,7 +69,7 @@ export function NewProject() {
   const places = createMemo(() =>
     projectPlaces().filter((p) => {
       const m = machineFor(p.key)
-      return !m || m.kind !== 'android'
+      return !m || !isPhone(m)
     }),
   )
   const place = () => {

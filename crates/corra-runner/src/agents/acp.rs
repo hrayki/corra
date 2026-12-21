@@ -745,7 +745,6 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
                 mcp::Looks {
                     out: ctx.out.clone(),
                     agent: ctx.spec.agent,
-                    model: ctx.spec.settings.model.clone(),
                     shelf: crate::images::Shelf::here(),
                     parks_images: true,
                 },

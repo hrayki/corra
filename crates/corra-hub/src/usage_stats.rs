@@ -577,10 +577,11 @@ fn machine_spend(
             None => None,
         };
         let asleep = row.state == "asleep";
+        let size = pricing::shape(&row.provider, &row.size, row.info.as_ref());
         let Some(cost) = pricing::machine_cost(
             &row.provider,
             row.kind.as_deref(),
-            &row.size,
+            &size,
             row.disk_gb,
             asleep,
             row.ms,
@@ -592,7 +593,7 @@ fn machine_spend(
             project: row.project.clone().unwrap_or_default(),
             provider: row.provider.clone(),
             kind: row.kind.clone().unwrap_or_default(),
-            size: row.size.clone(),
+            size: size.clone(),
             disk_gb: row.disk_gb,
         };
         let entry = grouped.entry(key).or_insert_with(|| MachineSpend {
@@ -602,11 +603,12 @@ fn machine_spend(
             provider: row.provider.clone(),
             provider_label: label.into(),
             kind: row.kind.clone(),
-            size: row.size.clone(),
+            size,
             disk_gb: row.disk_gb,
             awake_ms: 0,
             asleep_ms: 0,
             usd: 0.0,
+            at_most: pricing::bills_use(&row.provider),
         });
         if asleep {
             entry.asleep_ms += row.ms as u64;

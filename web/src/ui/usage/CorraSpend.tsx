@@ -7,7 +7,8 @@ import type { MachineSpend } from '../../proto/MachineSpend'
 import type { UsageReport } from '../../proto/UsageReport'
 
 const SHOWN_EXA = 10
-const estimated = (usd: number) => `${money(usd)} est.`
+const estimated = (usd: number, atMost = false) => (atMost ? `up to ${money(usd)}` : `${money(usd)} est.`)
+const atMost = (m: MachineSpend) => m.at_most && m.usd > 0
 const projectName = (id: string) => state.projects[id]?.name ?? 'Deleted project'
 const machineProject = (m: MachineSpend) => (m.project ? projectName(m.project) : 'No project')
 const machineDetail = (m: MachineSpend) => {
@@ -44,7 +45,7 @@ export function CorraSpend(props: { report: UsageReport }) {
         <div class="min-w-0 overflow-hidden rounded-xl border border-line bg-raised">
           <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-4 py-3">
             <h3 class="text-[13px] font-semibold text-ink">Machines</h3>
-            <span class="num text-[13px] font-medium text-ink">{estimated(machineTotal())}</span>
+            <span class="num text-[13px] font-medium text-ink">{estimated(machineTotal(), machines().some(atMost))}</span>
           </div>
           <div class="divide-y divide-line border-t border-line">
             <For each={machines()}>
@@ -59,7 +60,7 @@ export function CorraSpend(props: { report: UsageReport }) {
                     </div>
                     <div class="num mt-0.5 text-[12px] break-words text-mute">{machineDetail(m)}</div>
                   </div>
-                  <span class="num shrink-0 text-right text-[13px] font-medium text-ink">{estimated(m.usd)}</span>
+                  <span class="num shrink-0 text-right text-[13px] font-medium text-ink">{estimated(m.usd, atMost(m))}</span>
                 </div>
               )}
             </For>
@@ -105,6 +106,11 @@ export function CorraSpend(props: { report: UsageReport }) {
       </div>
       <p class="mt-2 px-1 text-[12.5px] text-mute">
         Every amount here is an estimate from each provider's published list prices. Paired computers cost nothing and aren't included.
+        <Show when={machines().some(atMost)}>
+          {' '}
+          “Up to” marks a provider that bills only the CPU and memory a machine uses. Corra knows its size, not its use, so the bill is
+          lower.
+        </Show>
       </p>
     </section>
   )

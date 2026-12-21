@@ -153,7 +153,6 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
                 mcp::Looks {
                     out: ctx.out.clone(),
                     agent: ctx.spec.agent,
-                    model: ctx.spec.settings.model.clone(),
                     shelf: crate::images::Shelf::here(),
                     parks_images: true,
                 },
@@ -482,10 +481,10 @@ async fn prompt(
     })?;
     let mut params = json!({
         "threadId": driver.thread_id,
-        "input": user_input(input),
+        "input": user_input(input, &crate::images::Shelf::here()),
         "approvalPolicy": policy.approval,
         "approvalsReviewer": policy.reviewer,
-        "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd),
+        "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd, &ctx.extra_dirs),
     });
     let model = st.settings.model.clone().or_else(|| st.model.clone());
     if let Some(m) = &model {
@@ -523,7 +522,7 @@ async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -
             "turn/steer",
             json!({
                 "threadId": driver.thread_id,
-                "input": user_input(&msg.input),
+                "input": user_input(&msg.input, &crate::images::Shelf::here()),
                 "expectedTurnId": expected,
                 "clientUserMessageId": msg.id,
             }),

@@ -1023,3 +1023,81 @@ mod login;
 mod modes;
 mod spend;
 mod turns;
+
+#[test]
+fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = crate::images::Shelf::at(dir.path().to_path_buf());
+    let sha256 = shelf.put(b"picture").unwrap();
+    let image = |sha256: String| {
+        corra_proto::InputPart::StoredImage(corra_proto::images::ImageRef {
+            sha256,
+            media_type: "image/png".into(),
+            name: Some("shot.png".into()),
+            path: Some("/uploads/t/shot.png".into()),
+            width: None,
+            height: None,
+            size: 7,
+            thumb: None,
+        })
+    };
+    let blob = shelf.path(&sha256).unwrap();
+    assert_eq!(
+        user_input(&[image(sha256)], &shelf),
+        [
+            json!({
+                "type": "text",
+                "text": "Attached image shot.png, its original at /uploads/t/shot.png:",
+                "text_elements": []
+            }),
+            json!({ "type": "localImage", "path": blob }),
+        ]
+    );
+    let gone = user_input(&[image("0".repeat(64))], &shelf);
+    assert_eq!(gone.len(), 1);
+    assert!(
+        gone[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't have it"),
+        "{gone:?}"
+    );
+}
+
+#[test]
+fn codex_may_write_to_its_threads_other_folders() {
+    let policy = sandbox_policy(
+        "workspace-write",
+        Path::new("/work"),
+        &[PathBuf::from("/uploads/t")],
+    );
+    assert_eq!(policy["writableRoots"], json!(["/work", "/uploads/t"]));
+}
+
+#[test]
+fn a_codex_sessions_files_include_its_subagents_and_theirs_but_no_other_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = dir.path().join("2026/12/21");
+    std::fs::create_dir_all(&day).unwrap();
+    let id = |n: u8| format!("01a298e2-800f-70d1-9298-8c78e1e0a9{n:02}");
+    let rollout = |n: u8, parent: Option<u8>| {
+        let mut meta = json!({ "id": id(n), "cwd": "/work", "originator": "corra" });
+        if let Some(p) = parent {
+            meta["parent_thread_id"] = json!(id(p));
+        }
+        let name = format!("rollout-2026-12-21T13-55-{n:02}-{}.jsonl", id(n));
+        let line = json!({ "type": "session_meta", "payload": meta }).to_string();
+        std::fs::write(day.join(&name), line).unwrap();
+        name
+    };
+    let mut ours = [rollout(1, None), rollout(3, Some(1)), rollout(4, Some(3))];
+    rollout(2, None);
+    rollout(5, Some(2));
+    let mut found: Vec<String> = session_files_in(dir.path(), &id(1))
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    ours.sort();
+    assert_eq!(found, ours);
+}

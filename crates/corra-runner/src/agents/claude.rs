@@ -463,7 +463,6 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
             mcp::Looks {
                 out: ctx.out.clone(),
                 agent: ctx.spec.agent,
-                model: ctx.spec.settings.model.clone(),
                 shelf: crate::images::Shelf::here(),
                 parks_images: false,
             },

@@ -70,6 +70,16 @@ impl Provider for FakeCloud {
         Ok(format!("ref-{id}"))
     }
 
+    async fn sleep(&self, hub: &Hub, provider_ref: &str) -> anyhow::Result<String> {
+        if let Some(id) = provider_ref
+            .strip_prefix("ref-")
+            .and_then(|id| id.parse().ok())
+        {
+            hub.detach_runner(id);
+        }
+        Ok(format!("snap-{provider_ref}"))
+    }
+
     async fn wake(
         &self,
         hub: &Hub,
@@ -210,21 +220,28 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         .unwrap_err();
     assert!(over_cap.to_string().contains("limit"));
 
-    hub.detach_runner(m1);
-    hub.db()
-        .set_machine_sleep_ref(m1, Some("snap-m1"))
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("fakecloud".into()),
+            trusted: true,
+            ..Default::default()
+        })
         .await
         .unwrap();
-    hub.db()
-        .move_machine(m1, MachineStatus::Asleep)
+    let desk = hub.providers().start_for_project(&hub, &ops).await.unwrap();
+    let manager = owner(&hub, ops.id, desk).await;
+    let name = hub.db().machine(m1).await.unwrap().unwrap().name;
+    let named = serde_json::json!({ "machine": name });
+    let slept = corra_hub::tools::call(&hub, desk, manager, "t1", "machines.sleep", named.clone())
         .await
         .unwrap();
-    let woken_id = hub
-        .providers()
-        .ensure_ephemeral(&hub, &p, m1)
+    assert_eq!(slept["status"], "asleep", "{slept}");
+    let woke = corra_hub::tools::call(&hub, desk, manager, "t2", "machines.wake", named)
         .await
         .unwrap();
-    assert_eq!(woken_id, m1);
+    assert_eq!(woke, serde_json::json!({ "awake": name }));
+    assert!(hub.runner_connected(m1));
     assert!(fake.woken.lock().unwrap().contains(&m1));
 
     corra_hub::calls::exec_call(
@@ -249,7 +266,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         fake.forgotten
             .lock()
             .unwrap()
-            .contains(&"snap-m1".to_string())
+            .contains(&format!("snap-ref-{m1}"))
     );
     assert!(!hub.is_ephemeral(m1).await);
 

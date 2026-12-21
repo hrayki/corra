@@ -65,9 +65,8 @@ test('the limit tip describes the chosen provider, not another one', async () =>
   try {
     await page.goto(`${base}tests/limits/index.html`)
     await page.getByRole('button', { name: 'Limit:', exact: true }).click()
-    const tip = await page.getByText(/while awake; while stopped/).textContent()
-    assert.ok(tip?.includes('billed on them while awake'))
-    assert.ok(!(await page.content()).includes('Starts small and grows on demand'))
+    await page.getByText('Billed for its size while awake.').waitFor({ timeout: 2000 })
+    assert.ok(!(await page.content()).includes('Billed for what it uses.'))
   } finally {
     await context.close()
   }

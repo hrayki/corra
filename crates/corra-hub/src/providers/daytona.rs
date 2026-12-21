@@ -10,7 +10,7 @@ use super::http::{
     with_body,
 };
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, DiskRange, Kind, Limits, Provider,
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
     ProviderStatus, RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
 };
 use crate::hub::Hub;
@@ -200,12 +200,12 @@ fn long_poll_ms(deadline: tokio::time::Instant) -> String {
 }
 
 pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value {
-    let mut made = json!({
+    json!({
         "name": dns_name(&req.name, 128),
         "image": image,
         "labels": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
         "persistent": true,
-        "cores_max": (req.size.cpu.max(1) as f64 / 2.0).max(0.5),
+        "cores_max": crate::pricing::daytona_cores(f64::from(req.size.cpu)),
         "memory_max_mib": req.size.memory_gb.max(1) * 1024,
         "lifecycle_policy": {
             "timeout_seconds": LIFETIME_SECS,
@@ -213,17 +213,7 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value 
             "idle_expiry_seconds": -1,
         },
         "wait_seconds": 0,
-    });
-    if let Some(disk) = req.disk_gb {
-        made["disk"] = json!(disk);
-    }
-    made
-}
-
-pub fn resize_disk(current: &Value, want: Option<u32>) -> Option<u32> {
-    let want = want?;
-    let have = current["disk"].as_u64()?;
-    (have < u64::from(want)).then_some(want)
+    })
 }
 
 pub fn image_request(dockerfile: &str) -> Value {
@@ -314,11 +304,7 @@ impl Provider for Daytona {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                         sizes: &[],
-                        disk_gb: Some(DiskRange {
-                            min_gb: 1,
-                            max_gb: 10,
-                            default_gb: 3,
-                        }),
+                        disk_gb: None,
                         disk_shapes: &[],
                     }),
                     sleeps: "It's stopped, keeping its disk.",
@@ -332,6 +318,10 @@ impl Provider for Daytona {
 
     fn creates_machines(&self) -> bool {
         true
+    }
+
+    fn billed(&self) -> String {
+        "Uses CPU and memory up to this, and is billed per second for what it uses. The files it stores are billed even while it's stopped.".into()
     }
 
     fn max_lifetime(&self) -> Option<Duration> {
@@ -440,28 +430,11 @@ impl Provider for Daytona {
         Ok(provider_ref.to_string())
     }
 
+    fn resizes_on_wake(&self) -> bool {
+        false
+    }
+
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
-        if req.disk_gb.is_some() {
-            let current = self
-                .api(
-                    hub,
-                    Method::GET,
-                    &format!("/sandboxes/{sleep_ref}"),
-                    &[],
-                    None,
-                )
-                .await?;
-            if let Some(disk) = resize_disk(&current, req.disk_gb) {
-                self.api(
-                    hub,
-                    Method::POST,
-                    &format!("/sandboxes/{sleep_ref}/resize"),
-                    &[],
-                    Some(json!({ "disk": disk })),
-                )
-                .await?;
-            }
-        }
         self.api(
             hub,
             Method::POST,

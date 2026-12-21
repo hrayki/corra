@@ -900,3 +900,24 @@ async fn a_stale_copy_does_not_replace_settings_changed_by_a_turn() {
         Some("opus")
     );
 }
+
+#[tokio::test]
+async fn a_copy_runner_hears_the_shared_agent_settings_and_each_change_to_them() {
+    let (_dir, hub, base) = serve().await;
+    let (_, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let rules = |m: &HubMsg| {
+        if let HubMsg::Shared { shared } = m {
+            Some(shared.rules.clone())
+        } else {
+            None
+        }
+    };
+    let mut ws = connect(&base, &token, true).await;
+    assert_eq!(wait_for(&mut ws, rules).await, "");
+    hub.change_setting(corra_proto::app::SettingChange::AgentRules(
+        "Keep it short.".into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(wait_for(&mut ws, rules).await, "Keep it short.");
+}

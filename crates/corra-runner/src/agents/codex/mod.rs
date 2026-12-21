@@ -10,7 +10,7 @@ mod titled;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use corra_proto::{AgentKind, valid_session_id};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -124,26 +124,61 @@ fn store_dir() -> PathBuf {
 }
 
 fn session_files(session: &str) -> Vec<PathBuf> {
+    session_files_in(&store_dir().join("sessions"), session)
+}
+
+fn session_files_in(sessions: &Path, session: &str) -> Vec<PathBuf> {
     if !valid_session_id(session) {
         return vec![];
     }
     let mut out = vec![];
-    let mut stack = vec![store_dir().join("sessions")];
+    let mut later = vec![];
+    let mut stack = vec![sessions.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(session))
-            {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.contains(session) {
                 out.push(p);
+            } else if let Some(id) = rollout_id(&name).filter(|id| id.as_str() > session)
+                && let Some(parent) = parent_of(&p)
+            {
+                later.push((id, parent, p));
             }
         }
     }
+    later.sort();
+    let mut family = std::collections::HashSet::from([session.to_string()]);
+    for (id, parent, path) in later {
+        if family.contains(&parent) {
+            family.insert(id);
+            out.push(path);
+        }
+    }
     out
+}
+
+fn rollout_id(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".jsonl")?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    valid_session_id(id).then(|| id.to_string())
+}
+
+fn parent_of(rollout: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = vec![];
+    std::fs::File::open(rollout)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    let head = String::from_utf8_lossy(&head);
+    let (_, rest) = head.split_once("\"parent_thread_id\":\"")?;
+    rest.split('"').next().map(String::from)
 }
 
 #[derive(Default)]
@@ -252,13 +287,17 @@ fn refused_mode(permission_mode: Option<&str>) -> Option<String> {
     corra_proto::settings::refusal(&codex, mode, &offered)
 }
 
-fn sandbox_policy(sandbox: &str, cwd: &Path) -> Value {
+fn sandbox_policy(sandbox: &str, cwd: &Path, extra_dirs: &[PathBuf]) -> Value {
+    let writable: Vec<_> = std::iter::once(cwd)
+        .chain(extra_dirs.iter().map(PathBuf::as_path))
+        .map(Path::to_string_lossy)
+        .collect();
     match sandbox {
         "danger-full-access" => json!({ "type": "dangerFullAccess" }),
         "read-only" => json!({ "type": "readOnly", "networkAccess": false }),
         _ => json!({
             "type": "workspaceWrite",
-            "writableRoots": [cwd.to_string_lossy()],
+            "writableRoots": writable,
             "networkAccess": true,
             "excludeTmpdirEnvVar": false,
             "excludeSlashTmp": false,
@@ -292,50 +331,19 @@ fn thread_params(
     Ok(params)
 }
 
-fn user_input(input: &[corra_proto::InputPart]) -> Vec<Value> {
-    use base64::Engine;
-    use corra_proto::InputPart;
-    let shelf = crate::images::Shelf::here();
-    let mut out = vec![];
-    for part in input {
-        match part {
-            InputPart::Text { text } => {
-                out.push(json!({ "type": "text", "text": text, "text_elements": [] }));
-            }
-            InputPart::StoredImage(image) => {
-                if let Some(path) = shelf.path(&image.sha256) {
-                    out.push(json!({
-                        "type": "localImage",
-                        "path": path.to_string_lossy(),
-                    }));
-                } else if let Ok(bytes) = shelf.read(&image.sha256) {
-                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    out.push(json!({
-                        "type": "image",
-                        "url": format!("data:{};base64,{data}", image.media_type),
-                    }));
-                } else {
-                    let name = image.name.as_deref().unwrap_or("An image");
-                    out.push(json!({
-                        "type": "text",
-                        "text": format!("Attached image {name} was left out: this machine doesn't have it."),
-                        "text_elements": [],
-                    }));
-                }
-            }
-            InputPart::File {
-                name, path, size, ..
-            } => {
-                out.push(json!({
-                    "type": "text",
-                    "text": format!("Attached file {name} ({size} bytes): {path}"),
-                    "text_elements": [],
-                }));
-            }
-        }
-    }
+fn user_input(input: &[corra_proto::InputPart], shelf: &crate::images::Shelf) -> Vec<Value> {
+    let mut out = super::session::content(input, shelf, |i, shelf| {
+        let path = shelf
+            .path(&i.sha256)
+            .filter(|p| p.is_file())
+            .with_context(|| format!("no image {}", i.sha256))?;
+        Ok(json!({ "type": "localImage", "path": path.to_string_lossy() }))
+    });
     if out.is_empty() {
-        out.push(json!({ "type": "text", "text": "", "text_elements": [] }));
+        out.push(json!({ "type": "text", "text": "" }));
+    }
+    for block in out.iter_mut().filter(|b| b["type"] == "text") {
+        block["text_elements"] = json!([]);
     }
     out
 }

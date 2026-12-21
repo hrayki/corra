@@ -44,11 +44,12 @@ pub(super) async fn send_user(
     msg: Message,
 ) -> Result<()> {
     let Message { id: turn, input } = msg;
-    let content = session::content(&input, &crate::images::Shelf::here(), |media_type, data| {
-        json!({
+    let content = session::content(&input, &crate::images::Shelf::here(), |i, shelf| {
+        let data = session::image_data(i, shelf)?;
+        Ok(json!({
             "type": "image",
-            "source": { "type": "base64", "media_type": media_type, "data": data }
-        })
+            "source": { "type": "base64", "media_type": i.media_type, "data": data }
+        }))
     });
     proc.write(&json!({
         "type": "user",

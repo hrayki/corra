@@ -11,7 +11,8 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'kinds'> & { creates_
   creates_machines: p.creates_machines ?? true,
   credentials: [],
   connected: true,
-  sleep_keeps_machine: false,
+  billed: '',
+  changes: '',
 })
 
 const providers = [

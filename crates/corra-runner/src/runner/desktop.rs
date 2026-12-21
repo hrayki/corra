@@ -400,27 +400,7 @@ impl Runner {
             client.answer(Ok(self.offline_thread(thread)));
             return;
         }
-        let spec = StartSpec {
-            thread: tid,
-            agent,
-            cwd,
-            extra_dirs: vec![],
-            resume_session: None,
-            settings,
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            fork_of: None,
-            account: None,
-            resume_at: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            project: None,
-        };
+        let spec = self.offline_spec(tid, project, agent, cwd, settings);
         let first = HeldPrompt {
             id: tid.to_string(),
             spec: None,

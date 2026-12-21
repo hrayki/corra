@@ -1,4 +1,4 @@
-use corra_proto::{EXISTING_PROVIDER, MachineId, ProjectId, ThreadId};
+use corra_proto::{EXISTING_PROVIDER, MachineId, MachineInfo, ProjectId, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 struct OpenSpan {
@@ -170,6 +170,7 @@ pub struct SpanTotal {
     pub size: String,
     pub disk_gb: Option<u32>,
     pub state: String,
+    pub info: Option<MachineInfo>,
     pub ms: i64,
 }
 
@@ -182,14 +183,14 @@ pub fn span_totals(
     let project = project.map(|p| p.to_string());
     let floor = since.unwrap_or(i64::MIN);
     let mut st = c.prepare(
-        "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state,
+        "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
                 SUM(MAX(0, MIN(COALESCE(u.end_at, ?2), ?2) - MAX(u.start_at, ?1))) AS ms
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
          WHERE u.end_at > ?1 AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
          GROUP BY u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state
          HAVING ms > 0
          UNION ALL
-         SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state,
+         SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
                 SUM(MAX(0, ?2 - MAX(u.start_at, ?1))) AS ms
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
          WHERE u.end_at IS NULL AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
@@ -206,7 +207,10 @@ pub fn span_totals(
             size: r.get(5)?,
             disk_gb: r.get(6)?,
             state: r.get(7)?,
-            ms: r.get(8)?,
+            info: r
+                .get::<_, Option<String>>(8)?
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
+            ms: r.get(9)?,
         })
     })?
     .collect()

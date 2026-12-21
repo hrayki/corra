@@ -221,7 +221,7 @@ impl std::fmt::Display for NoMode {
 
 impl std::error::Error for NoMode {}
 
-fn model_of<'a>(id: Option<&str>, list: &'a [Choice]) -> Option<&'a Choice> {
+pub fn model_of<'a>(id: Option<&str>, list: &'a [Choice]) -> Option<&'a Choice> {
     let id = id?;
     list.iter().find(|c| c.id == id).or_else(|| {
         list.iter()

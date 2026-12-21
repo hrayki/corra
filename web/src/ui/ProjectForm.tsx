@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -17,23 +17,6 @@ export const MAIN_POLICY = [
 
 export const formPill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 const placePill = `${formPill} max-md:h-10`
-
-export function limitTip(provider?: string) {
-  switch (provider) {
-    case 'modal':
-      return 'Starts small and grows on demand up to this. Billed per second for what it uses: about $0.14 per CPU-hour and $0.024 per GB-hour.'
-    case 'agent37':
-      return 'Made at this size and disk, and billed on them while awake; while stopped only its disk is billed. A bigger disk grows at its next wake; a smaller one applies to its next machine.'
-    case 'daytona':
-      return 'Boots with this CPU, memory and disk, and is billed while it runs. Its disk can only grow, at its next wake.'
-    case 'sprites':
-      return 'Runs at its fixed size with its 100 GB disk, billed only while awake; while paused only its disk storage is billed.'
-    case 'e2b':
-      return 'Runs at its template size, billed per second while it runs; pausing keeps its memory and disk.'
-    default:
-      return 'Made at this size, and billed at it while awake.'
-  }
-}
 
 export function projectPlaces(): ProjectPlace[] {
   const out: ProjectPlace[] = makers().map((p) => ({ key: p.name, label: p.label, provider: p.name }))
@@ -99,7 +82,7 @@ export function LimitPicker(props: {
   onDiskChange?: (diskGb: number) => void
   provider?: string
 }) {
-  const tip = () => limitTip(props.provider)
+  const tip = () => providerOf(props.provider)?.billed || undefined
   const [open, setOpen] = createSignal(false)
   const current = () => fitSize(props.limits, props.size)
   const cur = () => parseSize(current())

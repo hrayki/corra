@@ -593,3 +593,30 @@ async fn a_new_thread_with_no_model_is_fitted_to_the_default_not_to_what_another
         .unwrap();
     assert_eq!(new.settings, pick(None, Some("max"), Some("auto")));
 }
+
+#[tokio::test]
+async fn starting_a_thread_on_a_model_its_agent_does_not_list_says_which_it_lists() {
+    let s = setup().await;
+    let known = thread(&s, AgentKind::Claude, None, Some("s")).await;
+    s.hub
+        .append(known.id, Some(1), 1, claude_models("big"))
+        .await
+        .unwrap();
+    let lead = thread(&s, AgentKind::Codex, Some("agent"), None).await;
+    let asked = async |model: &str| {
+        let out = start(
+            &s,
+            &lead,
+            json!({ "prompt": "check it", "agent": "claude", "model": model }),
+        )
+        .await
+        .unwrap();
+        out["threads"][0]["adjusted"].to_string()
+    };
+    assert!(!asked("small").await.contains("doesn't list"));
+    let said = asked("smal").await;
+    assert!(
+        said.contains("doesn't list a model called smal") && said.contains("default, big, small"),
+        "{said}"
+    );
+}

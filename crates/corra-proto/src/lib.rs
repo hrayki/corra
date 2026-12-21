@@ -1261,6 +1261,10 @@ pub struct PhoneStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub holder: Option<ThreadId>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub sizes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1277,7 +1281,8 @@ pub struct ProviderInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub keys_url: Option<String>,
-    pub sleep_keeps_machine: bool,
+    pub billed: String,
+    pub changes: String,
 }
 
 pub const EXISTING_PROVIDER: &str = "existing";
@@ -1296,7 +1301,8 @@ impl ProviderInfo {
             kinds: vec![],
             connected: true,
             keys_url: None,
-            sleep_keeps_machine: false,
+            billed: String::new(),
+            changes: String::new(),
         }
     }
 }

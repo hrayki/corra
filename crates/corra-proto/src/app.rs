@@ -662,6 +662,13 @@ fn temporary_machine_limit(what: &str, n: u32) -> Result<u32, String> {
 
 pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
+pub fn phone_sizes() -> Vec<String> {
+    PHONE_SIZES
+        .iter()
+        .map(|(cpu, memory_gb)| format!("{cpu}x{memory_gb}"))
+        .collect()
+}
+
 pub fn phone_size_ok(size: &str) -> bool {
     let Some((cpu, memory)) = size.split_once('x') else {
         return false;
@@ -869,6 +876,8 @@ pub struct MachineSpend {
     pub awake_ms: u64,
     pub asleep_ms: u64,
     pub usd: f64,
+    #[serde(default)]
+    pub at_most: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

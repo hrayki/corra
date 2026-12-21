@@ -7,6 +7,7 @@ import Square from 'lucide-solid/icons/square'
 import { b64bytes, listenPhone } from '../lib/connect'
 import { hubConnected, setState, state } from '../lib/state'
 import { call } from '../lib/transport'
+import { providerLabel } from '../lib/catalog'
 import { errorText, useAction } from '../lib/action'
 import { href } from '../lib/route'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
@@ -397,7 +398,10 @@ export function PhonePanel() {
         />
       </Match>
       <Match when={status() === 'failed'}>
-        <Notice title="The phone didn't start" text="Check that Agent37 is connected in Settings, under Keys, then try again.">
+        <Notice
+          title="The phone didn't start"
+          text={`Check that ${providerLabel(state.phone?.provider)} is connected in Settings, under Keys, then try again.`}
+        >
           <Btn
             kind="primary"
             disabled={busy()}

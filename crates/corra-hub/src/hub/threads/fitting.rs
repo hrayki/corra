@@ -102,6 +102,19 @@ impl Hub {
         .map_err(|e| anyhow!("{e}"))
     }
 
+    pub(crate) async fn unlisted_model(&self, agent: AgentKind, model: &str) -> Option<String> {
+        let listed = self.known_models(agent, None).await.models;
+        if listed.is_empty() || settings::model_of(Some(model), &listed).is_some() {
+            return None;
+        }
+        let ids: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
+        Some(format!(
+            "{} doesn't list a model called {model}, so the thread may fail; it lists {}.",
+            HarnessInfo::of(agent).name,
+            ids.join(", ")
+        ))
+    }
+
     pub(crate) async fn fit_after(
         &self,
         agent: AgentKind,

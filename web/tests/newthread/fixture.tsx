@@ -32,7 +32,8 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>):
   credentials: [],
   kinds: [],
   connected: true,
-  sleep_keeps_machine: !p.creates_machines,
+  billed: '',
+  changes: '',
 })
 
 const project = (p: ShortProject): Project => ({

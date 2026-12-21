@@ -284,8 +284,15 @@ async fn start_one(
         text: one.prompt.clone(),
     }];
     let made = n.worktree.clone().zip(n.machine);
+    let unlisted = match &one.model {
+        Some(model) => hub.unlisted_model(agent, model).await,
+        None => None,
+    };
     match hub.add_thread_with(n, &input, batch.locked).await {
-        Ok((t, adjusted)) => Ok((t, input, adjusted)),
+        Ok((t, mut adjusted)) => {
+            adjusted.extend(unlisted);
+            Ok((t, input, adjusted))
+        }
         Err(e) => {
             if let Some((w, m)) = made
                 && let Err(gone) = hub.remove_worktree(m, &caller.cwd, &w, true).await
