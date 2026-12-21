@@ -868,6 +868,24 @@ async fn a_held_phone_never_sleeps_and_its_turn_end_starts_the_idle_clock() {
 }
 
 #[tokio::test]
+async fn a_sweep_that_sees_the_turn_end_first_starts_the_idle_clock() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
+    f.hub
+        .set_thread_status(f.thread_a, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(corra_hub::phone::status(&f.hub).await.holder, None);
+    assert_eq!(
+        machine_status(&f, phone_id).await,
+        MachineStatus::Connected,
+        "the phone slept the moment its holder's turn ended"
+    );
+}
+
+#[tokio::test]
 async fn panel_pictures_do_not_keep_the_phone_awake_or_wake_it() {
     let f = fixture().await;
     let phone_id = start_as(&f, f.machine_a, f.thread_a).await;

@@ -176,7 +176,7 @@ const machines = [
 
 declare global {
   interface Window {
-    settingsFixture: { setConn: (open: boolean) => void }
+    settingsFixture: { setConn: (open: boolean) => void; setRules: (rules: string) => void }
   }
 }
 
@@ -209,6 +209,9 @@ setState({
 window.settingsFixture = {
   setConn(open) {
     setState('conn', open ? 'open' : 'closed')
+  },
+  setRules(rules) {
+    setState('settings', 'agents', 'rules', rules)
   },
 }
 

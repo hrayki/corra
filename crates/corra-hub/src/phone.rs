@@ -65,6 +65,7 @@ async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
     if live {
         return (Some(thread), false);
     }
+    start_idle_clock(hub).await;
     match hub.db().release_stale_phone(thread).await {
         Ok(true) => hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread)),
         Ok(false) => {}
@@ -100,13 +101,16 @@ async fn publish_status(hub: &Hub) {
     hub.publish(Outbound::All(HubToApp::PhoneStatus { status }));
 }
 
-async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
+async fn start_idle_clock(hub: &Hub) {
+    if let Ok(Some(m)) = hub.db().phone_machine().await {
+        hub.touch_machine(m.id);
+    }
+}
+
+async fn release_holder(hub: &Hub, thread: ThreadId) {
     match hub.db().release_phone(thread).await {
         Ok(true) => {
             hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
-            if touch && let Ok(Some(m)) = hub.db().phone_machine().await {
-                hub.touch_machine(m.id);
-            }
             publish_status(hub).await;
         }
         Ok(false) => {}
@@ -115,7 +119,10 @@ async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
 }
 
 pub async fn turn_ended(hub: &Hub, thread: ThreadId) {
-    release_holder(hub, thread, true).await;
+    if matches!(hub.db().phone_holder().await, Ok((Some(holder), _)) if holder == thread) {
+        start_idle_clock(hub).await;
+        release_holder(hub, thread).await;
+    }
 }
 
 fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
@@ -867,7 +874,7 @@ pub async fn run(
         Ok(m) => m,
         Err(e) => {
             if action == "phone.start" {
-                release_holder(hub, thread, false).await;
+                release_holder(hub, thread).await;
             }
             return Err(e);
         }

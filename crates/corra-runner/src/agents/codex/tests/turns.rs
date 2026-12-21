@@ -158,10 +158,22 @@ fn idle_between_turns(events: &[AgentOut]) -> bool {
     false
 }
 
+fn background_work(events: &[AgentOut]) -> Vec<usize> {
+    events
+        .iter()
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Status { work: Some(w), .. }) = o else {
+                return None;
+            };
+            Some(w.len())
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_parent_turn() {
     let mut rig = start("children", key(), |_| {}, say("review it"));
-    rig.until(|events| !nested(events, "background result").is_empty())
+    rig.until(|events| results(events).len() == 2 && background_work(events).last() == Some(&0))
         .await;
     let (events, _log, _) = rig.finish().await;
     assert_eq!(starts(&events), 1, "a subagent opened a turn: {events:#?}");
@@ -246,17 +258,8 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
         !contexts.contains(&9_000_000),
         "a subagent's usage became the thread's context: {contexts:?}"
     );
-    let work: Vec<usize> = events
-        .iter()
-        .filter_map(|o| {
-            let AgentOut::Event(Event::Status { work: Some(w), .. }) = o else {
-                return None;
-            };
-            Some(w.len())
-        })
-        .collect();
+    let work = background_work(&events);
     assert!(work.iter().any(|n| *n > 0), "{work:?}");
-    assert_eq!(work.last(), Some(&0), "{work:?}");
 }
 
 #[tokio::test]

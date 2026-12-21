@@ -290,6 +290,26 @@ test('shared rules keep unsaved text across tab switches and hub reconnects', as
   }
 })
 
+test('rules changed somewhere else show here, and never replace unsaved text', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
+    const rules = page.getByLabel('Shared rules')
+    await rules.waitFor({ timeout: 5000 })
+    const save = rules.locator('..').getByRole('button', { name: 'Save' })
+    await page.evaluate(() => window.settingsFixture.setRules('from another device'))
+    assert.equal(await rules.inputValue(), 'from another device')
+    assert.equal(await save.count(), 0, 'Save would put the old rules back')
+    await rules.fill('typed here')
+    await page.evaluate(() => window.settingsFixture.setRules('changed again'))
+    assert.equal(await rules.inputValue(), 'typed here')
+    await save.waitFor({ timeout: 1000 })
+  } finally {
+    await context.close()
+  }
+})
+
 test('finishing a shared rules save does not overwrite newer edits', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   const page = await context.newPage()
