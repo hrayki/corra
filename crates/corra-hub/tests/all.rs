@@ -156,6 +156,7 @@ mod all {
     mod media;
     mod merge;
     mod outdated;
+    mod permissions;
     mod phone;
     mod phone_panel;
     mod projects;

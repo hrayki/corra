@@ -16,6 +16,7 @@ use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, opt_uuid, uuid};
 
+mod fitting;
 mod landing;
 mod messages;
 mod titles;
@@ -51,6 +52,7 @@ pub struct NewThread {
     pub started_by: Option<ThreadId>,
     pub nested: bool,
     pub worktree: Option<Worktree>,
+    pub carried: Vec<corra_proto::settings::Change>,
 }
 
 impl NewThread {
@@ -66,6 +68,7 @@ impl NewThread {
             started_by: None,
             nested: false,
             worktree: None,
+            carried: vec![],
         }
     }
 }
@@ -567,7 +570,7 @@ impl Hub {
         key: Option<String>,
     ) -> Result<Thread> {
         let fresh = n.fresh;
-        let t = self.new_thread_row(n, &input).await?;
+        let (t, notices) = self.new_thread_row(n, &input).await?;
         let initial = Delivery {
             thread: t.id,
             input,
@@ -575,11 +578,13 @@ impl Hub {
             approved: None,
             at: t.created_at,
         };
-        self.admit_with(t, fresh, Some(initial), key, false).await
+        let t = self.admit_with(t, fresh, Some(initial), key, false).await?;
+        self.tell_fitted(t.id, &notices).await;
+        Ok(t)
     }
 
     pub async fn add_thread(self: &Arc<Self>, n: NewThread, input: &[InputPart]) -> Result<Thread> {
-        self.add_thread_with(n, input, false).await
+        Ok(self.add_thread_with(n, input, false).await?.0)
     }
 
     pub(crate) async fn add_thread_with(
@@ -587,13 +592,19 @@ impl Hub {
         n: NewThread,
         input: &[InputPart],
         locked: bool,
-    ) -> Result<Thread> {
+    ) -> Result<(Thread, Vec<String>)> {
         let fresh = n.fresh;
-        self.admit_thread_with(self.new_thread_row(n, input).await?, fresh, locked)
-            .await
+        let (t, notices) = self.new_thread_row(n, input).await?;
+        let t = self.admit_thread_with(t, fresh, locked).await?;
+        self.tell_fitted(t.id, &notices).await;
+        Ok((t, notices))
     }
 
-    async fn new_thread_row(&self, n: NewThread, input: &[InputPart]) -> Result<Thread> {
+    async fn new_thread_row(
+        &self,
+        n: NewThread,
+        input: &[InputPart],
+    ) -> Result<(Thread, Vec<String>)> {
         let p = self
             .db
             .project(n.project)
@@ -611,6 +622,9 @@ impl Hub {
             None => Self::project_defaults(&p, n.agent),
         };
         settings.merge(&n.settings);
+        let fitted = self.fit_after(n.agent, settings, n.carried, None).await?;
+        let notices = fitted.notices();
+        let settings = fitted.settings;
         let now = now_ms();
         let t = Thread {
             id: n.id,
@@ -634,7 +648,7 @@ impl Hub {
             nested: n.nested,
             worktree: n.worktree,
         };
-        Ok(t)
+        Ok((t, notices))
     }
 
     pub(crate) async fn admit_thread(
@@ -1027,6 +1041,14 @@ impl Hub {
         approved: Option<Approved>,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
+            let settings = match settings {
+                Some(s) => {
+                    let (s, notices) = self.fit_change(thread, &s).await?;
+                    self.tell_fitted(thread, &notices).await;
+                    Some(s)
+                }
+                None => None,
+            };
             let _guard = thread_lock(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
                 && let Some(m) = self.machine_of(thread).await
@@ -1463,6 +1485,7 @@ impl Hub {
         settings: AgentSettings,
         at: Option<Hlc>,
     ) -> Result<()> {
+        let (settings, notices) = self.fit_change(thread, &settings).await?;
         let change = super::ThreadChange {
             settings: Some(settings.clone()),
             ..Default::default()
@@ -1474,6 +1497,7 @@ impl Hub {
             Applied::Gone | Applied::Missing => bail!("no such thread"),
         };
         self.publish_thread(&t);
+        self.tell_fitted(thread, &notices).await;
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
         {
@@ -1728,6 +1752,10 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
+        let h = self.reported_harness(&t).await?;
+        if !h.supports_fork {
+            bail!("{} can't fork a thread", h.name);
+        }
         let session = t
             .session_id
             .clone()
@@ -1735,6 +1763,18 @@ impl Hub {
         let marks = self.db.turn_marks(thread).await?;
         let (seq, anchor) = turn_end(&marks, turn.as_deref())
             .ok_or_else(|| anyhow!("that turn hasn't finished"))?;
+        let last = turn_end(&marks, None).map(|(s, _)| s);
+        if last != Some(seq) {
+            if !h.supports_fork_at_turn {
+                bail!("{} can fork only from the last turn", h.name);
+            }
+            if anchor.is_none() {
+                bail!(
+                    "{} has no point to fork from at that turn; fork from the last turn instead",
+                    h.name
+                );
+            }
+        }
         let now = now_ms();
         let n = Thread {
             id: new_id(),
@@ -1806,6 +1846,10 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
+        let h = self.reported_harness(&t).await?;
+        if !h.supports_rewind {
+            bail!("{} can't rewind a thread", h.name);
+        }
         if matches!(
             t.status,
             ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting

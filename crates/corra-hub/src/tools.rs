@@ -659,15 +659,3 @@ async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> 
     }
     Ok(json!(out))
 }
-
-pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
-    if agent == parent.agent {
-        parent.settings.clone()
-    } else {
-        AgentSettings {
-            model: None,
-            effort: parent.settings.effort.clone(),
-            permission_mode: parent.settings.permission_mode.clone(),
-        }
-    }
-}
