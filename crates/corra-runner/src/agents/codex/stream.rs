@@ -303,6 +303,16 @@ fn text_of(v: &Value) -> String {
     }
 }
 
+pub fn plain_error(raw: &str) -> String {
+    let parsed = serde_json::from_str::<Value>(raw.trim()).ok();
+    parsed
+        .as_ref()
+        .and_then(|v| v["error"]["message"].as_str().or(v["message"].as_str()))
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
+}
+
 fn failed_status(s: &str) -> bool {
     matches!(s, "failed" | "declined" | "errored")
 }
@@ -413,20 +423,21 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         .find(|l| !l.is_empty())
         .map(|l| l.chars().take(80).collect())
         .unwrap_or_else(|| tool.to_string());
+    let failed = failed_status(item["status"].as_str().unwrap_or(""));
     let subagent = Subagent {
         description: description.clone(),
         prompt: prompt.clone(),
         kind: Some(tool.to_string()),
         model: item["model"].as_str().map(String::from),
         effort: item["reasoningEffort"].as_str().map(String::from),
-        background: false,
+        background: tool == "spawnAgent" && !failed,
         session: receivers.first().cloned(),
     };
     let states = item["agentsStates"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(_, s)| s["message"].as_str().map(String::from))
+        .filter_map(|(_, s)| s["message"].as_str().map(plain_error))
         .collect::<Vec<_>>()
         .join("\n");
     Some(ToolView {
@@ -442,7 +453,7 @@ fn collab_view(item: &Value) -> Option<ToolView> {
             "receivers": receivers,
         }),
         output: states,
-        failed: failed_status(item["status"].as_str().unwrap_or("")),
+        failed,
         subagent: Some(subagent),
     })
 }

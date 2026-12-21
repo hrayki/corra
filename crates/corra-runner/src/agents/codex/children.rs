@@ -5,7 +5,13 @@ use serde_json::{Value, json};
 
 use super::super::SessionCtx;
 use super::super::session::{Turns, Work};
-use super::stream::tool_view;
+use super::stream::{plain_error, tool_view};
+
+struct Owner {
+    turn: String,
+    anchor: String,
+    since: i64,
+}
 
 struct Kid {
     turn: String,
@@ -13,6 +19,7 @@ struct Kid {
     label: String,
     owned: bool,
     native: Option<String>,
+    owner: Option<Owner>,
     stop: bool,
     text: HashMap<String, String>,
     last: String,
@@ -46,6 +53,39 @@ pub fn item_id(child: &str, id: &str) -> String {
     format!("{child}:{id}")
 }
 
+fn stand_in(child: &str) -> Subagent {
+    Subagent {
+        description: "Subagent".into(),
+        prompt: String::new(),
+        kind: Some("spawnAgent".into()),
+        model: None,
+        effort: None,
+        background: true,
+        session: Some(child.to_string()),
+    }
+}
+
+fn stand_in_body(child: &str, status: ToolStatus) -> ItemBody {
+    let sub = stand_in(child);
+    ItemBody::ToolCall {
+        name: "Agent".into(),
+        input: json!({ "description": sub.description }),
+        output: None,
+        status,
+        subagent: Some(Box::new(sub)),
+    }
+}
+
+fn work_of(kid: &Kid, since: i64) -> BackgroundWork {
+    BackgroundWork {
+        id: kid.anchor.clone(),
+        kind: WorkKind::Agent,
+        label: Some(kid.label.clone()),
+        since: Some(since),
+        until: None,
+    }
+}
+
 impl Kids {
     pub fn adopt(&mut self, ctx: &SessionCtx, turn: &str, item: &Value) {
         if item["type"] != "collabAgentToolCall" {
@@ -66,11 +106,7 @@ impl Kids {
         ) {
             for child in receivers {
                 if let Some(kid) = self.map.get_mut(child).filter(|k| k.turn != turn) {
-                    release(ctx, kid);
-                    kid.turn = turn.to_string();
-                    kid.anchor = anchor.to_string();
-                    kid.label = description(item);
-                    kid.owned = false;
+                    move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
                 }
             }
             return;
@@ -85,16 +121,14 @@ impl Kids {
                 label: description(item),
                 owned: false,
                 native: None,
+                owner: None,
                 stop: self.stopped,
                 text: HashMap::new(),
                 last: String::new(),
                 error: None,
             });
             if kid.owned {
-                release(ctx, kid);
-                kid.turn = turn.to_string();
-                kid.anchor = anchor.to_string();
-                kid.owned = false;
+                move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
             }
         }
     }
@@ -130,27 +164,12 @@ impl Kids {
         if !self.map.contains_key(child) {
             let turn = turns.open_or_last()?;
             let anchor = format!("subagent:{child}");
-            let sub = Subagent {
-                description: "Subagent".into(),
-                prompt: String::new(),
-                kind: Some("spawnAgent".into()),
-                model: None,
-                effort: None,
-                background: false,
-                session: Some(child.to_string()),
-            };
             ctx.out.started(
                 turn.clone(),
                 Item {
                     id: anchor.clone(),
                     parent: None,
-                    body: ItemBody::ToolCall {
-                        name: "Agent".into(),
-                        input: json!({ "description": sub.description }),
-                        output: None,
-                        status: ToolStatus::Running,
-                        subagent: Some(Box::new(sub)),
-                    },
+                    body: stand_in_body(child, ToolStatus::Running),
                 },
             );
             self.map.insert(
@@ -161,6 +180,7 @@ impl Kids {
                     label: "Subagent".into(),
                     owned: true,
                     native: None,
+                    owner: None,
                     stop: self.stopped,
                     text: HashMap::new(),
                     last: String::new(),
@@ -189,20 +209,24 @@ impl Kids {
                 };
                 kid.native = Some(id.to_string());
                 kid.error = None;
+                kid.last.clear();
+                let since = now_ms();
+                let old = kid.owner.replace(Owner {
+                    turn: kid.turn.clone(),
+                    anchor: kid.anchor.clone(),
+                    since,
+                });
+                let work = work_of(kid, since);
                 let stop = kid.stop;
-                let work = BackgroundWork {
-                    id: kid.anchor.clone(),
-                    kind: WorkKind::Agent,
-                    label: Some(kid.label.clone()),
-                    since: Some(now_ms()),
-                    until: None,
-                };
+                if let Some(old) = old {
+                    self.work.end(&ctx.out, &old.anchor);
+                }
                 self.work.add(&ctx.out, work);
                 if stop {
                     return Next::Interrupt(id.to_string());
                 }
             }
-            "turn/completed" => self.ended(ctx, turns, child, &params["turn"]),
+            "turn/completed" => self.ended(ctx, child, &params["turn"]),
             "item/started" => {
                 if let Some(kid) = self.known(ctx, turns, child) {
                     started(ctx, kid, child, &params["item"]);
@@ -228,7 +252,7 @@ impl Kids {
         Next::Nothing
     }
 
-    fn ended(&mut self, ctx: &SessionCtx, turns: &Turns, child: &str, turn: &Value) {
+    fn ended(&mut self, ctx: &SessionCtx, child: &str, turn: &Value) {
         if turn["status"] == "inProgress" {
             return;
         }
@@ -253,80 +277,86 @@ impl Kids {
                 );
             }
         }
-        let failed = turn["status"] == "failed";
         let error = turn["error"]["message"]
             .as_str()
             .map(String::from)
             .or_else(|| kid.error.take());
-        let background = turns.open() != Some(&kid.turn);
-        let anchor = kid.anchor.clone();
-        let result = if failed {
-            Some((
-                "failed",
-                error.unwrap_or_else(|| "The subagent failed".into()),
-            ))
-        } else if background && turn["status"] == "completed" {
-            Some(("completed", kid.last.clone()))
-        } else {
-            None
+        let (status, text, summary) = match turn["status"].as_str().unwrap_or("") {
+            "failed" => {
+                let raw = error.unwrap_or_else(|| "The subagent failed".into());
+                let summary = corra_proto::turn_error::summary(&AgentKind::Codex.harness(), &raw);
+                ("failed", plain_error(&raw), summary)
+            }
+            "interrupted" => ("stopped", String::new(), None),
+            _ => ("completed", kid.last.clone(), None),
         };
-        if let Some((status, text)) = result {
-            ctx.out.completed(
-                kid.turn.clone(),
-                Item {
-                    id: format!("task:{child}:{}", turn["id"].as_str().unwrap_or("")),
-                    parent: Some(anchor.clone()),
-                    body: ItemBody::TaskResult {
-                        status: status.into(),
-                        summary: None,
-                        text,
-                    },
+        let (owner_turn, owner) = match kid.owner.take() {
+            Some(o) => (o.turn, o.anchor),
+            None => (kid.turn.clone(), kid.anchor.clone()),
+        };
+        ctx.out.completed(
+            owner_turn,
+            Item {
+                id: format!("task:{child}:{}", turn["id"].as_str().unwrap_or("")),
+                parent: Some(owner.clone()),
+                body: ItemBody::TaskResult {
+                    status: status.into(),
+                    summary,
+                    text,
                 },
-            );
-        }
+            },
+        );
         if kid.owned {
+            let status = if status == "failed" {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Completed
+            };
             ctx.out.completed(
                 kid.turn.clone(),
                 Item {
-                    id: anchor.clone(),
+                    id: kid.anchor.clone(),
                     parent: None,
-                    body: ItemBody::ToolCall {
-                        name: "Agent".into(),
-                        input: json!({ "description": kid.label }),
-                        output: None,
-                        status: if failed {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Completed
-                        },
-                        subagent: None,
-                    },
+                    body: stand_in_body(child, status),
                 },
             );
         }
-        self.work.end(&ctx.out, &anchor);
+        self.work.end(&ctx.out, &owner);
     }
 }
 
-fn release(ctx: &SessionCtx, kid: &mut Kid) {
-    if !kid.owned {
-        return;
-    }
-    kid.owned = false;
-    ctx.out.completed(
-        kid.turn.clone(),
-        Item {
-            id: kid.anchor.clone(),
-            parent: None,
-            body: ItemBody::ToolCall {
-                name: "Agent".into(),
-                input: json!({ "description": kid.label }),
-                output: None,
-                status: ToolStatus::Completed,
-                subagent: None,
+fn move_to(
+    ctx: &SessionCtx,
+    work: &mut Work,
+    child: &str,
+    kid: &mut Kid,
+    turn: &str,
+    anchor: &str,
+    item: &Value,
+) {
+    if kid.owned {
+        ctx.out.completed(
+            kid.turn.clone(),
+            Item {
+                id: kid.anchor.clone(),
+                parent: None,
+                body: stand_in_body(child, ToolStatus::Completed),
             },
-        },
-    );
+        );
+    }
+    let old = kid.anchor.clone();
+    let carried = kid.owned;
+    kid.turn = turn.to_string();
+    kid.anchor = anchor.to_string();
+    kid.label = description(item);
+    kid.owned = false;
+    if let Some(owner) = kid.owner.as_mut().filter(|o| carried && o.anchor == old) {
+        owner.turn = turn.to_string();
+        owner.anchor = anchor.to_string();
+        let since = owner.since;
+        work.end(&ctx.out, &old);
+        work.add(&ctx.out, work_of(kid, since));
+    }
 }
 
 fn started(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {

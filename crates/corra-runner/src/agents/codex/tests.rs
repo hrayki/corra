@@ -275,7 +275,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use corra_proto::{
     AgentKind, AgentSettings, Event, InputPart, ItemBody, RequestResponse, StartSpec, ThreadStatus,
-    TurnOutcome,
+    ToolStatus, TurnOutcome,
 };
 use serde_json::Value;
 

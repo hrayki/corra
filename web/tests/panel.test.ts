@@ -152,3 +152,17 @@ test('side panel header actions refresh, close, and fit a narrow panel', async (
     await context.close()
   }
 })
+
+test("a failed subagent's pane says it failed and why, even after it spoke", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/panel/index.html?agent=col-1`)
+    const side = page.locator('[data-ui="side-panel"]')
+    await side.getByText('Looking at the diff').waitFor()
+    await side.getByText(/Failed after 3s/).waitFor()
+    assert.equal(await side.getByText('Child boom').count(), 1)
+  } finally {
+    await context.close()
+  }
+})

@@ -91,6 +91,46 @@ fn nested(events: &[AgentOut], needle: &str) -> Vec<Option<String>> {
     out
 }
 
+fn results(events: &[AgentOut]) -> Vec<(Option<String>, String, String)> {
+    events
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
+                && let ItemBody::TaskResult { status, text, .. } = &item.body
+            {
+                return Some((item.parent.clone(), status.clone(), text.clone()));
+            }
+            None
+        })
+        .collect()
+}
+
+fn agent_rows(events: &[AgentOut], id: &str) -> Vec<(ToolStatus, Option<String>, bool)> {
+    events
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(
+                Event::ItemCompleted { item, .. } | Event::ItemStarted { item, .. },
+            ) = o
+                && item.id == id
+                && let ItemBody::ToolCall {
+                    status,
+                    output,
+                    subagent,
+                    ..
+                } = &item.body
+            {
+                return Some((
+                    *status,
+                    output.as_ref().map(|o| o.text.clone()),
+                    subagent.as_ref().is_some_and(|s| s.background),
+                ));
+            }
+            None
+        })
+        .collect()
+}
+
 fn turn_pairs(log: &[Value], method: &str, key: &str) -> Vec<(String, String)> {
     logged(log, method)
         .iter()
@@ -146,14 +186,42 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
             .any(|o| matches!(o, AgentOut::Title(t) if t == "Child name")),
         "a subagent renamed the thread"
     );
-    for needle in ["child says hi", "Child boom"] {
-        let parents = nested(&events, needle);
-        assert!(!parents.is_empty(), "{needle} missing: {events:#?}");
+    let parents = nested(&events, "child says hi");
+    assert!(!parents.is_empty(), "{events:#?}");
+    assert!(
+        parents.iter().all(|p| p.as_deref() == Some("col-1")),
+        "{parents:?}"
+    );
+    assert_eq!(
+        results(&events),
+        vec![
+            (
+                Some("col-1".to_string()),
+                "failed".to_string(),
+                "Child boom".to_string()
+            ),
+            (
+                Some("col-3".to_string()),
+                "completed".to_string(),
+                "background result".to_string()
+            ),
+        ],
+        "each subagent's task should end with its result in plain words"
+    );
+    for row in ["col-1", "col-3"] {
         assert!(
-            parents.iter().all(|p| p.as_deref() == Some("col-1")),
-            "{needle} escaped its task: {parents:?}"
+            agent_rows(&events, row)
+                .iter()
+                .all(|(_, _, background)| *background),
+            "{row} reads as done once spawned: {:?}",
+            agent_rows(&events, row)
         );
     }
+    assert_eq!(
+        agent_rows(&events, "col-2").last(),
+        Some(&(ToolStatus::Failed, Some("Child boom".to_string()), false)),
+        "the wait row should say why in plain words"
+    );
     assert_eq!(nested(&events, "parent done"), vec![None, None]);
     assert!(nested(&events, "stale parent").is_empty(), "{events:#?}");
     let background = nested(&events, "background result");
@@ -274,6 +342,14 @@ async fn send_now_and_stop_reach_the_parent_turn_and_its_running_subagent() {
         nested(&events, "late child")
             .iter()
             .all(|p| p.as_deref() == Some("col-1"))
+    );
+    assert_eq!(
+        results(&events)
+            .into_iter()
+            .map(|(parent, status, _)| (parent, status))
+            .collect::<Vec<_>>(),
+        vec![(Some("col-1".to_string()), "stopped".to_string())],
+        "a stopped subagent should read as stopped"
     );
 }
 
