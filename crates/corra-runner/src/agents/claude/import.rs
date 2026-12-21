@@ -280,6 +280,7 @@ pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
                     anchor: None,
                     resets_at: None,
                     summary: None,
+                    session_lost: false,
                 },
             ));
         }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::found::{detached, opened};
 use super::settings::apply_settings;
-use super::{Acp, AcpAgent, State, absorb_choice_updates};
+use super::{Acp, AcpAgent, State, absorb_choice_updates, prompt_usage};
 use crate::agents::title::{Scratch, clean_title};
 use crate::agents::{Env, Titled};
 
@@ -83,7 +83,7 @@ async fn said(
         clean_title(&text).ok_or_else(|| anyhow!("{}'s title was empty", agent.kind().name()))?;
     Ok(Titled {
         title,
-        models: vec![usage_of(&r["usage"], model)],
+        models: vec![prompt_usage(agent, &r["usage"]).of_model(model)],
     })
 }
 
@@ -100,17 +100,4 @@ fn reply_text(msgs: impl IntoIterator<Item = Value>, session: &str) -> String {
                 .map(String::from)
         })
         .collect()
-}
-
-fn usage_of(u: &Value, model: String) -> ModelUsage {
-    let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    ModelUsage {
-        model,
-        input_tokens: n("inputTokens"),
-        output_tokens: n("outputTokens"),
-        cache_read_tokens: n("cachedReadTokens"),
-        cache_write_tokens: n("cachedWriteTokens"),
-        cost_usd: None,
-        reasoning_tokens: u.get("thoughtTokens").and_then(Value::as_u64),
-    }
 }

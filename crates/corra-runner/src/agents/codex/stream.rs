@@ -1,3 +1,4 @@
+use std::cmp::Ordering::Equal;
 use std::collections::HashMap;
 
 use corra_proto::*;
@@ -5,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::super::SessionCtx;
 use super::super::session::{Asks, Turns};
+use super::spend::{Limits, Meter};
 
 pub struct ToolInfo {
     pub name: String,
@@ -35,7 +37,11 @@ pub struct State {
     pub tools: HashMap<String, ToolInfo>,
     pub asks: Asks<Ask>,
     pub failed: Option<String>,
-    pub last_usage: Option<Value>,
+    pub limited: bool,
+    pub meter: Meter,
+    pub limits: Limits,
+    pub context: Option<u64>,
+    pub compacted_from: Option<u64>,
     pub began: Option<std::time::Instant>,
     pub compacting: bool,
 }
@@ -52,7 +58,11 @@ impl State {
             tools: HashMap::new(),
             asks: Asks::default(),
             failed: None,
-            last_usage: None,
+            limited: false,
+            meter: Meter::default(),
+            limits: Limits::default(),
+            context: None,
+            compacted_from: None,
             began: None,
             compacting: false,
         }
@@ -141,21 +151,16 @@ impl State {
     }
 
     pub fn usage(&mut self) -> Usage {
-        let model = self
-            .model
+        let mut usage = self.meter.take();
+        usage.duration_ms = self.began.take().map(|at| at.elapsed().as_millis() as u64);
+        usage
+    }
+
+    pub fn model_now(&self) -> String {
+        self.model
             .clone()
             .or_else(|| self.settings.model.clone())
-            .unwrap_or_default();
-        let duration = self.began.take().map(|at| at.elapsed().as_millis() as u64);
-        let mut usage = match &self.last_usage {
-            Some(b) => usage_of(b, &model, duration),
-            None => Usage {
-                duration_ms: duration,
-                ..Usage::default()
-            },
-        };
-        usage.duration_ms = duration.or(usage.duration_ms);
-        usage
+            .unwrap_or_default()
     }
 }
 
@@ -228,19 +233,16 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
             });
         }
         "contextCompaction" => {
+            let from = st.compacted_from.take();
             ctx.out.event(Event::ItemCompleted {
                 turn,
                 item: Item {
                     id,
                     parent: None,
                     body: ItemBody::Compaction {
-                        trigger: if was_compacting {
-                            Some("manual".into())
-                        } else {
-                            None
-                        },
-                        pre_tokens: None,
-                        post_tokens: None,
+                        trigger: Some(if was_compacting { "manual" } else { "auto" }.into()),
+                        pre_tokens: from,
+                        post_tokens: st.context.filter(|now| Some(*now) != from),
                         duration_ms: None,
                         error: None,
                     },
@@ -258,6 +260,7 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
 }
 
 fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
+    let images = ctx.out.take_tool_image(&view.name, &view.input);
     ctx.out.event(Event::ItemCompleted {
         turn: turn.to_string(),
         item: Item {
@@ -269,7 +272,7 @@ fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
                 output: Some(ToolOutput {
                     text: view.output,
                     is_error: view.failed,
-                    images: vec![],
+                    images,
                     deferred: None,
                 }),
                 status: if view.failed {
@@ -511,38 +514,6 @@ pub fn input_of_turn(turn: &Value) -> Vec<InputPart> {
     out
 }
 
-pub fn model_usage(b: &Value, model: String) -> ModelUsage {
-    let n = |k: &str| b[k].as_u64().unwrap_or(0);
-    let reasoning = n("reasoningOutputTokens");
-    let cached = n("cachedInputTokens");
-    let cache_write = n("cacheWriteInputTokens");
-    ModelUsage {
-        model,
-        input_tokens: n("inputTokens")
-            .saturating_sub(cached)
-            .saturating_sub(cache_write),
-        output_tokens: n("outputTokens").saturating_sub(reasoning),
-        cache_read_tokens: cached,
-        cache_write_tokens: cache_write,
-        cost_usd: None,
-        reasoning_tokens: (reasoning > 0).then_some(reasoning),
-    }
-}
-
-pub fn usage_of(b: &Value, model: &str, duration_ms: Option<u64>) -> Usage {
-    let m = model_usage(b, model.to_string());
-    Usage {
-        input_tokens: m.input_tokens,
-        output_tokens: m.output_tokens,
-        cache_read_tokens: m.cache_read_tokens,
-        cache_write_tokens: m.cache_write_tokens,
-        cost_usd: None,
-        duration_ms,
-        reasoning_tokens: m.reasoning_tokens,
-        models: if model.is_empty() { vec![] } else { vec![m] },
-    }
-}
-
 pub fn models_of(reply: &Value) -> Vec<Choice> {
     reply["data"]
         .as_array()
@@ -605,8 +576,9 @@ fn slug(name: &str) -> String {
     }
 }
 
-pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsage> {
-    fn one(snap: &Value, windows: &mut Vec<UsageWindow>) {
+pub fn windows_of(snapshot: &Value, complete: bool) -> Option<AgentUsage> {
+    fn one(snap: &Value, all: &mut Vec<UsageWindow>) {
+        let mut windows = vec![];
         let limit_id = snap["limitId"].as_str().unwrap_or("codex");
         let limit_name = snap["limitName"].as_str().filter(|s| !s.is_empty());
         for (label, w) in [
@@ -649,10 +621,19 @@ pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsag
                         n.saturating_mul(1000)
                     }
                 }),
-                blocked: used >= 100.0 || !snap["rateLimitReachedType"].is_null(),
+                blocked: used >= 100.0,
                 detail: None,
             });
         }
+        if !snap["rateLimitReachedType"].is_null()
+            && !windows.iter().any(|w| w.blocked)
+            && let Some(fullest) = windows
+                .iter_mut()
+                .max_by(|a, b| a.used_pct.partial_cmp(&b.used_pct).unwrap_or(Equal))
+        {
+            fullest.blocked = true;
+        }
+        all.append(&mut windows);
     }
     let mut windows = vec![];
     if let Some(by_id) = snapshot["rateLimitsByLimitId"].as_object() {
@@ -668,12 +649,12 @@ pub fn windows_of(snapshot: &Value, account: Option<String>) -> Option<AgentUsag
     }
     (!windows.is_empty()).then(|| AgentUsage {
         source: Some("codex-app-server".into()),
-        account,
+        account: None,
         agent: AgentKind::Codex,
         updated_at: now_ms(),
         windows,
         error: None,
         refreshable: false,
-        complete: true,
+        complete,
     })
 }

@@ -178,6 +178,7 @@ async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
         anchor: None,
         resets_at: None,
         summary: None,
+        session_lost: false,
     };
     let listed = Event::ItemCompleted {
         turn: "t1".into(),
@@ -356,6 +357,7 @@ async fn fixture_hub_records(hub: &HubRef) {
     assert!(hub.first_send("fixture-send").await);
     corra_hub::usage::ingest_usage(
         hub,
+        "machine:".into(),
         AgentUsage {
             source: None,
             account: None,

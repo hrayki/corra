@@ -17,6 +17,7 @@ struct Kid {
     turn: String,
     anchor: String,
     label: String,
+    model: Option<String>,
     owned: bool,
     native: Option<String>,
     owner: Option<Owner>,
@@ -47,6 +48,13 @@ fn description(item: &Value) -> String {
         .find(|l| !l.is_empty())
         .map(|l| l.chars().take(80).collect())
         .unwrap_or_else(|| "Subagent".into())
+}
+
+fn model_of(item: &Value) -> Option<String> {
+    item["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(String::from)
 }
 
 pub fn item_id(child: &str, id: &str) -> String {
@@ -119,6 +127,7 @@ impl Kids {
                 turn: turn.to_string(),
                 anchor: anchor.to_string(),
                 label: description(item),
+                model: model_of(item),
                 owned: false,
                 native: None,
                 owner: None,
@@ -131,6 +140,16 @@ impl Kids {
                 move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
             }
         }
+    }
+
+    pub fn model(&self, child: &str) -> Option<String> {
+        self.map.get(child)?.model.clone()
+    }
+
+    pub fn runs(&self, child: &str, turn: &str) -> bool {
+        self.map
+            .get(child)
+            .is_some_and(|k| k.native.as_deref() == Some(turn))
     }
 
     pub fn stopped(&self, child: &str) -> bool {
@@ -178,6 +197,7 @@ impl Kids {
                     turn,
                     anchor,
                     label: "Subagent".into(),
+                    model: None,
                     owned: true,
                     native: None,
                     owner: None,
@@ -349,6 +369,7 @@ fn move_to(
     kid.turn = turn.to_string();
     kid.anchor = anchor.to_string();
     kid.label = description(item);
+    kid.model = model_of(item).or(kid.model.take());
     kid.owned = false;
     if let Some(owner) = kid.owner.as_mut().filter(|o| carried && o.anchor == old) {
         owner.turn = turn.to_string();
@@ -410,13 +431,14 @@ fn completed(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {
             let Some(view) = tool_view(item) else {
                 return;
             };
+            let images = ctx.out.take_tool_image(&view.name, &view.input);
             ItemBody::ToolCall {
                 name: view.name,
                 input: view.input,
                 output: Some(ToolOutput {
                     text: view.output,
                     is_error: view.failed,
-                    images: vec![],
+                    images,
                     deferred: None,
                 }),
                 status: if view.failed {

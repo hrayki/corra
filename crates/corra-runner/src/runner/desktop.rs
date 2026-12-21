@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use super::commands::Send;
 use super::machine::{disk_used_mb, memory_limit_mb};
-use super::{OutTx, Runner};
+use super::{HeldPrompt, OutTx, Runner};
 use crate::agents::SessionCmd;
 use crate::files;
 use crate::local::socket::send_app_msg;
@@ -20,6 +20,7 @@ use crate::local::socket::send_app_msg;
 pub(super) type Subs = Arc<Mutex<HashSet<ThreadId>>>;
 
 pub(super) struct NewThread {
+    pub(super) client_id: Option<String>,
     pub(super) agent: AgentKind,
     pub(super) cwd: Option<String>,
     pub(super) settings: AgentSettings,
@@ -308,20 +309,47 @@ impl Runner {
         tx: Option<&OutTx>,
     ) {
         let NewThread {
+            client_id,
             agent,
             cwd,
             settings,
             input,
             project,
         } = new;
-        let tid = new_id();
+        let tid = match client_id.as_deref().map(client_thread).transpose() {
+            Ok(tid) => tid.unwrap_or_else(new_id),
+            Err(e) => return client.err(e),
+        };
+        let made = self
+            .copy
+            .as_ref()
+            .and_then(|copy| copy.thread(tid).ok().flatten());
+        if let Some(made) = made {
+            subs.lock().unwrap().insert(tid);
+            if !input.is_empty() {
+                self.send(
+                    Send {
+                        thread: tid,
+                        id: tid.to_string(),
+                        spec: None,
+                        input,
+                        settings: None,
+                    },
+                    tx,
+                );
+            }
+            return client.answer(Ok(self.offline_thread(made)));
+        }
+        let taken = self.has_message(tid, &tid.to_string(), None);
         let now = now_ms();
         let cwd = cwd
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "~".into());
         let title = local_title_from(&input);
-        let status = if input.is_empty() {
+        let status = if let Some(s) = self.sessions.get(&tid) {
+            s.status
+        } else if input.is_empty() || taken {
             ThreadStatus::Idle
         } else {
             ThreadStatus::Starting
@@ -368,8 +396,8 @@ impl Runner {
             let row = self.offline_thread(row);
             out.send(super::sync_local_thread_msg(&row));
         }
-        if input.is_empty() {
-            client.answer(Ok(thread));
+        if input.is_empty() || taken {
+            client.answer(Ok(self.offline_thread(thread)));
             return;
         }
         let spec = StartSpec {
@@ -384,6 +412,7 @@ impl Runner {
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
+            account: None,
             resume_at: None,
             context: None,
             shared: None,
@@ -392,7 +421,13 @@ impl Runner {
             images: Default::default(),
             project: None,
         };
-        self.start(spec, Some(input), tx);
+        let first = HeldPrompt {
+            id: tid.to_string(),
+            spec: None,
+            input,
+            settings: None,
+        };
+        self.start(spec, Some(first), tx);
         client.answer(Ok(thread));
     }
 
@@ -400,6 +435,7 @@ impl Runner {
         &mut self,
         client: &Client,
         thread: ThreadId,
+        client_id: Option<&str>,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
         tx: Option<&OutTx>,
@@ -426,10 +462,10 @@ impl Runner {
         let sent = self.send(
             Send {
                 thread,
+                id: message_id(client_id),
                 spec: None,
                 input,
                 settings,
-                delivery: None,
             },
             tx,
         );

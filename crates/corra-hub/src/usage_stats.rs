@@ -5,7 +5,7 @@ use corra_proto::app::{
     ExaSpend, LimitReading, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup,
     UsageRange, UsageReport, UsageStep, UsageTotals,
 };
-use corra_proto::{AgentKind, Choice, Event, MachineId, ModelUsage, ProjectId, ThreadId, Usage};
+use corra_proto::{AgentKind, Choice, Event, MachineId, ModelUsage, ProjectId, ThreadId};
 use jiff::tz::TimeZone;
 use jiff::{RoundMode, Timestamp, ToSpan, Unit, ZonedDateTime, ZonedDateTimeRound};
 use rusqlite::types::Value;
@@ -73,10 +73,11 @@ pub fn record(
             Some(Event::Session { model, models, .. }) => (model, models),
             _ => (None, vec![]),
         };
-        vec![whole_turn(
-            usage,
-            attributed_model(asked.as_deref(), model.as_deref(), &choices),
-        )]
+        vec![usage.of_model(attributed_model(
+            asked.as_deref(),
+            model.as_deref(),
+            &choices,
+        ))]
     } else {
         usage.models.clone()
     };
@@ -109,7 +110,7 @@ pub fn record(
                 if is_main { usage.duration_ms.unwrap_or(0) as i64 } else { 0 },
                 if is_main { compactions } else { 0 },
                 m.reasoning_tokens.unwrap_or(0) as i64,
-                estimate(&prices, &agent, m),
+                estimate(&prices, m),
             ],
         )?;
     }
@@ -169,42 +170,24 @@ pub fn record_aside(
                 m.cache_write_tokens as i64,
                 m.cost_usd,
                 m.reasoning_tokens.unwrap_or(0) as i64,
-                estimate(&prices, agent.as_str(), m),
+                estimate(&prices, m),
             ],
         )?;
     }
     Ok(())
 }
 
-fn estimate(prices: &Prices, agent: &str, m: &ModelUsage) -> Option<f64> {
+fn estimate(prices: &Prices, m: &ModelUsage) -> Option<f64> {
     if m.cost_usd.is_some() {
         return None;
     }
     let p = prices.of(&m.model)?;
-    let output = if AgentKind::parse(agent).is_some_and(|k| k.reasoning_outside_output()) {
-        m.output_tokens
-            .saturating_add(m.reasoning_tokens.unwrap_or(0))
-    } else {
-        m.output_tokens
-    };
     Some(p.cost(
         m.input_tokens,
-        output,
+        m.output_tokens,
         m.cache_read_tokens,
         m.cache_write_tokens,
     ))
-}
-
-fn whole_turn(usage: &Usage, model: String) -> ModelUsage {
-    ModelUsage {
-        model,
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-        cost_usd: usage.cost_usd,
-        reasoning_tokens: usage.reasoning_tokens,
-    }
 }
 
 fn attributed_model(asked: Option<&str>, session: Option<&str>, choices: &[Choice]) -> String {

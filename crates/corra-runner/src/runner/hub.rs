@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::commands::Send;
 use super::machine::machine_info_with_cache;
-use super::{Inbox, OutTx, Runner, tell};
+use super::{Ending, Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 use crate::{agents, files};
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
@@ -265,7 +265,7 @@ impl Runner {
                 });
             }
         }
-        self.park_idle();
+        self.park_idle(out);
         self.update();
         if out.is_some() {
             self.keep_agents_current();
@@ -421,10 +421,10 @@ impl Runner {
                 self.send(
                     Send {
                         thread: spec.thread,
+                        id: delivery,
                         spec: Some(*spec),
                         input,
                         settings: None,
-                        delivery,
                     },
                     Some(out),
                 );
@@ -662,8 +662,7 @@ impl Runner {
             reply(out, id, Ok(serde_json::json!({})));
             return;
         };
-        s.stopping = true;
-        s.parking = false;
+        s.ending = Some(Ending::Asked);
         tell(&s.cmds, SessionCmd::Stop);
         let (tx, rx) = oneshot::channel();
         self.stop_waiters.entry(thread).or_default().push(tx);

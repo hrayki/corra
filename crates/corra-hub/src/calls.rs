@@ -20,7 +20,11 @@ pub async fn from_runner(
 ) -> Result<()> {
     match msg {
         RunnerMsg::AgentUsage { usage } => {
-            crate::usage::ingest_usage(hub, usage).await;
+            let account = usage
+                .account
+                .clone()
+                .unwrap_or_else(|| crate::usage::accounts::of_machine(Some(machine)));
+            crate::usage::ingest_usage(hub, account, usage).await;
             Ok(())
         }
         RunnerMsg::AgentToken {
@@ -192,7 +196,10 @@ fn refresh_usage_call<'a>(
     hub: &'a HubRef,
     agent: Option<AgentKind>,
 ) -> BoxFuture<'a, Result<Value>> {
-    to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
+    to(
+        async move { Ok(crate::usage::refresh_for(hub, agent).await) },
+        |r| r.refresh_usage,
+    )
 }
 
 #[expect(
@@ -326,9 +333,7 @@ async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
     }
     if matches!(call, AppCall::ChatgptSignOut) {
         let done = chatgpt.sign_out().await?;
-        hub.reset_usage_check(AgentKind::Codex);
-        crate::usage::clear(hub.db(), AgentKind::Codex).await;
-        crate::usage::publish_current(hub, AgentKind::Codex).await;
+        crate::usage::login_changed(hub, AgentKind::Codex).await;
         return Ok(done);
     }
     if matches!(call, AppCall::ChatgptCancelSignIn) {

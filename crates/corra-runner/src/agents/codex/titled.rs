@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::{AgentKind, HarnessInfo, ModelUsage};
+use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::json;
 
 use super::super::{Env, Titled};
 use super::client;
+use super::spend::Meter;
 use crate::agents::title::{Scratch, clean_title};
 
 const ASKING_FOR: Duration = Duration::from_secs(90);
@@ -66,15 +67,7 @@ async fn ask_in(
         .ok_or_else(|| anyhow!("Codex started a session without an id"))?
         .to_string();
     let mut text = String::new();
-    let mut usage = ModelUsage {
-        model: model.to_string(),
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        cost_usd: None,
-        reasoning_tokens: None,
-    };
+    let mut meter = Meter::default();
     let turn_id = rpc
         .request(
             "turn/start",
@@ -114,10 +107,7 @@ async fn ask_in(
                 }
             }
             Some("thread/tokenUsage/updated") => {
-                usage = super::stream::model_usage(
-                    &msg["params"]["tokenUsage"]["last"],
-                    model.to_string(),
-                );
+                meter.read(&thread_id, &msg["params"]["tokenUsage"], model, true);
             }
             Some("account/chatgptAuthTokens/refresh") => {
                 let id = msg["id"].clone();
@@ -135,6 +125,6 @@ async fn ask_in(
     let title = clean_title(&text).ok_or_else(|| anyhow!("Codex's title was empty"))?;
     Ok(Titled {
         title,
-        models: vec![usage],
+        models: meter.take().models,
     })
 }

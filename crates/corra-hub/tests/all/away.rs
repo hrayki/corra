@@ -73,7 +73,7 @@ async fn back(o: &Offline) -> Ws {
     ws
 }
 
-async fn prompt(ws: &mut Ws) -> (String, Option<String>) {
+async fn prompt(ws: &mut Ws) -> (String, String) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let msg = match ws.next().await {
@@ -139,6 +139,7 @@ async fn ends_turn(o: &Offline, turn: &str) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         o.hub.append(o.thread, None, now_ms(), event).await.unwrap();
@@ -179,7 +180,7 @@ async fn a_message_sent_while_away_waits_behind_the_one_the_computer_had_not_tak
     let mut ws = back(&o).await;
     let (again, redelivered) = prompt(&mut ws).await;
     assert_eq!((again.as_str(), &redelivered), ("A", &delivery));
-    let a = redelivered.unwrap();
+    let a = redelivered;
     say(
         &mut ws,
         &RunnerMsg::Took {

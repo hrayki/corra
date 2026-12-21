@@ -73,6 +73,7 @@ fn ended(turn: &str, outcome: TurnOutcome) -> Event {
         anchor: None,
         resets_at: None,
         summary: None,
+        session_lost: false,
     }
 }
 

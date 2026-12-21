@@ -398,6 +398,7 @@ async fn a_fork_isnt_made_beside_manager_threads() {
                 anchor: None,
                 resets_at: None,
                 summary: None,
+                session_lost: false,
             },
         )
         .await

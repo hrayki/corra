@@ -7,6 +7,7 @@ fn key() -> Vec<(String, String)> {
 fn send(rig: &Rig, text: &str) {
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say(text),
             settings: None,
         })

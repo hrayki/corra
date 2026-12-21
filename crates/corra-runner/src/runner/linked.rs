@@ -23,12 +23,20 @@ const LOST: &str = "The connection to the hub dropped before it answered. Try ag
 enum Pending {
     Client {
         id: u64,
+        repeatable: Option<Box<AppCall>>,
     },
     Queued {
         row_id: String,
         thread: ThreadId,
         client_id: String,
     },
+}
+
+fn repeatable(call: &AppCall) -> Option<Box<AppCall>> {
+    let (AppCall::Send { client_id, .. } | AppCall::CreateThread { client_id, .. }) = call else {
+        return None;
+    };
+    client_id.as_ref().map(|_| Box::new(call.clone()))
 }
 
 impl Runner {
@@ -51,6 +59,7 @@ impl Runner {
                         pending_use_hub: None,
                         next_hub_id: 0,
                         pending: HashMap::new(),
+                        unanswered: vec![],
                         flushing: false,
                     },
                 );
@@ -296,6 +305,7 @@ pub(super) struct Linked {
     pending_use_hub: Option<u64>,
     next_hub_id: u64,
     pending: HashMap<u64, Pending>,
+    unanswered: Vec<(u64, AppCall)>,
     flushing: bool,
 }
 
@@ -355,20 +365,38 @@ impl Linked {
         }
     }
 
-    fn fail_pending(&mut self) {
-        for (_, pending) in self.pending.drain() {
-            if let Pending::Client { id } = pending {
-                send_app_msg(
-                    &self.tx,
-                    &HubToApp::Reply {
-                        id,
-                        ok: None,
-                        err: Some(LOST.into()),
-                    },
-                );
+    fn take_unanswered(&mut self) -> Vec<(u64, AppCall)> {
+        let mut again = std::mem::take(&mut self.unanswered);
+        let mut pending: Vec<_> = self.pending.drain().collect();
+        pending.sort_by_key(|(hub_id, _)| *hub_id);
+        for (_, pending) in pending {
+            let Pending::Client { id, repeatable } = pending else {
+                continue;
+            };
+            match repeatable {
+                Some(call) => again.push((id, *call)),
+                None => self.lost(id),
             }
         }
         self.flushing = false;
+        again
+    }
+
+    fn fail_pending(&mut self) {
+        for (id, _) in self.take_unanswered() {
+            self.lost(id);
+        }
+    }
+
+    fn lost(&self, id: u64) {
+        send_app_msg(
+            &self.tx,
+            &HubToApp::Reply {
+                id,
+                ok: None,
+                err: Some(LOST.into()),
+            },
+        );
     }
 }
 
@@ -394,8 +422,8 @@ impl Runner {
     ) {
         let mut deferred = vec![];
         if let Some(mut old) = self.linked.remove(&client_id) {
-            old.fail_pending();
-            deferred = old.take_deferred();
+            deferred = old.take_unanswered();
+            deferred.extend(old.take_deferred());
             if let Some(id) = old.pending_use_hub.take() {
                 send_app_msg(
                     &old.tx,
@@ -425,6 +453,7 @@ impl Runner {
                 pending_use_hub: Some(use_hub_id),
                 next_hub_id: 0,
                 pending: HashMap::new(),
+                unanswered: vec![],
                 flushing: false,
             },
         );
@@ -480,7 +509,14 @@ impl Runner {
         };
         linked.next_hub_id += 1;
         let hub_id = linked.next_hub_id;
-        linked.pending.insert(hub_id, Pending::Client { id });
+        let again = repeatable(&call);
+        linked.pending.insert(
+            hub_id,
+            Pending::Client {
+                id,
+                repeatable: again,
+            },
+        );
         if cmd
             .send(LinkCmd::Call {
                 id: hub_id,
@@ -539,7 +575,7 @@ impl Runner {
             LinkKind::Opened => self.on_link_opened(client_id, tx),
             LinkKind::Slow | LinkKind::Unreachable => self.on_link_unreachable(client_id, tx),
             LinkKind::Refused { reason } => self.on_link_refused(client_id, reason, tx),
-            LinkKind::Closed => self.on_link_closed(client_id),
+            LinkKind::Closed => self.on_link_closed(client_id, tx),
             LinkKind::Message(msg) => self.on_link_message(client_id, *msg),
             LinkKind::Unsent { id } => self.on_link_unsent(client_id, id),
         }
@@ -548,9 +584,9 @@ impl Runner {
     fn on_link_opened(&mut self, client_id: u64, tx: Option<&OutTx>) {
         let deferred = match self.linked.get_mut(&client_id) {
             Some(linked) => {
-                let deferred = linked.take_deferred();
+                let mut deferred = linked.take_unanswered();
+                deferred.extend(linked.take_deferred());
                 linked.set_online();
-                linked.flushing = false;
                 deferred
             }
             None => return,
@@ -605,21 +641,22 @@ impl Runner {
         self.flush_queued_anywhere();
     }
 
-    fn on_link_closed(&mut self, client_id: u64) {
-        let was_online = self.linked.get_mut(&client_id).is_some_and(|linked| {
-            if linked.online() {
-                linked.set_offline();
-                linked.fail_pending();
-                true
-            } else {
-                false
-            }
-        });
-        if was_online {
-            self.finish_use_hub(client_id);
-            self.enter_offline(client_id);
-            self.flush_queued_anywhere();
+    fn on_link_closed(&mut self, client_id: u64, tx: Option<&OutTx>) {
+        let Some(linked) = self.linked.get_mut(&client_id).filter(|l| l.online()) else {
+            return;
+        };
+        linked.set_offline();
+        let unanswered = linked.take_unanswered();
+        self.finish_use_hub(client_id);
+        self.enter_offline(client_id);
+        let (mine, hubs): (Vec<_>, Vec<_>) = unanswered
+            .into_iter()
+            .partition(|(_, call)| self.runs_offline(call));
+        if let Some(linked) = self.linked.get_mut(&client_id) {
+            linked.unanswered = hubs;
         }
+        self.run_deferred(client_id, mine, tx);
+        self.flush_queued_anywhere();
     }
 
     fn flush_queued_anywhere(&mut self) {
@@ -639,16 +676,13 @@ impl Runner {
             .linked
             .get_mut(&client_id)
             .and_then(|linked| linked.pending.remove(&id));
-        if let Some(Pending::Client { id: call_id }) = pending {
-            if let Some(linked) = self.linked.get(&client_id) {
-                send_app_msg(
-                    &linked.tx,
-                    &HubToApp::Reply {
-                        id: call_id,
-                        ok: None,
-                        err: Some("the hub connection closed before this call was answered".into()),
-                    },
-                );
+        if let Some(Pending::Client { id, repeatable }) = pending {
+            let Some(linked) = self.linked.get_mut(&client_id) else {
+                return;
+            };
+            match repeatable {
+                Some(call) => linked.unanswered.push((id, *call)),
+                None => linked.lost(id),
             }
         } else if let Some(Pending::Queued { .. }) = pending
             && let Some(linked) = self.linked.get_mut(&client_id)
@@ -737,7 +771,7 @@ impl Runner {
             .and_then(|linked| linked.pending.remove(&hub_id));
         match pending {
             None => {}
-            Some(Pending::Client { id: call_id }) => {
+            Some(Pending::Client { id: call_id, .. }) => {
                 if let Some(linked) = self.linked.get(&client_id) {
                     send_app_msg(
                         &linked.tx,

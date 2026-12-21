@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use base64::Engine;
 use corra_proto::AgentKind;
@@ -43,6 +45,24 @@ pub fn auth_for(env: &[(String, String)], tokens: Option<Client>) -> Result<Auth
     Ok(Auth::Local)
 }
 
+pub fn drop_written_key(home: &Path, given: &[(String, String)]) {
+    if !matches!(auth_for(given, None), Ok(Auth::ApiKey { .. })) {
+        return;
+    }
+    let file = home.join("auth.json");
+    let only_a_key = std::fs::read(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|v| v["OPENAI_API_KEY"].is_string() && v["tokens"].is_null());
+    if !only_a_key {
+        return;
+    }
+    match std::fs::remove_file(&file) {
+        Ok(()) => tracing::info!("removed the API key an older Corra wrote to Codex's login file"),
+        Err(e) => tracing::warn!("couldn't remove Codex's old login file: {e}"),
+    }
+}
+
 pub fn jwt_claims(token: &str) -> (Option<String>, Option<String>) {
     let payload = token.split('.').nth(1).unwrap_or_default();
     let padded = {
@@ -67,30 +87,27 @@ pub fn jwt_claims(token: &str) -> (Option<String>, Option<String>) {
 }
 
 impl Auth {
-    pub async fn login_params(&self) -> Result<(Value, Option<String>)> {
+    pub async fn login_params(&self) -> Result<Value> {
         match self {
             Auth::ChatgptTokens { client } => {
                 let creds = client
                     .get(AgentKind::Codex, false)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))?;
-                Ok((tokens_login(&creds), creds.account_id.clone()))
+                Ok(tokens_login(&creds))
             }
             Auth::AccessToken {
                 token,
                 account_id,
                 plan_type,
-            } => Ok((
-                json!({
-                    "type": "chatgptAuthTokens",
-                    "accessToken": token,
-                    "chatgptAccountId": account_id.clone().unwrap_or_default(),
-                    "chatgptPlanType": plan_type,
-                }),
-                account_id.clone(),
-            )),
-            Auth::ApiKey { key } => Ok((json!({ "type": "apiKey", "apiKey": key }), None)),
-            Auth::Local => Ok((Value::Null, None)),
+            } => Ok(json!({
+                "type": "chatgptAuthTokens",
+                "accessToken": token,
+                "chatgptAccountId": account_id.clone().unwrap_or_default(),
+                "chatgptPlanType": plan_type,
+            })),
+            Auth::ApiKey { key } => Ok(json!({ "type": "apiKey", "apiKey": key })),
+            Auth::Local => Ok(Value::Null),
         }
     }
 

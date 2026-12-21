@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::child::{JsonlChild, with_output};
-use super::session::{Asks, Turns, Work};
-use super::{SessionCmd, SessionCtx, mcp};
+use super::session::{Asks, Turns, Work, add_usage};
+use super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 
 mod agent;
 mod asks;
@@ -821,8 +821,8 @@ async fn talk(
     let mut st = State::new(ctx, agent, &servers);
     initialize_acp(acp, &mut st).await?;
     let initial = ctx.initial.take();
-    if let Some(input) = &initial {
-        st.reserved = Some((uuid::Uuid::now_v7().to_string(), input.clone()));
+    if let Some(msg) = &initial {
+        st.reserved = Some((msg.id.clone(), msg.input.clone()));
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
@@ -843,8 +843,8 @@ async fn talk(
     while let Some(msg) = acp.early.pop_front() {
         on_message(ctx, acp, bin, &servers, &mut st, msg).await?;
     }
-    if let Some(input) = initial {
-        prompt(acp, &mut st, &input).await?;
+    if let Some(msg) = initial {
+        prompt(acp, &mut st, &msg.input).await?;
     } else if !st.turns.is_open()
         && let Some((id, input)) = st.held.pop_front()
     {
@@ -873,8 +873,8 @@ async fn connect(
     opened
 }
 
-fn refuse(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>, text: String) {
-    let id = uuid::Uuid::now_v7().to_string();
+fn refuse(ctx: &SessionCtx, st: &mut State, msg: Message, text: String) {
+    let Message { id, input } = msg;
     match st.turns.open().cloned() {
         Some(running) => {
             ctx.out.notice(NoticeLevel::Error, text);
@@ -900,6 +900,7 @@ async fn start_failed(
     if reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
+    let lost = e.is::<SessionLost>();
     let text = format!("{e:#}");
     let tail = acp.tail().await;
     if !tail.is_empty() {
@@ -909,6 +910,7 @@ async fn start_failed(
         start_turn(ctx, st, turn, input);
     }
     drop_held(ctx, st);
+    st.turns.session_lost = lost;
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     st.failed = Some(text.clone());
     idle(ctx, st);
@@ -1031,8 +1033,13 @@ async fn on_command(
     cmd: SessionCmd,
 ) -> Result<bool> {
     match cmd {
-        SessionCmd::Send { input, settings } => {
-            send_command(ctx, acp, bin, servers, st, input, settings).await?;
+        SessionCmd::Send {
+            id,
+            input,
+            settings,
+        } => {
+            let msg = Message { id, input };
+            send_command(ctx, acp, bin, servers, st, msg, settings).await?;
         }
         SessionCmd::Interrupt => interrupt_command(ctx, acp, bin, servers, st).await?,
         SessionCmd::Respond { request, response } => {
@@ -1063,14 +1070,14 @@ async fn send_command(
     bin: &Path,
     servers: &[Value],
     st: &mut State,
-    input: Vec<InputPart>,
+    msg: Message,
     settings: Option<AgentSettings>,
 ) -> Result<()> {
     if let Some(text) = settings
         .as_ref()
         .and_then(|s| settings::refused(st, s.permission_mode.as_deref()))
     {
-        refuse(ctx, st, input, text);
+        refuse(ctx, st, msg, text);
         return Ok(());
     }
     if let Some(s) = settings {
@@ -1084,16 +1091,15 @@ async fn send_command(
     }
     match st.turns.open().cloned() {
         None => {
-            start_turn(ctx, st, uuid::Uuid::now_v7().to_string(), input.clone());
-            prompt(acp, st, &input).await?;
+            start_turn(ctx, st, msg.id, msg.input.clone());
+            prompt(acp, st, &msg.input).await?;
         }
-        Some(_) if !st.asks.is_empty() => hold(ctx, st, input),
+        Some(_) if !st.asks.is_empty() => hold(ctx, st, msg),
         Some(running) => {
             close_text(ctx, st);
-            let item = uuid::Uuid::now_v7().to_string();
-            ctx.out.user_message(&running, &item, input.clone());
-            let rpc = prompt(acp, st, &input).await?;
-            st.steers.insert(rpc, item);
+            ctx.out.user_message(&running, &msg.id, msg.input.clone());
+            let rpc = prompt(acp, st, &msg.input).await?;
+            st.steers.insert(rpc, msg.id);
         }
     }
     Ok(())
@@ -1218,8 +1224,10 @@ async fn on_prompt_reply(
         }
         st.stop = Some(r.to_string());
     }
-    if let Some(u) = msg["result"]["usage"].as_object() {
-        add_prompt_usage(st, u);
+    let used = &msg["result"]["usage"];
+    if used.is_object() {
+        let so_far = st.turn_usage.take().unwrap_or_default();
+        st.turn_usage = Some(add_usage(so_far, prompt_usage(st.agent, used)));
     }
     if !st.prompts.is_empty() || !st.asks.is_empty() {
         return Ok(());
@@ -1262,15 +1270,21 @@ fn prompt_failed(ctx: &SessionCtx, st: &mut State, e: &Value, steer: Option<Stri
     }
 }
 
-fn add_prompt_usage(st: &mut State, u: &serde_json::Map<String, Value>) {
-    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let total = st.turn_usage.get_or_insert_default();
-    total.input_tokens += n("inputTokens");
-    total.output_tokens += n("outputTokens");
-    total.cache_read_tokens += n("cachedReadTokens");
-    total.cache_write_tokens += n("cachedWriteTokens");
-    if u.contains_key("thoughtTokens") {
-        *total.reasoning_tokens.get_or_insert(0) += n("thoughtTokens");
+fn prompt_usage(agent: &dyn AcpAgent, u: &Value) -> Usage {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let thinking = u["thoughtTokens"].as_u64();
+    let beside_output = if agent.output_leaves_out_thinking() {
+        thinking.unwrap_or(0)
+    } else {
+        0
+    };
+    Usage {
+        input_tokens: n("inputTokens"),
+        output_tokens: n("outputTokens") + beside_output,
+        cache_read_tokens: n("cachedReadTokens"),
+        cache_write_tokens: n("cachedWriteTokens"),
+        reasoning_tokens: thinking,
+        ..Usage::default()
     }
 }
 

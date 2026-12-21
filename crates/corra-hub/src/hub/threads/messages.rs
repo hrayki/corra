@@ -95,8 +95,28 @@ impl Hub {
         &self,
         thread: ThreadId,
         id: Option<&str>,
-        delivery: Option<String>,
-    ) -> Result<Option<(Queued, Option<Approved>)>> {
+    ) -> Result<Option<Queued>> {
+        Ok(self
+            .take_queued_as(thread, id, false)
+            .await?
+            .map(|(item, _)| item))
+    }
+
+    pub(super) async fn next_delivery(
+        &self,
+        thread: ThreadId,
+        id: Option<&str>,
+    ) -> Result<Option<(Queued, (String, Delivery))>> {
+        let taken = self.take_queued_as(thread, id, true).await?;
+        Ok(taken.and_then(|(item, delivery)| Some((item, delivery?))))
+    }
+
+    async fn take_queued_as(
+        &self,
+        thread: ThreadId,
+        id: Option<&str>,
+        deliver: bool,
+    ) -> Result<Option<(Queued, Option<(String, Delivery)>)>> {
         let id = id.map(str::to_string);
         let taken = self
             .db
@@ -114,22 +134,24 @@ impl Hub {
                     params![thread.to_string(), item.id],
                     |r| r.get(0),
                 )?;
-                let approved = approved.map(|a| from_json(0, a)).transpose()?;
-                if let Some(delivery) = delivery {
-                    Delivery::store_delivery(
-                        tx,
-                        &delivery,
-                        thread,
-                        &item.input,
-                        approved.as_ref(),
-                    )?;
+                if !deliver {
+                    return Ok(Some((item, None, items)));
                 }
-                Ok(Some((item, approved, items)))
+                let approved = approved.map(|a| from_json(0, a)).transpose()?;
+                let delivery = message_id(Some(&item.id));
+                Delivery::store_delivery(tx, &delivery, thread, &item.input, approved.as_ref())?;
+                let d = Delivery {
+                    thread,
+                    input: item.input.clone(),
+                    at: now_ms(),
+                    approved,
+                };
+                Ok(Some((item, Some((delivery, d)), items)))
             })
             .await?;
-        Ok(taken.map(|(item, approved, items)| {
+        Ok(taken.map(|(item, delivery, items)| {
             self.publish_queue(thread, items);
-            (item, approved)
+            (item, delivery)
         }))
     }
 
@@ -206,7 +228,7 @@ impl Delivery {
             self.store_queued(tx, &id, waits_for)?;
             Ok(Accepted::Queued(queue_of(tx, thread)?))
         } else {
-            let id = new_id().to_string();
+            let id = message_id(client_id.as_deref());
             Self::store_delivery(tx, &id, thread, &self.input, self.approved.as_ref())?;
             Ok(Accepted::Now(id, self, client_id))
         }

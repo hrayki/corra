@@ -4,6 +4,7 @@ pub mod client;
 mod found;
 mod install;
 mod session;
+mod spend;
 mod stream;
 mod titled;
 
@@ -54,6 +55,10 @@ impl Harness for Codex {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(session::run(ctx))
+    }
+
+    fn drop_written_login(&self, given: &Env) {
+        auth::drop_written_key(&store_dir(), given);
     }
 
     fn sessions(

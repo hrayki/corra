@@ -6,7 +6,7 @@ use corra_hub::hub::{Hub, HubRef};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_proto::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub fn old() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old")
@@ -1843,6 +1843,10 @@ async fn an_older_database_gets_empty_field_clocks_and_delete_markers_work() {
 }
 
 fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
+    old_events(path, "item_completed", data)
+}
+
+fn old_events(path: &std::path::Path, kind: &str, data: &[String]) -> (String, i64) {
     let c = rusqlite::Connection::open(path).unwrap();
     let (tid, last): (String, i64) = c
         .query_row(
@@ -1854,8 +1858,8 @@ fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
     for (i, d) in data.iter().enumerate() {
         let seq = last + 1 + i as i64;
         c.execute(
-            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'item_completed', ?4)",
-            rusqlite::params![tid, seq, 1_764_000_010_000 + seq, d],
+            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?5, ?4)",
+            rusqlite::params![tid, seq, 1_764_000_010_000 + seq, d, kind],
         )
         .unwrap();
     }
@@ -1865,6 +1869,41 @@ fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
     )
     .unwrap();
     (tid, last)
+}
+
+#[tokio::test]
+async fn turns_that_lost_their_conversation_are_marked_and_the_rest_stay_as_they_were() {
+    let dir = fixture_of("corra-v61.db");
+    let path = dir.path().join("corra.db");
+    let ended = |error: &str| {
+        json!({ "kind": "turn_completed", "turn": "t1", "outcome": "failed", "error": error })
+            .to_string()
+    };
+    let lost = ended(
+        "Codex couldn't reopen this conversation (gone). Your saved conversation was kept, so its history isn't lost.",
+    );
+    let other = ended("Something else went wrong");
+    let broken = format!("{}…", &lost[..lost.len() - 2]);
+    let (tid, last) = old_events(
+        &path,
+        "turn_completed",
+        &[lost, other.clone(), broken.clone()],
+    );
+    let hub = open(dir.path()).await.unwrap();
+    drop(hub);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let at = |seq: i64| -> String {
+        c.query_row(
+            "SELECT data FROM events WHERE thread = ?1 AND seq = ?2",
+            rusqlite::params![tid, seq],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let marked: Value = serde_json::from_str(&at(last + 1)).unwrap();
+    assert_eq!(marked["session_lost"], true);
+    assert_eq!(at(last + 2), other);
+    assert_eq!(at(last + 3), broken);
 }
 
 fn called(name: &str) -> String {

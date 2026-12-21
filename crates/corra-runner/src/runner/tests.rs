@@ -24,7 +24,7 @@ fn a_session_with_background_work_never_counts_as_settled() {
 }
 
 fn test_runner(dir: &std::path::Path) -> Runner {
-    runner_with(EventLog::open(Some(dir), true).unwrap())
+    runner_with(EventLog::open(Some(dir), true, None).unwrap())
 }
 
 fn runner_with(log: EventLog) -> Runner {
@@ -62,7 +62,6 @@ fn runner_with(log: EventLog) -> Runner {
         bg_tx,
         parked: HashMap::new(),
         upgrade: Upgrade::new(false),
-        took: Default::default(),
         hub_up: false,
         log,
         copy: None,
@@ -118,6 +117,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         repos: vec![],
         agent_env: vec![],
         fork_of: None,
+        account: None,
         resume_at: None,
         context: None,
         shared: None,
@@ -137,12 +137,12 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         spec,
         idle_since: None,
         background: (0, 0),
-        parking: true,
-        stopping: false,
+        ending: Some(Ending::Parking),
         interrupting: false,
         pending: Default::default(),
         persist_attempts: 0,
         held: vec![],
+        handed: vec![],
         returning: vec![],
         turn: None,
         restart: None,
@@ -165,6 +165,7 @@ async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
     r.local_send(
         &client,
         thread,
+        None,
         vec![InputPart::Text {
             text: "hello".into(),
         }],
@@ -200,7 +201,7 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
     let dir = tempfile::tempdir().unwrap();
     let thread = new_id();
     {
-        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
         let (cmds, _sent) = mpsc::unbounded_channel();
         r.sessions.insert(thread, closing_session(thread, cmds));
         for text in ["first", "second"] {
@@ -212,7 +213,7 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
         }
         r.log.acked(thread, 1);
     }
-    let r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let unsent: Vec<(ThreadId, i64)> = unsent_all(&r.log)
         .iter()
         .map(|(t, s, _, _)| (*t, *s))
@@ -238,7 +239,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
     let dir = tempfile::tempdir().unwrap();
     let thread = new_id();
     {
-        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
         let (cmds, _sent) = mpsc::unbounded_channel();
         r.sessions.insert(thread, closing_session(thread, cmds));
         let event = Event::Notice {
@@ -247,7 +248,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
         };
         r.on_agent(thread, crate::agents::AgentOut::Event(event), None);
     }
-    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let (tx, mut out) = mpsc::unbounded_channel();
     let welcome = corra_proto::runner::HubMsg::Welcome {
         machine: new_id(),
@@ -304,7 +305,7 @@ async fn the_desktop_keeps_events_the_hub_acked() {
 #[test]
 fn a_session_started_while_the_hub_lacks_some_events_numbers_its_own_after_them() {
     let dir = tempfile::tempdir().unwrap();
-    let log = EventLog::open(Some(dir.path()), false).unwrap();
+    let log = EventLog::open(Some(dir.path()), false, None).unwrap();
     let thread = new_id();
     assert_eq!(log.next_seq(thread, 3), 3);
     let event = Event::Notice {
@@ -495,7 +496,7 @@ fn an_idle_thread_restarts_with_the_hubs_new_tools_and_a_running_turn_keeps_its_
     let thread = new_id();
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.spec.tools = tools_named(&["github.pr.list"]);
     let mut next = s.spec.clone();
     next.tools = tools_named(&["github.list"]);
@@ -506,7 +507,7 @@ fn an_idle_thread_restarts_with_the_hubs_new_tools_and_a_running_turn_keeps_its_
         spec: Some(spec.clone()),
         input: say(text),
         settings: None,
-        delivery: None,
+        id: message_id(None),
     };
 
     r.sessions.get_mut(&thread).unwrap().status = ThreadStatus::Running;
@@ -715,7 +716,7 @@ async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harnes
         let mut s = closing_session(thread, cmds);
         s.agent = agent;
         s.status = ThreadStatus::Running;
-        s.parking = false;
+        s.ending = None;
         r.sessions.insert(thread, s);
         let (tx, mut out) = mpsc::unbounded_channel();
         let tx = OutTx(tx);
@@ -725,12 +726,12 @@ async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harnes
             matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)),
             "{agent:?} wasn't interrupted"
         );
-        let send = |text: &str, delivery: &str| commands::Send {
+        let send = |text: &str, id: &str| commands::Send {
             thread,
             spec: None,
             input: say(text),
             settings: None,
-            delivery: Some(delivery.into()),
+            id: id.into(),
         };
         assert!(r.send(send("first", "d1"), Some(&tx)));
         assert!(r.send(send("second", "d2"), Some(&tx)));
@@ -752,26 +753,38 @@ async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harnes
             "{agent:?} didn't start the second kept message"
         );
         assert!(r.sessions[&thread].held.is_empty());
-        let took: Vec<String> = std::iter::from_fn(|| out.try_recv().ok())
-            .filter_map(|(m, _)| {
-                if let RunnerMsg::Took { delivery } = m {
+        let took = |out: &mut mpsc::UnboundedReceiver<_>| {
+            std::iter::from_fn(|| out.try_recv().ok())
+                .filter_map(|(m, _)| {
+                    let RunnerMsg::Took { delivery } = m else {
+                        return None;
+                    };
                     Some(delivery)
-                } else {
-                    None
-                }
-            })
-            .collect();
+                })
+                .collect::<Vec<String>>()
+        };
+        assert!(r.send(send("first", "d1"), Some(&tx)));
         assert_eq!(
-            took,
-            ["d1", "d2"],
-            "{agent:?} acknowledged a held message too soon"
+            took(&mut out),
+            Vec::<String>::new(),
+            "{agent:?} let the hub forget a message nothing has saved yet"
+        );
+        r.on_agent(
+            thread,
+            AgentOut::Event(turn_started("d1", &say("first"))),
+            Some(&tx),
+        );
+        assert!(r.send(send("first", "d1"), Some(&tx)));
+        assert_eq!(took(&mut out), ["d1"]);
+        assert!(
+            sent.try_recv().is_err(),
+            "{agent:?} got the same message twice"
         );
     }
 }
 
 #[tokio::test]
 async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_every_harness() {
-    use corra_proto::runner::RunnerMsg;
     for agent in AgentKind::ALL {
         let dir = tempfile::tempdir().unwrap();
         let mut r = test_runner(dir.path());
@@ -780,9 +793,9 @@ async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_ever
         let mut s = closing_session(thread, cmds);
         s.agent = agent;
         s.status = ThreadStatus::Starting;
-        s.parking = false;
+        s.ending = None;
         r.sessions.insert(thread, s);
-        let (tx, mut out) = mpsc::unbounded_channel();
+        let (tx, _out) = mpsc::unbounded_channel();
         let tx = OutTx(tx);
 
         assert!(r.send(
@@ -791,7 +804,7 @@ async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_ever
                 spec: None,
                 input: say("sent while starting"),
                 settings: None,
-                delivery: Some("d1".into()),
+                id: "d1".into(),
             },
             Some(&tx)
         ));
@@ -806,12 +819,16 @@ async fn a_message_sent_while_a_session_starts_waits_for_its_first_turn_for_ever
             matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("sent while starting")),
             "{agent:?} didn't start the message kept for its next turn"
         );
-        assert!(
-            std::iter::from_fn(|| out.try_recv().ok()).any(|(m, _)| matches!(
-                m,
-                RunnerMsg::Took { delivery } if delivery == "d1"
-            ))
-        );
+        assert_eq!(r.sessions[&thread].handed[0].id, "d1");
+    }
+}
+
+fn turn_started(turn: &str, input: &[InputPart]) -> Event {
+    Event::TurnStarted {
+        turn: turn.into(),
+        input: input.to_vec(),
+        settings: AgentSettings::default(),
+        cause: None,
     }
 }
 
@@ -884,7 +901,7 @@ fn unsent_seqs(r: &Runner, thread: ThreadId) -> Vec<i64> {
 #[test]
 fn append_reports_a_store_error_and_the_same_event_stores_once_it_clears() {
     let dir = tempfile::tempdir().unwrap();
-    let log = EventLog::open(Some(dir.path()), false).unwrap();
+    let log = EventLog::open(Some(dir.path()), false, None).unwrap();
     let thread = new_id();
     fail_seq(&dir.path().join("events.db"), 2, true);
     log.append(thread, 1, 1, &notice_event("one")).unwrap();
@@ -914,7 +931,7 @@ async fn a_transient_store_error_never_skips_or_delivers_past_the_failed_event()
     let dir = tempfile::tempdir().unwrap();
     let thread = new_id();
     {
-        let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+        let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
         let (cmds, _sent) = mpsc::unbounded_channel();
         r.sessions.insert(thread, closing_session(thread, cmds));
         let (tx, mut out) = mpsc::unbounded_channel();
@@ -952,7 +969,7 @@ async fn a_transient_store_error_never_skips_or_delivers_past_the_failed_event()
         assert_eq!(hub_events(&mut out), [(4, "four".to_string())]);
         assert_eq!(unsent_seqs(&r, thread), [1, 2, 3, 4]);
     }
-    let r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     assert_eq!(unsent_seqs(&r, thread), [1, 2, 3, 4]);
     assert_eq!(r.log.next_seq(thread, 1), 5);
 }
@@ -1017,10 +1034,10 @@ async fn the_last_event_retries_without_more_output_before_the_session_ends() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");
     let thread = new_id();
-    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let (cmds, _sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     r.sessions.insert(thread, s);
     let (agent_tx, mut agent_rx) = mpsc::unbounded_channel();
     r.agent_tx = agent_tx;
@@ -1050,10 +1067,10 @@ async fn an_idle_session_accepts_a_held_prompt_after_storage_recovers_and_can_be
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");
     let thread = new_id();
-    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     r.sessions.insert(thread, s);
     fail_seq(&db, 1, true);
     r.on_agent(thread, AgentOut::Event(notice_event("earlier")), None);
@@ -1063,7 +1080,7 @@ async fn an_idle_session_accepts_a_held_prompt_after_storage_recovers_and_can_be
             spec: None,
             input: say("next"),
             settings: None,
-            delivery: Some("d".into())
+            id: "d".into(),
         },
         None
     ));
@@ -1080,13 +1097,13 @@ async fn a_session_stopped_by_persist_failures_restarts_its_held_prompt_instead_
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");
     let thread = new_id();
-    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.status = ThreadStatus::Running;
     r.sessions.insert(thread, s);
-    let (tx, mut out) = mpsc::unbounded_channel();
+    let (tx, _out) = mpsc::unbounded_channel();
     let tx = OutTx(tx);
     fail_seq(&db, 1, true);
     r.on_agent(thread, AgentOut::Event(notice_event("one")), Some(&tx));
@@ -1096,7 +1113,7 @@ async fn a_session_stopped_by_persist_failures_restarts_its_held_prompt_instead_
             spec: None,
             input: say("after recovery"),
             settings: None,
-            delivery: Some("d1".into()),
+            id: "d1".into(),
         },
         Some(&tx)
     ));
@@ -1116,10 +1133,7 @@ async fn a_session_stopped_by_persist_failures_restarts_its_held_prompt_instead_
         r.sessions.contains_key(&thread),
         "the held prompt did not restart a fresh session"
     );
-    assert!(
-        std::iter::from_fn(|| out.try_recv().ok())
-            .any(|(m, _)| matches!(m, RunnerMsg::Took { delivery } if delivery == "d1"))
-    );
+    assert_eq!(r.sessions[&thread].handed[0].id, "d1");
 }
 
 #[tokio::test]
@@ -1129,10 +1143,10 @@ async fn a_held_prompt_is_released_when_a_turn_ends_in_error() {
     let thread = new_id();
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.status = ThreadStatus::Starting;
     r.sessions.insert(thread, s);
-    let (tx, mut out) = mpsc::unbounded_channel();
+    let (tx, _out) = mpsc::unbounded_channel();
     let tx = OutTx(tx);
     assert!(r.send(
         commands::Send {
@@ -1140,7 +1154,7 @@ async fn a_held_prompt_is_released_when_a_turn_ends_in_error() {
             spec: None,
             input: say("after error"),
             settings: None,
-            delivery: Some("d1".into()),
+            id: "d1".into(),
         },
         Some(&tx)
     ));
@@ -1150,10 +1164,7 @@ async fn a_held_prompt_is_released_when_a_turn_ends_in_error() {
         matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("after error")),
         "a held prompt stayed stranded after the turn ended in error"
     );
-    assert!(
-        std::iter::from_fn(|| out.try_recv().ok())
-            .any(|(m, _)| matches!(m, RunnerMsg::Took { delivery } if delivery == "d1"))
-    );
+    assert_eq!(r.sessions[&thread].handed[0].id, "d1");
 }
 
 #[tokio::test]
@@ -1163,7 +1174,7 @@ async fn a_new_prompt_waits_behind_already_held_prompts() {
     let thread = new_id();
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.status = ThreadStatus::Starting;
     r.sessions.insert(thread, s);
     let (tx, _out) = mpsc::unbounded_channel();
@@ -1175,7 +1186,7 @@ async fn a_new_prompt_waits_behind_already_held_prompts() {
                 spec: None,
                 input: say(msg),
                 settings: None,
-                delivery: Some(d.into()),
+                id: d.into(),
             },
             Some(&tx)
         ));
@@ -1189,7 +1200,7 @@ async fn a_new_prompt_waits_behind_already_held_prompts() {
             spec: None,
             input: say("m3"),
             settings: None,
-            delivery: Some("d3".into()),
+            id: "d3".into(),
         },
         Some(&tx)
     ));
@@ -1210,7 +1221,7 @@ async fn a_held_prompt_with_a_changed_spec_restarts_the_session_on_release() {
     let thread = new_id();
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.status = ThreadStatus::Running;
     s.interrupting = true;
     s.spec.tools = tools_named(&["github.pr.list"]);
@@ -1225,7 +1236,7 @@ async fn a_held_prompt_with_a_changed_spec_restarts_the_session_on_release() {
             spec: Some(next),
             input: say("with new tools"),
             settings: None,
-            delivery: Some("d1".into()),
+            id: "d1".into(),
         },
         Some(&tx)
     ));
@@ -1249,10 +1260,10 @@ async fn pending_events_hold_off_parking_and_runner_updates() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");
     let thread = new_id();
-    let mut r = runner_with(EventLog::open(Some(dir.path()), false).unwrap());
+    let mut r = runner_with(EventLog::open(Some(dir.path()), false, None).unwrap());
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
-    s.parking = false;
+    s.ending = None;
     s.status = ThreadStatus::Idle;
     s.idle_since = Some(std::time::Instant::now() - Duration::from_secs(3600));
     r.sessions.insert(thread, s);
@@ -1260,9 +1271,9 @@ async fn pending_events_hold_off_parking_and_runner_updates() {
     r.upgrade.offered(Some("other-build".into()));
     fail_seq(&db, 1, true);
     r.on_agent(thread, AgentOut::Event(notice_event("held")), None);
-    r.park_idle();
+    r.park_idle(None);
     assert!(
-        !r.sessions[&thread].parking && sent.try_recv().is_err(),
+        r.sessions[&thread].ending.is_none() && sent.try_recv().is_err(),
         "park_idle stopped a session with unpersisted events"
     );
     r.update();
@@ -1321,7 +1332,7 @@ fn replayed_seqs(out: &mut mpsc::UnboundedReceiver<term::OutItem>) -> Vec<i64> {
 fn batched_unsent_reads_small_pages_in_order_for_both_stores() {
     for serving in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let log = EventLog::open(Some(dir.path()), serving).unwrap();
+        let log = EventLog::open(Some(dir.path()), serving, None).unwrap();
         let first = new_id();
         let second = new_id();
         for seq in 1..=150 {
@@ -1388,7 +1399,7 @@ async fn replay_redelivers_unacked_events_after_a_disconnect_for_both_stores() {
         let mut r = if serving {
             test_runner(dir.path())
         } else {
-            runner_with(EventLog::open(Some(dir.path()), false).unwrap())
+            runner_with(EventLog::open(Some(dir.path()), false, None).unwrap())
         };
         let thread = new_id();
         if serving {
@@ -1480,7 +1491,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
         let mut s = closing_session(thread, cmds);
         s.agent = agent;
         s.status = ThreadStatus::Starting;
-        s.parking = false;
+        s.ending = None;
         r.sessions.insert(thread, s);
         let (tx, mut out) = mpsc::unbounded_channel();
         let tx = OutTx(tx);
@@ -1490,7 +1501,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
                 spec: None,
                 input: say("sent before stop"),
                 settings: None,
-                delivery: Some("d1".into()),
+                id: "d1".into(),
             },
             Some(&tx)
         ));
@@ -1512,6 +1523,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         };
         r.on_agent(thread, AgentOut::Event(done), Some(&tx));
         r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
@@ -1538,10 +1550,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
         assert!(msgs.iter().any(
             |m| matches!(m, RunnerMsg::Event { event: Event::Unread { item: unread }, .. } if *unread == item)
         ));
-        assert!(
-            msgs.iter()
-                .any(|m| matches!(m, RunnerMsg::Took { delivery } if delivery == "d1"))
-        );
+        assert_eq!(item, "d1:input");
     }
 }
 
@@ -1553,7 +1562,7 @@ async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
     let idle = new_id();
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(idle, cmds);
-    s.parking = false;
+    s.ending = None;
     r.sessions.insert(idle, s);
     let gone = new_id();
     let (tx, mut out) = mpsc::unbounded_channel();
@@ -1584,7 +1593,7 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
     let (cmds, mut sent) = mpsc::unbounded_channel();
     let mut s = closing_session(thread, cmds);
     s.status = ThreadStatus::Starting;
-    s.parking = false;
+    s.ending = None;
     r.sessions.insert(thread, s);
     let (tx, mut out) = mpsc::unbounded_channel();
     let tx = OutTx(tx);
@@ -1601,7 +1610,7 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
             spec: None,
             input: picture.clone(),
             settings: None,
-            delivery: Some("d1".into()),
+            id: "d1".into(),
         },
         Some(&tx)
     ));
@@ -1636,6 +1645,186 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
     );
     assert!(
         shown < read && read < ended && shown.is_some(),
+        "{events:?}"
+    );
+}
+
+fn events_of(out: &mut mpsc::UnboundedReceiver<crate::term::OutItem>) -> Vec<Event> {
+    std::iter::from_fn(|| out.try_recv().ok())
+        .filter_map(|(m, _)| {
+            let corra_proto::runner::RunnerMsg::Event { event, .. } = m else {
+                return None;
+            };
+            Some(event)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_its_session_never_took_is_not_lost_when_the_session_ends() {
+    let handed = |ends: fn(&mut Session)| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.ending = None;
+        r.sessions.insert(thread, s);
+        assert!(r.send(
+            commands::Send {
+                thread,
+                id: "d1".into(),
+                spec: None,
+                input: say("hello"),
+                settings: None,
+            },
+            None
+        ));
+        ends(r.sessions.get_mut(&thread).unwrap());
+        (dir, r, thread, sent)
+    };
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+
+    let (_dir, mut r, thread, _sent) = handed(|_| {});
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+    assert_eq!(r.sessions[&thread].handed[0].input, say("hello"));
+    assert!(events_of(&mut out).is_empty());
+
+    let (_dir, mut r, thread, _sent) = handed(|_| {});
+    let error = Some("no such program".to_string());
+    r.on_agent(thread, AgentOut::Exited { error }, Some(&tx));
+    let events = events_of(&mut out);
+    assert!(
+        matches!(&events[0], Event::TurnStarted { turn, input, .. } if turn == "d1" && *input == say("hello")),
+        "{events:?}"
+    );
+    assert!(
+        matches!(&events[1], Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(e), .. } if e == "no such program"),
+        "{events:?}"
+    );
+
+    let (_dir, mut r, thread, _sent) = handed(|s| s.ending = Some(Ending::Asked));
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+    assert!(
+        !r.sessions.contains_key(&thread),
+        "a session told to stop started again"
+    );
+    let events = events_of(&mut out);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Unread { item } if item == "d1:input")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_the_agent_hands_back_unseen_still_shows_its_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    r.sessions.insert(thread, s);
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            id: "d1".into(),
+            spec: None,
+            input: say("hello"),
+            settings: None,
+        },
+        Some(&tx)
+    ));
+    let unread = Event::Unread {
+        item: "d1:input".into(),
+    };
+    r.on_agent(thread, AgentOut::Event(unread), Some(&tx));
+    let events = events_of(&mut out);
+    let at = |f: &dyn Fn(&Event) -> bool| events.iter().position(f);
+    let shown = at(
+        &|e| matches!(e, Event::ItemCompleted { item, .. } if matches!(&item.body, ItemBody::UserMessage { content } if *content == say("hello"))),
+    );
+    let unread = at(&|e| matches!(e, Event::Unread { .. }));
+    assert!(shown.is_some() && shown < unread, "{events:?}");
+    assert!(r.sessions[&thread].handed.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_that_already_ran_is_not_run_again_after_the_runner_restarts() {
+    use corra_proto::runner::RunnerMsg;
+    for serving in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let thread = new_id();
+        let open = || runner_with(EventLog::open(Some(dir.path()), serving, None).unwrap());
+        let mut r = open();
+        let (cmds, _sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        let spec = s.spec.clone();
+        s.ending = None;
+        r.sessions.insert(thread, s);
+        r.on_agent(
+            thread,
+            AgentOut::Event(turn_started("d1", &say("hello"))),
+            None,
+        );
+        drop(r);
+        let mut r = open();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+        assert!(r.send(
+            commands::Send {
+                thread,
+                id: "d1".into(),
+                spec: Some(spec),
+                input: say("hello"),
+                settings: None,
+            },
+            Some(&tx)
+        ));
+        assert!(r.sessions.is_empty(), "serving {serving}: it ran twice");
+        assert!(
+            matches!(out.try_recv(), Ok((RunnerMsg::Took { delivery }, _)) if delivery == "d1")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_an_idle_agent_ignores_goes_back_instead_of_holding_the_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    r.sessions.insert(thread, s);
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    assert!(r.send(
+        commands::Send {
+            thread,
+            id: "d1".into(),
+            spec: None,
+            input: say("hello"),
+            settings: None,
+        },
+        Some(&tx)
+    ));
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    r.park_idle(Some(&tx));
+    assert!(events_of(&mut out).is_empty(), "it went back too soon");
+    r.sessions.get_mut(&thread).unwrap().idle_since =
+        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61));
+    r.park_idle(Some(&tx));
+    let events = events_of(&mut out);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Unread { item } if item == "d1:input")),
         "{events:?}"
     );
 }

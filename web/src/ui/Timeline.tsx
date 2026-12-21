@@ -250,7 +250,7 @@ export function TurnBlock(props: {
               <pre class="mt-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-mute">{props.turn.error}</pre>
             </details>
           </Show>
-          <Show when={props.turn.error?.includes('saved conversation was kept')}>
+          <Show when={props.turn.sessionLost}>
             <div class="mt-2.5">
               <Btn
                 small

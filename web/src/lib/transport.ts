@@ -8,9 +8,11 @@ let conn: Conn | null = null
 const [activeConn, setActiveConn] = createSignal<Conn | null>(null)
 
 export function useConn(next: Conn | null) {
-  conn?.close()
+  const unanswered = conn?.close() ?? []
   conn = next
   setActiveConn(next)
+  if (next) next.takeOver(unanswered)
+  else for (const u of unanswered) u.reject(new Error('Lost the connection'))
 }
 
 export function hasUnsentCalls(): boolean {

@@ -53,14 +53,15 @@ export function NewThread(props: { project?: string }) {
     const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
     return t ? state.projects[t.project] : undefined
   }
+  const wantedProject = (list: Project[]) => {
+    const found = list.find((p) => p.name === wantedName())
+    return found ?? (props.project ? undefined : (recentProject() ?? list[0]))
+  }
   createEffect(() => {
     if (pinned() || !loaded()) return
     const list = projects()
     if (!list.length) return
-    const wanted = wantedName()
-    const target = (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
-    if (!target) return
-    setSelectedId(target.id)
+    setSelectedId(wantedProject(list)?.id)
     setPinned(true)
   })
   createEffect(
@@ -90,9 +91,9 @@ export function NewThread(props: { project?: string }) {
       const id = selectedId()
       return id ? list.find((p) => p.id === id) : undefined
     }
-    const wanted = wantedName()
-    return (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
+    return wantedProject(list)
   })
+  const missing = () => (props.project && loaded() ? `No project is called ${props.project}` : '')
   const machine = () => (project() ? projectMachine(project()!) : undefined)
   const makes = () => !!providerOf(project()?.provider)?.creates_machines
   const home = () => (project() ? projectFolder(project()!) : '~')
@@ -343,24 +344,26 @@ export function NewThread(props: { project?: string }) {
               <Menu label="Project" items={projectItems()} class={pill}>
                 <span class="text-mute max-md:hidden">Project</span>
                 <ProjectIcon project={project()} size={16} />
-                <span class="max-w-40 truncate font-medium">{project()?.name ?? ''}</span>
+                <span class="max-w-40 truncate font-medium">{project()?.name ?? 'Choose a project'}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
-              <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
-                <span class="text-mute max-md:hidden">on</span>
-                <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0 text-mute" />
-                <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
-                  {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
+              <Show when={project()} fallback={<span class="min-w-0 truncate text-[13px] text-mute">{missing()}</span>}>
+                <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
+                  <span class="text-mute max-md:hidden">on</span>
+                  <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0 text-mute" />
+                  <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
+                    {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
+                  </span>
+                  <Show when={machine()}>
+                    {(m) => (
+                      <>
+                        <span class="text-faint max-md:hidden">·</span>
+                        <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
+                      </>
+                    )}
+                  </Show>
                 </span>
-                <Show when={machine()}>
-                  {(m) => (
-                    <>
-                      <span class="text-faint max-md:hidden">·</span>
-                      <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
-                    </>
-                  )}
-                </Show>
-              </span>
+              </Show>
               <Menu
                 label="Agent"
                 align="end"

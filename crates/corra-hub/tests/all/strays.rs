@@ -169,6 +169,7 @@ async fn a_push_waiting_between_turns_keeps_the_thread_waiting() {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await

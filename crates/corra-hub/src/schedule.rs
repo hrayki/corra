@@ -329,13 +329,18 @@ async fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
     }
 }
 
-async fn claim_compaction(hub: &Hub, thread: ThreadId, c: CacheUse) -> bool {
-    let claimed = hub
+async fn mark_compacted(hub: &Hub, thread: ThreadId, only_as: Option<CacheUse>) -> bool {
+    let marked = hub
         .db()
         .write(move |conn| -> rusqlite::Result<usize> {
             let n = conn.execute(
-                "UPDATE threads SET cache_tried = 1 WHERE id = ?1 AND cache_tokens = ?2 AND cache_at = ?3 AND cache_tried = 0",
-                params![thread.to_string(), c.tokens as i64, c.at],
+                "UPDATE threads SET cache_tried = 1 WHERE id = ?1 AND cache_tokens IS NOT NULL AND cache_tried = 0
+                   AND (?2 IS NULL OR cache_tokens = ?2 AND cache_at = ?3)",
+                params![
+                    thread.to_string(),
+                    only_as.map(|c| c.tokens as i64),
+                    only_as.map(|c| c.at)
+                ],
             )?;
             if n > 0 {
                 corra_core::changes::note(
@@ -347,13 +352,21 @@ async fn claim_compaction(hub: &Hub, thread: ThreadId, c: CacheUse) -> bool {
             Ok(n)
         })
         .await;
-    match claimed {
+    match marked {
         Ok(n) => n > 0,
         Err(e) => {
             tracing::warn!(%thread, "couldn't record the thread's cache use: {e:#}");
             false
         }
     }
+}
+
+async fn claim_compaction(hub: &Hub, thread: ThreadId, c: CacheUse) -> bool {
+    mark_compacted(hub, thread, Some(c)).await
+}
+
+pub async fn note_compacted(hub: &Hub, thread: ThreadId) {
+    mark_compacted(hub, thread, None).await;
 }
 
 pub async fn note_cache_use(hub: &Hub, thread: ThreadId, tokens: u64, at: i64) {
@@ -415,7 +428,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         };
         if t.hidden_at.is_some()
             || t.settled_at.is_some()
-            || crate::usage::blocked(hub, t.agent, now).await
+            || crate::usage::blocked(hub, &t, now).await
             || t.status != ThreadStatus::Idle
             || !hub.queued(thread).await.is_empty()
             || planned_continue(hub, thread).await.is_some()

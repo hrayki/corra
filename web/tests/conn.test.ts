@@ -498,3 +498,35 @@ test('create_thread with a v7 client_id resends on reconnect and reports unsent 
   conn.close()
   mock.timers.reset()
 })
+
+test('a send left unanswered when the app switches connection goes out on the new one with the same id', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const connect = () =>
+    new Conn(
+      () => '/app',
+      () => {},
+      () => {},
+    )
+  const old = connect()
+  latest().open()
+  const starting = old.call({ op: 'create_thread', project: 'p', input: [], client_id: 'c9' } as never)
+  const listing = old.call({ op: 'list_env' } as never)
+  const lost = assert.rejects(listing, /Lost the connection/)
+  const next = connect()
+  next.takeOver(old.close())
+  assert.equal(old.hasUnsent(), false)
+  assert.equal(next.hasUnsent(), true)
+  await lost
+  const socket = latest()
+  socket.open()
+  const sent = bodies(socket).filter((b) => b.op !== 'ping')
+  assert.deepEqual(
+    sent.map((b) => [b.op, b.client_id]),
+    [['create_thread', 'c9']],
+  )
+  socket.reply(sent[0].id, { id: 'c9' })
+  assert.deepEqual(await starting, { id: 'c9' })
+  next.close()
+  mock.timers.reset()
+})

@@ -119,6 +119,7 @@ async fn turn(s: &Setup, thread: ThreadId, id: &str, anchor: Option<&str>) {
             anchor: anchor.map(String::from),
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         s.hub.append(thread, None, now_ms(), e).await.unwrap();

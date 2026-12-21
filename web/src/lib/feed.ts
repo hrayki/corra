@@ -14,7 +14,6 @@ import { buildView, emptyView, foldHasSeq, foldKey, patchItemDetail, type FoldVi
 import { call } from './transport'
 
 const TAIL = 4
-const STOP_RETURNS = 60_000
 const CACHE_SAVE_MS = 250
 const CACHE_INITIAL_SAVE_MS = 80
 
@@ -29,7 +28,7 @@ const subGen = new Map<string, number>()
 const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
-const stoppedAt = new Map<string, number>()
+const stoppedAfter = new Map<string, number>()
 let pendingId = 0
 
 function trim(keep?: string) {
@@ -129,7 +128,7 @@ export function takeRestored(thread: string): DraftRestore | null {
 }
 
 export async function stopThread(thread: string) {
-  stoppedAt.set(thread, Date.now())
+  stoppedAfter.set(thread, eventsOf(thread).at(-1)?.seq ?? 0)
   const { unsent } = await call({ op: 'interrupt', thread })
   const back = new Set(unsent.map((q) => JSON.stringify(q.input)))
   setState(
@@ -145,18 +144,14 @@ export async function stopThread(thread: string) {
 }
 
 function returnUnread(thread: string, fresh: StoredEvent[]) {
-  const at = stoppedAt.get(thread)
-  if (!at) return
-  if (Date.now() - at > STOP_RETURNS) {
-    stoppedAt.delete(thread)
-    return
-  }
+  const after = stoppedAfter.get(thread)
+  if (after === undefined) return
   const v = state.views[thread]
   if (!v) return
   const parts: InputPart[][] = []
   for (const e of fresh) {
-    if (e.kind === 'turn_completed') stoppedAt.delete(thread)
-    if (e.kind !== 'unread' || e.ts < at) continue
+    if (e.kind === 'turn_completed' && e.outcome !== 'interrupted') stoppedAfter.delete(thread)
+    if (e.kind !== 'unread' || e.seq <= after) continue
     for (const t of v.turns) {
       if (`${t.id}:input` === e.item) parts.push(t.input)
       for (const x of t.entries)

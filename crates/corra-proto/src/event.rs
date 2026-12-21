@@ -99,6 +99,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         summary: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session_lost: bool,
     },
     SettingsChanged {
         settings: AgentSettings,
@@ -111,9 +113,6 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         context: Option<ContextUse>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        rate_limit: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         background: Option<i64>,
@@ -155,13 +154,30 @@ impl Event {
         matches!(self, Event::Status { .. })
     }
 
+    pub fn message(&self) -> Option<&str> {
+        if let Event::TurnStarted {
+            turn, cause: None, ..
+        } = self
+        {
+            return Some(turn);
+        }
+        let Event::ItemCompleted { item, .. } = self else {
+            return None;
+        };
+        let ItemBody::UserMessage { .. } = item.body else {
+            return None;
+        };
+        item.id
+            .strip_suffix(":input")
+            .filter(|_| item.parent.is_none())
+    }
+
     pub fn work(work: Vec<BackgroundWork>) -> Event {
         let agents = work.iter().map(|w| w.id.clone()).collect();
         let working = work.iter().filter(|w| w.kind == WorkKind::Agent).count() as u32;
         let commands = work.iter().filter(|w| w.kind == WorkKind::Command).count() as u32;
         Event::Status {
             context: None,
-            rate_limit: None,
             background: None,
             agents: Some(agents),
             working: Some(working),
@@ -322,6 +338,20 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelUsage>,
+}
+
+impl Usage {
+    pub fn of_model(&self, model: String) -> ModelUsage {
+        ModelUsage {
+            model,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            cost_usd: self.cost_usd,
+            reasoning_tokens: self.reasoning_tokens,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -256,7 +256,7 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         dir.path().to_path_buf(),
         corra_hub::blobs::Store::new(dir.path(), None),
     );
-    corra_hub::lifecycle::on_chatgpt_signed_in(Arc::downgrade(&hub));
+    corra_hub::lifecycle::on_chatgpt_login(Arc::downgrade(&hub));
     hub.point_chatgpt_at(&base, &base);
     (dir, hub, fake)
 }
@@ -849,6 +849,45 @@ async fn cancelling_sign_in_during_the_token_exchange_never_saves_it() {
 }
 
 #[tokio::test]
+async fn cancelling_sign_in_while_it_is_being_saved_leaves_you_signed_out() {
+    let (dir, hub, fake) = rig().await;
+    fake.lock().unwrap().approved = true;
+    let (arrived, gate) = held_exchange(&fake);
+    hub.chatgpt().start().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the exchange reaches OpenAI");
+    tokio::time::resume();
+    let other = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    gate.notify_one();
+    let saving = async {
+        while tokio::time::timeout(Duration::from_millis(50), hub.chatgpt().credentials(false))
+            .await
+            .is_ok()
+        {}
+    };
+    tokio::time::timeout(Duration::from_secs(5), saving)
+        .await
+        .expect("the sign-in is being saved");
+    let cancel = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.chatgpt().cancel().await }
+    });
+    tokio::task::yield_now().await;
+    other.execute_batch("ROLLBACK").unwrap();
+    cancel.await.unwrap();
+    assert!(
+        hub.chatgpt().credentials(false).await.is_err(),
+        "the cancelled sign-in was saved"
+    );
+    assert_eq!(
+        hub.chatgpt().status().await,
+        ChatgptSignIn::SignedOut { error: None }
+    );
+}
+
+#[tokio::test]
 async fn a_failed_exchange_retries_the_same_code_without_polling_again() {
     let (_dir, hub, fake) = rig().await;
     fake.lock().unwrap().approved = true;
@@ -898,55 +937,43 @@ async fn a_stale_token_and_a_recent_refresh_skip_the_refresh_openai_would_duplic
 }
 
 #[tokio::test]
-async fn the_usage_fingerprint_follows_only_the_active_login() {
+async fn the_usage_account_follows_only_the_active_login() {
     let (_dir, hub, fake) = rig().await;
     signed_in(&hub, &fake).await;
-    let fingerprint = |part: Option<String>| {
-        let hub = hub.clone();
-        async move {
-            hub.secrets()
-                .usage_fingerprint(part, AgentKind::Codex)
-                .await
-                .unwrap()
-        }
-    };
-    let part = hub.chatgpt().account_part().await;
-    let signed_in_fp = fingerprint(part.clone()).await;
+    let account = || async { hub.hub_account(AgentKind::Codex).await.unwrap() };
+    let signed_in_fp = account().await;
     hub.secrets().set("openai.api_key", "sk-one").await.unwrap();
-    assert_eq!(
-        fingerprint(hub.chatgpt().account_part().await).await,
-        signed_in_fp
-    );
+    assert_eq!(account().await, signed_in_fp);
     hub.secrets().set("openai.api_key", "sk-two").await.unwrap();
     assert_eq!(
-        fingerprint(hub.chatgpt().account_part().await).await,
+        account().await,
         signed_in_fp,
-        "rotating an unused fallback key changed the fingerprint"
+        "rotating an unused fallback key changed the account"
     );
 
     hub.chatgpt().sign_out().await.unwrap();
-    let key_fp = fingerprint(None).await;
+    let key_fp = account().await;
     assert_ne!(key_fp, signed_in_fp);
     hub.secrets()
         .set("openai.api_key", "sk-three")
         .await
         .unwrap();
-    assert_ne!(fingerprint(None).await, key_fp);
+    assert_ne!(account().await, key_fp);
 
     hub.secrets()
         .set("codex.access_token", "token-one")
         .await
         .unwrap();
-    let token_fp = fingerprint(None).await;
+    let token_fp = account().await;
     hub.secrets()
         .set("openai.api_key", "sk-four")
         .await
         .unwrap();
-    assert_eq!(fingerprint(None).await, token_fp);
+    assert_eq!(account().await, token_fp);
     hub.secrets()
         .set("codex.access_token", "token-two")
         .await
         .unwrap();
-    assert_ne!(fingerprint(None).await, token_fp);
+    assert_ne!(account().await, token_fp);
     let _ = fake;
 }

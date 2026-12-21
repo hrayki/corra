@@ -42,6 +42,7 @@ pub(super) fn detached(
             tools: vec![],
             repos: vec![],
             agent_env: env,
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,

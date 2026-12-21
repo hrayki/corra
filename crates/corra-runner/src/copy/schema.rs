@@ -63,8 +63,13 @@ fn add_local_tables(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn add_messages(tx: &Transaction) -> Result<()> {
+    crate::local::queue::add_messages(tx)?;
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[add_queued_sends, add_local_tables];
+const MIGRATIONS: &[Migration] = &[add_queued_sends, add_local_tables, add_messages];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

@@ -79,7 +79,7 @@ struct Attempt {
 }
 
 type Publish = Box<dyn Fn(ChatgptSignIn) + Send + Sync>;
-type SignedInHook = Arc<dyn Fn() + Send + Sync>;
+type LoginHook = Arc<dyn Fn() + Send + Sync>;
 
 pub struct ChatgptAuth {
     issuer: Mutex<String>,
@@ -89,7 +89,7 @@ pub struct ChatgptAuth {
     writing: tokio::sync::Mutex<()>,
     last_refresh: Mutex<Option<tokio::time::Instant>>,
     publish: Publish,
-    on_signed_in: Mutex<Option<SignedInHook>>,
+    on_login: Mutex<Option<LoginHook>>,
 }
 
 #[derive(Clone)]
@@ -116,12 +116,12 @@ impl ChatgptAuth {
             writing: tokio::sync::Mutex::new(()),
             last_refresh: Mutex::new(None),
             publish: Box::new(publish),
-            on_signed_in: Mutex::new(None),
+            on_login: Mutex::new(None),
         }
     }
 
-    pub fn set_on_signed_in(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *self.on_signed_in.lock().unwrap() = Some(Arc::new(hook));
+    pub fn set_on_login(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_login.lock().unwrap() = Some(Arc::new(hook));
     }
 
     pub fn point_at(&self, issuer: &str, backend: &str) {
@@ -248,7 +248,19 @@ impl Chatgpt {
     }
 
     async fn publish(&self) {
-        (self.auth.publish)(self.status().await);
+        let status = self.status().await;
+        let ended = matches!(status, ChatgptSignIn::Ended { .. });
+        (self.auth.publish)(status);
+        if ended {
+            self.login_changed();
+        }
+    }
+
+    fn login_changed(&self) {
+        let hook = self.auth.on_login.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub async fn start(&self) -> Result<ChatgptSignIn> {
@@ -309,6 +321,7 @@ impl Chatgpt {
 
     pub async fn cancel(&self) {
         self.auth.bump_generation();
+        drop(self.auth.writing.lock().await);
         self.auth.set_error(None);
         self.publish().await;
     }
@@ -366,25 +379,31 @@ impl Chatgpt {
         if self.auth.generation() != generation {
             return;
         }
+        let before = self.stored().await.unwrap_or_default();
         if let Err(e) = self.save(&record).await {
             drop(writing);
             return self
                 .fail_poll(generation, format!("Couldn't save the sign-in: {e:#}"))
                 .await;
         }
-        {
+        let cancelled = {
             let mut flow = self.auth.flow.lock().unwrap();
-            if flow.0 != generation {
-                return;
+            let cancelled = flow.0 != generation;
+            if !cancelled {
+                flow.1 = None;
             }
-            flow.1 = None;
+            cancelled
+        };
+        if cancelled {
+            if let Err(e) = self.save(&before).await {
+                tracing::warn!("couldn't undo a cancelled ChatGPT sign-in: {e:#}");
+            }
+            return;
         }
         drop(writing);
         self.auth.set_error(None);
         self.publish().await;
-        if let Some(hook) = self.auth.on_signed_in.lock().unwrap().clone() {
-            hook();
-        }
+        self.login_changed();
     }
 
     async fn poll_once(

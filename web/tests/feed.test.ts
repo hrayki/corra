@@ -675,3 +675,45 @@ test('inactive thread history is bounded while active and folding threads stay a
   assert.equal(oldSub!.after_ts, 1002)
   await page.close()
 })
+
+test('words an agent had not read when stopped come back however long it takes to stop and whatever its clock says', async () => {
+  const page = await browser.newPage()
+  await page.clock.install({ time: 10_000_000 })
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      const ok = msg.op === 'interrupt' ? { unsent: [] } : msg.op === 'subscribe' ? { last_seq: 1 } : null
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const back = (turn: string, seq: number): StoredEvent[] => [
+    turnStart(seq, turn),
+    { seq: seq + 1, ts: 1000, kind: 'unread', item: `${turn}:input` },
+    { seq: seq + 2, ts: 1000, kind: 'turn_completed', turn, outcome: 'interrupted' },
+  ]
+  const restored = await page.evaluate(
+    async ({ base, payload }) => {
+      const { started, stopped } = JSON.parse(payload) as { started: StoredEvent[]; stopped: StoredEvent[][] }
+      await window.feedApi.connect(`${base.replace('http', 'ws')}app`)
+      window.feedApi.openThread('t1')
+      window.feedApi.receiveFeed({ t: 'events', thread: 't1', events: started })
+      while (!window.feedApi.eventsOf('t1').length) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      await window.feedApi.stopThread('t1')
+      const restored: unknown[] = []
+      for (const events of stopped) {
+        window.feedApi.receiveFeed({ t: 'events', thread: 't1', events })
+        let back = window.feedApi.takeRestored('t1')
+        while (!back) {
+          await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+          back = window.feedApi.takeRestored('t1')
+        }
+        restored.push(back.parts)
+      }
+      return restored
+    },
+    { base, payload: JSON.stringify({ started: [turnStart(1, 'running')], stopped: [back('second', 2), back('third', 5)] }) },
+  )
+  assert.deepEqual(restored, [[[{ type: 'text', text: 'second' }]], [[{ type: 'text', text: 'third' }]]])
+  await page.close()
+})

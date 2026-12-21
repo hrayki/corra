@@ -176,6 +176,7 @@ async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -1084,7 +1085,7 @@ async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub()
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(tables, vec!["event_queue".to_string()]);
+    assert_eq!(tables, ["event_queue", "messages"]);
     abort_runner(runner).await;
 }
 

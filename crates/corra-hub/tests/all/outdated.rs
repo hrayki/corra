@@ -393,6 +393,7 @@ async fn ran(rig: &Rig, thread: ThreadId, ts: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         rig.hub.append(thread, None, ts, event).await.unwrap();

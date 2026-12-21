@@ -5,7 +5,6 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentRequest } from '../proto/AgentRequest'
 import type { RequestResponse } from '../proto/RequestResponse'
 import type { TurnOutcome } from '../proto/TurnOutcome'
-import type { Usage } from '../proto/Usage'
 import type { Delta } from '../proto/Delta'
 import type { NoticeLevel } from '../proto/NoticeLevel'
 import type { RepoCheckpoint } from '../proto/RepoCheckpoint'
@@ -57,9 +56,9 @@ export type TurnView = {
   entries: Entry[]
   after: Entry[]
   outcome?: TurnOutcome
-  usage?: Usage
   error?: string
   summary?: string
+  sessionLost?: boolean
   resetsAt?: number
   ended?: number
   anchored?: boolean
@@ -289,9 +288,9 @@ export function apply(v: ThreadView, e: StoredEvent) {
       const t = turnOf(v, e.turn, e.ts)
       if (!t) break
       t.outcome = e.outcome
-      t.usage = e.usage
       t.error = e.error
       t.summary = e.summary
+      t.sessionLost = e.session_lost
       t.resetsAt = e.resets_at
       t.ended = e.ts
       t.anchored = !!e.anchor

@@ -463,7 +463,6 @@ pub(super) fn running_agents(ctx: &SessionCtx, st: &State) {
         .collect();
     ctx.out.event(Event::Status {
         context: None,
-        rate_limit: None,
         background: None,
         agents: Some(tools),
         working: Some(st.working),

@@ -44,7 +44,14 @@ async function inflate(buf: ArrayBuffer): Promise<string> {
   return new Response(stream).text()
 }
 
+export type Unanswered = {
+  body: AppCall
+  resolve: (v: unknown) => void
+  reject: (e: Error) => void
+}
+
 type Pending = {
+  body?: AppCall
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   text: string
@@ -431,34 +438,48 @@ export class Conn {
     if (watch) this.watchCall(id, p, this.rxSeq)
   }
 
-  close() {
+  close(): Unanswered[] {
     this.stopped = true
     clearTimeout(this.retry)
     clearTimeout(this.heartbeat)
     clearTimeout(this.connectTimer)
     clearTimeout(this.probing)
     clearTimeout(this.quickTimer)
-    for (const p of this.pending.values()) clearTimeout(p.timer)
+    const unanswered: Unanswered[] = []
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      if (p.again && p.body) unanswered.push({ body: p.body, resolve: p.resolve, reject: p.reject })
+      else p.reject(new Error('Lost the connection'))
+    }
+    this.pending.clear()
+    this.queue = []
     this.setUnsent(0)
     this.unlisten?.()
     this.ws?.close()
+    return unanswered
+  }
+
+  takeOver(unanswered: Unanswered[]) {
+    for (const { body, resolve, reject } of unanswered) this.start(body, resolve, reject)
   }
 
   call<C extends AppCall>(body: C): Promise<Reply<C>> {
+    return new Promise<Reply<C>>((resolve, reject) => this.start(body, resolve as (v: unknown) => void, reject))
+  }
+
+  private start(body: AppCall, resolve: (v: unknown) => void, reject: (e: Error) => void) {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
     const again = (body.op === 'send' || body.op === 'create_thread') && !!body.client_id
-    return new Promise<Reply<C>>((resolve, reject) => {
-      const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
-      if (this.ws?.readyState === OPEN) {
-        this.pending.set(id, p)
-        if (again) this.setUnsent((n) => n + 1)
-        this.transmit(id, p)
-      } else if (this.queue.length < 200) {
-        this.pending.set(id, p)
-        if (again) this.setUnsent((n) => n + 1)
-        this.queue.push(id)
-      } else reject(new Error('Not connected'))
-    })
+    const p: Pending = { body, resolve, reject, text, sent: false, again }
+    if (this.ws?.readyState === OPEN) {
+      this.pending.set(id, p)
+      if (again) this.setUnsent((n) => n + 1)
+      this.transmit(id, p)
+    } else if (this.queue.length < 200) {
+      this.pending.set(id, p)
+      if (again) this.setUnsent((n) => n + 1)
+      this.queue.push(id)
+    } else reject(new Error('Not connected'))
   }
 }

@@ -545,6 +545,7 @@ mod tests {
             anchor: None,
             resets_at,
             summary: None,
+            session_lost: false,
         }
     }
 

@@ -1,34 +1,31 @@
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
 
-use super::{HeldPrompt, OutTx, Runner, tell};
+use super::{Ending, HeldPrompt, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 
 pub(super) struct Send {
     pub(super) thread: ThreadId,
+    pub(super) id: String,
     pub(super) spec: Option<StartSpec>,
     pub(super) input: Vec<InputPart>,
     pub(super) settings: Option<AgentSettings>,
-    pub(super) delivery: Option<String>,
 }
 
 impl Runner {
     pub(super) fn send(&mut self, m: Send, out: Option<&OutTx>) -> bool {
         let Send {
             thread,
+            id,
             spec,
             input,
             settings,
-            delivery,
         } = m;
         self.upgrade.hold_off();
-        if self.seen(&delivery, out) {
+        if self.has_message(thread, &id, out) {
             return true;
         }
         let parked = self.parked.remove(&thread);
-        if self.held_contains(thread, &delivery) {
-            return true;
-        }
         let Some(s) = self.sessions.get_mut(&thread) else {
             let spec = match spec {
                 Some(spec) => {
@@ -42,54 +39,49 @@ impl Runner {
                         }
                         p
                     })
-                    .or_else(|| self.stored_spec(thread, settings)),
+                    .or_else(|| self.stored_spec(thread, settings.clone())),
             };
             let Some(spec) = spec else {
                 return false;
             };
-            self.start(spec, Some(input), out);
-            self.took(delivery, out);
+            let first = HeldPrompt {
+                id,
+                spec: Some(spec.clone()),
+                input,
+                settings,
+            };
+            self.start(spec, Some(first), out);
             return true;
         };
         let changed = spec.as_ref().is_some_and(|next| {
             matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) && s.spec_changed(next)
         });
         let starting = s.status == ThreadStatus::Starting;
-        if s.parking || s.stopping {
-            if s.held.is_empty() && spec.is_some() {
-                s.restart = spec.clone();
+        let prompt = HeldPrompt {
+            id,
+            spec,
+            input,
+            settings,
+        };
+        if s.ending.is_some() {
+            if s.held.is_empty() && prompt.spec.is_some() {
+                s.restart.clone_from(&prompt.spec);
             }
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.held.push(prompt);
         } else if s.interrupting
             || starting
             || !s.pending.is_empty()
             || !s.held.is_empty()
             || s.cmds.is_closed()
         {
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.held.push(prompt);
         } else if changed {
-            s.stopping = true;
-            s.parking = false;
-            s.restart = spec.clone();
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.ending = Some(Ending::Restarting);
+            s.restart.clone_from(&prompt.spec);
+            s.held.push(prompt);
             tell(&s.cmds, SessionCmd::Stop);
         } else {
-            self.send_to_session(thread, spec, input, settings, delivery, out);
+            self.send_to_session(thread, prompt);
         }
         true
     }
@@ -134,7 +126,7 @@ impl Runner {
         let turn = s.turn.clone();
         let returning = std::mem::take(&mut s.returning);
         for held in returning {
-            let id = uuid::Uuid::now_v7().to_string();
+            let id = held.id;
             let item = format!("{id}:input");
             let mut events = vec![];
             let own = turn.clone().unwrap_or_else(|| {
@@ -166,12 +158,12 @@ impl Runner {
                     anchor: None,
                     resets_at: None,
                     summary: None,
+                    session_lost: false,
                 });
             }
             for event in events {
                 self.on_agent(thread, crate::agents::AgentOut::Event(event), out);
             }
-            self.took(held.delivery, out);
         }
     }
 
@@ -206,6 +198,7 @@ impl Runner {
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
+            account: None,
             resume_at,
             context: None,
             shared: None,
@@ -218,33 +211,27 @@ impl Runner {
 
     pub(super) fn stop(&mut self, thread: ThreadId) {
         if let Some(s) = self.sessions.get_mut(&thread) {
-            s.stopping = true;
-            s.parking = false;
+            s.ending = Some(Ending::Asked);
         }
         self.cmd(thread, SessionCmd::Stop);
     }
 
-    fn held_contains(&self, thread: ThreadId, delivery: &Option<String>) -> bool {
-        let Some(d) = delivery else {
-            return false;
-        };
-        self.sessions
-            .get(&thread)
-            .is_some_and(|s| s.held.iter().any(|h| h.delivery.as_deref() == Some(d)))
-    }
-
-    fn seen(&self, delivery: &Option<String>, out: Option<&OutTx>) -> bool {
-        let Some(d) = delivery else {
-            return false;
-        };
-        if !self.took.contains(d) {
-            return false;
+    pub(super) fn has_message(&self, thread: ThreadId, id: &str, out: Option<&OutTx>) -> bool {
+        let here = self.sessions.get(&thread).is_some_and(|s| {
+            [&s.held, &s.handed, &s.returning]
+                .into_iter()
+                .flatten()
+                .any(|m| m.id == id)
+        });
+        if here {
+            return true;
         }
-        if let Some(out) = out {
+        let saved = self.log.has_message(id);
+        if saved && let Some(out) = out {
             out.send(RunnerMsg::Took {
-                delivery: d.clone(),
+                delivery: id.to_string(),
             });
         }
-        true
+        saved
     }
 }
