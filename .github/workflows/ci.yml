@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, hooks-ci]
+    branches: [main]
   pull_request:
   workflow_call:
     inputs:
@@ -84,7 +84,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec playwright install --only-shell chromium
       - run: scripts/check web
-      - if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+      - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web-dist
@@ -103,9 +103,9 @@ jobs:
           go-version: ${{ steps.tools.outputs.go }}
           cache-dependency-path: helpers/modal/go.sum
       - run: scripts/check modal
-      - if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+      - if: github.event_name != 'pull_request'
         run: scripts/release build dist modal
-      - if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+      - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: corra-modal
@@ -131,7 +131,7 @@ jobs:
       - run: scripts/check desktop
 
   build-hub:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+    if: github.event_name != 'pull_request'
     needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -171,7 +171,7 @@ jobs:
           retention-days: 1
 
   build-runner:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -211,7 +211,7 @@ jobs:
           retention-days: 1
 
   build-desktop:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/hooks-ci'
+    if: github.event_name != 'pull_request'
     needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 10
