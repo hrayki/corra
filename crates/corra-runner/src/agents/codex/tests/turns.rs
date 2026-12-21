@@ -502,8 +502,9 @@ async fn a_steer_still_in_flight_when_stop_lands_comes_back_instead_of_starting_
 }
 
 #[tokio::test]
-async fn subagents_seen_early_or_late_are_anchored_stopped_and_never_left_waiting() {
+async fn subagents_seen_early_are_anchored_and_a_late_approval_is_asked_on_the_last_turn() {
     let mut rig = start("child_late", key(), |_| {}, say("review it"));
+    rig.auto_answer = true;
     rig.until(|events| turn_completed(events) && texts(events).join("").contains("heard back"))
         .await;
     let (events, log, _) = rig.finish().await;
@@ -516,10 +517,25 @@ async fn subagents_seen_early_or_late_are_anchored_stopped_and_never_left_waitin
         replies(&log, 9401)
             .first()
             .map(|r| r["result"]["decision"].clone()),
-        Some(json!("cancel")),
-        "a background subagent's approval was left waiting: {log:?}"
+        Some(json!("accept")),
+        "a background subagent's approval never reached the user: {log:?}"
     );
-    assert_eq!(count(&events, |e| matches!(e, Event::Request { .. })), 0);
+    let first = events.iter().find_map(|o| {
+        let AgentOut::Event(Event::TurnStarted { turn, .. }) = o else {
+            return None;
+        };
+        Some(turn.clone())
+    });
+    let asked: Vec<_> = events
+        .iter()
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Request { turn, .. }) = o else {
+                return None;
+            };
+            Some(Some(turn.clone()))
+        })
+        .collect();
+    assert_eq!(asked, vec![first], "{events:#?}");
     assert_eq!(starts(&events), 1, "{events:#?}");
     assert!(
         nested(&events, "early child")

@@ -897,25 +897,9 @@ async fn on_request(
         };
         return rpc.reply(&id, decline).await;
     }
-    let turn = match (st.turns.open(), &child) {
-        (Some(t), _) => t.clone(),
-        (None, Some(_)) => {
-            let auto = bypassing(st) && kind != "item/tool/requestUserInput";
-            let reply = match kind {
-                "item/permissions/requestApproval" if auto => {
-                    json!({ "permissions": granted(&params["permissions"]), "scope": "turn" })
-                }
-                "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
-                "item/tool/requestUserInput" => json!({ "answers": {} }),
-                _ if auto => json!({ "decision": "accept" }),
-                _ => json!({ "decision": "cancel" }),
-            };
-            return rpc.reply(&id, reply).await;
-        }
-        (None, None) => match st.turns.last() {
-            Some(t) => t.clone(),
-            None => st.current_turn(ctx),
-        },
+    let turn = match (st.turns.open(), st.turns.last()) {
+        (Some(t), _) | (None, Some(t)) => t.clone(),
+        (None, None) => st.current_turn(ctx),
     };
     let route = Route { turn, child };
     match kind {
