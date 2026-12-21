@@ -524,6 +524,7 @@ async fn make_the_schema_fixture() {
     }
 
     fixture_disk(&hub).await;
+    fixture_modes(&hub, p.id).await;
 
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
     if out.exists() {
@@ -605,4 +606,128 @@ async fn the_current_fixture_keeps_the_disk_its_project_chose() {
         .find(|m| m.name == "fixture-disk-machine")
         .unwrap();
     assert_eq!(m.disk_gb, Some(80));
+}
+
+async fn fixture_modes(hub: &HubRef, project: ProjectId) {
+    for (agent, mode, title) in [
+        (AgentKind::Codex, "agent", "a codex thread in auto review"),
+        (
+            AgentKind::Opencode,
+            "docs",
+            "an opencode thread in a custom agent",
+        ),
+    ] {
+        let mut t = thread_row(project, None, title, None);
+        t.agent = agent;
+        t.settings = AgentSettings {
+            permission_mode: Some(mode.into()),
+            ..Default::default()
+        };
+        hub.db().insert_thread(&t).await.unwrap();
+    }
+    hub.set_pick(
+        AgentKind::Opencode,
+        &AgentSettings {
+            permission_mode: Some("docs".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn modes_by_title(hub: &HubRef) -> Vec<(String, Option<String>)> {
+    let mut all: Vec<(String, Option<String>)> = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|t| (1_764_100_000_000..1_764_100_000_100).contains(&t.created_at))
+        .map(|t| (t.title, t.settings.permission_mode))
+        .collect();
+    all.sort();
+    all
+}
+
+#[tokio::test]
+async fn stored_modes_move_onto_ones_their_harness_offers_and_moving_twice_changes_nothing() {
+    let dir = fixture_of("corra-v59.db");
+    let hub = migrate(dir.path()).await;
+    let want: Vec<(String, Option<String>)> = [
+        ("a claude thread in plan", "plan"),
+        ("a claude thread with codex's read-only", "default"),
+        (
+            "a claude thread with codex's workspace access",
+            "acceptEdits",
+        ),
+        ("a codex thread with claude's accept edits", "read-only"),
+        ("a codex thread with claude's auto", "agent"),
+        ("a codex thread with no mode", "agent"),
+        ("a codex thread with workspace access", "workspace-write"),
+        ("an antigravity thread with opencode's build", "acceptEdits"),
+        ("an opencode thread in a custom docs agent", "docs"),
+        ("an opencode thread with claude's default", "build"),
+    ]
+    .into_iter()
+    .map(|(t, m)| (t.to_string(), Some(m.to_string())))
+    .collect();
+    assert_eq!(modes_by_title(&hub).await, want);
+    let picked = |picks: Vec<AgentPick>| -> Vec<(AgentKind, Option<String>)> {
+        picks
+            .into_iter()
+            .map(|p| (p.agent, p.settings.permission_mode))
+            .collect()
+    };
+    let picks = picked(hub.picks().await);
+    assert_eq!(
+        picks,
+        [
+            (AgentKind::Claude, None),
+            (AgentKind::Antigravity, Some("acceptEdits".into())),
+            (AgentKind::Codex, Some("read-only".into())),
+            (AgentKind::Opencode, Some("docs".into())),
+        ]
+    );
+    drop(hub);
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let changes: i64 = c
+        .query_row("SELECT MAX(n) FROM changes", [], |r| r.get(0))
+        .unwrap();
+    c.pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(c);
+    let hub = migrate(dir.path()).await;
+    assert_eq!(modes_by_title(&hub).await, want);
+    assert_eq!(picked(hub.picks().await), picks);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let again: i64 = c
+        .query_row("SELECT MAX(n) FROM changes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        again, changes,
+        "a second run rewrote threads it had already fitted"
+    );
+}
+
+#[tokio::test]
+async fn the_current_fixture_keeps_its_fitted_and_custom_modes() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let threads = hub.db().threads().await.unwrap();
+    let mode = |title: &str| {
+        threads
+            .iter()
+            .find(|t| t.title == title)
+            .and_then(|t| t.settings.permission_mode.clone())
+    };
+    assert_eq!(
+        mode("a codex thread in auto review").as_deref(),
+        Some("agent")
+    );
+    assert_eq!(
+        mode("an opencode thread in a custom agent").as_deref(),
+        Some("docs")
+    );
 }

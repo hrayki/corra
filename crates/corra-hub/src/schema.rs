@@ -172,6 +172,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_disks,
     opencode_turn_costs,
     usage_report_indexes,
+    fit_stored_modes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1917,6 +1918,164 @@ fn old_auto_compact(v: &Value) -> WindowV23 {
         }
         Value::Null | Value::Bool(true) | Value::Array(_) | Value::Object(_) => WindowV23::Auto,
     }
+}
+
+struct ModesV60 {
+    agent: &'static str,
+    modes: &'static [(&'static str, u8)],
+    default: &'static str,
+    custom: bool,
+    unset_was_default: bool,
+}
+
+const MODES_V60: [ModesV60; 4] = [
+    ModesV60 {
+        agent: "claude",
+        modes: &[
+            ("default", 0),
+            ("acceptEdits", 1),
+            ("plan", 0),
+            ("auto", 3),
+            ("bypassPermissions", 5),
+        ],
+        default: "default",
+        custom: false,
+        unset_was_default: true,
+    },
+    ModesV60 {
+        agent: "antigravity",
+        modes: &[
+            ("default", 0),
+            ("acceptEdits", 1),
+            ("plan", 0),
+            ("bypassPermissions", 5),
+        ],
+        default: "default",
+        custom: false,
+        unset_was_default: true,
+    },
+    ModesV60 {
+        agent: "codex",
+        modes: &[
+            ("agent", 3),
+            ("read-only", 0),
+            ("workspace-write", 2),
+            ("plan", 0),
+            ("bypassPermissions", 5),
+        ],
+        default: "agent",
+        custom: false,
+        unset_was_default: false,
+    },
+    ModesV60 {
+        agent: "opencode",
+        modes: &[("build", 4), ("plan", 4), ("bypassPermissions", 5)],
+        default: "build",
+        custom: true,
+        unset_was_default: true,
+    },
+];
+
+fn fitted_mode_v60(agent: &str, mode: Option<&str>) -> Option<String> {
+    let own = MODES_V60.iter().find(|m| m.agent == agent)?;
+    let Some(mode) = mode else {
+        return (!own.unset_was_default).then(|| own.default.to_string());
+    };
+    let mode = if mode == "accept-edits" {
+        "acceptEdits"
+    } else {
+        mode
+    };
+    if own.modes.iter().any(|(id, _)| *id == mode) {
+        return Some(mode.to_string());
+    }
+    let elsewhere = MODES_V60
+        .iter()
+        .flat_map(|m| m.modes.iter())
+        .filter(|(id, _)| *id == mode)
+        .map(|(_, level)| *level)
+        .min();
+    let level = match elsewhere {
+        Some(level) => level,
+        None if own.custom => return Some(mode.to_string()),
+        None => 0,
+    };
+    let fits: Vec<(&str, u8)> = own
+        .modes
+        .iter()
+        .copied()
+        .filter(|(_, l)| *l <= level)
+        .collect();
+    let pool = if fits.is_empty() {
+        let least = own.modes.iter().map(|(_, l)| *l).min()?;
+        own.modes
+            .iter()
+            .copied()
+            .filter(|(_, l)| *l == least)
+            .collect()
+    } else {
+        let best = fits.iter().map(|(_, l)| *l).max()?;
+        fits.into_iter()
+            .filter(|(_, l)| *l == best)
+            .collect::<Vec<_>>()
+    };
+    pool.iter()
+        .find(|(id, _)| *id == own.default)
+        .or_else(|| pool.first())
+        .map(|(id, _)| id.to_string())
+}
+
+fn refit_v60(raw: &str, agent: &str) -> Option<String> {
+    let mut settings: Value = serde_json::from_str(raw).ok()?;
+    let obj = settings.as_object_mut()?;
+    let before = obj
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let after = fitted_mode_v60(agent, before.as_deref())?;
+    if before.as_deref() == Some(after.as_str()) {
+        return None;
+    }
+    obj.insert("permission_mode".into(), Value::String(after));
+    Some(settings.to_string())
+}
+
+fn fit_stored_modes(tx: &Transaction) -> Result<()> {
+    let threads: Vec<(String, String, String)> = tx
+        .prepare("SELECT id, agent, settings FROM threads")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    for (id, agent, raw) in threads {
+        if let Some(settings) = refit_v60(&raw, &agent) {
+            tx.execute(
+                "UPDATE threads SET settings = ?2 WHERE id = ?1",
+                params![id, settings],
+            )?;
+            n += 1;
+            tx.execute(
+                "INSERT INTO changes(kind, id, n) VALUES ('thread', ?1, ?2)
+                 ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+                params![id, n],
+            )?;
+        }
+    }
+    let picks: Vec<(String, String)> = tx
+        .prepare("SELECT agent, settings FROM agent_picks")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (agent, raw) in picks {
+        let has_mode = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .is_some_and(|v| v["permission_mode"].is_string());
+        if has_mode && let Some(settings) = refit_v60(&raw, &agent) {
+            tx.execute(
+                "UPDATE agent_picks SET settings = ?2 WHERE agent = ?1",
+                params![agent, settings],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
