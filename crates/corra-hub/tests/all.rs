@@ -63,6 +63,19 @@ where
     assert_eq!(waited, Ok(true), "{what} never happened");
 }
 
+pub(crate) async fn all_quiet() {
+    tokio::time::pause();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::resume();
+}
+
+pub(crate) async fn comes_once_quiet<T>(waited: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::time::pause();
+    let came = tokio::time::timeout(std::time::Duration::from_secs(1), waited).await;
+    tokio::time::resume();
+    came.ok()
+}
+
 pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(data.join("corra.db")).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();

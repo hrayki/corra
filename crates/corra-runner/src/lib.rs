@@ -34,4 +34,4 @@ pub mod zipstream;
 
 mod runner;
 
-pub use runner::{Options, run};
+pub use runner::{FIRST_RETRY, Options, run};

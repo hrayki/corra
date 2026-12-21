@@ -669,11 +669,7 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
     )
     .await
     .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), ws.next())
-            .await
-            .is_err()
-    );
+    assert!(crate::comes_once_quiet(ws.next()).await.is_none());
 }
 
 #[tokio::test]

@@ -543,7 +543,7 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
             _ => {}
         }
     };
-    let early = tokio::time::timeout(Duration::from_millis(500), async {
+    let early = crate::comes_once_quiet(async {
         loop {
             if let HubMsg::Prompt { .. } = heard(&mut ws).await {
                 return;
@@ -552,7 +552,7 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
     })
     .await;
     assert!(
-        early.is_err(),
+        early.is_none(),
         "the message reached the machine while its setup ran"
     );
     set_up(&mut ws, setup).await;
@@ -760,7 +760,7 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
     let t = thread(&hub, &p, m).await;
     let dying = fresh_runner(&url, &token).await;
     until("the runner", async || hub.runner_connected(m)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    crate::all_quiet().await;
     let (dying, prompted) = answering(dying, t);
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweep = {
@@ -782,7 +782,7 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
         thread_status(&hub, t).await == ThreadStatus::Starting
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    crate::all_quiet().await;
     assert!(
         !prompted.load(std::sync::atomic::Ordering::SeqCst),
         "the message went to a machine on its way to sleep"

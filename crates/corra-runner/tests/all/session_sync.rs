@@ -393,6 +393,7 @@ async fn a_starting_runner_exports_only_a_few_sessions_at_once() {
         update: false,
         local_socket: None,
         data_dir: Some(home.path().join("data")),
+        first_retry: crate::RETRY,
     }));
     let mut tick = tokio::time::interval(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(8), async {

@@ -728,9 +728,9 @@ async fn daytona_waits_long_for_an_image_build_and_briefly_for_a_sandbox() {
     let p = Daytona::with_api(
         &url,
         Waits {
-            poll: Duration::from_millis(10),
+            poll: Duration::from_millis(1),
             image: Duration::from_secs(30),
-            sandbox: Duration::from_millis(200),
+            sandbox: Duration::from_millis(20),
         },
     );
 

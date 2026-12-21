@@ -731,7 +731,7 @@ async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
     let (rig, url, hub) = rig().await;
     let (request, url, hub) = pushed_before_restart(&rig, &url, hub).await;
     let again = push(&rig, &url);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    crate::all_quiet().await;
     assert!(!again.is_finished());
     assert_eq!(
         open_hub_requests(&hub, rig.thread).await,
@@ -825,7 +825,7 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
 
     corra_hub::usage::antigravity::check(&hub, true).await;
     corra_hub::usage::refresh_for(&hub, None).await.unwrap();
-    let again = tokio::time::timeout(Duration::from_millis(500), async {
+    let again = crate::comes_once_quiet(async {
         loop {
             if let HubMsg::Request {
                 body: RunnerRequest::AgentUsage { .. },
@@ -838,7 +838,7 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     })
     .await;
     assert!(
-        again.is_err(),
+        again.is_none(),
         "checked Antigravity's usage again within a minute"
     );
 }

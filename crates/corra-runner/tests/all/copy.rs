@@ -210,6 +210,7 @@ fn spawn_runner(rig: &Rig, data_dir: PathBuf) -> tokio::task::JoinHandle<anyhow:
         update: false,
         local_socket: Some(local_socket),
         data_dir: Some(data_dir),
+        first_retry: crate::RETRY,
     }))
 }
 
@@ -1049,6 +1050,7 @@ async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub()
         update: false,
         local_socket: None,
         data_dir: Some(data.path().to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     wait_until("events queue drained", || {
         let c = rusqlite::Connection::open(data.path().join("events.db")).ok()?;
@@ -1344,6 +1346,7 @@ async fn an_old_cloud_events_db_upgrades_tool_names_and_inline_images() {
         update: false,
         local_socket: None,
         data_dir: Some(data.path().to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     let events = loop {
         let events = rig.hub.db().events_after(thread_id, 0, 10).await.unwrap();

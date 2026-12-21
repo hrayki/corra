@@ -55,6 +55,7 @@ async fn spawn_unpaired(
         update: false,
         local_socket: Some(sock_path.to_path_buf()),
         data_dir: Some(data_dir.to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     socket_made(sock_path).await;
     handle
@@ -247,6 +248,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(data_dir.clone()),
+        first_retry: crate::RETRY,
     }));
 
     socket_made(&sock_path).await;
@@ -470,6 +472,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(data_dir.clone()),
+        first_retry: crate::RETRY,
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -545,6 +548,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(dir.path().join("data")),
+        first_retry: crate::RETRY,
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -1126,6 +1130,7 @@ async fn welcome_acked_runner(
         update: false,
         local_socket: Some(sock_path.to_path_buf()),
         data_dir: Some(data_dir.to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     socket_made(sock_path).await;
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();

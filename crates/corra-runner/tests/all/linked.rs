@@ -521,6 +521,7 @@ pub(super) async fn spawn_runner(
         update: false,
         local_socket: Some(sock.clone()),
         data_dir: Some(data_dir),
+        first_retry: crate::RETRY,
     }));
     wait_socket(&sock).await;
     handle

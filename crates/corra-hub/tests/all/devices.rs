@@ -464,27 +464,25 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
     .unwrap();
 
     let mut fresh = app(&addr, &token).await;
-    let mut sent = std::collections::HashMap::new();
-    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(500), fresh.next()).await
-    {
-        let Message::Text(t) = m else { continue };
-        let v: Value = serde_json::from_str(&t).unwrap();
-        if v["t"] == "sent" {
-            sent.insert(
-                v["thread"].as_str().unwrap().to_string(),
-                v["at"].as_i64().unwrap(),
-            );
+    let mut sent = async || {
+        while let Some(m) = fresh.next().await {
+            let Message::Text(t) = m.unwrap() else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["t"] == "sent" {
+                return (v["thread"].clone(), v["at"].as_i64().unwrap());
+            }
         }
-    }
-    assert!(
-        sent.get(&mine.id.to_string())
-            .is_some_and(|at| *at >= before),
-        "my message wasn't timed: {sent:?}"
-    );
-    assert!(
-        !sent.contains_key(&other.id.to_string()),
-        "an agent's message counted as mine"
-    );
+        panic!("the hub hung up");
+    };
+    let (thread, at) = tokio::time::timeout(Duration::from_secs(5), sent())
+        .await
+        .expect("my message wasn't timed");
+    assert_eq!(thread, mine.id.to_string());
+    assert!(at >= before);
+    let another = crate::comes_once_quiet(sent()).await;
+    assert_eq!(another, None, "an agent's message counted as mine");
 }
 
 struct FakeCloud {

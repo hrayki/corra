@@ -49,6 +49,7 @@ fn runner_with(log: EventLog) -> Runner {
         },
         sync: None,
         hub_url: String::new(),
+        first_retry: FIRST_RETRY,
         hub_token: String::new(),
         git_token: None,
         git_proxy: None,

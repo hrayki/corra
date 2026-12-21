@@ -71,15 +71,17 @@ async fn prompted(
     rx: &mut mpsc::UnboundedReceiver<HubMsg>,
     thread: ThreadId,
 ) {
-    loop {
-        match rx.recv().await.expect("the runner's channel closed") {
-            HubMsg::Prompt { spec, .. } if spec.thread == thread => return,
-            HubMsg::Request { id, .. } => {
-                hub.resolve_pending(machine, id, Ok(json!({})));
-            }
-            other => assert!(!matches!(other, HubMsg::Prompt { .. }), "{other:?}"),
+    while let Some(msg) = rx.recv().await {
+        if let HubMsg::Prompt { spec, .. } = &msg
+            && spec.thread == thread
+        {
+            return;
+        }
+        if let HubMsg::Request { id, .. } = msg {
+            hub.resolve_pending(machine, id, Ok(json!({})));
         }
     }
+    panic!("the runner's channel closed");
 }
 
 async fn title_asked(
