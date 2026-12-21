@@ -1710,6 +1710,7 @@ async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later(
     *fake.status.lock().unwrap() = ProviderStatus::Gone;
     fake.release.notify_one();
     until("the delivery ending", async || !hub.delivering(t).await).await;
+    crate::all_quiet().await;
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
 }
