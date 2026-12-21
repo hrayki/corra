@@ -1659,6 +1659,131 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
 }
 
 #[tokio::test]
+async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    hub.send(t, text("oops"), None, false).await.unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    hub.interrupt(t).await.unwrap();
+    hub.send(t, text("this instead"), None, false)
+        .await
+        .unwrap();
+    fake.release.notify_one();
+    until("the woken machine's token", async || {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let ws = fresh_runner(&url, &token).await;
+    let (_runner, prompted) = answering(ws, t);
+    until("the second message", async || {
+        prompted.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    assert!(hub.queued(t).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    let mode = |mode: &str| AgentSettings {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    };
+    hub.send(t, text("go"), Some(mode("bypassPermissions")), false)
+        .await
+        .unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    fake.release.notify_one();
+    until("the woken machine's token", async || {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    let given = loop {
+        let m = tokio::time::timeout(Duration::from_secs(20), ws.next())
+            .await
+            .expect("the hub went quiet")
+            .expect("the hub hung up")
+            .unwrap();
+        let Message::Text(text) = m else { continue };
+        let msg = serde_json::from_str::<HubMsg>(&text).unwrap();
+        if let HubMsg::Prompt { spec, .. } = msg {
+            break spec.settings.permission_mode;
+        } else if let HubMsg::Request { id, .. } = msg {
+            let change = corra_hub::hub::ThreadChange {
+                settings: Some(mode("plan")),
+                ..Default::default()
+            };
+            hub.change_thread(t, change).await.unwrap();
+            let reply = RunnerMsg::Reply {
+                id,
+                ok: Some(serde_json::json!({})),
+                err: None,
+            };
+            say(&mut ws, &reply).await;
+        }
+    };
+    assert_eq!(given.as_deref(), Some("plan"));
+}
+
+#[tokio::test]
+async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let worker = thread(&hub, &p, m).await;
+    let manager = thread(&hub, &p, m).await;
+    let follower = thread(&hub, &p, m).await;
+    hub.wait_on(manager, vec![worker]).await.unwrap();
+    hub.set_follower(worker, Some(follower)).await;
+    for t in [manager, follower] {
+        hub.set_thread_status(t, ThreadStatus::Starting)
+            .await
+            .unwrap();
+    }
+    hub.send(worker, text("go"), None, false).await.unwrap();
+    until("the wake", async || {
+        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    })
+    .await;
+    hub.interrupt(worker).await.unwrap();
+    for t in [manager, follower] {
+        until("word of the stop", async || {
+            hub.queued(t)
+                .await
+                .iter()
+                .any(|q| corra_hub::hub::input_text(&q.input).contains("stopped"))
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
     let dir = tempfile::tempdir().unwrap();
     let (_url, hub, fake, p) = serve(dir.path()).await;

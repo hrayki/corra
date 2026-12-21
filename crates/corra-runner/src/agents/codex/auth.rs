@@ -46,15 +46,15 @@ pub fn auth_for(env: &[(String, String)], tokens: Option<Client>) -> Result<Auth
 }
 
 pub fn drop_written_key(home: &Path, given: &[(String, String)]) {
-    if !matches!(auth_for(given, None), Ok(Auth::ApiKey { .. })) {
+    let Ok(Auth::ApiKey { key }) = auth_for(given, None) else {
         return;
-    }
+    };
     let file = home.join("auth.json");
-    let only_a_key = std::fs::read(&file)
+    let same_key = std::fs::read(&file)
         .ok()
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .is_some_and(|v| v["OPENAI_API_KEY"].is_string() && v["tokens"].is_null());
-    if !only_a_key {
+        .is_some_and(|v| v["OPENAI_API_KEY"] == key.as_str() && v["tokens"].is_null());
+    if !same_key {
         return;
     }
     match std::fs::remove_file(&file) {

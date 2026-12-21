@@ -28,7 +28,7 @@ const subGen = new Map<string, number>()
 const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
-const stoppedAfter = new Map<string, number>()
+const stopped = new Map<string, { after: number; ended: boolean }>()
 let pendingId = 0
 
 function trim(keep?: string) {
@@ -128,7 +128,7 @@ export function takeRestored(thread: string): DraftRestore | null {
 }
 
 export async function stopThread(thread: string) {
-  stoppedAfter.set(thread, eventsOf(thread).at(-1)?.seq ?? 0)
+  stopped.set(thread, { after: eventsOf(thread).at(-1)?.seq ?? 0, ended: false })
   const { unsent } = await call({ op: 'interrupt', thread })
   const back = new Set(unsent.map((q) => JSON.stringify(q.input)))
   setState(
@@ -144,14 +144,19 @@ export async function stopThread(thread: string) {
 }
 
 function returnUnread(thread: string, fresh: StoredEvent[]) {
-  const after = stoppedAfter.get(thread)
-  if (after === undefined) return
+  const stop = stopped.get(thread)
+  if (!stop) return
   const v = state.views[thread]
   if (!v) return
   const parts: InputPart[][] = []
   for (const e of fresh) {
-    if (e.kind === 'turn_completed' && e.outcome !== 'interrupted') stoppedAfter.delete(thread)
-    if (e.kind !== 'unread' || e.seq <= after) continue
+    if (e.seq <= stop.after) continue
+    if (e.kind === 'turn_completed') stop.ended = true
+    if (e.kind === 'turn_started' && stop.ended) {
+      stopped.delete(thread)
+      break
+    }
+    if (e.kind !== 'unread') continue
     for (const t of v.turns) {
       if (`${t.id}:input` === e.item) parts.push(t.input)
       for (const x of t.entries)

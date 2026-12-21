@@ -90,6 +90,11 @@ impl Hub {
         .await
     }
 
+    pub(super) async fn stopped_unstarted(&self, thread: ThreadId) -> Option<(ThreadId, String)> {
+        let stopped = Change::Finished(Outcome::Stopped);
+        self.step_wait(thread, stopped, None, None, true).await
+    }
+
     pub async fn stopped_by(&self, thread: ThreadId, caller: ThreadId) -> bool {
         if self.waiter(thread).await != Some(caller) {
             return false;

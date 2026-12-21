@@ -38,6 +38,7 @@ import type { InputPart } from '../proto/InputPart'
 import type { Project } from '../proto/Project'
 import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
+import { holdSending } from '../lib/drafts'
 import { href } from '../lib/route'
 import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
@@ -59,9 +60,9 @@ export function NewThread(props: { project?: string }) {
   }
   createEffect(() => {
     if (pinned() || !loaded()) return
-    const list = projects()
-    if (!list.length) return
-    setSelectedId(wantedProject(list)?.id)
+    const found = wantedProject(projects())
+    if (!found) return
+    setSelectedId(found.id)
     setPinned(true)
   })
   createEffect(
@@ -71,16 +72,8 @@ export function NewThread(props: { project?: string }) {
         if (!projectName) return
         setWantedName(projectName)
         const found = projects().find((p) => p.name === projectName)
-        if (found) {
-          setSelectedId(found.id)
-          setPinned(true)
-        } else if (loaded()) {
-          setSelectedId(undefined)
-          setPinned(true)
-        } else {
-          setSelectedId(undefined)
-          setPinned(false)
-        }
+        setSelectedId(found?.id)
+        setPinned(!!found)
       },
       { defer: true },
     ),
@@ -173,6 +166,7 @@ export function NewThread(props: { project?: string }) {
     if (!input.hasContent() || !p || busy()) return
     setError('')
     setStarting(true)
+    let release = () => {}
     try {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
@@ -192,6 +186,7 @@ export function NewThread(props: { project?: string }) {
         client_id: createId,
       })
       const sent = input.freeze()
+      release = holdSending('new', sent.text)
       input.clear(sent)
       if (sent.files.length || sent.images.length) {
         const thread = await call(createOpts([])).catch((e: unknown) => {
@@ -245,6 +240,7 @@ export function NewThread(props: { project?: string }) {
     } catch (e) {
       if (!(e instanceof UploadCancelled)) setError(errorText(e))
     } finally {
+      release()
       setStarting(false)
     }
   }

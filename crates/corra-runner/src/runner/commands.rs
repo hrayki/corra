@@ -34,8 +34,8 @@ impl Runner {
                 }
                 None => parked
                     .map(|mut p| {
-                        if let Some(s) = &settings {
-                            p.settings = s.clone();
+                        if let Some(s) = settings.clone().or_else(|| self.copied_settings(thread)) {
+                            p.settings = s;
                         }
                         p
                     })
@@ -165,6 +165,29 @@ impl Runner {
                 self.on_agent(thread, crate::agents::AgentOut::Event(event), out);
             }
         }
+    }
+
+    fn copied_settings(&self, thread: ThreadId) -> Option<AgentSettings> {
+        let copied = self.copy.as_ref()?.thread(thread);
+        copied.ok().flatten().map(|t| t.settings)
+    }
+
+    pub(super) fn change_settings(&mut self, thread: ThreadId, settings: AgentSettings) {
+        if let Some(parked) = self.parked.get_mut(&thread) {
+            parked.settings.merge(&settings);
+        }
+        if let Some(s) = self.sessions.get_mut(&thread) {
+            s.spec.settings.merge(&settings);
+            let held = s.held.iter_mut().flat_map(|h| {
+                let spec = h.spec.as_mut().map(|spec| &mut spec.settings);
+                spec.into_iter().chain(h.settings.as_mut())
+            });
+            let next = s.restart.as_mut().map(|spec| &mut spec.settings);
+            for waiting in held.chain(next) {
+                waiting.merge(&settings);
+            }
+        }
+        self.cmd(thread, SessionCmd::Settings(settings));
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {

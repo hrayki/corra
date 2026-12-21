@@ -667,6 +667,9 @@ impl Runner {
             s.held.insert(0, prompt);
             return;
         }
+        if let Some(settings) = &prompt.settings {
+            s.spec.settings.merge(settings);
+        }
         s.handed.push(prompt);
         s.idle_since = None;
         if matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) {

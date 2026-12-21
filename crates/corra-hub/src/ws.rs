@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use corra_proto::*;
 use flate2::{Compression, write::ZlibEncoder};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::auth::AppState;
 use crate::calls::reply;
@@ -423,6 +423,7 @@ async fn app_loop(
             crate::auth::touch_session(&hub, &client.session);
         }
         send_initial(&hub, &tx).await?;
+        let mut lines = Lines::default();
 
         loop {
             if *shutdown.borrow() {
@@ -491,7 +492,11 @@ async fn app_loop(
             let tx2 = tx.clone();
             let subs = subs.clone();
             let client = client.clone();
+            let mut place = lines.join(&req.body);
             tokio::spawn(async move {
+                if let Some(before) = place.as_mut().and_then(|p| p.before.take()) {
+                    drop(before.await);
+                }
                 let reply = match handle_app_call(&hub, &tx2, &subs, &client, req.body).await {
                     Ok(v) => HubToApp::Reply {
                         id,
@@ -611,6 +616,55 @@ async fn handle_subscribe(
     })
     .await;
     reply(Subscribed { last_seq: after }, |r| r.subscribe)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Line {
+    Acts(ThreadId),
+    Shows(ThreadId),
+}
+
+impl Line {
+    fn of(call: &AppCall) -> Option<Line> {
+        if let AppCall::Send { thread, .. }
+        | AppCall::Interrupt { thread }
+        | AppCall::Unqueue { thread, .. }
+        | AppCall::UpdateThread { thread, .. } = call
+        {
+            Some(Line::Acts(*thread))
+        } else if let AppCall::Subscribe { thread, .. } | AppCall::Unsubscribe { thread } = call {
+            Some(Line::Shows(*thread))
+        } else if let AppCall::CreateThread {
+            client_id: Some(id),
+            ..
+        } = call
+        {
+            id.parse().ok().map(Line::Acts)
+        } else {
+            None
+        }
+    }
+}
+
+struct Place {
+    before: Option<oneshot::Receiver<()>>,
+    _until_done: oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct Lines(HashMap<Line, oneshot::Receiver<()>>);
+
+impl Lines {
+    fn join(&mut self, call: &AppCall) -> Option<Place> {
+        let line = Line::of(call)?;
+        self.0
+            .retain(|_, last| last.try_recv() == Err(oneshot::error::TryRecvError::Empty));
+        let (done, last) = oneshot::channel();
+        Some(Place {
+            before: self.0.insert(line, last),
+            _until_done: done,
+        })
+    }
 }
 
 async fn handle_app_call(

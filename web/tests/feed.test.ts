@@ -676,7 +676,7 @@ test('inactive thread history is bounded while active and folding threads stay a
   await page.close()
 })
 
-test('words an agent had not read when stopped come back however long it takes to stop and whatever its clock says', async () => {
+test('words an agent had not read come back to the app that pressed Stop, once per Stop', async () => {
   const page = await browser.newPage()
   await page.clock.install({ time: 10_000_000 })
   await page.routeWebSocket('**/app*', (ws) => {
@@ -699,21 +699,28 @@ test('words an agent had not read when stopped come back however long it takes t
       window.feedApi.openThread('t1')
       window.feedApi.receiveFeed({ t: 'events', thread: 't1', events: started })
       while (!window.feedApi.eventsOf('t1').length) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
-      await window.feedApi.stopThread('t1')
       const restored: unknown[] = []
-      for (const events of stopped) {
+      const receive = async (events: StoredEvent[]) => {
         window.feedApi.receiveFeed({ t: 'events', thread: 't1', events })
-        let back = window.feedApi.takeRestored('t1')
-        while (!back) {
-          await new Promise((r) => requestAnimationFrame(() => r(undefined)))
-          back = window.feedApi.takeRestored('t1')
-        }
-        restored.push(back.parts)
+        const last = events.at(-1)!.seq
+        while (window.feedApi.eventsOf('t1').at(-1)!.seq < last) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+        restored.push(window.feedApi.takeRestored('t1')?.parts ?? null)
       }
+      await window.feedApi.stopThread('t1')
+      await receive(stopped[0])
+      await receive(stopped[1])
+      await window.feedApi.stopThread('t1')
+      await receive(stopped[2])
       return restored
     },
-    { base, payload: JSON.stringify({ started: [turnStart(1, 'running')], stopped: [back('second', 2), back('third', 5)] }) },
+    {
+      base,
+      payload: JSON.stringify({
+        started: [turnStart(1, 'running')],
+        stopped: [back('mine', 2), back('elsewhere', 5), back('mine again', 8)],
+      }),
+    },
   )
-  assert.deepEqual(restored, [[[{ type: 'text', text: 'second' }]], [[{ type: 'text', text: 'third' }]]])
+  assert.deepEqual(restored, [[[{ type: 'text', text: 'mine' }]], null, [[{ type: 'text', text: 'mine again' }]]])
   await page.close()
 })

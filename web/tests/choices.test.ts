@@ -84,12 +84,21 @@ test('a thread on Claude Code’s default shows the model the default runs', () 
   assert.equal(pickerState({ harness: CLAUDE, settings: { model: 'default' }, models: claude }).modelName, 'Sonnet')
 })
 
-test('auto is offered only with a model that supports it, and a thread in auto still says so', () => {
+test('auto is offered only with a model that supports it, and settings a model lacks show as what the hub will use', () => {
   const ids = (model: string) => pickerState({ harness: CLAUDE, settings: { model }, models: claude }).modes.map((m) => m.id)
   assert.deepEqual(ids('opus'), ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'])
   assert.deepEqual(ids('haiku'), ['default', 'acceptEdits', 'plan', 'bypassPermissions'])
-  const s = pickerState({ harness: CLAUDE, settings: { model: 'haiku', permission_mode: 'auto' }, models: claude })
-  assert.equal(s.mode.name, 'Auto')
+  const shown = (model: string) => {
+    const s = pickerState({ harness: CLAUDE, settings: { model, permission_mode: 'auto', effort: 'max' }, models: claude })
+    return [s.mode.name, s.effortName]
+  }
+  assert.deepEqual(shown('opus'), ['Auto', 'Max'])
+  assert.deepEqual(shown('haiku'), ['Accept edits', 'High'])
+})
+
+test('a hub that names no default mode still gets a mode to show', () => {
+  const older = { ...CLAUDE, default_mode: undefined as unknown as string }
+  assert.equal(pickerState({ harness: older, settings: {}, models: [] }).mode.name, 'Manual')
 })
 
 test('an Antigravity thread normalizes accept-edits and shows the mode the hub stored, offered or not', () => {

@@ -423,9 +423,9 @@ impl Runner {
                     Send {
                         thread: spec.thread,
                         id: delivery,
+                        settings: Some(spec.settings.clone()),
                         spec: Some(*spec),
                         input,
-                        settings: None,
                     },
                     Some(out),
                 );
@@ -443,7 +443,7 @@ impl Runner {
                 response,
             } => self.cmd(thread, SessionCmd::Respond { request, response }),
             HubMsg::Settings { thread, settings } => {
-                self.cmd(thread, SessionCmd::Settings(settings))
+                self.change_settings(thread, settings);
             }
             HubMsg::Stop { thread } => self.stop(thread),
             HubMsg::CleanupUploads { thread } => {
