@@ -33,6 +33,7 @@ DEBT_LINTS = {
 
 RULES = {
     "comment": "corra keeps no code comments: make the code say it, or put what's worth knowing in docs/ (architecture.md, development.md, providers.md)",
+    "doc-attribute": "corra has no doc comments, and cargo's doc tests don't run because there are none: drop the doc attribute, put what's worth knowing in docs/, and write the example as a #[test]",
     "agent-check": "don't branch on which agent a thread runs: read what the agent can do from its HarnessInfo, or move the agent's own behaviour into files named after it (like crates/corra-runner/src/agents/codex.rs)",
     "existing-literal": 'use corra_proto::EXISTING_PROVIDER instead of an "existing" literal, and put provider-kind checks in crates/corra-hub/src/providers/ (a Provider method) rather than comparing names here',
     "corra-dir-literal": "call the function that already builds this ~/.corra path, or add it to the crate's src/paths.rs, the one place .corra path literals belong",
@@ -208,6 +209,14 @@ def is_test_cfg(tokens, k, end):
     return body[:1] == ["cfg"] and "test" in body and "not" not in body
 
 
+def sets_doc(tokens, k, end):
+    body = tokens[k + 1 : end]
+    return any(
+        t.kind == "ident" and t.text == "doc" and i + 1 < len(body) and body[i + 1].text == "="
+        for i, t in enumerate(body)
+    )
+
+
 def item_after(tokens, i):
     while i < len(tokens) and tokens[i].text == "#":
         k = i + 2 if i + 1 < len(tokens) and tokens[i + 1].text == "!" else i + 1
@@ -314,8 +323,11 @@ def scan_rust(files):
     test_files = {p for p in files if "/tests/" in rel(p)}
     test_ranges = defaultdict(list)
     hooks = defaultdict(list)
+    docs = defaultdict(list)
     for p, tokens in lexed.items():
         for i, k, end, inner in attributes(tokens):
+            if sets_doc(tokens, k, end):
+                docs[p].append(tokens[i].line)
             if inner:
                 if is_test_cfg(tokens, k, end):
                     test_files.add(p)
@@ -347,6 +359,8 @@ def scan_rust(files):
         for line in hooks.get(p, []):
             if not in_test(line):
                 found["cfg-test-hook"][r].append(line)
+        if docs[p]:
+            found["doc-attribute"][r].extend(docs[p])
         own_agent = agent_file(r)
         kind_impl = list(impl_ranges(tokens, "AgentKind"))
         prev = [None] * 5
