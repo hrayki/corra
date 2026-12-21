@@ -155,6 +155,22 @@ test('a link to a project that is gone or renamed picks no other project', async
   }
 })
 
+test('a link to a project this device has not heard of yet picks it once it arrives', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await page.evaluate(() => window.newThreadFixture.open('beta'))
+    await page.evaluate(() => window.newThreadFixture.load([{ id: 'p-alpha', name: 'alpha', path: '/code/alpha' }]))
+    await page.getByText('No project is called beta').waitFor()
+    await loadDefault(page)
+    await page.getByText('No project is called beta').waitFor({ state: 'detached', timeout: 3000 })
+    assert.match(await projectText(page), /beta/)
+  } finally {
+    await context.close()
+  }
+})
+
 test('a project on a codex-only machine defaults a new thread to Codex', async () => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
   const page = await context.newPage()

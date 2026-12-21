@@ -185,6 +185,19 @@ impl Hub {
         }
     }
 
+    async fn tell_never_started(&self, thread: ThreadId) {
+        if let Some((waiter, text)) = self.stopped_unstarted(thread).await {
+            self.say_to(thread, waiter, text).await;
+        }
+        if self.quiet_stops.lock().unwrap().remove(&thread).is_some() {
+            return;
+        }
+        if let Some((follower, t, project)) = self.followed(thread).await {
+            let text = crate::follow::line(&t, &project, "was stopped before it started");
+            self.say_to(thread, follower, text).await;
+        }
+    }
+
     pub(crate) async fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
         match self.db.thread(follower).await {
             Ok(Some(f)) if f.hidden_at.is_none() => {}
@@ -889,6 +902,9 @@ impl Hub {
             }
         }
         let mut unsent = self.take_unhanded(unhanded).await?;
+        if !unsent.is_empty() && !open {
+            self.tell_never_started(thread).await;
+        }
         if reached.is_err() && !self.delivering(thread).await {
             self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
                 .await?;
@@ -1127,6 +1143,7 @@ impl Hub {
                 self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
                     .await?;
             }
+            self.send_next_queued(thread).await;
             return Ok(false);
         }
         if r.is_err()
@@ -1138,6 +1155,9 @@ impl Hub {
             tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
         self.release_delivery(thread);
+        if matches!(r, Ok(false)) {
+            self.send_next_queued(thread).await;
+        }
         r
     }
 
@@ -1286,10 +1306,13 @@ impl Hub {
                 format!("The machine's setup failed, so it may be missing tools. The end of its log:\n\n```\n{log}\n```"),
             ).await;
         }
-        let spec = self.build_start_spec(thread, machine, &t).await?;
+        let mut spec = self.build_start_spec(thread, machine, &t).await?;
         let _guard = thread_lock(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await? {
             return Ok(false);
+        }
+        if let Some(now) = self.db.thread(thread).await? {
+            spec.settings = now.settings;
         }
         drop(unhanded);
         self.send_runner(

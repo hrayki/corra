@@ -34,7 +34,7 @@ import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
-import { continueList, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
+import { continueList, holdSending, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
@@ -535,7 +535,11 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const thread = props.thread.id
     const queued = busy() && !now
     const sent = input.freeze()
+    const release = holdSending(thread, sent.text)
     input.clear(sent)
+    await deliver(thread, sent, queued).finally(release)
+  }
+  const deliver = async (thread: string, sent: Sent, queued: boolean) => {
     const items = outgoing(sent.images, sent.files)
     let saved: Uploaded[] = []
     if (items.length) {

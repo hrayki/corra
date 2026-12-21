@@ -488,7 +488,7 @@ impl Runner {
             return client.err("no such thread");
         };
         if let Some(s) = change.settings {
-            self.cmd(thread, SessionCmd::Settings(s));
+            self.change_settings(thread, s);
         }
         let t = self.offline_thread(updated);
         self.push(HubToApp::Thread { thread: t });

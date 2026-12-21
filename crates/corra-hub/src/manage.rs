@@ -454,10 +454,12 @@ async fn send_thread(
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
     let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
-    let quiet = hub.follower(t.id).await == Some(caller.id)
-        && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
-    let marked = matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting)
-        && hub.stopped_by(t.id, caller.id).await;
+    let busy = matches!(
+        t.status,
+        ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+    );
+    let quiet = busy && hub.follower(t.id).await == Some(caller.id);
+    let marked = busy && hub.stopped_by(t.id, caller.id).await;
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }

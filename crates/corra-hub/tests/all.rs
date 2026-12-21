@@ -130,6 +130,7 @@ mod all {
     mod away;
     mod blobs;
     mod bucket;
+    mod call_order;
     mod change_log;
     mod chatgpt;
     mod computers;

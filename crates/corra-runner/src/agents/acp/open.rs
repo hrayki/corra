@@ -246,7 +246,16 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
                 give_up_sign_in(ctx, st, request, RequestResponse::Cancelled);
                 return Ok(false);
             }
-            SessionCmd::Send { id, input, .. } => hold(ctx, st, Message { id, input }),
+            SessionCmd::Send {
+                id,
+                input,
+                settings,
+            } => {
+                if let Some(s) = settings {
+                    st.settings.merge(&s);
+                }
+                hold(ctx, st, Message { id, input });
+            }
             SessionCmd::Settings(s) => st.settings.merge(&s),
             SessionCmd::SignIn { .. }
             | SessionCmd::Respond { .. }

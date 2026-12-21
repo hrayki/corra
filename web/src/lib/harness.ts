@@ -43,7 +43,7 @@ export function withSession(h: HarnessInfo, session?: HarnessInfo): HarnessInfo 
 
 export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { session?: HarnessInfo; machine?: Machine } = {}): HarnessInfo {
   const onMachine = opts.machine?.info?.agents?.find((a) => a.kind === kind)?.harness
-  return withSession(onMachine ?? known.find((h) => h.kind === kind) ?? blankHarness(kind), opts.session)
+  return withSession(known.find((h) => h.kind === kind) ?? onMachine ?? blankHarness(kind), opts.session)
 }
 
 export function byHarnessOrder(harnesses: HarnessInfo[]) {
@@ -58,7 +58,7 @@ export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {
   return known.map((h) => {
     if (!listed) return { harness: h, installed: true, ready: true }
     const here = listed.find((a) => a.kind === h.kind)
-    if (here || h.installs_itself) return { harness: here?.harness ?? h, installed: !!here, ready: true }
+    if (here || h.installs_itself) return { harness: h, installed: !!here, ready: true }
     return { harness: h, installed: false, ready: false, note: 'Not installed on this machine' }
   })
 }

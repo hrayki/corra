@@ -98,7 +98,11 @@ fn only_a_key_an_older_corra_wrote_is_removed() {
     };
     let key = json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-old" });
     let chatgpt = json!({ "OPENAI_API_KEY": null, "tokens": { "access_token": "t" } });
-    assert!(!left(key.clone(), &given("sk-new")));
+    assert!(!left(key.clone(), &given("sk-old")));
+    assert!(
+        left(key.clone(), &given("sk-new")),
+        "a login Corra didn't write was removed"
+    );
     assert!(
         left(key, &given("")),
         "no key from the hub, so it's the machine's own"

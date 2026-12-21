@@ -1,5 +1,6 @@
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { AgentSettings } from '../proto/AgentSettings'
+import type { Access } from '../proto/Access'
 import type { Choice } from '../proto/Choice'
 
 export const EFFORTS: Record<string, string> = {
@@ -35,6 +36,24 @@ export function modelLabel(id: string | undefined, models: Choice[] = []): strin
   return findModel(models, id)?.name ?? plain(id)
 }
 
+const ACCESS: Access[] = ['read', 'edits', 'workspace', 'reviewed', 'unchecked', 'full']
+const accessOf = (m: Choice) => ACCESS.indexOf(m.access ?? 'read')
+
+function closestMode(offered: Choice[], wanted: Choice, usual: string): Choice | undefined {
+  const allowed = offered.filter((m) => m.access && accessOf(m) <= accessOf(wanted))
+  const most = Math.max(...allowed.map(accessOf))
+  const tied = allowed.filter((m) => accessOf(m) === most)
+  return tied.find((m) => m.id === usual) ?? tied[0]
+}
+
+function closestEffort(wanted: string | undefined, offered: Choice[]): string | undefined {
+  if (!wanted || !offered.length || offered.some((e) => e.id === wanted)) return wanted
+  const order = Object.keys(EFFORTS)
+  const ranked = offered.filter((e) => order.includes(e.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+  const below = ranked.filter((e) => order.indexOf(e.id) <= order.indexOf(wanted)).at(-1)
+  return (below ?? ranked[0] ?? offered[0]).id
+}
+
 export type PickerInput = {
   harness: HarnessInfo
   settings: AgentSettings
@@ -50,12 +69,22 @@ export function pickerState(p: PickerInput) {
   const modelId = p.settings.model ?? h.default_model ?? p.model
   const model = findModel(p.models, modelId)
   const efforts = model?.efforts ?? (model && model.id === p.model ? p.efforts : undefined) ?? []
-  const effort = p.settings.effort
+  const effort = closestEffort(p.settings.effort, efforts)
   const all = p.modes?.length ? p.modes.map((m) => ({ ...m, id: normalizeModeId(m.id)! })) : h.modes
   const gated = new Set(h.auto_mode_per_model ? h.modes.filter((m) => m.auto_mode).map((m) => m.id) : [])
   const modes = all.filter((m) => !gated.has(m.id) || model?.supports_auto_mode === true)
   const stored = normalizeModeId(p.settings.permission_mode) ?? normalizeModeId(p.mode) ?? h.default_mode
-  const mode = all.find((m) => m.id === stored) ?? h.modes.find((m) => m.id === stored) ?? { id: stored, name: stored }
+  const chosen = h.modes.find((m) => m.id === stored)
+  const refused = !!model && !!chosen && gated.has(chosen.id) && model.supports_auto_mode !== true
+  const id = refused
+    ? closestMode(
+        h.modes.filter((m) => !gated.has(m.id)),
+        chosen,
+        h.default_mode,
+      )?.id
+    : stored
+  const mode =
+    all.find((m) => m.id === id) ?? h.modes.find((m) => m.id === id) ?? (id ? { id, name: id } : (all[0] ?? { id: '', name: '' }))
   const named =
     model?.id === 'default' ? (p.models.find((c) => c.id !== 'default' && c.resolved_model === model.resolved_model) ?? model) : model
   return {

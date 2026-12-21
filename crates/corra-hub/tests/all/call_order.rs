@@ -1,0 +1,111 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use corra_hub::hub::NewProject;
+use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_sent_one_after_another_queue_in_that_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let project = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let thread = Thread {
+        id: new_id(),
+        project: project.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&thread).await.unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/app"))
+        .await
+        .unwrap();
+    let sent: Vec<String> = (0..40).map(|n| format!("message {n}")).collect();
+    for (id, text) in sent.iter().enumerate() {
+        let call = json!({
+            "op": "send",
+            "id": id + 1,
+            "thread": thread.id,
+            "input": [{ "type": "text", "text": text }],
+            "queue": true,
+            "client_id": new_id(),
+        });
+        ws.feed(Message::Text(call.to_string().into()))
+            .await
+            .unwrap();
+    }
+    ws.flush().await.unwrap();
+    let mut answered = 0;
+    while answered < sent.len() {
+        let m = tokio::time::timeout(Duration::from_secs(20), ws.next())
+            .await
+            .expect("the hub went quiet")
+            .expect("the hub hung up")
+            .unwrap();
+        if let Message::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["t"] == "reply" {
+                assert!(v["err"].is_null(), "{v}");
+                answered += 1;
+            }
+        }
+    }
+    let queued: Vec<String> = hub
+        .queued(thread.id)
+        .await
+        .into_iter()
+        .filter_map(|q| {
+            if let [InputPart::Text { text }] = &q.input[..] {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(queued, sent);
+}

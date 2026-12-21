@@ -1875,3 +1875,92 @@ fn a_thread_started_without_the_hub_follows_the_shared_and_project_rules_last_he
     assert_eq!(spec.shared, Some(shared));
     assert_eq!(spec.rules, "Run the tests.");
 }
+
+fn in_mode(mode: &str) -> AgentSettings {
+    AgentSettings {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    }
+}
+
+fn prompt_in(spec: &StartSpec, mode: &str, text: &str) -> corra_proto::runner::HubMsg {
+    corra_proto::runner::HubMsg::Prompt {
+        spec: Box::new(StartSpec {
+            settings: in_mode(mode),
+            ..spec.clone()
+        }),
+        input: say(text),
+        delivery: format!("d-{text}"),
+    }
+}
+
+fn mode_sent(sent: &mut mpsc::UnboundedReceiver<SessionCmd>) -> Option<String> {
+    std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|cmd| {
+            if let SessionCmd::Send { settings, .. } = cmd {
+                settings?.permission_mode
+            } else {
+                None
+            }
+        })
+        .last()
+}
+
+#[tokio::test]
+async fn a_mode_chosen_while_the_runner_was_away_holds_for_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    s.spec.settings = in_mode("bypassPermissions");
+    let spec = s.spec.clone();
+    r.sessions.insert(thread, s);
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    r.on_hub(prompt_in(&spec, "plan", "look around"), &tx);
+    assert_eq!(mode_sent(&mut sent).as_deref(), Some("plan"));
+}
+
+#[tokio::test]
+async fn a_message_held_before_a_mode_change_runs_in_the_new_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    s.status = ThreadStatus::Starting;
+    let spec = s.spec.clone();
+    r.sessions.insert(thread, s);
+    let (tx, _out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    r.on_hub(prompt_in(&spec, "bypassPermissions", "held"), &tx);
+    r.on_hub(
+        corra_proto::runner::HubMsg::Settings {
+            thread,
+            settings: in_mode("plan"),
+        },
+        &tx,
+    );
+    r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));
+    assert_eq!(mode_sent(&mut sent).as_deref(), Some("plan"));
+}
+
+#[tokio::test]
+async fn a_parked_thread_comes_back_in_the_mode_chosen_since_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.spec.settings = in_mode("bypassPermissions");
+    r.sessions.insert(thread, s);
+    r.change_settings(thread, in_mode("acceptEdits"));
+    let (tx, _out) = mpsc::unbounded_channel();
+    r.on_agent(thread, AgentOut::Exited { error: None }, Some(&OutTx(tx)));
+    assert_eq!(r.parked[&thread].settings, in_mode("acceptEdits"));
+    r.change_settings(thread, in_mode("plan"));
+    assert_eq!(r.parked[&thread].settings, in_mode("plan"));
+}

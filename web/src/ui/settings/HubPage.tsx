@@ -30,7 +30,9 @@ export function HubPage() {
   const hubUp = () => hubConnected()
   return (
     <Page title="Hub">
-      <Updates />
+      <Show when={hubUp() || desktop()}>
+        <Updates />
+      </Show>
       <Show when={desktop()}>
         <DesktopApp />
       </Show>

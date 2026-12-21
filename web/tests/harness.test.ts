@@ -80,13 +80,16 @@ test('background work falls back to the ids an older runner reports', () => {
   assert.equal(runningWork(undefined), undefined)
 })
 
-test('a session changes only what its harness reports at runtime, over the machine, over the hub', () => {
+test('a session changes only what its harness reports at runtime, and the hub knows better than an older runner', () => {
   const refined = { ...agy, supports_fork: false }
   assert.equal(pickHarness('antigravity', [agy], { session: refined }).supports_fork, false)
   const forkable: HarnessInfo = { ...codex, protocol: 'codex_app_server', supports_fork: true }
   const stale = { ...forkable, supports_fork: false }
   assert.equal(pickHarness('codex', [forkable], { session: stale }).supports_fork, true)
-  assert.equal(pickHarness('antigravity', [agy], { machine: machine([{ kind: 'antigravity', harness: refined }]) }).supports_fork, false)
+  const older = machine([{ kind: 'antigravity', harness: refined }])
+  assert.equal(pickHarness('antigravity', [agy], { machine: older }).supports_fork, true)
+  assert.equal(offers([agy], older)[0].harness.supports_fork, true)
+  assert.equal(pickHarness('antigravity', [], { machine: older }).supports_fork, false)
   assert.equal(pickHarness('antigravity', [agy]).supports_fork, true)
   assert.equal(pickHarness('opencode', []).supports_fork, false)
 })

@@ -73,7 +73,16 @@ export function Updates() {
   const [asked, setAsked] = createSignal<Switching | null>(null)
   const checking = useAction(setFailed)
   const installing = useAction(setFailed)
-  createEffect(on(hubConnected, () => setAsked(null), { defer: true }))
+  createEffect(
+    on(
+      hubConnected,
+      (up) => {
+        setAsked(null)
+        if (!up) mutate(null)
+      },
+      { defer: true },
+    ),
+  )
 
   const loading = () => hubConnected() && !hub()
   const managed = () => !!hub()?.managed
