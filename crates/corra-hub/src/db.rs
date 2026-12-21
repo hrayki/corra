@@ -1352,6 +1352,14 @@ impl Db {
             .await
     }
 
+    pub(crate) async fn sessions_saved_since_their_turn(
+        &self,
+        machine: MachineId,
+    ) -> Result<std::collections::HashSet<ThreadId>> {
+        self.read(move |c| crate::session_files::saved_since_their_turn(c, machine))
+            .await
+    }
+
     pub async fn threads_in_project(&self, project: ProjectId) -> Result<Vec<Thread>> {
         self.read(move |c| corra_core::threads::threads_in_project(c, project))
             .await

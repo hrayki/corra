@@ -225,7 +225,12 @@ impl Runner {
         let sync = sync?;
         self.unsaved.lock().unwrap().insert(thread);
         let (cwd, session) = (cwd.to_path_buf(), session_id.to_string());
+        let turns = asked.then(|| self.start_saves.clone());
         Some(tokio::spawn(async move {
+            let _turn = match turns {
+                Some(turns) => turns.acquire_owned().await.ok(),
+                None => None,
+            };
             let exported = harness.export_session(cwd, session, files);
             let result = sync.upload_after(thread, &base, exported).await;
             if let Err(e) = &result {

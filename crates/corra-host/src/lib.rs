@@ -44,12 +44,12 @@ impl Host {
         (self.memory / 64 / (self.readers() as u64 + 1)).clamp(2 << 20, 64 << 20)
     }
 
-    pub fn decoders(&self, decode_bytes: u64) -> usize {
-        ((self.memory / 4 / decode_bytes.max(1)) as usize).clamp(1, self.cores.max(1))
+    pub fn jobs(&self, job_bytes: u64) -> usize {
+        ((self.memory / 4 / job_bytes.max(1)) as usize).clamp(1, self.cores.max(1))
     }
 
     pub fn decode_threads(&self, decode_bytes: u64) -> usize {
-        (self.cores / self.decoders(decode_bytes)).clamp(1, 4)
+        (self.cores / self.jobs(decode_bytes)).clamp(1, 4)
     }
 }
 

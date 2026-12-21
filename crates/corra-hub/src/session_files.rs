@@ -1,5 +1,7 @@
-use corra_proto::ThreadId;
+use std::collections::HashSet;
+
 use corra_proto::files::{CHUNK, SessionFile};
+use corra_proto::{MachineId, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub fn list(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<SessionFile>> {
@@ -71,6 +73,28 @@ pub fn save(
     Ok(())
 }
 
+pub fn saved_since_their_turn(
+    c: &Connection,
+    machine: MachineId,
+) -> rusqlite::Result<HashSet<ThreadId>> {
+    c.prepare(
+        "SELECT t.id FROM threads t WHERE t.machine = ?1
+           AND (SELECT MAX(updated_at) FROM session_files WHERE thread = t.id)
+             > (SELECT ts FROM events INDEXED BY events_by_kind WHERE thread = t.id AND kind = 'turn_completed' ORDER BY seq DESC LIMIT 1)
+           AND (SELECT MAX(updated_at) FROM session_files WHERE thread = t.id)
+             > (SELECT ts FROM events INDEXED BY events_by_kind WHERE thread = t.id AND kind = 'turn_started' ORDER BY seq DESC LIMIT 1)",
+    )?
+    .query_map([machine.to_string()], thread_id)?
+    .collect()
+}
+
+fn thread_id(r: &rusqlite::Row) -> rusqlite::Result<ThreadId> {
+    let id: String = r.get(0)?;
+    id.parse().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
 pub fn uses_chunk(c: &Connection, thread: ThreadId, sha256: &str) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT EXISTS (SELECT 1 FROM session_chunks WHERE blob = ?1 AND thread = ?2)",
@@ -81,16 +105,7 @@ pub fn uses_chunk(c: &Connection, thread: ThreadId, sha256: &str) -> rusqlite::R
 
 pub fn all_waiting(c: &Connection) -> rusqlite::Result<Vec<ThreadId>> {
     c.prepare("SELECT thread FROM moving ORDER BY thread")?
-        .query_map([], |r| {
-            let id: String = r.get(0)?;
-            id.parse().map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })
-        })?
+        .query_map([], thread_id)?
         .collect()
 }
 

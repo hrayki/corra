@@ -180,10 +180,13 @@ struct Runner {
     linked: HashMap<u64, linked::Linked>,
     link_tx: mpsc::UnboundedSender<link::LinkEvent>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
+    start_saves: Arc<tokio::sync::Semaphore>,
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
 }
+
+const SAVE_BYTES: u64 = 160 << 20;
 
 fn phone_parts() -> (
     phone::Phone,
@@ -217,7 +220,8 @@ pub async fn run(cli: Options) -> Result<()> {
     let (link_tx, link_rx) = mpsc::unbounded_channel::<link::LinkEvent>();
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
     let (phone, tunnels, phone_rx) = phone_parts();
-    let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
+    let host = corra_host::Host::read();
+    let transfers = corra_host::Transfers::for_host(host);
     let blob_sender = has_hub.then(|| {
         crate::images::upload::Sender::new(
             &cli.hub,
@@ -270,6 +274,7 @@ pub async fn run(cli: Options) -> Result<()> {
         linked: HashMap::new(),
         link_tx,
         unsaved: Arc::default(),
+        start_saves: Arc::new(tokio::sync::Semaphore::new(host.jobs(SAVE_BYTES))),
         hub_counts_saves: Arc::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(blob_sender, sent_tx),

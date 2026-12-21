@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
@@ -350,4 +351,69 @@ async fn images_the_hub_wont_keep_are_given_up_on_and_their_event_shows_a_notice
             image(&fine_sha),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_starting_runner_exports_only_a_few_sessions_at_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let log = home.path().join("exports.log");
+    let opencode = home.path().join("opencode");
+    std::fs::write(
+        &opencode,
+        format!(
+            "#!/bin/sh\necho start >> {log:?}\nsleep 0.1\necho end >> {log:?}\nprintf '{{\"info\":{{\"id\":\"%s\"}},\"messages\":[]}}' \"$4\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &opencode,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.set("CORRA_OPENCODE_BIN", &opencode);
+
+    let r = rig().await;
+    let cores = corra_host::Host::read().cores;
+    let mut threads = vec![];
+    for i in 0..cores * 3 {
+        let mut t = r.hub.db().thread(r.thread).await.unwrap().unwrap();
+        t.id = new_id();
+        t.agent = AgentKind::Opencode;
+        t.session_id = Some(format!("ses_{i}"));
+        r.hub.db().insert_thread(&t).await.unwrap();
+        threads.push(t.id);
+    }
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: r.url.clone(),
+        token: r.first.clone(),
+        sync: true,
+        update: false,
+        local_socket: None,
+        data_dir: Some(home.path().join("data")),
+    }));
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for t in &threads {
+            while r.hub.session_files(*t).await.unwrap().is_empty() {
+                tick.tick().await;
+            }
+        }
+    })
+    .await
+    .expect("every session was saved");
+    runner.abort();
+
+    let (mut running, mut most) = (0usize, 0usize);
+    for line in std::fs::read_to_string(&log).unwrap().lines() {
+        if line == "start" {
+            running += 1;
+            most = most.max(running);
+        } else {
+            running -= 1;
+        }
+    }
+    assert!(most <= cores, "{most} exports ran at once on {cores} cores");
 }

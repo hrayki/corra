@@ -369,6 +369,65 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
     }
 }
 
+async fn another_session(rig: &Rig, session: &str) -> ThreadId {
+    let mut t = rig.hub.db().thread(rig.thread).await.unwrap().unwrap();
+    t.id = new_id();
+    t.session_id = Some(session.into());
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    t.id
+}
+
+async fn ran(rig: &Rig, thread: ThreadId, ts: i64) {
+    for event in [
+        Event::TurnStarted {
+            turn: "t1".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    ] {
+        rig.hub.append(thread, None, ts, event).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_starting_runner_saves_only_sessions_that_ran_since_their_last_save() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let saved = another_session(&rig, "saved").await;
+    let ran_since = another_session(&rig, "ran-since").await;
+    let brought_in = another_session(&rig, "brought-in").await;
+    let long_ago = now_ms() - 60_000;
+    ran(&rig, rig.thread, long_ago).await;
+    ran(&rig, saved, long_ago).await;
+    for thread in [saved, ran_since, brought_in] {
+        super::session_files::save_file(&rig.hub, thread, "s.jsonl", b"{}").await;
+    }
+    ran(&rig, ran_since, now_ms() + 60_000).await;
+
+    let mut ws = connect(&rig, Some(RUNNER_API), true, &[]).await;
+    let sending = send_message(&rig);
+    let mut asked: Vec<ThreadId> = prompted(&mut ws, &rig)
+        .await
+        .into_iter()
+        .map(|s| s.thread)
+        .collect();
+    sending.await.unwrap().unwrap();
+    asked.sort();
+    let mut expected = vec![rig.thread, ran_since, brought_in];
+    expected.sort();
+    assert_eq!(asked, expected);
+}
+
 async fn save_notices(rig: &Rig) -> usize {
     rig.hub
         .db()

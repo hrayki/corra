@@ -1920,12 +1920,13 @@ impl Hub {
         machine: MachineId,
         tx: &mpsc::UnboundedSender<HubMsg>,
     ) -> anyhow::Result<()> {
+        let saved = self.db.sessions_saved_since_their_turn(machine).await?;
         let sessions: Vec<LocalSession> = self
             .db
             .threads_on_machine(machine)
             .await?
             .into_iter()
-            .filter(|t| t.hidden_at.is_none())
+            .filter(|t| t.hidden_at.is_none() && !saved.contains(&t.id))
             .filter_map(|t| {
                 Some(LocalSession {
                     thread: t.id,
