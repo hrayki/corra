@@ -1076,6 +1076,7 @@ async fn turn_started(
             st.last_usage = None;
             st.began = Some(std::time::Instant::now());
             driver.after = None;
+            driver.kids.resume();
             st.turns
                 .wake(&ctx.out, &st.settings, Some("Continued on its own.".into()));
             driver.native = Native::Active(turn.to_string());

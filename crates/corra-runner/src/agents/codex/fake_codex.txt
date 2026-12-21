@@ -132,6 +132,13 @@ def wake_later():
     said("thread-1","turn-wake","msg-w","woke up")
     item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
     ended("thread-1","turn-wake")
+def wake_spawn():
+    began("thread-1","turn-wake")
+    spawn("turn-wake","col-5","child-5","child-turn-5")
+    item("child-5","child-turn-5","completed",msg_item("msg-5","fresh child"))
+    ended("child-5","child-turn-5")
+    item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
+    ended("thread-1","turn-wake")
 state = {"awaiting": None, "n": 0, "active": None}
 for line in sys.stdin:
     line = line.strip()
@@ -229,6 +236,10 @@ for line in sys.stdin:
             child_stop()
         elif scenario == "child_late":
             child_late()
+        elif scenario == "wake_stop":
+            began("thread-1","turn-1")
+            spawn("turn-1","col-1","child-1","child-turn-1")
+            said("child-1","child-turn-1","msg-1","child working")
         elif scenario == "stop_crossed":
             began("thread-1","turn-1")
             said("thread-1","turn-1","msg-1","working")
@@ -251,6 +262,13 @@ for line in sys.stdin:
     elif m == "turn/interrupt" and scenario == "steer_stop":
         result({}); ended("thread-1","turn-1","interrupted")
         error(-32600, "no active turn to steer", state["steer"])
+    elif m == "turn/interrupt" and scenario == "wake_stop":
+        result({})
+        if p.get("threadId") == "thread-1" and p.get("turnId") == "turn-1":
+            ended("thread-1","turn-1","interrupted")
+            threading.Timer(0.3, wake_spawn).start()
+        elif p.get("threadId") == "child-1":
+            ended("child-1","child-turn-1","interrupted")
     elif m == "turn/interrupt" and scenario == "stop_crossed":
         ended("thread-1","turn-1")
         error(-32600, "no active turn to interrupt")

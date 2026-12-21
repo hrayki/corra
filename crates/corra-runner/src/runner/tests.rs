@@ -142,7 +142,6 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         held: vec![],
         returning: vec![],
         turn: None,
-        last_turn: None,
         restart: None,
     }
 }

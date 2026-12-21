@@ -116,7 +116,6 @@ impl Runner {
                 held: vec![],
                 returning: vec![],
                 turn: None,
-                last_turn: None,
                 restart: None,
             },
         );
@@ -429,7 +428,6 @@ impl Runner {
         s.next_seq += 1;
         if let Event::TurnStarted { turn, .. } = &event {
             s.turn = Some(turn.clone());
-            s.last_turn = Some(turn.clone());
         }
         if let Event::TurnCompleted { turn, .. } = &event
             && s.turn.as_ref() == Some(turn)

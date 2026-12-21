@@ -569,3 +569,26 @@ async fn a_stop_that_crosses_the_turn_end_leaves_no_warning() {
         "a turn that ended on its own was reported as not interrupted: {events:#?}"
     );
 }
+
+#[tokio::test]
+async fn subagents_of_a_turn_that_wakes_after_stop_are_left_to_run() {
+    let mut rig = start("wake_stop", key(), |_| {}, say("review it"));
+    rig.until(|events| texts(events).join("").contains("child working"))
+        .await;
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(|events| ends(events) == 2).await;
+    let (events, log, _) = rig.finish().await;
+    let interrupted = turn_pairs(&log, "turn/interrupt", "threadId");
+    assert!(
+        !interrupted.iter().any(|(thread, _)| thread == "child-5"),
+        "a subagent of a turn that woke on its own was stopped: {interrupted:?}"
+    );
+    assert!(
+        results(&events).contains(&(
+            Some("col-5".to_string()),
+            "completed".to_string(),
+            "fresh child".to_string()
+        )),
+        "{events:#?}"
+    );
+}

@@ -79,7 +79,6 @@ struct Session {
     held: Vec<HeldPrompt>,
     returning: Vec<HeldPrompt>,
     turn: Option<String>,
-    last_turn: Option<String>,
     restart: Option<StartSpec>,
 }
 
