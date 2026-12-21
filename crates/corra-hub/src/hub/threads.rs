@@ -264,28 +264,22 @@ impl Hub {
         let found = self
             .db
             .read(move |c| {
-                c.prepare(
-                    "SELECT id, thread, input, settings, at, approved FROM deliveries ORDER BY at",
-                )?
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        Delivery {
-                            thread: uuid(r.get(1)?),
-                            input: from_json(2, r.get(2)?)?,
-                            settings: r
-                                .get::<_, Option<String>>(3)?
-                                .map(|s| from_json(3, s))
-                                .transpose()?,
-                            at: r.get(4)?,
-                            approved: r
-                                .get::<_, Option<String>>(5)?
-                                .map(|s| from_json(5, s))
-                                .transpose()?,
-                        },
-                    ))
-                })?
-                .readable("the messages on their way")
+                c.prepare("SELECT id, thread, input, at, approved FROM deliveries ORDER BY at")?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            Delivery {
+                                thread: uuid(r.get(1)?),
+                                input: from_json(2, r.get(2)?)?,
+                                at: r.get(3)?,
+                                approved: r
+                                    .get::<_, Option<String>>(4)?
+                                    .map(|s| from_json(4, s))
+                                    .transpose()?,
+                            },
+                        ))
+                    })?
+                    .readable("the messages on their way")
             })
             .await;
         found.unwrap_or_else(|e| {
@@ -574,7 +568,6 @@ impl Hub {
         let initial = Delivery {
             thread: t.id,
             input,
-            settings: None,
             approved: None,
             at: t.created_at,
         };
@@ -784,7 +777,6 @@ impl Hub {
         let d = Delivery {
             thread,
             input,
-            settings: None,
             approved,
             at: now_ms(),
         };
@@ -890,7 +882,6 @@ impl Hub {
             let d = Delivery {
                 thread,
                 input: next.input,
-                settings: None,
                 at: now_ms(),
                 approved,
             };
@@ -1041,14 +1032,6 @@ impl Hub {
         approved: Option<Approved>,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
-            let settings = match settings {
-                Some(s) => {
-                    let (s, notices) = self.fit_change(thread, &s).await?;
-                    self.tell_fitted(thread, &notices).await;
-                    Some(s)
-                }
-                None => None,
-            };
             let _guard = thread_lock(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
                 && let Some(m) = self.machine_of(thread).await
@@ -1060,6 +1043,9 @@ impl Hub {
                     "{} was removed from Corra, so this thread has nowhere to run",
                     m.name
                 );
+            }
+            if let Some(s) = settings {
+                self.save_settings(thread, &s, None).await?;
             }
             let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
             let status = self
@@ -1077,7 +1063,6 @@ impl Hub {
             let d = Delivery {
                 thread,
                 input,
-                settings,
                 at: now_ms(),
                 approved,
             };
@@ -1181,7 +1166,7 @@ impl Hub {
     async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<bool> {
         let thread = d.thread;
         let r = self
-            .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
+            .deliver_now(thread, d.input, Some(id.clone()), d.approved)
             .await;
         if r.is_err()
             && !self
@@ -1220,11 +1205,7 @@ impl Hub {
             .await
     }
 
-    async fn reopen_to_deliver(
-        &self,
-        thread: ThreadId,
-        settings: Option<AgentSettings>,
-    ) -> Result<Thread> {
+    async fn reopen_to_deliver(&self, thread: ThreadId) -> Result<Thread> {
         let before = self
             .db
             .thread(thread)
@@ -1235,13 +1216,7 @@ impl Hub {
         }
         let changed = self
             .db
-            .modify_thread(thread, move |t| {
-                let unsettled = t.settled_at.take().is_some();
-                if let Some(s) = &settings {
-                    t.settings.merge(s);
-                }
-                unsettled || settings.is_some()
-            })
+            .modify_thread(thread, |t| t.settled_at.take().is_some())
             .await?;
         match changed {
             Some(t) => {
@@ -1318,7 +1293,6 @@ impl Hub {
         self: &Arc<Self>,
         thread: ThreadId,
         input: Vec<InputPart>,
-        settings: Option<AgentSettings>,
         delivery: Option<String>,
         approved: Option<Approved>,
     ) -> Result<bool> {
@@ -1327,7 +1301,7 @@ impl Hub {
             return Ok(false);
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
-        let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
+        let mut t = self.reopen_to_deliver(thread).await?;
         drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1370,7 +1344,6 @@ impl Hub {
             HubMsg::Prompt {
                 spec: Box::new(spec),
                 input,
-                settings,
                 delivery,
             },
         )?;
@@ -1485,7 +1458,17 @@ impl Hub {
         settings: AgentSettings,
         at: Option<Hlc>,
     ) -> Result<()> {
-        let (settings, notices) = self.fit_change(thread, &settings).await?;
+        let _guard = thread_lock(&self.sends, thread).await;
+        self.save_settings(thread, &settings, at).await
+    }
+
+    async fn save_settings(
+        &self,
+        thread: ThreadId,
+        settings: &AgentSettings,
+        at: Option<Hlc>,
+    ) -> Result<()> {
+        let (settings, notices) = self.fit_change(thread, settings).await?;
         let change = super::ThreadChange {
             settings: Some(settings.clone()),
             ..Default::default()

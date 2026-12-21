@@ -83,7 +83,7 @@ fn a_fitted_mode_never_allows_more_than_the_mode_it_came_from() {
                                 continue;
                             }
                             assert!(access(&t, &got) <= level, "{case}: got {got}");
-                            if source != target {
+                            if source != target && w.as_deref() != Some(got.as_str()) {
                                 assert!(
                                     t.modes.iter().all(|m| m.access.unwrap() > level
                                         || access(&t, &got) >= m.access.unwrap()
@@ -130,7 +130,13 @@ fn modes_from_another_harness_land_where_the_access_matches() {
         get(AgentKind::Claude, "read-only", AgentKind::Codex),
         "default"
     );
-    assert_eq!(get(AgentKind::Claude, "plan", AgentKind::Codex), "default");
+    assert_eq!(get(AgentKind::Claude, "plan", AgentKind::Codex), "plan");
+    assert_eq!(get(AgentKind::Codex, "plan", AgentKind::Claude), "plan");
+    assert_eq!(
+        get(AgentKind::Antigravity, "plan", AgentKind::Claude),
+        "plan"
+    );
+    assert_eq!(get(AgentKind::Claude, "plan", AgentKind::Opencode), "plan");
     assert_eq!(
         get(AgentKind::Antigravity, "workspace-write", AgentKind::Codex),
         "acceptEdits"
@@ -287,6 +293,10 @@ fn two_fits_in_a_row_report_each_field_once_from_where_it_started() {
     assert_eq!(both.changes.len(), 2);
     assert!(
         matches!(&both.changes[0], Change::Mode { from, to, .. } if from == "agent" && to == "acceptEdits")
+    );
+    assert_eq!(
+        both.notices()[0],
+        "Runs in Accept edits, the Claude Code mode closest to Codex's Auto review that allows no more."
     );
 }
 

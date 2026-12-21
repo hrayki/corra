@@ -339,8 +339,6 @@ pub enum HubMsg {
         spec: Box<StartSpec>,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        settings: Option<AgentSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         delivery: Option<String>,
     },
     Interrupt {

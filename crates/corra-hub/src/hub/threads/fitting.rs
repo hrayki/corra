@@ -34,7 +34,7 @@ impl Hub {
     async fn known_models(&self, agent: AgentKind, thread: Option<ThreadId>) -> Known {
         let found = self
             .db
-            .read(move |c| -> rusqlite::Result<Option<String>> {
+            .read(move |c| -> rusqlite::Result<(bool, Option<String>)> {
                 if let Some(t) = thread {
                     let own = c
                         .query_row(
@@ -44,30 +44,35 @@ impl Hub {
                         )
                         .optional()?;
                     if own.is_some() {
-                        return Ok(own);
+                        return Ok((true, own));
                     }
                 }
-                c.query_row(
-                    "SELECT data FROM events INDEXED BY events_by_kind WHERE kind = 'session' AND thread IN (SELECT id FROM threads WHERE agent = ?1 ORDER BY updated_at DESC LIMIT 20) ORDER BY ts DESC LIMIT 1",
-                    [agent.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()
+                let another = c
+                    .query_row(
+                        "SELECT data FROM events INDEXED BY events_by_kind WHERE kind = 'session' AND thread IN (SELECT id FROM threads WHERE agent = ?1 ORDER BY updated_at DESC LIMIT 20) ORDER BY ts DESC LIMIT 1",
+                        [agent.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok((false, another))
             })
             .await;
-        let session = match found {
-            Ok(data) => data.and_then(|d| serde_json::from_str::<Event>(&d).ok()),
+        let (own, session) = match found {
+            Ok((own, data)) => (
+                own,
+                data.and_then(|d| serde_json::from_str::<Event>(&d).ok()),
+            ),
             Err(e) => {
                 tracing::warn!(
                     agent = agent.as_str(),
                     "couldn't read the agent's models: {e:#}"
                 );
-                None
+                (false, None)
             }
         };
         match session {
             Some(Event::Session { model, models, .. }) => Known {
-                current: model,
+                current: model.filter(|_| own),
                 models,
             },
             _ => Known {

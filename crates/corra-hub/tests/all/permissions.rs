@@ -184,7 +184,7 @@ async fn a_codex_parent_starts_a_claude_child_in_a_mode_claude_code_takes() {
     for (parent, expected) in [
         ("workspace-write", "acceptEdits"),
         ("read-only", "default"),
-        ("plan", "default"),
+        ("plan", "plan"),
         ("bypassPermissions", "bypassPermissions"),
     ] {
         let lead = thread(&s, AgentKind::Codex, Some(parent), None).await;
@@ -457,4 +457,138 @@ async fn a_child_on_another_harness_says_which_model_it_runs_and_drops_what_the_
     let spec = spec_for(&mut s.rx, id).await;
     assert_eq!(spec.settings.model.as_deref(), Some("claude-haiku-5-5"));
     assert_eq!(spec.settings.effort.as_deref(), Some("low"));
+}
+
+fn claude_models(current: &str) -> Event {
+    let model = |id: &str, name: &str, auto: bool, efforts: &[&str]| Choice {
+        id: id.into(),
+        name: name.into(),
+        supports_auto_mode: Some(auto),
+        efforts: Some(
+            efforts
+                .iter()
+                .map(|e| Choice {
+                    id: (*e).into(),
+                    name: (*e).into(),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    Event::Session {
+        session_id: "s".into(),
+        model: Some(current.into()),
+        cwd: "~".into(),
+        tools: vec![],
+        slash_commands: vec![],
+        permission_mode: None,
+        efforts: vec![],
+        models: vec![
+            model("default", "Default", true, &["low", "high", "max"]),
+            model("big", "Big", true, &["low", "high", "max"]),
+            model("small", "Small", false, &["low", "medium"]),
+        ],
+        modes: vec![],
+        harness: None,
+    }
+}
+
+fn pick(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> AgentSettings {
+    AgentSettings {
+        model: model.map(String::from),
+        effort: effort.map(String::from),
+        permission_mode: mode.map(String::from),
+    }
+}
+
+#[tokio::test]
+async fn settings_changed_at_the_same_moment_still_fit_each_other() {
+    let s = setup().await;
+    for second in [
+        pick(None, None, Some("auto")),
+        pick(None, Some("max"), None),
+    ] {
+        for _ in 0..10 {
+            let t = thread_with(
+                &s,
+                AgentKind::Claude,
+                pick(Some("big"), Some("low"), Some("default")),
+                None,
+            )
+            .await;
+            s.hub
+                .append(t.id, None, now_ms(), claude_models("big"))
+                .await
+                .unwrap();
+            let (a, b) = tokio::join!(
+                s.hub.update_settings(t.id, pick(Some("small"), None, None)),
+                s.hub.update_settings(t.id, second.clone()),
+            );
+            a.unwrap();
+            b.unwrap();
+            let after = s.hub.db().thread(t.id).await.unwrap().unwrap().settings;
+            assert_eq!(after.model.as_deref(), Some("small"));
+            assert_ne!(after.permission_mode.as_deref(), Some("auto"), "{after:?}");
+            assert_ne!(after.effort.as_deref(), Some("max"), "{after:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_with_settings_leaves_the_thread_and_the_runner_with_ones_that_fit() {
+    let mut s = setup().await;
+    let t = thread_with(
+        &s,
+        AgentKind::Claude,
+        pick(Some("big"), Some("low"), Some("auto")),
+        None,
+    )
+    .await;
+    s.hub
+        .append(t.id, None, now_ms(), claude_models("big"))
+        .await
+        .unwrap();
+    s.hub
+        .send(
+            t.id,
+            vec![InputPart::Text {
+                text: "go on".into(),
+            }],
+            Some(pick(Some("small"), None, None)),
+            false,
+        )
+        .await
+        .unwrap();
+    let spec = spec_for(&mut s.rx, t.id).await;
+    let expected = pick(Some("small"), Some("low"), Some("acceptEdits"));
+    assert_eq!(spec.settings, expected);
+    let after = s.hub.db().thread(t.id).await.unwrap().unwrap();
+    assert_eq!(after.settings, expected);
+    assert_eq!(
+        notices(&s, t.id).await,
+        ["Runs in Accept edits, because Auto isn't available on Small."]
+    );
+}
+
+#[tokio::test]
+async fn a_new_thread_with_no_model_is_fitted_to_the_default_not_to_what_another_thread_runs() {
+    let s = setup().await;
+    let other = thread(&s, AgentKind::Claude, Some("default"), Some("s")).await;
+    s.hub
+        .append(other.id, None, now_ms(), claude_models("small"))
+        .await
+        .unwrap();
+    let new = s
+        .hub
+        .create_thread(
+            NewThread {
+                settings: pick(None, Some("max"), Some("auto")),
+                ..NewThread::new(s.project, AgentKind::Claude)
+            },
+            vec![InputPart::Text { text: "hi".into() }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(new.settings, pick(None, Some("max"), Some("auto")));
 }

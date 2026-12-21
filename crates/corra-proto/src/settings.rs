@@ -107,7 +107,6 @@ impl Change {
                     to_name,
                     target,
                     model,
-                    why: later,
                     ..
                 },
             ) => Change::Mode {
@@ -118,7 +117,7 @@ impl Change {
                 source,
                 target,
                 model,
-                why: if later == Why::NotOnModel { later } else { why },
+                why,
             },
             (Change::Effort { from, .. }, Change::Effort { to, by, .. }) => {
                 Change::Effort { from, to, by }
@@ -317,11 +316,16 @@ fn fit_mode(
     } else {
         (Access::Read, Why::Unknown, target.name.clone(), id.clone())
     };
-    let to = closest(target, level, model).ok_or_else(|| NoMode {
-        target: target.name.clone(),
-        source: source.clone(),
-        mode: from_name.clone(),
-    })?;
+    let same = target
+        .mode(&id)
+        .filter(|m| m.access.is_some_and(|a| a <= level) && !gated(target, m, model));
+    let to = same
+        .or_else(|| closest(target, level, model))
+        .ok_or_else(|| NoMode {
+            target: target.name.clone(),
+            source: source.clone(),
+            mode: from_name.clone(),
+        })?;
     let change = Change::Mode {
         from: id.clone(),
         from_name,

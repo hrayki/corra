@@ -121,7 +121,6 @@ impl Hub {
                         &delivery,
                         thread,
                         &item.input,
-                        None,
                         approved.as_ref(),
                     )?;
                 }
@@ -144,7 +143,6 @@ impl Hub {
         let d = Delivery {
             thread,
             input,
-            settings: None,
             at: now_ms(),
             approved: None,
         };
@@ -170,7 +168,6 @@ impl Hub {
 pub struct Delivery {
     pub thread: ThreadId,
     pub input: Vec<InputPart>,
-    pub settings: Option<AgentSettings>,
     pub at: i64,
     pub approved: Option<Approved>,
 }
@@ -210,14 +207,7 @@ impl Delivery {
             Ok(Accepted::Queued(queue_of(tx, thread)?))
         } else {
             let id = new_id().to_string();
-            Self::store_delivery(
-                tx,
-                &id,
-                thread,
-                &self.input,
-                self.settings.as_ref(),
-                self.approved.as_ref(),
-            )?;
+            Self::store_delivery(tx, &id, thread, &self.input, self.approved.as_ref())?;
             Ok(Accepted::Now(id, self, client_id))
         }
     }
@@ -227,11 +217,18 @@ impl Delivery {
         id: &str,
         thread: ThreadId,
         input: &[InputPart],
-        settings: Option<&AgentSettings>,
         approved: Option<&Approved>,
     ) -> rusqlite::Result<()> {
-        tx.execute("INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, thread.to_string(), json(&input), settings.map(json), now_ms(), approved.map(json)])?;
+        tx.execute(
+            "INSERT INTO deliveries (id, thread, input, at, approved) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                thread.to_string(),
+                json(&input),
+                now_ms(),
+                approved.map(json)
+            ],
+        )?;
         Ok(())
     }
 

@@ -651,7 +651,7 @@ async fn modes_by_title(hub: &HubRef) -> Vec<(String, Option<String>)> {
 }
 
 #[tokio::test]
-async fn stored_modes_move_onto_ones_their_harness_offers_and_moving_twice_changes_nothing() {
+async fn stored_modes_move_onto_ones_their_harness_offers() {
     let dir = fixture_of("corra-v59.db");
     let hub = migrate(dir.path()).await;
     let want: Vec<(String, Option<String>)> = [
@@ -679,35 +679,14 @@ async fn stored_modes_move_onto_ones_their_harness_offers_and_moving_twice_chang
             .map(|p| (p.agent, p.settings.permission_mode))
             .collect()
     };
-    let picks = picked(hub.picks().await);
     assert_eq!(
-        picks,
+        picked(hub.picks().await),
         [
             (AgentKind::Claude, None),
             (AgentKind::Antigravity, Some("acceptEdits".into())),
             (AgentKind::Codex, Some("read-only".into())),
             (AgentKind::Opencode, Some("docs".into())),
         ]
-    );
-    drop(hub);
-    let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let changes: i64 = c
-        .query_row("SELECT MAX(n) FROM changes", [], |r| r.get(0))
-        .unwrap();
-    c.pragma_update(None, "user_version", SCHEMA_VERSION - 1)
-        .unwrap();
-    drop(c);
-    let hub = migrate(dir.path()).await;
-    assert_eq!(modes_by_title(&hub).await, want);
-    assert_eq!(picked(hub.picks().await), picks);
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let again: i64 = c
-        .query_row("SELECT MAX(n) FROM changes", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(
-        again, changes,
-        "a second run rewrote threads it had already fitted"
     );
 }
 

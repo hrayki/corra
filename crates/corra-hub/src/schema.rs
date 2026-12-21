@@ -2041,6 +2041,7 @@ fn refit_v60(raw: &str, agent: &str) -> Option<String> {
 }
 
 fn fit_stored_modes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE deliveries DROP COLUMN settings")?;
     let threads: Vec<(String, String, String)> = tx
         .prepare("SELECT id, agent, settings FROM threads")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

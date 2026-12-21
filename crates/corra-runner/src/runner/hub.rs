@@ -416,7 +416,6 @@ impl Runner {
             HubMsg::Prompt {
                 spec,
                 input,
-                settings,
                 delivery,
             } => {
                 self.send(
@@ -424,7 +423,7 @@ impl Runner {
                         thread: spec.thread,
                         spec: Some(*spec),
                         input,
-                        settings,
+                        settings: None,
                         delivery,
                     },
                     Some(out),
