@@ -1024,6 +1024,9 @@ async fn deleting_the_last_working_thread_of_a_batch_still_wakes_its_starter() {
 async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
     let mut s = setup().await;
     let (_, docs) = two_started(&mut s).await;
+    next_for(&mut s.rx, docs, Duration::from_secs(3))
+        .await
+        .expect("the thread never got its first message");
     s.hub
         .append(
             docs,
