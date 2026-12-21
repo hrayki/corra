@@ -205,7 +205,7 @@ test('an approval names the subagent that asks, and answering it leaves nothing 
     await page.evaluate(() => window.threadFixture.askApproval('a'))
     await openThread(page, 'a')
     await page.getByText('Asked by its subagent: Clean the build').waitFor()
-    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 100)))
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await page.getByRole('button', { name: 'Allow once' }).click()
     await page.evaluate(() => window.threadFixture.answerApproval('a'))
     await page.getByRole('button', { name: 'Allow once' }).waitFor({ state: 'detached' })
