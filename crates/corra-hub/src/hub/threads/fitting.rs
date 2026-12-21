@@ -105,11 +105,18 @@ impl Hub {
         thread: Option<ThreadId>,
     ) -> Result<Fitted> {
         let own = self.fit_settings(agent, &wanted, agent, thread).await?;
-        Ok(Fitted {
+        let mut fitted = Fitted {
             settings: wanted,
             changes: carried,
         }
-        .then(own))
+        .then(own);
+        let running = fitted.settings.model.clone();
+        for c in &mut fitted.changes {
+            if let Change::Model { to, .. } = c {
+                to.clone_from(&running);
+            }
+        }
+        Ok(fitted)
     }
 
     pub(crate) async fn tell_fitted(&self, thread: ThreadId, notices: &[String]) {

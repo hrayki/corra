@@ -63,6 +63,20 @@ async fn setup() -> Setup {
 }
 
 async fn thread(s: &Setup, agent: AgentKind, mode: Option<&str>, session: Option<&str>) -> Thread {
+    let settings = AgentSettings {
+        model: None,
+        effort: Some("high".into()),
+        permission_mode: mode.map(String::from),
+    };
+    thread_with(s, agent, settings, session).await
+}
+
+async fn thread_with(
+    s: &Setup,
+    agent: AgentKind,
+    settings: AgentSettings,
+    session: Option<&str>,
+) -> Thread {
     let t = Thread {
         id: new_id(),
         project: s.project,
@@ -71,11 +85,7 @@ async fn thread(s: &Setup, agent: AgentKind, mode: Option<&str>, session: Option
         machine: Some(s.machine),
         session_id: session.map(String::from),
         cwd: "~/projects/app".into(),
-        settings: AgentSettings {
-            model: None,
-            effort: Some("high".into()),
-            permission_mode: mode.map(String::from),
-        },
+        settings,
         status: ThreadStatus::Idle,
         last_seq: 0,
         last_reply_seq: 0,
@@ -386,4 +396,65 @@ async fn fork_follows_what_the_harness_and_its_session_can_do() {
         (from.session.as_str(), from.at_message.as_deref()),
         ("codex-1", Some("turn-a"))
     );
+}
+
+#[tokio::test]
+async fn a_child_on_another_harness_says_which_model_it_runs_and_drops_what_the_caller_chose() {
+    let mut s = setup().await;
+    s.hub
+        .set_pick(
+            AgentKind::Claude,
+            &AgentSettings {
+                model: Some("claude-sonnet-5-5".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let lead = thread_with(
+        &s,
+        AgentKind::Codex,
+        AgentSettings {
+            model: Some("gpt-6".into()),
+            effort: Some("ultra".into()),
+            permission_mode: Some("workspace-write".into()),
+        },
+        None,
+    )
+    .await;
+    let mode = "Runs in Accept edits, the Claude Code mode closest to Codex's Workspace access that allows no more.";
+
+    let out = start(
+        &s,
+        &lead,
+        json!({ "prompt": "check it", "agent": "claude" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out["threads"][0]["adjusted"],
+        json!([
+            "Uses claude-sonnet-5-5, because Codex's model gpt-6 doesn't carry over.",
+            mode,
+            "Runs at Max effort, because Claude Code doesn't offer Ultra.",
+        ]),
+        "{out}"
+    );
+    let id: ThreadId = serde_json::from_value(out["threads"][0]["thread"].clone()).unwrap();
+    let spec = spec_for(&mut s.rx, id).await;
+    assert_eq!(spec.settings.model.as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(spec.settings.effort.as_deref(), Some("max"));
+
+    let out = start(
+        &s,
+        &lead,
+        json!({ "prompt": "check it", "agent": "claude", "model": "claude-haiku-5-5", "effort": "low" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["threads"][0]["adjusted"], json!([mode]), "{out}");
+    let id: ThreadId = serde_json::from_value(out["threads"][0]["thread"].clone()).unwrap();
+    let spec = spec_for(&mut s.rx, id).await;
+    assert_eq!(spec.settings.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(spec.settings.effort.as_deref(), Some("low"));
 }

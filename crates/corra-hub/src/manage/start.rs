@@ -51,6 +51,14 @@ async fn settings_for(
             .await?;
         (f.settings, f.changes)
     };
+    let carried = carried
+        .into_iter()
+        .filter(|c| match c {
+            settings::Change::Model { .. } => one.model.is_none(),
+            settings::Change::Effort { .. } => one.effort.is_none(),
+            settings::Change::Mode { .. } => true,
+        })
+        .collect();
     Ok((
         AgentSettings {
             model: one.model.clone().or(base.model),

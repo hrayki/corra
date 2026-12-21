@@ -70,6 +70,7 @@ pub enum Change {
     },
     Model {
         from: String,
+        to: Option<String>,
         source: String,
         target: String,
     },
@@ -156,6 +157,13 @@ impl Change {
             ),
             Change::Model {
                 from,
+                to: Some(to),
+                source,
+                ..
+            } => format!("Uses {to}, because {source}'s model {from} doesn't carry over."),
+            Change::Model {
+                from,
+                to: None,
                 source,
                 target,
             } => format!(
@@ -360,6 +368,7 @@ pub fn fit(
     {
         changes.push(Change::Model {
             from: m,
+            to: None,
             source: from.name.clone(),
             target: target.name.clone(),
         });
