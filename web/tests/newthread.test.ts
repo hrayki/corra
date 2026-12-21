@@ -42,6 +42,8 @@ after(async () => {
   await server?.close()
 })
 
+const nextFrame = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+
 const projectButton = (page: Page) => page.getByRole('button', { name: 'Project', exact: true })
 const projectText = (page: Page) => projectButton(page).innerText()
 
@@ -73,7 +75,7 @@ test('a new thread pins its recent project when loaded and keeps sending there a
     await folder.fill('/manual/alpha')
     await page.locator('[data-composer]').fill('ship it')
     await page.evaluate(() => window.newThreadFixture.addThread({ id: 't-beta', project: 'p-beta', updated_at: 100 }))
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    await nextFrame(page)
     assert.match(await projectText(page), /alpha/)
     assert.doesNotMatch(await projectText(page), /beta/)
     assert.equal(await folder.inputValue(), '/manual/alpha')
@@ -111,7 +113,7 @@ test('explicit project choices stick, manual folders are kept per project, and r
     await page.waitForFunction(() => document.querySelector('button[aria-label="Project"]')?.textContent?.includes('beta'))
     assert.equal(await folder.inputValue(), '/manual/beta')
     await page.evaluate(() => window.newThreadFixture.removeProject('p-beta'))
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    await nextFrame(page)
     const text = await projectText(page)
     assert.doesNotMatch(text, /alpha/)
     assert.doesNotMatch(text, /beta/)

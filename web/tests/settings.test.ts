@@ -284,7 +284,7 @@ test('finishing a shared rules save does not overwrite newer edits', async () =>
     await rules.fill('second rules')
     await page.evaluate(async () => {
       window.settingsRules.release()
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await new Promise((resolve) => requestAnimationFrame(resolve))
     })
     assert.equal(await rules.inputValue(), 'second rules')
     await save.waitFor({ timeout: 1000 })
