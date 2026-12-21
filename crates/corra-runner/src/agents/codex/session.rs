@@ -11,7 +11,9 @@ use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
 use super::stream::{Ask, AskKind, State, on_item_completed, tool_view};
-use super::{config_for, is_compact, mode_policy, sandbox_policy, thread_params, user_input};
+use super::{
+    config_for, is_compact, mode_policy, refused_mode, sandbox_policy, thread_params, user_input,
+};
 
 #[derive(Debug)]
 struct EndedTurn(String);
@@ -272,13 +274,7 @@ async fn start(
         mcp_servers,
     );
     let instructions = crate::agents::runtime_context(ctx);
-    let params = thread_params(
-        &ctx.spec.settings,
-        &ctx.cwd,
-        &instructions,
-        config,
-        &ctx.out,
-    );
+    let params = thread_params(&ctx.spec.settings, &ctx.cwd, &instructions, config)?;
     let label = "Codex";
     let opened: Result<Value> = if let Some(id) = &ctx.spec.resume_session {
         let mut p = params.clone();
@@ -486,20 +482,33 @@ async fn prompt(
         driver.pending.insert(id, RpcKind::Compact);
         return Ok(());
     }
-    let (approval, sandbox, _) = mode_policy(st.settings.permission_mode.as_deref());
+    let policy = mode_policy(st.settings.permission_mode.as_deref()).ok_or_else(|| {
+        anyhow!(
+            "{}",
+            refused_mode(st.settings.permission_mode.as_deref()).unwrap_or_default()
+        )
+    })?;
     let mut params = json!({
         "threadId": driver.thread_id,
         "input": user_input(input),
-        "approvalPolicy": approval,
-        "sandboxPolicy": sandbox_policy(sandbox, &ctx.cwd),
+        "approvalPolicy": policy.approval,
+        "approvalsReviewer": policy.reviewer,
+        "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd),
     });
-    if let Some(m) = &st.settings.model {
-        params["model"] = json!(m);
-    } else if let Some(m) = &st.model {
+    let model = st.settings.model.clone().or_else(|| st.model.clone());
+    if let Some(m) = &model {
         params["model"] = json!(m);
     }
     if let Some(e) = &st.settings.effort {
-        params["effort"] = json!(e);
+        let offered: Vec<String> = model
+            .as_ref()
+            .and_then(|m| st.models.iter().find(|c| &c.id == m))
+            .and_then(|c| c.efforts.as_ref())
+            .map(|list| list.iter().map(|c| c.id.clone()).collect())
+            .unwrap_or_default();
+        let effort =
+            corra_proto::settings::nearest_effort(e, &offered).unwrap_or_else(|| e.clone());
+        params["effort"] = json!(effort);
     }
     let id = rpc.request("turn/start", params).await?;
     driver.pending.insert(id, RpcKind::TurnStart);
@@ -638,6 +647,13 @@ async fn on_command(
 ) -> Result<bool> {
     match cmd {
         SessionCmd::Send { input, settings } => {
+            if let Some(text) = settings
+                .as_ref()
+                .and_then(|s| refused_mode(s.permission_mode.as_deref()))
+            {
+                refuse(ctx, st, driver, input, text);
+                return Ok(true);
+            }
             if let Some(s) = settings {
                 apply_settings(ctx, rpc, st, driver, s).await;
             }
@@ -649,6 +665,10 @@ async fn on_command(
             asks_moved(ctx, rpc, st, driver).await?;
         }
         SessionCmd::Settings(s) => {
+            if let Some(text) = refused_mode(s.permission_mode.as_deref()) {
+                ctx.out.notice(NoticeLevel::Error, text);
+                return Ok(true);
+            }
             apply_settings(ctx, rpc, st, driver, s).await;
             asks_moved(ctx, rpc, st, driver).await?;
         }
@@ -661,6 +681,24 @@ async fn on_command(
         SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
+}
+
+fn refuse(
+    ctx: &SessionCtx,
+    st: &mut State,
+    driver: &mut Driver,
+    input: Vec<InputPart>,
+    text: String,
+) {
+    let msg = driver.msg(input);
+    if st.turns.is_open() {
+        ctx.out.notice(NoticeLevel::Error, text);
+        give_back(ctx, st, msg);
+        return;
+    }
+    start_turn(ctx, st, msg.id, msg.input);
+    finish_turn(ctx, st, TurnOutcome::Failed, Some(text));
+    ctx.out.status(ThreadStatus::Error);
 }
 
 async fn asks_moved(
@@ -786,12 +824,22 @@ async fn answer(
 }
 
 fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
+    finish_turn_at(ctx, st, outcome, error, None);
+}
+
+fn finish_turn_at(
+    ctx: &SessionCtx,
+    st: &mut State,
+    outcome: TurnOutcome,
+    error: Option<String>,
+    anchor: Option<String>,
+) {
     st.close_text(ctx);
     let failed = outcome == TurnOutcome::Failed;
     st.complete_open_tools(ctx, failed);
     let usage = st.usage();
     st.turns
-        .end(&ctx.out, outcome, Some(usage), error, None, None);
+        .end(&ctx.out, outcome, Some(usage), error, anchor, None);
 }
 
 async fn settle(
@@ -1001,7 +1049,10 @@ fn ended_turn(
     outcome: TurnOutcome,
     error: Option<String>,
 ) {
-    driver.native = Native::None;
+    let anchor = match std::mem::replace(&mut driver.native, Native::None) {
+        Native::Active(turn) => Some(turn),
+        Native::Awaiting | Native::None => None,
+    };
     driver.stop_asked = false;
     driver.stopping = false;
     let early = std::mem::take(&mut driver.early);
@@ -1009,7 +1060,7 @@ fn ended_turn(
         driver.hold(m);
     }
     let failed = error.is_some();
-    finish_turn(ctx, st, outcome, error);
+    finish_turn_at(ctx, st, outcome, error, anchor);
     driver.after = Some(if failed {
         ThreadStatus::Error
     } else {

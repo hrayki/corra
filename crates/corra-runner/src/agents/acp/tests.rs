@@ -602,9 +602,47 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
 }
 
 #[tokio::test]
-async fn modes_normalize_and_unsupported_modes_leave_agy_as_it_is() {
+async fn a_mode_agy_doesnt_offer_fails_the_turn_and_says_so() {
+    for stored in ["auto", "workspace-write", "docs"] {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings {
+            permission_mode: Some(stored.into()),
+            ..Default::default()
+        });
+        sign_in(&mut agy).await;
+        let new = agy.expect("session/new").await;
+        agy.answer(&new, real_session()).await;
+        let out = drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::TurnCompleted { .. }))
+        })
+        .await;
+        let failed = out.iter().find_map(|o| {
+            if let AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                error,
+                ..
+            }) = o
+            {
+                error.clone()
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            failed.as_deref(),
+            Some(format!("Antigravity doesn't offer the permission mode {stored}, so this message didn't run. Pick one of its modes and send it again.").as_str()),
+            "in {stored}"
+        );
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, AgentOut::Event(Event::TurnStarted { .. }))),
+            "in {stored}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modes_normalize_onto_agy_ids() {
     for (stored, set) in [
-        ("auto", None),
         ("accept-edits", Some("accept-edits")),
         ("acceptEdits", Some("accept-edits")),
     ] {

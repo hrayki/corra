@@ -187,6 +187,13 @@ for line in sys.stdin:
         result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
     elif m == "account/rateLimits/read":
         result({"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None})
+    elif m == "turn/start" and scenario == "numbered":
+        state["n"] += 1
+        turn = "turn-%d" % state["n"]
+        result({"turn":turn_of(turn,"inProgress")}, mid)
+        began("thread-1", turn)
+        said("thread-1", turn, "msg-" + turn, "done " + turn)
+        ended("thread-1", turn)
     elif m == "turn/start" and scenario in ("late_start", "steer_race", "compact_hold"):
         state["n"] += 1
         turn = "turn-%d" % state["n"]

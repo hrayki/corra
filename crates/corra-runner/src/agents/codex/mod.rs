@@ -218,16 +218,33 @@ fn telemetry_off(env: &[(String, String)], shared: Option<&corra_proto::SharedSe
     shared.is_some_and(|s| !s.telemetry) || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
 }
 
-fn mode_policy(
-    permission_mode: Option<&str>,
-) -> (&'static str, &'static str, Option<&'static str>) {
-    match permission_mode {
-        Some("bypassPermissions") => ("never", "danger-full-access", None),
-        Some("agent" | "auto") => ("on-request", "workspace-write", Some("auto_review")),
-        Some("read-only") => ("on-request", "read-only", None),
-        Some("plan") => ("on-request", "read-only", None),
-        _ => ("on-request", "workspace-write", None),
-    }
+pub(super) struct Policy {
+    pub approval: &'static str,
+    pub sandbox: &'static str,
+    pub reviewer: &'static str,
+}
+
+fn mode_policy(permission_mode: Option<&str>) -> Option<Policy> {
+    let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
+    let (approval, sandbox, reviewer) = match permission_mode.unwrap_or(&codex.default_mode) {
+        "bypassPermissions" => ("never", "danger-full-access", "user"),
+        "agent" => ("on-request", "workspace-write", "auto_review"),
+        "workspace-write" => ("on-request", "workspace-write", "user"),
+        "read-only" | "plan" => ("on-request", "read-only", "user"),
+        _ => return None,
+    };
+    Some(Policy {
+        approval,
+        sandbox,
+        reviewer,
+    })
+}
+
+fn refused_mode(permission_mode: Option<&str>) -> Option<String> {
+    let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
+    let mode = permission_mode?;
+    let offered: Vec<String> = codex.modes.iter().map(|m| m.id.clone()).collect();
+    corra_proto::settings::refusal(&codex, mode, &offered)
 }
 
 fn sandbox_policy(sandbox: &str, cwd: &Path) -> Value {
@@ -249,24 +266,25 @@ fn thread_params(
     cwd: &Path,
     instructions: &str,
     config: Value,
-    out: &crate::agents::session::Out,
-) -> Value {
-    let (approval, sandbox, reviewer) = mode_policy(ctx_settings.permission_mode.as_deref());
+) -> Result<Value> {
+    let policy = mode_policy(ctx_settings.permission_mode.as_deref()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            refused_mode(ctx_settings.permission_mode.as_deref()).unwrap_or_default()
+        )
+    })?;
     let mut params = json!({
         "cwd": cwd.to_string_lossy(),
         "developerInstructions": instructions,
         "config": config,
-        "approvalPolicy": approval,
-        "sandbox": sandbox,
+        "approvalPolicy": policy.approval,
+        "sandbox": policy.sandbox,
+        "approvalsReviewer": policy.reviewer,
     });
     if let Some(m) = &ctx_settings.model {
         params["model"] = json!(m);
     }
-    if let Some(r) = reviewer {
-        params["approvalsReviewer"] = json!(r);
-    }
-    let _ = out;
-    params
+    Ok(params)
 }
 
 fn user_input(input: &[corra_proto::InputPart]) -> Vec<Value> {

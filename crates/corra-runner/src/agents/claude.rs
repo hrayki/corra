@@ -35,7 +35,7 @@ use stream::{on_assistant, on_stream, on_user};
 use system::{drop_queued, models_of, on_lifecycle, on_system};
 use turns::{
     apply_settings, close_running_tools, close_tools, finish_open_turn, next_or_idle, on_result,
-    send_user,
+    send_user, start_turn,
 };
 
 pub struct Claude;
@@ -497,8 +497,38 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
     (st, session)
 }
 
+fn refused_mode(mode: Option<&str>) -> Option<String> {
+    let claude = HarnessInfo::of(AgentKind::Claude);
+    let offered: Vec<String> = claude.modes.iter().map(|m| m.id.clone()).collect();
+    corra_proto::settings::refusal(&claude, mode?, &offered)
+}
+
+fn refuse(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>, text: String) {
+    let turn = uuid::Uuid::now_v7().to_string();
+    match st.turns.open().cloned() {
+        Some(running) => {
+            ctx.out.notice(NoticeLevel::Error, text);
+            ctx.out.user_message(&running, &turn, input);
+            ctx.out.unread(&turn);
+        }
+        None => {
+            start_turn(ctx, st, turn, input);
+            st.turns
+                .end(&ctx.out, TurnOutcome::Failed, None, Some(text), None, None);
+            ctx.out.status(ThreadStatus::Error);
+        }
+    }
+}
+
 async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     let (mut st, session) = new_state(ctx);
+    if let Some(text) = refused_mode(st.settings.permission_mode.as_deref()) {
+        match ctx.initial.take() {
+            Some(input) => refuse(ctx, &mut st, input, text),
+            None => ctx.out.notice(NoticeLevel::Error, text),
+        }
+        return Ok(());
+    }
     let has_custom_base = ctx
         .spec
         .agent_env
@@ -614,6 +644,10 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                 }
                 match cmd {
                     SessionCmd::Send { input, settings } => {
+                        if let Some(text) = settings.as_ref().and_then(|s| refused_mode(s.permission_mode.as_deref())) {
+                            refuse(ctx, st, input, text);
+                            continue;
+                        }
                         if let Some(s) = settings {
                             apply_settings(ctx, st, proc, s).await?;
                         }
@@ -636,7 +670,10 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     SessionCmd::Respond { request, response } => {
                         resolve_permission(ctx, st, proc, &request, response).await?;
                     }
-                    SessionCmd::Settings(s) => apply_settings(ctx, st, proc, s).await?,
+                    SessionCmd::Settings(s) => match refused_mode(s.permission_mode.as_deref()) {
+                        Some(text) => ctx.out.notice(NoticeLevel::Error, text),
+                        None => apply_settings(ctx, st, proc, s).await?,
+                    },
                     SessionCmd::SignIn { .. } => {}
                     SessionCmd::Stop => {
                         proc.kill().await;
@@ -722,6 +759,75 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
 #[cfg(test)]
 mod env_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_mode_claude_code_doesnt_take_fails_the_turn_before_it_starts() {
+        for mode in ["workspace-write", "read-only", "build", "agent"] {
+            let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (hub_tx, _hub_rx) = tokio::sync::mpsc::unbounded_channel();
+            let ctx = SessionCtx {
+                baseline: Default::default(),
+                tokens: None,
+                hub_url: String::new(),
+                git_token: String::new(),
+                git_proxy: None,
+                hub: hub_tx,
+                sync: None,
+                spec: StartSpec {
+                    thread: new_id(),
+                    agent: AgentKind::Claude,
+                    cwd: "/tmp".into(),
+                    extra_dirs: vec![],
+                    resume_session: None,
+                    settings: AgentSettings {
+                        permission_mode: Some(mode.into()),
+                        ..Default::default()
+                    },
+                    next_seq: 1,
+                    tools: vec![],
+                    repos: vec![],
+                    agent_env: vec![],
+                    resume_at: None,
+                    fork_of: None,
+                    context: None,
+                    shared: None,
+                    rules: String::new(),
+                    github_sign_in: false,
+                    images: Default::default(),
+                    project: None,
+                },
+                cwd: "/tmp".into(),
+                extra_dirs: vec![],
+                out: super::super::session::Out::new(out_tx),
+                cmds: cmd_rx,
+                initial: Some(vec![InputPart::Text { text: "hi".into() }]),
+            };
+            run(ctx).await;
+            let mut failed = None;
+            let mut exited = None;
+            while let Ok(o) = out_rx.try_recv() {
+                if let super::super::AgentOut::Event(Event::TurnCompleted {
+                    outcome: TurnOutcome::Failed,
+                    error,
+                    ..
+                }) = o
+                {
+                    failed = error;
+                } else if let super::super::AgentOut::Exited { error } = o {
+                    exited = Some(error);
+                }
+            }
+            assert_eq!(
+                failed,
+                Some(format!(
+                    "Claude Code doesn't offer the permission mode {mode}, so this message didn't run. Pick one of its modes and send it again."
+                )),
+                "{mode}"
+            );
+            assert_eq!(exited, Some(None), "{mode}");
+        }
+    }
 
     #[test]
     fn the_hubs_auto_compact_setting_becomes_claude_codes_own_variables() {

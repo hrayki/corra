@@ -873,6 +873,23 @@ async fn connect(
     opened
 }
 
+fn refuse(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>, text: String) {
+    let id = uuid::Uuid::now_v7().to_string();
+    match st.turns.open().cloned() {
+        Some(running) => {
+            ctx.out.notice(NoticeLevel::Error, text);
+            ctx.out.user_message(&running, &id, input);
+            ctx.out.unread(&id);
+        }
+        None => {
+            start_turn(ctx, st, id, input);
+            finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
+            st.failed = Some(text);
+            idle(ctx, st);
+        }
+    }
+}
+
 async fn start_failed(
     ctx: &mut SessionCtx,
     acp: &mut Acp,
@@ -1022,6 +1039,10 @@ async fn on_command(
             answer(ctx, acp, st, &request, response).await?
         }
         SessionCmd::Settings(s) => {
+            if let Some(text) = settings::refused(st, s.permission_mode.as_deref()) {
+                ctx.out.notice(NoticeLevel::Error, text);
+                return Ok(true);
+            }
             apply_settings(ctx, acp, st, s, false).await?;
             if st.needs_respawn && !st.turns.is_open() {
                 respawn_without_bypass(ctx, acp, bin, servers, st).await?;
@@ -1045,6 +1066,13 @@ async fn send_command(
     input: Vec<InputPart>,
     settings: Option<AgentSettings>,
 ) -> Result<()> {
+    if let Some(text) = settings
+        .as_ref()
+        .and_then(|s| settings::refused(st, s.permission_mode.as_deref()))
+    {
+        refuse(ctx, st, input, text);
+        return Ok(());
+    }
     if let Some(s) = settings {
         apply_settings(ctx, acp, st, s, false).await?;
         if st.needs_respawn && !st.turns.is_open() {

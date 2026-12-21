@@ -45,20 +45,17 @@ async fn ask_in(
     model: &str,
     prompt: &str,
 ) -> Result<Titled> {
-    let settings = corra_proto::AgentSettings {
-        model: Some(model.to_string()),
-        effort: Some("low".into()),
-        permission_mode: None,
-    };
-    let (approval, sandbox, _) = super::mode_policy(settings.permission_mode.as_deref());
+    let policy = super::mode_policy(Some("read-only"))
+        .ok_or_else(|| anyhow!("Codex has no read-only mode to title the thread in"))?;
     let started = rpc
         .call(
             "thread/start",
             json!({
                 "cwd": dir.to_string_lossy(),
                 "model": model,
-                "approvalPolicy": approval,
-                "sandbox": sandbox,
+                "approvalPolicy": policy.approval,
+                "approvalsReviewer": policy.reviewer,
+                "sandbox": policy.sandbox,
                 "ephemeral": true,
             }),
         )

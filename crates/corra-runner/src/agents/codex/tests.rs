@@ -102,21 +102,33 @@ fn mcp_servers_join_the_config() {
 }
 
 #[test]
-fn mode_policy_maps_corra_modes_onto_codex_ones() {
+fn every_codex_mode_names_its_reviewer_and_no_mode_means_auto_review() {
+    let of = |m: Option<&str>| mode_policy(m).map(|p| (p.approval, p.sandbox, p.reviewer));
     assert_eq!(
-        mode_policy(Some("bypassPermissions")),
-        ("never", "danger-full-access", None)
+        of(Some("bypassPermissions")),
+        Some(("never", "danger-full-access", "user"))
     );
     assert_eq!(
-        mode_policy(Some("agent")),
-        ("on-request", "workspace-write", Some("auto_review"))
+        of(Some("agent")),
+        Some(("on-request", "workspace-write", "auto_review"))
     );
     assert_eq!(
-        mode_policy(Some("read-only")),
-        ("on-request", "read-only", None)
+        of(Some("workspace-write")),
+        Some(("on-request", "workspace-write", "user"))
     );
-    assert_eq!(mode_policy(Some("plan")), ("on-request", "read-only", None));
-    assert_eq!(mode_policy(None), ("on-request", "workspace-write", None));
+    assert_eq!(
+        of(Some("read-only")),
+        Some(("on-request", "read-only", "user"))
+    );
+    assert_eq!(of(Some("plan")), Some(("on-request", "read-only", "user")));
+    assert_eq!(of(None), of(Some("agent")));
+    for foreign in ["acceptEdits", "default", "auto", "build", "docs"] {
+        assert!(of(Some(foreign)).is_none(), "{foreign}");
+        assert!(refused_mode(Some(foreign)).is_some(), "{foreign}");
+    }
+    for h in corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex).modes {
+        assert!(of(Some(&h.id)).is_some(), "{}", h.id);
+    }
 }
 
 fn jwt(payload: &str) -> String {
@@ -969,4 +981,5 @@ async fn titles_come_from_an_ephemeral_thread() {
     let _ = ThreadStatus::Idle;
 }
 
+mod modes;
 mod turns;

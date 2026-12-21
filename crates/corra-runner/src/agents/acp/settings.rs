@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::json;
 
@@ -61,6 +61,16 @@ struct How {
     await_reply: bool,
 }
 
+pub(super) fn refused(st: &State, mode: Option<&str>) -> Option<String> {
+    let mode = st.choices.to_corra(mode?);
+    let harness = HarnessInfo::of(st.agent.kind());
+    let mut offered: Vec<String> = st.choices.mode_list().into_iter().map(|c| c.id).collect();
+    if st.choices.mode_ids().is_empty() {
+        offered.push(harness.default_mode.clone());
+    }
+    corra_proto::settings::refusal(&harness, &mode, &offered)
+}
+
 pub(super) async fn apply_settings(
     ctx: &SessionCtx,
     acp: &mut Acp,
@@ -68,6 +78,9 @@ pub(super) async fn apply_settings(
     s: AgentSettings,
     first: bool,
 ) -> Result<()> {
+    if let Some(text) = refused(st, s.permission_mode.as_deref()) {
+        bail!("{text}");
+    }
     let how = How {
         first,
         await_reply: first || !st.turns.is_open(),

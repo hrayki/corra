@@ -45,6 +45,7 @@ pub(super) fn models_of(reply: &Value) -> Vec<Choice> {
                 efforts: (!efforts.is_empty()).then_some(efforts),
                 resolved_model: m["resolvedModel"].as_str().map(String::from),
                 supports_auto_mode: m["supportsAutoMode"].as_bool(),
+                ..Default::default()
             })
         })
         .collect()
