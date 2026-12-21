@@ -36,10 +36,14 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
   }
 }
 
+export function withSession(h: HarnessInfo, session?: HarnessInfo): HarnessInfo {
+  if (!session || session.kind !== h.kind || session.protocol !== 'acp') return h
+  return { ...h, supports_fork: session.supports_fork, supports_images: session.supports_images }
+}
+
 export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { session?: HarnessInfo; machine?: Machine } = {}): HarnessInfo {
-  if (opts.session) return opts.session
   const onMachine = opts.machine?.info?.agents?.find((a) => a.kind === kind)?.harness
-  return onMachine ?? known.find((h) => h.kind === kind) ?? blankHarness(kind)
+  return withSession(onMachine ?? known.find((h) => h.kind === kind) ?? blankHarness(kind), opts.session)
 }
 
 export function availableOn(machine: Machine | undefined, kind: AgentKind): boolean {
@@ -77,6 +81,6 @@ export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {
   })
 }
 
-export function canFork(h: HarnessInfo, lastTurn: boolean): boolean {
-  return h.supports_fork && (h.supports_fork_at_turn || lastTurn)
+export function canFork(h: HarnessInfo, lastTurn: boolean, anchored: boolean): boolean {
+  return h.supports_fork && (lastTurn || (h.supports_fork_at_turn && anchored))
 }

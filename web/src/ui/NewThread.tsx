@@ -8,7 +8,7 @@ import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
 import { call } from '../lib/transport'
-import { harnessOf, loaded, state } from '../lib/state'
+import { loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
 import {
@@ -25,8 +25,6 @@ import {
   uploadOf,
   useInput,
 } from './Composer'
-import { rememberedChoices } from './Pickers'
-import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
@@ -154,7 +152,7 @@ export function NewThread(props: { project?: string }) {
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {
     const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
-    return fitPick({ harness: offered()?.harness ?? harnessOf(agent()), settings: { ...last, ...picked() }, ...rememberedChoices(agent()) })
+    return { ...last, ...picked() }
   })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)

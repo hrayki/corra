@@ -80,9 +80,12 @@ test('background work falls back to the ids an older runner reports', () => {
   assert.equal(runningWork(undefined), undefined)
 })
 
-test('harnesses come from the session, then the machine, then the hub', () => {
+test('a session changes only what its harness reports at runtime, over the machine, over the hub', () => {
   const refined = { ...agy, supports_fork: false }
   assert.equal(pickHarness('antigravity', [agy], { session: refined }).supports_fork, false)
+  const forkable: HarnessInfo = { ...codex, protocol: 'codex_app_server', supports_fork: true }
+  const stale = { ...forkable, supports_fork: false }
+  assert.equal(pickHarness('codex', [forkable], { session: stale }).supports_fork, true)
   assert.equal(pickHarness('antigravity', [agy], { machine: machine([{ kind: 'antigravity', harness: refined }]) }).supports_fork, false)
   assert.equal(pickHarness('antigravity', [agy]).supports_fork, true)
   assert.equal(pickHarness('opencode', []).supports_fork, false)
@@ -101,11 +104,13 @@ test('a machine offers the harnesses it has, and ones corra installs on first us
   assert.ok(offers([codex]).every((o) => o.ready))
 })
 
-test('fork shows on every turn only where the harness can fork at a turn', () => {
-  assert.equal(canFork(claude, false), true)
-  assert.equal(canFork(agy, false), false)
-  assert.equal(canFork(agy, true), true)
-  assert.equal(canFork(codex, true), false)
+test('fork shows on the last turn wherever the harness forks, and on an earlier one only with a point to fork from', () => {
+  assert.equal(canFork(claude, false, true), true)
+  assert.equal(canFork(claude, false, false), false)
+  assert.equal(canFork(claude, true, false), true)
+  assert.equal(canFork(agy, false, true), false)
+  assert.equal(canFork(agy, true, false), true)
+  assert.equal(canFork(codex, true, true), false)
 })
 
 test('the new thread agent defaults to an explicit choice first', () => {

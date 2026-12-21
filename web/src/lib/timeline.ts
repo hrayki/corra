@@ -62,6 +62,7 @@ export type TurnView = {
   summary?: string
   resetsAt?: number
   ended?: number
+  anchored?: boolean
   checkpoint?: RepoCheckpoint[]
   unread?: boolean
 }
@@ -293,6 +294,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       t.summary = e.summary
       t.resetsAt = e.resets_at
       t.ended = e.ts
+      t.anchored = !!e.anchor
       for (const x of t.entries)
         if (x.type === 'item') {
           x.item.live = undefined

@@ -15,7 +15,7 @@ import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
 import { call } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
-import { state, threadHarness } from '../lib/state'
+import { state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import {
@@ -600,7 +600,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
           <div class="flex flex-wrap items-center justify-end gap-1.5">
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
-              <Show when={!props.readonly && canFork(threadHarness(props.thread), latest())}>
+              <Show when={!props.readonly && canFork(threadCaps(props.thread), latest(), !!props.turn.anchored)}>
                 <button
                   data-ui="button"
                   type="button"
@@ -613,7 +613,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   Fork
                 </button>
               </Show>
-              <Show when={!props.readonly && threadHarness(props.thread).supports_rewind}>
+              <Show when={!props.readonly && threadCaps(props.thread).supports_rewind}>
                 <button
                   data-ui="button"
                   type="button"
