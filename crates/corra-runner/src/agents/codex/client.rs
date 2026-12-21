@@ -17,9 +17,18 @@ pub struct Rpc {
     pub auth: Auth,
 }
 
-pub fn command(bin: &Path, cwd: &Path, env: &[(String, String)], telemetry_off: bool) -> Command {
+pub fn command(
+    bin: &Path,
+    cwd: &Path,
+    env: &[(String, String)],
+    auth: &Auth,
+    telemetry_off: bool,
+) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("app-server");
+    if !matches!(auth, Auth::Local) {
+        cmd.args(["-c", "cli_auth_credentials_store=\"ephemeral\""]);
+    }
     if telemetry_off {
         cmd.args([
             "-c",
@@ -172,7 +181,7 @@ pub async fn authenticate(rpc: &mut Rpc) -> Result<()> {
             .call("account/read", json!({ "refreshToken": false }))
             .await?
             .map_err(|(_, m)| anyhow!("{m}"))?;
-        if account["account"].is_null() {
+        if account["account"].is_null() && account["requiresOpenaiAuth"] != false {
             return Err(SignedOut(super::SIGN_IN.into()).into());
         }
         return Ok(());
@@ -193,7 +202,8 @@ pub async fn open(
 ) -> Result<Rpc> {
     let bin = installed().ok_or_else(|| anyhow!("Codex isn't on this machine"))?;
     let auth = super::auth::auth_for(env, tokens)?;
-    let mut rpc = Rpc::spawn(command(&bin, cwd, env, telemetry_off), auth, None)?;
+    let cmd = command(&bin, cwd, env, &auth, telemetry_off);
+    let mut rpc = Rpc::spawn(cmd, auth, None)?;
     let opened = async {
         initialize(&mut rpc).await?;
         authenticate(&mut rpc).await

@@ -310,6 +310,7 @@ async fn a_blob_outlives_its_last_thread_by_the_grace_period() {
             anchor: Some("m1".into()),
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         hub.append(thread, None, 1, event).await.unwrap();

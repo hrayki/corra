@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use base64::Engine;
 use corra_proto::AgentKind;
@@ -41,6 +43,24 @@ pub fn auth_for(env: &[(String, String)], tokens: Option<Client>) -> Result<Auth
         return Ok(Auth::ApiKey { key });
     }
     Ok(Auth::Local)
+}
+
+pub fn drop_written_key(home: &Path, given: &[(String, String)]) {
+    if !matches!(auth_for(given, None), Ok(Auth::ApiKey { .. })) {
+        return;
+    }
+    let file = home.join("auth.json");
+    let only_a_key = std::fs::read(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|v| v["OPENAI_API_KEY"].is_string() && v["tokens"].is_null());
+    if !only_a_key {
+        return;
+    }
+    match std::fs::remove_file(&file) {
+        Ok(()) => tracing::info!("removed the API key an older Corra wrote to Codex's login file"),
+        Err(e) => tracing::warn!("couldn't remove Codex's old login file: {e}"),
+    }
 }
 
 pub fn jwt_claims(token: &str) -> (Option<String>, Option<String>) {

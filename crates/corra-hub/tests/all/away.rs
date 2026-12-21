@@ -139,6 +139,7 @@ async fn ends_turn(o: &Offline, turn: &str) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         o.hub.append(o.thread, None, now_ms(), event).await.unwrap();

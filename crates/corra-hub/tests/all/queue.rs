@@ -68,6 +68,7 @@ async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutc
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -316,6 +317,7 @@ async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
             anchor: None,
             resets_at: Some(resets_at),
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -344,6 +346,7 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
             anchor: None,
             resets_at: Some(reset),
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -972,6 +975,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
                 anchor: None,
                 resets_at: Some(reset),
                 summary: None,
+                session_lost: false,
             },
         )
         .await

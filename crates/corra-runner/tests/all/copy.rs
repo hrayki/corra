@@ -176,6 +176,7 @@ async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await

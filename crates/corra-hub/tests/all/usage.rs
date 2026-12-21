@@ -221,7 +221,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
             error: Some("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.".into()),
             anchor: None,
             resets_at: None,
-            summary: None,
+            summary: None, session_lost: false,
         },
     )
     .await
@@ -245,6 +245,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -574,6 +575,7 @@ async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -1109,6 +1111,7 @@ async fn opencode_go_turns_are_priced_from_their_tokens_including_reasoning_and_
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await

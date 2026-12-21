@@ -166,6 +166,7 @@ impl Runner {
                     anchor: None,
                     resets_at: None,
                     summary: None,
+                    session_lost: false,
                 });
             }
             for event in events {

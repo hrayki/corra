@@ -5,7 +5,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::child::with_output;
-use super::super::{SessionCmd, SessionCtx, mcp};
+use super::super::{SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
@@ -53,6 +53,7 @@ struct Driver {
     thread_id: String,
     native: Native,
     ended: VecDeque<String>,
+    kept: bool,
     stop_asked: bool,
     stopping: bool,
     early: Vec<Msg>,
@@ -172,7 +173,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     });
     let telemetry_off = super::telemetry_off(&ctx.spec.agent_env, ctx.spec.shared.as_ref());
     let auth = super::auth::auth_for(&ctx.spec.agent_env, ctx.tokens.clone())?;
-    let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, telemetry_off);
+    let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, &auth, telemetry_off);
     crate::agents::session_env_with_thread(&mut cmd, ctx, Some(ctx.spec.thread));
     let rec = crate::agents::record::Recorder::open(
         ctx.spec.thread,
@@ -203,6 +204,7 @@ async fn talk(
         thread_id: String::new(),
         native: Native::None,
         ended: VecDeque::new(),
+        kept: false,
         stop_asked: false,
         stopping: false,
         early: vec![],
@@ -260,9 +262,7 @@ async fn start(
         p["excludeTurns"] = json!(true);
         match rpc.call("thread/resume", p).await? {
             Ok(r) => Ok(r),
-            Err((_, m)) => bail!(
-                "{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     } else if let Some(fork) = &ctx.spec.fork_of {
         let mut p = params.clone();
@@ -273,9 +273,7 @@ async fn start(
         }
         match rpc.call("thread/fork", p).await? {
             Ok(r) => Ok(r),
-            Err((_, m)) => bail!(
-                "{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     } else {
         match rpc.call("thread/start", params).await? {
@@ -306,7 +304,8 @@ async fn start(
         }
     }
     read_limits(ctx, rpc, st).await?;
-    announce(ctx, rpc, st, driver);
+    driver.kept = ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some();
+    announce(ctx, st, driver);
     Ok(())
 }
 
@@ -334,11 +333,13 @@ async fn start_failed(
     if reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
+    let lost = e.is::<SessionLost>();
     let text = format!("{e:#}");
     if let Some(msg) = reserved {
         start_turn(ctx, st, msg.id, msg.input);
     }
     give_back_all(ctx, st, driver);
+    st.turns.session_lost = lost;
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     ctx.out.status(ThreadStatus::Error);
     Err(EndedTurn(text).into())
@@ -401,7 +402,10 @@ fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
     }
 }
 
-fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
+fn announce(ctx: &SessionCtx, st: &State, driver: &Driver) {
+    if !driver.kept {
+        return;
+    }
     let current_model = st
         .model
         .clone()
@@ -416,7 +420,6 @@ fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
                 .and_then(|c| c.efforts.clone())
         })
         .unwrap_or_default();
-    let _ = rpc;
     ctx.out.event(Event::Session {
         session_id: driver.thread_id.clone(),
         model: current_model,
@@ -752,7 +755,7 @@ async fn apply_settings(
     st.settings.merge(&s);
     if changed != AgentSettings::default() {
         ctx.out.event(Event::SettingsChanged { settings: changed });
-        announce(ctx, rpc, st, driver);
+        announce(ctx, st, driver);
     }
     if st.settings.permission_mode.as_deref() == Some("bypassPermissions") {
         let ids: Vec<String> = st
@@ -1088,6 +1091,10 @@ async fn turn_started(
     let Some(turn) = params["turn"]["id"].as_str() else {
         return Ok(());
     };
+    if !driver.kept {
+        driver.kept = true;
+        announce(ctx, st, driver);
+    }
     if driver.has_ended(turn) {
         return Ok(());
     }
@@ -1216,6 +1223,12 @@ async fn on_notification(
     }
     if method == "account/rateLimits/updated" {
         show_limits(ctx, st, params, false);
+        return Ok(());
+    }
+    if method == "account/login/completed" && params["success"] == false {
+        let why = params["error"].as_str().unwrap_or("no reason given");
+        ctx.out
+            .notice(NoticeLevel::Error, rpc.auth.login_refused(why));
         return Ok(());
     }
     if method == "thread/tokenUsage/updated" {

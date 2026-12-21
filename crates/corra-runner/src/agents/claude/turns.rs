@@ -298,6 +298,14 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             .or_else(|| api_error.map(|(k, _)| k))
             .unwrap_or_default();
         resets_at = limit_reset(st, &kind);
+        st.turns.session_lost = msg["startup_failure_reason"] == "resume_target_not_found";
+        let text = if st.turns.session_lost {
+            format!(
+                "Claude Code couldn't open this thread's saved conversation ({text}). Try again, or start a fresh thread to go on without it."
+            )
+        } else {
+            text
+        };
         (TurnOutcome::Failed, Some(text))
     };
     st.turns.end(

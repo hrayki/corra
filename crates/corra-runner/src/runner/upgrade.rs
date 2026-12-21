@@ -129,6 +129,10 @@ impl AgentWatch {
         }
     }
 
+    pub(super) fn managed(&self) -> bool {
+        self.managed
+    }
+
     pub(super) fn known(&self) -> Option<Vec<AgentAvailability>> {
         self.known.lock().unwrap().clone()
     }

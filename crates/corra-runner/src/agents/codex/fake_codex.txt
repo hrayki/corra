@@ -176,6 +176,7 @@ def wake_spawn():
     ended("child-5","child-turn-5")
     item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
     ended("thread-1","turn-wake")
+log({"argv": sys.argv[1:]})
 state = {"awaiting": None, "n": 0, "active": None}
 for line in sys.stdin:
     line = line.strip()
@@ -211,7 +212,7 @@ for line in sys.stdin:
     elif m == "account/login/start":
         result({"type": p.get("type")})
     elif m == "account/read":
-        acct = None if scenario == "local_none" else {"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":None}
+        acct = None if scenario in ("local_none", "local_provider") else {"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":None}
         result({"account":acct,"userId":"u1","requiresOpenaiAuth":scenario=="local_none"})
     elif m == "thread/resume":
         if scenario == "resume_fail": error(-32000, "no such thread")
@@ -274,6 +275,9 @@ for line in sys.stdin:
             basic_items()
             notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":13,"item":{"type":"contextCompaction","id":"compact-auto"}})
             complete_turn()
+        elif scenario == "login_fails_late":
+            notif("account/login/completed",{"loginId":None,"success":False,"error":"workspace routing discovery unauthorized (401)","onboardingEntrypoint":None})
+            basic_items(); complete_turn()
         elif scenario == "spend":
             spend_turn()
         elif scenario == "limited":

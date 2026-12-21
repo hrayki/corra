@@ -58,6 +58,7 @@ export type TurnView = {
   outcome?: TurnOutcome
   error?: string
   summary?: string
+  sessionLost?: boolean
   resetsAt?: number
   ended?: number
   anchored?: boolean
@@ -289,6 +290,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       t.outcome = e.outcome
       t.error = e.error
       t.summary = e.summary
+      t.sessionLost = e.session_lost
       t.resetsAt = e.resets_at
       t.ended = e.ts
       t.anchored = !!e.anchor

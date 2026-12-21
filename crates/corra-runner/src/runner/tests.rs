@@ -1511,6 +1511,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         };
         r.on_agent(thread, AgentOut::Event(done), Some(&tx));
         r.on_agent(thread, AgentOut::Status(ThreadStatus::Idle), Some(&tx));

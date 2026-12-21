@@ -152,7 +152,7 @@ async fn finish_turn(
             usage: None,
             anchor: None,
             resets_at: None,
-            summary: None,
+            summary: None, session_lost: false,
         },
     ] {
         hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -528,6 +528,7 @@ async fn compact(hub: &HubRef, thread: ThreadId) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -1062,6 +1063,7 @@ async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         s.hub.append(docs, None, now_ms(), event).await.unwrap();

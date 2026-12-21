@@ -896,6 +896,7 @@ async fn a_fork_of_a_thread_not_yet_moved_gets_its_images_and_counts_only_its_ow
             resets_at: None,
             summary: None,
             anchor: Some(format!("m-{turn}")),
+            session_lost: false,
         })
         .unwrap()
     };

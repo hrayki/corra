@@ -99,6 +99,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         summary: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session_lost: bool,
     },
     SettingsChanged {
         settings: AgentSettings,

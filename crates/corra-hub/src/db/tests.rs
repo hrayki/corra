@@ -124,6 +124,7 @@ async fn two_model_turn(db: &Db, b: ThreadId, now: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -831,6 +832,7 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
                 anchor: None,
                 resets_at: None,
                 summary: None,
+                session_lost: false,
             },
         )
         .await

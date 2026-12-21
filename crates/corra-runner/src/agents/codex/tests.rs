@@ -282,7 +282,7 @@ fn compact_is_only_a_lone_slash_compact() {
     assert!(!is_compact(&[]));
 }
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use corra_proto::{
     AgentKind, AgentSettings, Event, InputPart, ItemBody, RequestResponse, StartSpec, ThreadStatus,
@@ -296,21 +296,13 @@ use tokio::sync::mpsc;
 use crate::agent_token::{AgentCredentials, Ask, Client};
 use crate::agents::SessionCmd;
 
-const FAKE: &str = include_str!("fake_codex.txt");
-
-fn fake_codex() -> std::path::PathBuf {
-    static PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("corra-fake-codex-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("codex");
-        std::fs::write(&bin, FAKE).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        unsafe { std::env::set_var("CORRA_CODEX_BIN", &bin) };
-        bin
-    })
-    .clone()
+fn fake_codex() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    let bin = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/agents/codex/fake_codex.txt"
+    );
+    SET.call_once(|| unsafe { std::env::set_var("CORRA_CODEX_BIN", bin) });
 }
 
 fn hub_tokens() -> (
@@ -350,6 +342,7 @@ struct Rig {
     answered: Vec<String>,
     auto_answer: bool,
     out: crate::agents::session::Out,
+    _dir: tempfile::TempDir,
 }
 
 fn start(
@@ -361,10 +354,12 @@ fn start(
     fake_codex();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("fake-codex.jsonl");
-    std::mem::forget(dir);
     let mut env = vec![
         ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
         ("FAKE_CODEX_SCENARIO".into(), scenario.into()),
+        ("CORRA_CHATGPT_AUTH".into(), String::new()),
+        ("CODEX_ACCESS_TOKEN".into(), String::new()),
+        ("OPENAI_API_KEY".into(), String::new()),
     ];
     env.extend(auth_env);
     let (tokens, hub_calls, _hub) = hub_tokens();
@@ -425,6 +420,7 @@ fn start(
         answered: vec![],
         auto_answer: false,
         out,
+        _dir: dir,
     }
 }
 
@@ -685,6 +681,7 @@ async fn a_failed_resume_never_falls_back_to_a_new_thread() {
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
     let all = format!("{events:?}");
     assert!(all.contains("saved conversation was kept"), "{all}");
+    assert!(all.contains("session_lost: true"), "{all}");
 }
 
 #[tokio::test]
@@ -710,7 +707,7 @@ async fn a_failed_fork_never_falls_back_to_a_new_thread() {
         true
     );
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
-    assert!(format!("{events:?}").contains("saved conversation was kept"));
+    assert!(format!("{events:?}").contains("session_lost: true"));
 }
 
 #[tokio::test]
@@ -1016,6 +1013,7 @@ async fn titles_come_from_an_ephemeral_thread() {
     let _ = ThreadStatus::Idle;
 }
 
+mod login;
 mod modes;
 mod spend;
 mod turns;

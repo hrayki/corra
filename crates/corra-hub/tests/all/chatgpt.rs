@@ -849,6 +849,45 @@ async fn cancelling_sign_in_during_the_token_exchange_never_saves_it() {
 }
 
 #[tokio::test]
+async fn cancelling_sign_in_while_it_is_being_saved_leaves_you_signed_out() {
+    let (dir, hub, fake) = rig().await;
+    fake.lock().unwrap().approved = true;
+    let (arrived, gate) = held_exchange(&fake);
+    hub.chatgpt().start().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the exchange reaches OpenAI");
+    tokio::time::resume();
+    let other = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    gate.notify_one();
+    let saving = async {
+        while tokio::time::timeout(Duration::from_millis(50), hub.chatgpt().credentials(false))
+            .await
+            .is_ok()
+        {}
+    };
+    tokio::time::timeout(Duration::from_secs(5), saving)
+        .await
+        .expect("the sign-in is being saved");
+    let cancel = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.chatgpt().cancel().await }
+    });
+    tokio::task::yield_now().await;
+    other.execute_batch("ROLLBACK").unwrap();
+    cancel.await.unwrap();
+    assert!(
+        hub.chatgpt().credentials(false).await.is_err(),
+        "the cancelled sign-in was saved"
+    );
+    assert_eq!(
+        hub.chatgpt().status().await,
+        ChatgptSignIn::SignedOut { error: None }
+    );
+}
+
+#[tokio::test]
 async fn a_failed_exchange_retries_the_same_code_without_polling_again() {
     let (_dir, hub, fake) = rig().await;
     fake.lock().unwrap().approved = true;

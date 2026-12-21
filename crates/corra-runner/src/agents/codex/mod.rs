@@ -57,6 +57,10 @@ impl Harness for Codex {
         Box::pin(session::run(ctx))
     }
 
+    fn drop_written_login(&self, given: &Env) {
+        auth::drop_written_key(&store_dir(), given);
+    }
+
     fn sessions(
         &'static self,
         env: Env,

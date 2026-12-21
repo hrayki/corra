@@ -1482,6 +1482,7 @@ async fn a_failed_resume_fails_the_turn_without_starting_a_new_conversation() {
     let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
         panic!("the session should end with an error: {out:?}")
     };
+    assert!(format!("{out:?}").contains("session_lost: true"), "{out:?}");
     assert!(e.contains("couldn't reopen this conversation"), "{e}");
     assert!(e.contains("session old-sid is gone"), "{e}");
     assert!(e.contains("kept"), "{e}");

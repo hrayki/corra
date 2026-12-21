@@ -1862,3 +1862,26 @@ async fn a_compaction_stopped_by_the_user_ends_its_turn_without_an_error() {
         "the stopped compaction showed as finished: {item:#?}"
     );
 }
+
+#[tokio::test]
+async fn a_conversation_claude_no_longer_has_is_marked_lost() {
+    let entries = vec![
+        json!({ "from": "start", "session": "resume", "settings": {}, "tools": [] }),
+        json!({ "from": "app", "initial": true, "cmd": { "send": { "input": [{ "type": "text", "text": "hi" }], "settings": null } } }),
+        json!({ "from": "claude", "msg": { "type": "result", "subtype": "error_during_execution", "duration_ms": 0, "duration_api_ms": 0, "is_error": true, "num_turns": 0, "session_id": "replayed", "total_cost_usd": 0, "usage": { "input_tokens": 0, "output_tokens": 0 }, "modelUsage": {}, "errors": ["No conversation found with session ID: replayed"], "startup_failure_reason": "resume_target_not_found" } }),
+        json!({ "from": "exit" }),
+    ];
+    let out = replay_entries("lost_conversation", entries, Duration::ZERO).await;
+    let ended: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::TurnCompleted {
+                outcome,
+                session_lost,
+                ..
+            }) => Some((*outcome, *session_lost)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [(TurnOutcome::Failed, true)], "{out:?}");
+}

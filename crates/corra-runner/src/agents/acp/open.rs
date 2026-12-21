@@ -9,7 +9,7 @@ use super::login::Login;
 use super::settings::apply_settings;
 use super::turn::{drop_held, finish_turn, hold, start_turn, start_wake};
 use super::{Acp, Inject, State, absorb_choice_updates, announce};
-use crate::agents::{SessionCmd, SessionCtx};
+use crate::agents::{SessionCmd, SessionCtx, SessionLost};
 
 pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
     let mut caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {} });
@@ -280,9 +280,7 @@ pub(super) async fn open_session(
                 absorb_choice_updates(acp, st);
                 return Ok(());
             }
-            Err((_, m)) => bail!(
-                "{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     } else if let Some(fork) = &ctx.spec.fork_of {
         let params = session_params(ctx, st, servers, Some(&fork.session));
@@ -293,12 +291,8 @@ pub(super) async fn open_session(
                 absorb_choice_updates(acp, st);
                 return Ok(());
             }
-            Ok(_) => bail!(
-                "{label} couldn't fork that conversation: the agent returned it without a session id. Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
-            Err((_, m)) => bail!(
-                "{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Ok(_) => return Err(SessionLost(format!("{label} couldn't fork that conversation: the agent returned it without a session id. Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     }
     let params = session_params(ctx, st, servers, None);

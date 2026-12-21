@@ -321,6 +321,7 @@ impl Chatgpt {
 
     pub async fn cancel(&self) {
         self.auth.bump_generation();
+        drop(self.auth.writing.lock().await);
         self.auth.set_error(None);
         self.publish().await;
     }
@@ -378,18 +379,26 @@ impl Chatgpt {
         if self.auth.generation() != generation {
             return;
         }
+        let before = self.stored().await.unwrap_or_default();
         if let Err(e) = self.save(&record).await {
             drop(writing);
             return self
                 .fail_poll(generation, format!("Couldn't save the sign-in: {e:#}"))
                 .await;
         }
-        {
+        let cancelled = {
             let mut flow = self.auth.flow.lock().unwrap();
-            if flow.0 != generation {
-                return;
+            let cancelled = flow.0 != generation;
+            if !cancelled {
+                flow.1 = None;
             }
-            flow.1 = None;
+            cancelled
+        };
+        if cancelled {
+            if let Err(e) = self.save(&before).await {
+                tracing::warn!("couldn't undo a cancelled ChatGPT sign-in: {e:#}");
+            }
+            return;
         }
         drop(writing);
         self.auth.set_error(None);

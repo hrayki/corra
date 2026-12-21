@@ -580,6 +580,7 @@ impl Hub {
                 anchor: None,
                 resets_at: None,
                 summary: None,
+                session_lost: false,
             },
         )
         .await?;

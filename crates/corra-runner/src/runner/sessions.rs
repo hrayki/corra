@@ -131,6 +131,9 @@ impl Runner {
             HarnessInfo::of(spec.agent).images.limits,
             spec.images,
         );
+        if self.agents.managed() {
+            agents::harness(spec.agent).drop_written_login(&spec.agent_env);
+        }
         agents::spawn(SessionCtx {
             baseline,
             hub_url: self.hub_url.clone(),

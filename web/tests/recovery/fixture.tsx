@@ -41,7 +41,7 @@ const thread: Thread = {
 
 setState({ projects: { p1: project }, threads: { t1: thread }, harnesses: [] })
 
-const turn = (id: string, error: string): TurnView => ({
+const turn = (id: string, error: string, sessionLost: boolean): TurnView => ({
   id,
   input: [{ type: 'text', text: `message ${id}` }],
   settings: {},
@@ -50,6 +50,7 @@ const turn = (id: string, error: string): TurnView => ({
   after: [],
   outcome: 'failed',
   error,
+  sessionLost,
   ended: 2000,
 })
 
@@ -61,10 +62,11 @@ render(
         turn={turn(
           'broken1',
           "Claude couldn't reopen this conversation (gone). Your saved conversation was kept, so its history isn't lost. Try sending your message again.",
+          true,
         )}
         last={false}
       />
-      <TurnBlock thread="t1" turn={turn('plain1', 'Something else went wrong')} last={true} />
+      <TurnBlock thread="t1" turn={turn('plain1', 'Something else went wrong', false)} last={true} />
     </div>
   ),
   document.getElementById('root')!,

@@ -186,6 +186,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
                 resets_at: None,
                 summary: None,
                 anchor: None,
+                session_lost: false,
             },
         ),
     ];

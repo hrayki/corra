@@ -57,6 +57,17 @@ impl std::fmt::Display for SignedOut {
 
 impl std::error::Error for SignedOut {}
 
+#[derive(Debug)]
+pub struct SessionLost(pub String);
+
+impl std::fmt::Display for SessionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionLost {}
+
 const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub async fn found_sessions(
@@ -126,6 +137,8 @@ pub trait Harness: Sync {
     }
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
+
+    fn drop_written_login(&self, _given: &Env) {}
 
     fn sessions(
         &'static self,

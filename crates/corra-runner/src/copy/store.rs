@@ -670,6 +670,7 @@ impl Copy {
                     resets_at: None,
                     summary: None,
                     anchor: None,
+                    session_lost: false,
                 });
             }
             for event in closing {

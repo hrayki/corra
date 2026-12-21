@@ -231,6 +231,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
                 resets_at: None,
                 summary: None,
                 anchor: None,
+                session_lost: false,
             },
         );
         record_folder(&data_dir, &work_dir.to_string_lossy());

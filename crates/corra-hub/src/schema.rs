@@ -174,6 +174,7 @@ const MIGRATIONS: &[Migration] = &[
     usage_report_indexes,
     fit_stored_modes,
     usage_by_account,
+    lost_sessions,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2124,6 +2125,16 @@ fn usage_by_account(tx: &Transaction) -> Result<()> {
             params![id, n],
         )?;
     }
+    Ok(())
+}
+
+fn lost_sessions(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "UPDATE events INDEXED BY events_by_kind SET data = json_set(data, '$.session_lost', json('true'))
+          WHERE thread IN (SELECT id FROM threads) AND kind = 'turn_completed'
+            AND instr(data, 'saved conversation was kept') > 0 AND json_valid(data)",
+        [],
+    )?;
     Ok(())
 }
 

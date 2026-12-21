@@ -346,6 +346,7 @@ fn turn_event(
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     };
     corra_proto::runner::RunnerMsg::Event {

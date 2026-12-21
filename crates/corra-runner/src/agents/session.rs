@@ -171,6 +171,7 @@ impl Out {
         error: Option<String>,
         anchor: Option<String>,
         resets_at: Option<i64>,
+        session_lost: bool,
     ) {
         self.event(Event::TurnCompleted {
             turn,
@@ -180,12 +181,14 @@ impl Out {
             anchor,
             resets_at,
             summary: None,
+            session_lost,
         });
     }
 }
 
 #[derive(Default)]
 pub struct Turns {
+    pub session_lost: bool,
     open: Option<String>,
     last: Option<String>,
     woken: u64,
@@ -252,7 +255,8 @@ impl Turns {
         resets_at: Option<i64>,
     ) {
         if let Some(turn) = self.open.take() {
-            out.turn_completed(turn, outcome, usage, error, anchor, resets_at);
+            let lost = std::mem::take(&mut self.session_lost);
+            out.turn_completed(turn, outcome, usage, error, anchor, resets_at, lost);
         }
     }
 }

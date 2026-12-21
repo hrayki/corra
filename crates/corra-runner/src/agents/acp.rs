@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use super::child::{JsonlChild, with_output};
 use super::session::{Asks, Turns, Work, add_usage};
-use super::{SessionCmd, SessionCtx, mcp};
+use super::{SessionCmd, SessionCtx, SessionLost, mcp};
 
 mod agent;
 mod asks;
@@ -900,6 +900,7 @@ async fn start_failed(
     if reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
+    let lost = e.is::<SessionLost>();
     let text = format!("{e:#}");
     let tail = acp.tail().await;
     if !tail.is_empty() {
@@ -909,6 +910,7 @@ async fn start_failed(
         start_turn(ctx, st, turn, input);
     }
     drop_held(ctx, st);
+    st.turns.session_lost = lost;
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     st.failed = Some(text.clone());
     idle(ctx, st);

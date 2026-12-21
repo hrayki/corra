@@ -331,6 +331,7 @@ async fn a_held_file_lands_when_the_computer_is_back(o: Offline) {
         resets_at: None,
         summary: None,
         anchor: None,
+        session_lost: false,
     };
     o.hub.append(o.thread, None, now, ended).await.unwrap();
     let lands_at = format!("/home/me/uploads/{}/0a1b2c3d-shot.png", o.thread);
