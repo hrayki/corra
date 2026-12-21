@@ -37,7 +37,7 @@ RULES = {
     "agent-check": "don't branch on which agent a thread runs: read what the agent can do from its HarnessInfo, or move the agent's own behaviour into files named after it (like crates/corra-runner/src/agents/codex.rs)",
     "existing-literal": 'use corra_proto::EXISTING_PROVIDER instead of an "existing" literal, and put provider-kind checks in crates/corra-hub/src/providers/ (a Provider method) rather than comparing names here',
     "corra-dir-literal": "call the function that already builds this ~/.corra path, or add it to the crate's src/paths.rs, the one place .corra path literals belong",
-    "test-sleep": "a fixed sleep in a test is slow or flaky: use tokio::time::pause() and let time advance, or wait on the event itself (a channel, Notify, or the state change)",
+    "test-sleep": "a real wait in a test (a sleep, a polling tick, a short timeout to see that nothing comes, or a helper that does one) is slow or flaky: wait on the event itself (a channel, Notify, a promise its handler resolves), or stop the clock with #[tokio::test(start_paused = true)] or node:test's mock.timers",
     "test-elapsed": "wall-clock bounds in a test flake on a loaded runner: assert on the order of events, or use tokio::time::pause() to control time",
     "cfg-test-hook": "#[cfg(test)] on a production item forks the code tests run: keep test helpers inside a #[cfg(test)] mod, and pass in what tests need (a parameter, a trait, a constructor argument)",
     "dependency-split": "declare the dependency once in [workspace.dependencies] in Cargo.toml and use `name = { workspace = true }` in each crate",
@@ -312,6 +312,111 @@ def rust_agent_check(tokens, start, end):
     )
 
 
+def call_args(tokens, i):
+    depth = 0
+    for j in range(i + 1, len(tokens)):
+        depth += (tokens[j].text == "(") - (tokens[j].text == ")")
+        if depth == 0:
+            return tokens[i + 2 : j]
+    return []
+
+
+def is_call(tokens, i):
+    return (
+        tokens[i].kind == "ident"
+        and i + 1 < len(tokens)
+        and tokens[i + 1].text == "("
+        and (i == 0 or tokens[i - 1].text not in (".", "fn"))
+    )
+
+
+def functions(tokens):
+    for i, t in enumerate(tokens[:-1]):
+        if t.text == "fn" and tokens[i + 1].kind == "ident":
+            depth = 0
+            for j in range(i + 2, len(tokens)):
+                text = tokens[j].text
+                depth += (text in ("(", "[")) - (text in (")", "]"))
+                if depth == 0 and text in ("{", ";"):
+                    if text == "{":
+                        yield tokens[i + 1].text, i, block_end(tokens, j)
+                    break
+
+
+def paused_tokens(tokens, bodies):
+    paused = set()
+    for _, k, end, _ in attributes(tokens):
+        if any(t.text == "start_paused" for t in tokens[k + 1 : end]):
+            start = item_after(tokens, end + 1)
+            paused.update(next((range(a, b) for _, a, b in bodies if start <= a <= start + 2), ()))
+    for _, start, end in bodies:
+        stopped = False
+        for i in range(start, end):
+            if tokens[i].text in ("pause", "resume") and is_call(tokens, i):
+                stopped = tokens[i].text == "pause"
+            elif stopped:
+                paused.add(i)
+    return paused
+
+
+def imports(tokens):
+    found = defaultdict(set)
+    for i, t in enumerate(tokens):
+        if t.text == "use":
+            names = []
+            for u in tokens[i + 1 :]:
+                if u.text == ";":
+                    break
+                if u.kind == "ident":
+                    names.append(u.text)
+            for name in names:
+                found[name].update(names)
+    return found
+
+
+def module_name(path):
+    if path.name == "mod.rs":
+        return path.parent.name
+    return "crate" if path.name in ("lib.rs", "main.rs", "all.rs") else path.stem
+
+
+def rust_waits(lexed, in_test):
+    waits = {}
+    slow = defaultdict(set)
+    for p, tokens in lexed.items():
+        bodies = list(functions(tokens))
+        paused = paused_tokens(tokens, bodies)
+        own = {name for name, start, _ in bodies if in_test(p, tokens[start].line)}
+        calls = [
+            i for i in range(len(tokens)) if is_call(tokens, i) and i not in paused and in_test(p, tokens[i].line)
+        ]
+        direct = {
+            i
+            for i in calls
+            if tokens[i].text in ("sleep", "sleep_until", "interval")
+            or (tokens[i].text in ("timeout", "timeout_at") or tokens[i].text in own)
+            and any(t.text in ("from_millis", "from_micros") for t in call_args(tokens, i))
+        }
+        waits[p] = (own, calls, direct)
+        crate = rel(p).split("/")[1]
+        for name, start, end in bodies:
+            is_test = any(t.text == "test" for t in tokens[max(0, start - 14) : start])
+            if not is_test and name in own and any(start < i < end for i in direct):
+                slow[crate, module_name(p), name].add(p)
+    for p, (own, calls, direct) in waits.items():
+        tokens = lexed[p]
+        crate = rel(p).split("/")[1]
+        used = imports(tokens)
+        for i in calls:
+            name = tokens[i].text
+            if i > 2 and tokens[i - 1].text == ":":
+                modules = {tokens[i - 3].text}
+            else:
+                modules = {module_name(p)} if name in own else used[name]
+            if i in direct or any((crate, module, name) in slow for module in modules):
+                yield p, tokens[i].line
+
+
 def impl_ranges(tokens, name):
     for i, t in enumerate(tokens[:-2]):
         if t.text == "impl" and tokens[i + 1].text == name and tokens[i + 2].text == "{":
@@ -347,14 +452,18 @@ def scan_rust(files):
             else:
                 hooks[p].append(tokens[i].line)
 
+    def in_test_code(p, line):
+        return p in test_files or any(a <= line <= b for a, b in test_ranges.get(p, []))
+
     found = defaultdict(lambda: defaultdict(list))
+    tested = {p: tokens for p, tokens in lexed.items() if p in test_files or p in test_ranges}
+    for p, line in rust_waits(tested, in_test_code):
+        found["test-sleep"][rel(p)].append(line)
     for p, tokens in lexed.items():
         r = rel(p)
-        in_test_file = p in test_files
-        ranges = test_ranges.get(p, [])
 
         def in_test(line):
-            return in_test_file or any(a <= line <= b for a, b in ranges)
+            return in_test_code(p, line)
 
         for line in hooks.get(p, []):
             if not in_test(line):
@@ -398,11 +507,8 @@ def scan_rust(files):
                         elif u.text == "test":
                             found["cfg-test-hook"][r].append(t.line)
                             break
-                elif in_test(t.line) and nxt is not None and nxt.text == "(":
-                    if t.text in ("sleep", "sleep_until") and last not in (".", "fn"):
-                        found["test-sleep"][r].append(t.line)
-                    elif t.text == "elapsed" and last == ".":
-                        found["test-elapsed"][r].append(t.line)
+                elif t.text == "elapsed" and last == "." and in_test(t.line) and nxt is not None and nxt.text == "(":
+                    found["test-elapsed"][r].append(t.line)
             prev = prev[1:] + [t]
     return found
 
@@ -752,6 +858,16 @@ def strongly_connected(edges):
     return groups
 
 
+def scan_ts_tests(mode, found):
+    for p in sorted((ROOT / mode / "tests").rglob("*")):
+        if p.suffix not in (".ts", ".tsx"):
+            continue
+        tokens = lex_ts(p.read_text(), rel(p))
+        for i, t in enumerate(tokens[:-1]):
+            if t.text in ("setTimeout", "setInterval", "waitForTimeout") and t.kind == "ident" and tokens[i + 1].text == "(":
+                found["test-sleep"][rel(p)].append(t.line)
+
+
 def scan_ts(mode, found):
     files = sorted(
         p for p in (ROOT / mode / "src").rglob("*") if p.suffix in (".ts", ".tsx") and GENERATED_TS not in p.parents
@@ -931,7 +1047,7 @@ def hit_lines(rule, key, hits):
     return [f"  {key}:{h}" for h in sorted(set(hits))]
 
 
-def compare(found, ratchets, failures, notes, unsure, modes, messages):
+def compare(found, ratchets, failures, slack, unsure, modes, messages):
     for rule in sorted(set(found) | set(ratchets)):
         allowed = ratchets.get(rule, {})
         hits = found.get(rule, {})
@@ -949,7 +1065,7 @@ def compare(found, ratchets, failures, notes, unsure, modes, messages):
                 )
                 failures.append("\n".join([head, *hit_lines(rule, key, hits[key]), f"  Fix: {fix}."]))
             elif have < limit and not is_unsure(rule, key, unsure):
-                notes.append(f"{rule}: {key} is down from {limit} to {have}")
+                slack.append(f"  {rule}: {key} is down from {limit} to {have}")
 
 
 def tightened(found, ratchets, unsure, modes):
@@ -988,6 +1104,7 @@ def main():
     for mode in OXLINT_PATHS:
         if mode in modes:
             scan_ts(mode, found)
+            scan_ts_tests(mode, found)
     failures = []
     unsure = set()
     messages = defaultdict(set)
@@ -996,22 +1113,21 @@ def main():
     if clippy is not None and not collect_clippy(clippy, found, failures):
         unsure.update((lint, "rust") for lint in DEBT_LINTS)
     ratchets = json.loads(RATCHETS.read_text())
-    notes = []
-    compare(found, ratchets, failures, notes, unsure, modes, messages)
-    if tighten:
-        notes = []
-        if failures:
-            failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
-        else:
-            RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
-    if notes:
-        print(
+    slack = []
+    compare(found, ratchets, failures, slack, unsure, modes, messages)
+    if tighten and failures:
+        failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
+    elif tighten:
+        RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
+    elif slack:
+        failures.append(
             "\n".join(
-                ["Debt went down (run scripts/check tighten to update scripts/ratchets.json):"]
-                + [f"  {n}" for n in notes]
+                [
+                    "Debt went down, but scripts/ratchets.json still allows the old counts, so it could grow back.",
+                    *slack,
+                    "  Fix: run scripts/check tighten and commit scripts/ratchets.json.",
+                ]
             )
-            + "\n",
-            file=sys.stderr,
         )
     for f in failures:
         print(f + "\n", file=sys.stderr)

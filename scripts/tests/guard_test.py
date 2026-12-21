@@ -11,15 +11,35 @@ loader.exec_module(guard)
 
 
 class Guard(unittest.TestCase):
-    def rust(self, source, name="crates/a/src/lib.rs"):
+    def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        real, guard.ROOT = guard.ROOT, Path(tmp.name).resolve()
-        self.addCleanup(setattr, guard, "ROOT", real)
-        path = guard.ROOT / name
-        path.parent.mkdir(parents=True)
+        self.root = Path(tmp.name).resolve()
+        for name, value in (("ROOT", self.root), ("RATCHETS", self.root / "ratchets.json")):
+            self.addCleanup(setattr, guard, name, getattr(guard, name))
+            setattr(guard, name, value)
+
+    def write(self, name, source):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
-        return {rule: sorted(files[name]) for rule, files in guard.scan_rust([path]).items() if files[name]}
+        return path
+
+    def rust(self, source, name="crates/a/src/lib.rs"):
+        found = guard.scan_rust([self.write(name, source)])
+        return {rule: sorted(files[name]) for rule, files in found.items() if files[name]}
+
+    def waits(self, source, **others):
+        name = "crates/a/tests/all/one.rs"
+        paths = [self.write(name, source)]
+        paths += [self.write(f"crates/a/tests/{other}.rs", text) for other, text in others.items()]
+        return sorted(guard.scan_rust(paths)["test-sleep"][name])
+
+    def compared(self, have, allowed):
+        failures, slack = [], []
+        found = {"comment": {"crates/a.rs": list(range(have))}}
+        guard.compare(found, {"comment": {"crates/a.rs": allowed}}, failures, slack, set(), {"rust"}, {})
+        return bool(failures), bool(slack)
 
     def test_every_way_to_write_a_doc_test_is_refused(self):
         for source in (
@@ -33,6 +53,48 @@ class Guard(unittest.TestCase):
 
     def test_other_attributes_and_names_are_not_taken_for_docs(self):
         self.assertEqual(self.rust('#[serde(rename = "doc")]\npub struct A;\npub fn b(doc: u8) -> u8 { let x = doc; x }'), {})
+
+    def test_real_waits_are_counted_whatever_form_they_take(self):
+        for source in (
+            "async fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }",
+            "fn t() { std::thread::sleep(Duration::from_millis(5)); }",
+            "async fn t() { let mut tick = tokio::time::interval(TICK); }",
+            "async fn t() { assert!(tokio::time::timeout(Duration::from_millis(300), rx.recv()).await.is_err()); }",
+        ):
+            self.assertEqual(self.waits(source), [1], source)
+
+    def test_a_long_timeout_that_only_stops_a_hang_is_not_a_wait(self):
+        self.assertEqual(self.waits("async fn t() { timeout(Duration::from_secs(5), rx.recv()).await.unwrap(); }"), [])
+
+    def test_waits_under_a_stopped_clock_are_not_counted(self):
+        slept = "tokio::time::sleep(Duration::from_millis(5)).await;"
+        self.assertEqual(self.waits("#[tokio::test(start_paused = true)]\nasync fn t() { " + slept + " }"), [])
+        source = f"async fn t() {{\n{slept}\ntokio::time::pause();\n{slept}\ntokio::time::resume();\n{slept}\n}}"
+        self.assertEqual(self.waits(source), [2, 6])
+
+    def test_a_helper_that_waits_counts_where_it_is_used(self):
+        polls = "pub async fn until() {\nsleep(TICK).await;\n}\n"
+        self.assertEqual(self.waits(polls + "#[tokio::test]\nasync fn t() {\nuntil().await;\n}"), [2, 6])
+        for call in ("super::two::until().await;", "use super::two::{other, until};\nuntil().await;"):
+            line = 2 + call.count("\n")
+            self.assertEqual(self.waits("async fn t() {\n" + call + "\n}", **{"all/two": polls}), [line], call)
+        events = "pub async fn until() { news.recv().await; }"
+        self.assertEqual(self.waits("async fn t() { crate::until().await; }", all=events, **{"all/two": polls}), [])
+        told = "async fn quiet(wait: Duration) { timeout(wait, rx.recv()).await; }\n"
+        self.assertEqual(self.waits(told + "async fn t() { quiet(Duration::from_millis(300)).await; }"), [2])
+
+    def test_timers_in_typescript_tests_are_counted_and_mocked_ones_are_not(self):
+        source = "mock.timers.enable({ apis: ['setTimeout'] })\nawait new Promise((r) => setTimeout(r, 20))\n"
+        self.write("web/tests/a.test.ts", source)
+        found = {"test-sleep": {"web/tests/a.test.ts": []}}
+        guard.scan_ts_tests("web", found)
+        self.assertEqual(found["test-sleep"]["web/tests/a.test.ts"], [2])
+
+    def test_a_count_must_match_its_allowance_exactly(self):
+        self.assertEqual(self.compared(have=3, allowed=2), (True, False))
+        self.assertEqual(self.compared(have=2, allowed=2), (False, False))
+        self.assertEqual(self.compared(have=1, allowed=2), (False, True))
+        self.assertEqual(self.compared(have=0, allowed=2), (False, True))
 
 
 if __name__ == "__main__":
