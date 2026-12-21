@@ -316,17 +316,19 @@ mod tests {
     #[test]
     fn each_failed_rewrite_waits_twice_as_long_up_to_a_day() {
         let tries = Tries::default();
-        let now = Instant::now();
-        let mut waits = vec![];
-        for _ in 0..8 {
+        let hours = |n: u64| Duration::from_secs(n * 3600);
+        let mut now = Instant::now();
+        for wait in [1, 2, 4, 8, 16, 24, 24] {
             tries.failed(now);
-            let (next, _) = tries.0.lock().unwrap().unwrap();
-            waits.push((next - now).as_secs() / 3600);
+            assert!(tries.waiting(now + hours(wait) - Duration::from_secs(1)));
+            now += hours(wait);
+            assert!(!tries.waiting(now), "still waiting after {wait} hours");
         }
-        assert_eq!(waits, [1, 2, 4, 8, 16, 24, 24, 24]);
-        assert!(tries.waiting(now + Duration::from_secs(23 * 3600)));
+        tries.failed(now);
         tries.worked();
         assert!(!tries.waiting(now));
+        tries.failed(now);
+        assert!(!tries.waiting(now + hours(1)));
     }
 
     #[test]

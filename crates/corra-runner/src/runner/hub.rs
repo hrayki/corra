@@ -78,13 +78,13 @@ impl Runner {
     pub(super) async fn keep_connected(&mut self, inbox: &mut Inbox) -> Result<()> {
         let url = runner_url(&self.hub_url);
         let token = self.hub_token.clone();
-        let mut backoff = Duration::from_millis(500);
+        let mut backoff = self.first_retry;
         loop {
             let connected = self
                 .offline(connect(&url, &token), inbox, UNREACHABLE)
                 .await;
             if self.session_with(connected, &url, inbox).await {
-                backoff = Duration::from_millis(500);
+                backoff = self.first_retry;
             }
             self.offline(tokio::time::sleep(backoff), inbox, UNREACHABLE)
                 .await;

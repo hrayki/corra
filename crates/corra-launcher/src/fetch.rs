@@ -550,20 +550,23 @@ mod tests {
     #[test]
     fn a_download_fails_only_once_it_stops_moving() {
         let stall = Duration::from_millis(1000);
-        let body: &[u8] = b"a release that arrives one byte at a time";
-        let (base, _done) = serve_once(body, Duration::from_millis(50), usize::MAX);
-        let slow = Http {
-            base,
-            agent: crate::http_agent(stall),
+        let gap = Duration::from_millis(50);
+        let body: &[u8] = b"a release arriving bit by bit";
+        assert!(gap * body.len() as u32 > stall);
+        let get = |stall_after| {
+            let (base, _done) = serve_once(body, gap, stall_after);
+            let http = Http {
+                base,
+                agent: crate::http_agent(stall),
+            };
+            http.get("v", "corra-hub")
         };
-        assert_eq!(slow.get("v", "corra-hub").unwrap(), body);
-        let (base, done) = serve_once(body, Duration::from_millis(50), 5);
-        let stuck = Http {
-            base,
-            agent: crate::http_agent(stall),
-        };
-        assert!(stuck.get("v", "corra-hub").is_err());
-        drop(done);
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| get(usize::MAX));
+            let stuck = s.spawn(|| get(5));
+            assert_eq!(slow.join().unwrap().unwrap(), body);
+            assert!(stuck.join().unwrap().is_err());
+        });
     }
 
     #[test]

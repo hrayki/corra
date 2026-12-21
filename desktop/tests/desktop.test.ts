@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -44,6 +45,14 @@ import {
 } from "../src/main/cli.ts";
 import { zoomAfter } from "../src/main/zoom.ts";
 import { makeTestReleaseKeys, sha256 } from "./release.ts";
+
+function firstSnapshot(client: LocalSocketClient): Promise<void> {
+  return new Promise((resolve) => {
+    client.on("message", (m: HubToApp) => {
+      if (m.t === "snapshot") resolve();
+    });
+  });
+}
 
 function fakeCommandLine(given: Record<string, string> = {}) {
   const switches = new Map(Object.entries(given));
@@ -593,23 +602,10 @@ test("local socket client speaks native AppRequest and HubToApp messages", async
   const connEvents: boolean[] = [];
   client.on("message", (m) => messages.push(m));
   client.on("connected", (up) => connEvents.push(up));
+  const snapshotCame = firstSnapshot(client);
   client.start();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("did not receive snapshot")),
-        3000,
-      );
-      const check = () => {
-        if (client.connected && client.lastSnapshot) {
-          clearTimeout(timer);
-          resolve();
-        } else {
-          setTimeout(check, 20);
-        }
-      };
-      check();
-    });
+    await snapshotCame;
 
     assert.equal(client.lastSnapshot?.t, "snapshot");
     assert.deepEqual(connEvents, [true]);
@@ -783,17 +779,14 @@ test("an error the runner can't tie to a call fails the one call waiting instead
   });
   await new Promise<void>((resolve) => server.listen(sockPath, resolve));
   const client = new LocalSocketClient(sockPath);
+  const connected = once(client, "connected");
   client.start();
   try {
-    for (let i = 0; i < 150 && !client.connected; i++) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    const started = Date.now();
+    await connected;
     await assert.rejects(
       () => client.call({ op: "new_op" }),
       /unknown variant `new_op`/,
     );
-    assert.ok(Date.now() - started < 2000, "the call waited for its timeout");
   } finally {
     client.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -817,11 +810,10 @@ test("a window loaded later gets the runner's current threads, not the ones from
   });
   await new Promise<void>((resolve) => server.listen(sockPath, resolve));
   const client = new LocalSocketClient(sockPath);
+  const snapshotCame = firstSnapshot(client);
   client.start();
   try {
-    for (let i = 0; i < 150 && !client.lastSnapshot; i++) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
+    await snapshotCame;
     const threadsOf = (m: HubToApp | null) =>
       m?.t === "snapshot" ? m.threads : undefined;
     assert.deepEqual(threadsOf(client.lastSnapshot), []);

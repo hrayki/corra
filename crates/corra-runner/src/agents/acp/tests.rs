@@ -170,6 +170,7 @@ fn launch_out(
     mpsc::UnboundedSender<SessionCmd>,
     crate::agents::session::Out,
 ) {
+    crate::testing::no_home();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);
@@ -331,6 +332,7 @@ fn launch_shared(
         let sender = fake.servers.clone();
         let mut acp = match Acp::open_with(agent, &ctx, false, move || {
             spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::testing::no_home();
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let (our_r, our_w) = tokio::io::split(ours);
             let (their_r, their_w) = tokio::io::split(theirs);
@@ -1541,6 +1543,7 @@ fn launch_with_bin(
     mpsc::UnboundedReceiver<AgentOut>,
     mpsc::UnboundedSender<SessionCmd>,
 ) {
+    crate::testing::no_home();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);

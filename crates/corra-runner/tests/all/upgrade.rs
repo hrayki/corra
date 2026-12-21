@@ -411,16 +411,15 @@ async fn a_synced_threads_older_local_rename_loses_to_a_newer_hub_rename() {
     let copy = open_copy(data.path());
     assert_eq!(copy.outbox().unwrap().len(), 1);
     rig.gate.set(true);
-    wait_until("the local change reaches the hub", || {
-        copy.outbox().ok()?.is_empty().then_some(())
+    let kept = wait_until("the hub's newer name reaches the laptop", || {
+        let kept = copy.thread(thread_id).ok()??;
+        (copy.outbox().ok()?.is_empty() && kept.title == "Renamed from phone").then_some(kept)
     })
     .await;
     let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
     assert_eq!(hub_thread.title, "Renamed from phone");
     assert!(hub_thread.pinned_at.is_some());
     assert_eq!(hub_thread.machine, Some(rig.laptop));
-    let kept = copy.thread(thread_id).unwrap().unwrap();
-    assert_eq!(kept.title, "Renamed from phone");
     assert!(kept.pinned_at.is_some());
     abort_runner(runner).await;
 }
@@ -458,15 +457,14 @@ async fn an_old_hub_rename_after_the_local_row_survives_the_move() {
     let _ = app.next().await;
     let copy = open_copy(data.path());
     rig.gate.set(true);
-    wait_until("the local change reaches the hub", || {
-        copy.outbox().ok()?.is_empty().then_some(())
+    let kept = wait_until("the hub's newer name reaches the laptop", || {
+        let kept = copy.thread(thread_id).ok()??;
+        (copy.outbox().ok()?.is_empty() && kept.title == "Renamed from phone").then_some(kept)
     })
     .await;
     let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
     assert_eq!(hub_thread.title, "Renamed from phone");
     assert!(hub_thread.pinned_at.is_none());
-    let kept = copy.thread(thread_id).unwrap().unwrap();
-    assert_eq!(kept.title, "Renamed from phone");
     assert!(kept.pinned_at.is_none());
     abort_runner(runner).await;
 }

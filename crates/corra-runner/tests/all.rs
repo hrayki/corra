@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 
 use tokio::sync::{Mutex, MutexGuard};
 
+pub(crate) const RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
 pub(crate) struct EnvGuard {
     _lock: MutexGuard<'static, ()>,
     saved: Vec<(String, Option<OsString>)>,

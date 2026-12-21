@@ -29,6 +29,8 @@ use crate::{agent_token, calls, git_proxy, local, phone, sync, term, tunnel};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
 
+pub const FIRST_RETRY: Duration = Duration::from_millis(500);
+
 pub struct Options {
     pub hub: String,
     pub token: String,
@@ -36,6 +38,7 @@ pub struct Options {
     pub update: bool,
     pub local_socket: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    pub first_retry: Duration,
 }
 
 #[derive(Clone)]
@@ -170,6 +173,7 @@ struct Runner {
     token_client: agent_token::Client,
     sync: Option<sync::SyncRef>,
     hub_url: String,
+    first_retry: Duration,
     hub_token: String,
     git_token: Option<String>,
     git_proxy: Option<git_proxy::GitProxy>,
@@ -203,7 +207,7 @@ fn phone_parts() -> (
 ) {
     let (phone_tx, phone_rx) = mpsc::unbounded_channel::<RunnerMsg>();
     let tunnels = tunnel::Tunnels::new(phone_tx.clone());
-    let phone = phone::Phone::new(phone_tx, tunnels.clone());
+    let phone = phone::Phone::new(phone_tx, tunnels.clone(), phone::SCREEN_POLL);
     (phone, tunnels, phone_rx)
 }
 
@@ -267,6 +271,7 @@ pub async fn run(cli: Options) -> Result<()> {
         token_client,
         sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token, transfers)),
         hub_url: cli.hub.clone(),
+        first_retry: cli.first_retry,
         hub_token: cli.token.clone(),
         git_token: None,
         git_proxy,

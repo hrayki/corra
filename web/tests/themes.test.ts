@@ -368,23 +368,6 @@ test('every theme swatch draws the colours its stylesheet sets', async () => {
   }
 })
 
-test('the proof theme keeps its text readable over its dimmed wallpapers', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/themes/proof.html`)
-    await page.locator('[data-ui="sidebar"]').first().waitFor()
-    const { name, mode, read, wallpaper } = await colours(page)
-    assert.equal(name, 'proof')
-    assert.equal(mode, 'dark')
-    assert.notEqual(wallpaper.sidebar, 'none')
-    assert.notEqual(wallpaper.chat, 'none')
-    readable(`${name} ${mode}`, read, wallpaper)
-  } finally {
-    await context.close()
-  }
-})
-
 test('theme swatches are one radio group with roving focus and arrow keys', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

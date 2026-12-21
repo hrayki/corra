@@ -262,13 +262,14 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
 }
 
 async fn wait_for(mut check: impl FnMut() -> bool) -> bool {
-    for _ in 0..100 {
-        if check() {
-            return true;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        if std::time::Instant::now() > deadline {
+            return false;
         }
-        tokio::time::advance(Duration::from_millis(50)).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
     }
-    false
+    true
 }
 
 async fn signed_in(hub: &HubRef, fake: &Shared) {
@@ -278,12 +279,10 @@ async fn signed_in(hub: &HubRef, fake: &Shared) {
         matches!(started, ChatgptSignIn::Waiting { .. }),
         "{started:?}"
     );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut done = hub.chatgpt().status().await;
-    for _ in 0..4000 {
-        if matches!(done, ChatgptSignIn::SignedIn { .. }) {
-            break;
-        }
-        tokio::time::advance(Duration::from_millis(5)).await;
+    while !matches!(done, ChatgptSignIn::SignedIn { .. }) && std::time::Instant::now() < deadline {
+        tokio::time::advance(Duration::from_millis(1)).await;
         done = hub.chatgpt().status().await;
     }
     assert_eq!(

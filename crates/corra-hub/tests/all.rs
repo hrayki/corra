@@ -63,6 +63,42 @@ where
     assert_eq!(waited, Ok(true), "{what} never happened");
 }
 
+pub(crate) async fn all_quiet() {
+    tokio::time::pause();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::resume();
+}
+
+pub(crate) type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn heard_until_pong(ws: &mut Ws) -> Vec<String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    ws.send(Message::Ping("so far".into())).await.unwrap();
+    let mut heard = vec![];
+    let answered = async {
+        while let Some(m) = ws.next().await {
+            match m.unwrap() {
+                Message::Text(t) => heard.push(t.to_string()),
+                Message::Pong(_) => return true,
+                Message::Ping(_) | Message::Binary(_) | Message::Close(_) | Message::Frame(_) => {}
+            }
+        }
+        false
+    };
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(5), answered).await;
+    assert_eq!(answered, Ok(true), "the hub never answered a ping");
+    heard
+}
+
+pub(crate) async fn heard_once_quiet(ws: &mut Ws) -> Vec<String> {
+    let mut heard = heard_until_pong(ws).await;
+    all_quiet().await;
+    heard.extend(heard_until_pong(ws).await);
+    heard
+}
+
 pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(data.join("corra.db")).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();

@@ -28,12 +28,13 @@ fn test_runner(dir: &std::path::Path) -> Runner {
 }
 
 fn runner_with(log: EventLog) -> Runner {
+    crate::testing::no_home();
     let (agent_tx, _) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
     let (phone_tx, _) = mpsc::unbounded_channel();
     let tunnels = crate::tunnel::Tunnels::new(phone_tx.clone());
-    let phone = crate::phone::Phone::new(phone_tx, tunnels.clone());
+    let phone = crate::phone::Phone::new(phone_tx, tunnels.clone(), crate::phone::SCREEN_POLL);
     let (link_tx, _) = mpsc::unbounded_channel();
     Runner {
         sessions: HashMap::new(),
@@ -49,6 +50,7 @@ fn runner_with(log: EventLog) -> Runner {
         },
         sync: None,
         hub_url: String::new(),
+        first_retry: FIRST_RETRY,
         hub_token: String::new(),
         git_token: None,
         git_proxy: None,

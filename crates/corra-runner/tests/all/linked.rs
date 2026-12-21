@@ -522,6 +522,7 @@ pub(super) async fn spawn_runner(
         update: false,
         local_socket: Some(sock.clone()),
         data_dir: Some(data_dir),
+        first_retry: crate::RETRY,
     }));
     wait_socket(&sock).await;
     handle
@@ -984,7 +985,16 @@ async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
     let sock = home.path().join("local.sock");
     let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
-    let _ = app.next().await;
+    app.wait_for(|m| {
+        matches!(
+            m,
+            HubToApp::Snapshot {
+                local: Some(local),
+                ..
+            } if local.hub_connected && local.machine_id == Some(rig.laptop)
+        )
+    })
+    .await;
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
@@ -1006,7 +1016,7 @@ async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
         })
         .expect("the hub snapshot carries local state");
     assert!(online.hub_connected);
-    assert!(online.machine_id.is_some());
+    assert_eq!(online.machine_id, Some(rig.laptop));
 
     rig.gate.set(false);
     let msg = app
@@ -1028,7 +1038,7 @@ async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
         unreachable!()
     };
     assert!(!offline.hub_connected);
-    assert_eq!(offline.machine_id, online.machine_id);
+    assert_eq!(offline.machine_id, Some(rig.laptop));
     abort_runner(runner).await;
 }
 

@@ -123,20 +123,20 @@ impl Ids {
 }
 
 pub async fn replay(name: &str) -> Vec<AgentOut> {
-    replay_entries(name, load(name), Duration::ZERO).await
+    replay_entries(name, load(name)).await
 }
 
 async fn replay_without(name: &str, line: usize, linger: Duration) -> Vec<AgentOut> {
     let mut entries = load(name);
     entries.remove(line);
-    replay_entries(name, entries, linger).await
+    replay_and_stay(name, entries, async { tokio::time::sleep(linger).await }).await
 }
 
 async fn replay_until_exit(name: &str, lines: usize) -> Vec<AgentOut> {
     let mut entries = load(name);
     entries.truncate(lines);
     entries.push(json!({ "from": "exit" }));
-    replay_entries(name, entries, Duration::ZERO).await
+    replay_entries(name, entries).await
 }
 
 fn command(recorded: &Value) -> serde_json::Result<SessionCmd> {
@@ -148,7 +148,15 @@ fn command(recorded: &Value) -> serde_json::Result<SessionCmd> {
     serde_json::from_value(cmd)
 }
 
-async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Vec<AgentOut> {
+async fn replay_entries(name: &str, entries: Vec<Value>) -> Vec<AgentOut> {
+    replay_and_stay(name, entries, async {}).await
+}
+
+async fn replay_and_stay(
+    name: &str,
+    entries: Vec<Value>,
+    stay: impl Future<Output = ()>,
+) -> Vec<AgentOut> {
     let start = entries
         .iter()
         .find(|e| e["from"] == "start")
@@ -276,7 +284,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         }
     }
     if !exited {
-        tokio::time::sleep(linger).await;
+        stay.await;
         drop(cmd_tx);
     }
     tokio::time::timeout(WAIT, session)
@@ -700,7 +708,7 @@ async fn a_background_agent_reports_its_model_type_and_totals_on_its_call() {
             }
         }
     }
-    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let out = replay_entries("background_agent", entries).await;
     let turns = turns(&out);
     let first = &turns[0];
     let agent = &first.items[first.position(|i| tool(i, "Agent"))].id;
@@ -750,7 +758,7 @@ fn running(i: &Item) -> bool {
 #[tokio::test]
 async fn a_call_a_background_agent_is_making_as_the_turn_ends_finishes_with_its_result() {
     let entries = moved("background_agent", 82..85, 80);
-    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let out = replay_entries("background_agent", entries).await;
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
     assert!(
@@ -780,7 +788,7 @@ async fn a_stopped_background_agent_leaves_no_call_running() {
     let mut call = load("background_agent")[82].clone();
     call["msg"]["parent_tool_use_id"] = agent;
     entries.insert(52, call);
-    let out = replay_entries("stop_agent", entries, Duration::ZERO).await;
+    let out = replay_entries("stop_agent", entries).await;
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
     assert!(tool(call, "Bash") && !running(call), "{call:#?}");
@@ -800,7 +808,7 @@ async fn an_exit_leaves_no_call_of_a_background_agent_running() {
     let mut entries = moved("background_agent", 82..85, 80);
     entries.truncate(85);
     entries.push(json!({ "from": "exit" }));
-    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let out = replay_entries("background_agent", entries).await;
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
     assert!(tool(call, "Bash") && !running(call), "{call:#?}");
@@ -1657,25 +1665,6 @@ async fn record_usage_limit() {
 
 #[tokio::test]
 #[ignore]
-async fn dump() {
-    let name = std::env::var("REPLAY").unwrap();
-    for o in replay(&name).await {
-        match o {
-            AgentOut::Delta { .. } => {}
-            AgentOut::Event(Event::Status {
-                context: Some(_), ..
-            }) => {}
-            AgentOut::Usage(_) => println!("Usage"),
-            other => println!(
-                "{}",
-                format!("{other:?}").chars().take(260).collect::<String>()
-            ),
-        }
-    }
-}
-
-#[tokio::test]
-#[ignore]
 async fn record_resume_after_lost_background() {
     let token = std::fs::read_to_string(std::env::var("CORRA_RECORD_TOKEN_FILE").unwrap())
         .unwrap()
@@ -1807,7 +1796,7 @@ async fn a_failed_compaction_says_why_in_its_turn() {
     entries[25]["msg"]["compact_result"] = json!("failed");
     entries[25]["msg"]["compact_error"] = json!("Conversation too long to summarize.");
     entries.drain(26..30);
-    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let out = replay_entries("compact", entries).await;
     let turns = turns(&out);
     let item = turns[1]
         .items
@@ -1833,7 +1822,7 @@ async fn a_stop_pressed_while_idle_doesnt_hide_the_next_compactions_failure() {
             json!({ "from": "app", "cmd": "interrupt" }),
         ],
     );
-    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let out = replay_entries("compact", entries).await;
     let turns = turns(&out);
     assert_eq!(turns[1].input, "/compact");
     let item = turns[1]
@@ -1861,7 +1850,7 @@ async fn a_compaction_stopped_by_the_user_ends_its_turn_without_an_error() {
         json!({ "from": "claude", "msg": { "type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["API Error: Request was aborted."], "terminal_reason": "aborted_streaming", "duration_ms": 1890, "duration_api_ms": 0, "num_turns": 0, "session_id": session, "user_message_uuid": compact, "user_message_uuids": [compact], "uuid": "8a4e2f61-7c3b-4d95-a0e8-1b6c9d2f3a47" } }),
         json!({ "from": "claude", "msg": { "type": "command_lifecycle", "command_uuid": compact, "state": "cancelled", "session_id": session, "uuid": "c2f9a8d1-4e6b-4f30-8b7a-5d1e3c9f0a26" } }),
     ]);
-    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let out = replay_entries("compact", entries).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 2, "{turns:#?}");
     assert_eq!(turns[1].input, "/compact");
@@ -1888,7 +1877,7 @@ async fn a_conversation_claude_no_longer_has_is_marked_lost() {
         json!({ "from": "claude", "msg": { "type": "result", "subtype": "error_during_execution", "duration_ms": 0, "duration_api_ms": 0, "is_error": true, "num_turns": 0, "session_id": "replayed", "total_cost_usd": 0, "usage": { "input_tokens": 0, "output_tokens": 0 }, "modelUsage": {}, "errors": ["No conversation found with session ID: replayed"], "startup_failure_reason": "resume_target_not_found" } }),
         json!({ "from": "exit" }),
     ];
-    let out = replay_entries("lost_conversation", entries, Duration::ZERO).await;
+    let out = replay_entries("lost_conversation", entries).await;
     let ended: Vec<_> = out
         .iter()
         .filter_map(|o| {

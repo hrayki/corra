@@ -80,7 +80,7 @@ fn file(path: &str, text: &str) -> SkillFile {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;

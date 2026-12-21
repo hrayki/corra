@@ -476,6 +476,10 @@ async fn message_for(ws: &mut Ws, thread: ThreadId) -> Vec<InputPart> {
     }
 }
 
+fn is_prompt(m: &str) -> bool {
+    matches!(serde_json::from_str(m).unwrap(), HubMsg::Prompt { .. })
+}
+
 async fn machines(hub: &HubRef) -> usize {
     hub.db().machines().await.unwrap().len()
 }
@@ -543,17 +547,10 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
             _ => {}
         }
     };
-    let early = tokio::time::timeout(Duration::from_millis(500), async {
-        loop {
-            if let HubMsg::Prompt { .. } = heard(&mut ws).await {
-                return;
-            }
-        }
-    })
-    .await;
+    let early = crate::heard_once_quiet(&mut ws).await;
     assert!(
-        early.is_err(),
-        "the message reached the machine while its setup ran"
+        !early.iter().any(|m| is_prompt(m)),
+        "the message reached the machine while its setup ran: {early:?}"
     );
     set_up(&mut ws, setup).await;
     assert_eq!(message_for(&mut ws, t).await, text("hello"));
@@ -715,22 +712,54 @@ async fn a_message_for_a_machine_that_died_before_it_ever_slept_gets_a_new_one()
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
 }
 
-fn answering(
-    mut ws: Ws,
-    thread: ThreadId,
-) -> (
-    tokio::task::JoinHandle<()>,
-    Arc<std::sync::atomic::AtomicBool>,
-) {
-    let prompted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = prompted.clone();
+struct Answering {
+    task: tokio::task::JoinHandle<()>,
+    pings: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<bool>>,
+}
+
+impl Answering {
+    async fn prompted_until_pong(&self) -> bool {
+        let (ponged, pong) = tokio::sync::oneshot::channel();
+        self.pings.send(ponged).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), pong)
+            .await
+            .expect("the hub never answered a ping")
+            .unwrap()
+    }
+
+    async fn prompted_once_quiet(&self) -> bool {
+        self.prompted_until_pong().await;
+        crate::all_quiet().await;
+        self.prompted_until_pong().await
+    }
+}
+
+fn answering(mut ws: Ws, thread: ThreadId) -> Answering {
+    let (pings, mut asked) =
+        tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<bool>>();
     let task = tokio::spawn(async move {
-        while let Some(Ok(m)) = ws.next().await {
-            let Message::Text(t) = m else { continue };
-            match serde_json::from_str::<HubMsg>(&t).unwrap() {
-                HubMsg::Prompt { spec, .. } if spec.thread == thread => {
-                    seen.store(true, std::sync::atomic::Ordering::SeqCst)
+        let mut prompted = false;
+        let mut waiting = std::collections::VecDeque::new();
+        loop {
+            let m = tokio::select! {
+                Some(ponged) = asked.recv() => {
+                    ws.send(Message::Ping("so far".into())).await.unwrap();
+                    waiting.push_back(ponged);
+                    continue;
                 }
+                m = ws.next() => m,
+            };
+            let t = match m {
+                Some(Ok(Message::Text(t))) => t,
+                Some(Ok(Message::Pong(_))) => {
+                    waiting.pop_front().unwrap().send(prompted).unwrap();
+                    continue;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => return,
+            };
+            match serde_json::from_str::<HubMsg>(&t).unwrap() {
+                HubMsg::Prompt { spec, .. } if spec.thread == thread => prompted = true,
                 HubMsg::Request { id, .. } => {
                     say(
                         &mut ws,
@@ -746,7 +775,7 @@ fn answering(
             }
         }
     });
-    (task, prompted)
+    Answering { task, pings }
 }
 
 #[tokio::test]
@@ -759,9 +788,8 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
     let t = thread(&hub, &p, m).await;
     let dying = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let (dying, prompted) = answering(dying, t);
+    let dying = answering(dying, t);
+    assert!(!dying.prompted_once_quiet().await);
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweep = {
         let hub = hub.clone();
@@ -782,12 +810,11 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
         thread_status(&hub, t).await == ThreadStatus::Starting
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(
-        !prompted.load(std::sync::atomic::Ordering::SeqCst),
+        !dying.prompted_once_quiet().await,
         "the message went to a machine on its way to sleep"
     );
-    dying.abort();
+    dying.task.abort();
     until("the runner gone", async || !hub.runner_connected(m)).await;
     fake.release.notify_one();
     fake.nap.notify_one();
@@ -820,8 +847,8 @@ async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
     let t = thread(&hub, &p, m).await;
     let dying = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
-    let (dying, _prompted) = answering(dying, t);
+    let dying = answering(dying, t);
+    assert!(!dying.prompted_once_quiet().await);
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweep = {
         let hub = hub.clone();
@@ -849,7 +876,7 @@ async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
     )
     .await
     .unwrap();
-    dying.abort();
+    dying.task.abort();
     until("the runner gone", async || !hub.runner_connected(m)).await;
     fake.release.notify_one();
     fake.nap.notify_one();
@@ -1518,8 +1545,8 @@ async fn waking_a_machine_that_is_going_to_sleep_waits_and_then_wakes_it() {
     *fake.naps.lock().unwrap() = true;
     let token = new_token("cm");
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
-    let _ws = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
+    let mut ws = fresh_runner(&url, &token).await;
+    crate::heard_once_quiet(&mut ws).await;
     fake.release.notify_one();
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweeping = {
@@ -1622,10 +1649,10 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
     .await;
     let token = fake.token.lock().unwrap().clone().unwrap();
     let ws = fresh_runner(&url, &token).await;
-    let (_runner, prompted) = answering(ws, t);
+    let runner = answering(ws, t);
     until("the delivery ending", async || !hub.delivering(t).await).await;
     assert!(
-        !prompted.load(std::sync::atomic::Ordering::SeqCst),
+        !runner.prompted_once_quiet().await,
         "the stopped message reached the machine"
     );
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
@@ -1808,6 +1835,7 @@ async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later(
     *fake.status.lock().unwrap() = ProviderStatus::Gone;
     fake.release.notify_one();
     until("the delivery ending", async || !hub.delivering(t).await).await;
+    crate::all_quiet().await;
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
 }

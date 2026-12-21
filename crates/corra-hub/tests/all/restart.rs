@@ -237,6 +237,7 @@ struct Rig {
     dir: tempfile::TempDir,
     github: String,
     merges: Merges,
+    pushes: tokio::sync::watch::Sender<usize>,
     token: String,
     machine: MachineId,
     thread: ThreadId,
@@ -253,7 +254,22 @@ async fn serve(rig: &Rig) -> (String, HubRef) {
     .unwrap();
     let hub = built.state.hub.clone();
     hub.set_github_api(rig.github.clone());
-    let app = corra_hub::finish(built.router);
+    let pushes = rig.pushes.clone();
+    let app = corra_hub::finish(built.router).layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let pushes = pushes.clone();
+            async move {
+                if !req.uri().path().ends_with("/git-receive-pack") {
+                    return next.run(req).await;
+                }
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                pushes.send_modify(|n| *n += 1);
+                next.run(axum::extract::Request::from_parts(parts, body.into()))
+                    .await
+            }
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -273,6 +289,7 @@ async fn rig() -> (Rig, String, HubRef) {
         dir: tempfile::tempdir().unwrap(),
         github,
         merges,
+        pushes: tokio::sync::watch::channel(0).0,
         token: new_token("cm"),
         machine: new_id(),
         thread: new_id(),
@@ -730,8 +747,14 @@ async fn a_yes_after_a_hub_restart_lets_the_same_push_through() {
 async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
     let (rig, url, hub) = rig().await;
     let (request, url, hub) = pushed_before_restart(&rig, &url, hub).await;
+    let before = *rig.pushes.borrow();
     let again = push(&rig, &url);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    rig.pushes
+        .subscribe()
+        .wait_for(|n| *n > before)
+        .await
+        .unwrap();
+    crate::all_quiet().await;
     assert!(!again.is_finished());
     assert_eq!(
         open_hub_requests(&hub, rig.thread).await,
@@ -825,20 +848,9 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
 
     corra_hub::usage::antigravity::check(&hub, true).await;
     corra_hub::usage::refresh_for(&hub, None).await;
-    let again = tokio::time::timeout(Duration::from_millis(500), async {
-        loop {
-            if let HubMsg::Request {
-                body: RunnerRequest::AgentUsage { .. },
-                ..
-            } = next(&mut ws).await
-            {
-                return;
-            }
-        }
-    })
-    .await;
+    let after = crate::heard_once_quiet(&mut ws).await;
     assert!(
-        again.is_err(),
+        !after.iter().any(|m| m.contains("agent_usage")),
         "checked Antigravity's usage again within a minute"
     );
 }

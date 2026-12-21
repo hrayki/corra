@@ -474,6 +474,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
 
     limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
     limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 2);
@@ -1077,6 +1078,7 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
 
     turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
     assert_eq!(waiting(&hub, thread).await, ["second"]);
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());

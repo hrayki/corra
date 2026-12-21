@@ -21,7 +21,7 @@ const SHOT_MAX: u32 = 1280;
 const H264: u32 = 0x6832_3634;
 const ANDROID_SDK_ADB: &str = "/opt/android-sdk/platform-tools/adb";
 const SCREEN_WAIT: Duration = Duration::from_secs(120);
-const SCREEN_POLL: Duration = Duration::from_millis(250);
+pub const SCREEN_POLL: Duration = Duration::from_millis(250);
 
 fn screen_ready(bootanim: &str, windows: &str) -> bool {
     bootanim.trim() == "stopped"
@@ -41,6 +41,7 @@ pub struct Phone {
 
 struct Inner {
     out: mpsc::UnboundedSender<RunnerMsg>,
+    screen_poll: Duration,
     booted: tokio::sync::OnceCell<()>,
     size: tokio::sync::OnceCell<(u32, u32)>,
     stream: Mutex<Option<Stream>>,
@@ -287,11 +288,16 @@ fn encode_shot(raw: &[u8], div: u32) -> Result<(Vec<u8>, u32, u32)> {
 }
 
 impl Phone {
-    pub fn new(out: mpsc::UnboundedSender<RunnerMsg>, tunnels: crate::tunnel::Tunnels) -> Self {
+    pub fn new(
+        out: mpsc::UnboundedSender<RunnerMsg>,
+        tunnels: crate::tunnel::Tunnels,
+        screen_poll: Duration,
+    ) -> Self {
         Phone {
             tunnels,
             inner: Arc::new(Inner {
                 out,
+                screen_poll,
                 booted: Default::default(),
                 size: Default::default(),
                 stream: Mutex::new(None),
@@ -315,7 +321,7 @@ impl Phone {
             if tokio::time::Instant::now() >= deadline {
                 bail!("Android's screen didn't finish drawing in time");
             }
-            tokio::time::sleep(SCREEN_POLL).await;
+            tokio::time::sleep(self.inner.screen_poll).await;
         }
     }
 

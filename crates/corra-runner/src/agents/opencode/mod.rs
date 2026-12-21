@@ -59,7 +59,7 @@ impl Harness for Opencode {
             else {
                 return Ok(vec![]);
             };
-            saved::export(&bin, &cwd, &session, &dir, saved::WAIT).await
+            saved::export(&bin, &cwd, &session, &dir, saved::WAITS).await
         })
     }
 
@@ -145,7 +145,7 @@ impl AcpAgent for Opencode {
                 let Some(dir) = saved::export_dir(&store_dir(), session) else {
                     continue;
                 };
-                if let Err(e) = saved::import(bin, &ctx.cwd, &dir, session).await {
+                if let Err(e) = saved::import(bin, &ctx.cwd, &dir, session, saved::WAITS).await {
                     tracing::warn!("{e:#}");
                 }
             }

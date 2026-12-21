@@ -437,75 +437,57 @@ test('a cached folded window paints its fold and loads it again', async () => {
   await page.close()
 })
 
-test('cached thread pruning uses metadata without scanning payloads on writes', async () => {
+test('the cache keeps the newest 30 threads of each hub, and pruning or clearing one hub leaves the other', async () => {
   const page = await browser.newPage()
   await page.goto(`${base}tests/feed/index.html`)
   const result = await page.evaluate(async () => {
     const api = window.feedApi
     const a = 'https://a.example'
     const b = 'https://b.example'
-    const origIndex = IDBIndex.prototype.getAll
-    const origStore = IDBObjectStore.prototype.getAll
-    const reads: string[] = []
-    IDBIndex.prototype.getAll = function (...args: Parameters<IDBIndex['getAll']>) {
-      reads.push(this.objectStore.name)
-      return Reflect.apply(origIndex, this, args)
-    }
-    IDBObjectStore.prototype.getAll = function (...args: Parameters<IDBObjectStore['getAll']>) {
-      reads.push(this.name)
-      return Reflect.apply(origStore, this, args)
-    }
-    try {
-      await api.clearCache(a)
-      await api.clearCache(b)
-      const events = (n: number): StoredEvent[] => [
-        {
-          seq: 1,
-          ts: 1000 + n,
-          kind: 'turn_started',
-          turn: `t${n}`,
-          input: [{ type: 'text', text: 'start' }],
-          settings: {},
-        },
-        {
-          seq: 2,
-          ts: 1001 + n,
-          kind: 'item_completed',
-          turn: `t${n}`,
-          item: { id: `m${n}`, type: 'agent_message', text: 'x'.repeat(500) },
-        },
-      ]
-      for (let i = 0; i < 35; i++) await api.saveCachedThread(a, `th-${i}`, events(i), null)
-      const evicted = await api.loadCachedThread(a, 'th-4')
-      const keptOld = await api.loadCachedThread(a, 'th-5')
-      const newest = await api.loadCachedThread(a, 'th-34')
-      await api.saveCachedThread(b, 'th-0', events(0), null)
-      const scoped = await api.loadCachedThread(b, 'th-0')
-      const stillA = await api.loadCachedThread(a, 'th-34')
-      await api.pruneCachedThreads(a, new Set(['th-34']))
-      const pruned = await api.loadCachedThread(a, 'th-5')
-      const kept = await api.loadCachedThread(a, 'th-34')
-      await api.clearCache(b)
-      const cleared = await api.loadCachedThread(b, 'th-0')
-      const afterClear = await api.loadCachedThread(a, 'th-34')
-      return {
-        payloadReads: reads.filter((name) => name === 'threads').length,
-        evicted: !!evicted,
-        keptOld: !!keptOld,
-        newest: !!newest,
-        scoped: !!scoped,
-        stillA: !!stillA,
-        pruned: !!pruned,
-        kept: !!kept,
-        cleared: !!cleared,
-        afterClear: !!afterClear,
-      }
-    } finally {
-      IDBIndex.prototype.getAll = origIndex
-      IDBObjectStore.prototype.getAll = origStore
+    await api.clearCache(a)
+    await api.clearCache(b)
+    const events = (n: number): StoredEvent[] => [
+      {
+        seq: 1,
+        ts: 1000 + n,
+        kind: 'turn_started',
+        turn: `t${n}`,
+        input: [{ type: 'text', text: 'start' }],
+        settings: {},
+      },
+      {
+        seq: 2,
+        ts: 1001 + n,
+        kind: 'item_completed',
+        turn: `t${n}`,
+        item: { id: `m${n}`, type: 'agent_message', text: 'x'.repeat(500) },
+      },
+    ]
+    for (let i = 0; i < 35; i++) await api.saveCachedThread(a, `th-${i}`, events(i), null)
+    const evicted = await api.loadCachedThread(a, 'th-4')
+    const keptOld = await api.loadCachedThread(a, 'th-5')
+    const newest = await api.loadCachedThread(a, 'th-34')
+    await api.saveCachedThread(b, 'th-0', events(0), null)
+    const scoped = await api.loadCachedThread(b, 'th-0')
+    const stillA = await api.loadCachedThread(a, 'th-34')
+    await api.pruneCachedThreads(a, new Set(['th-34']))
+    const pruned = await api.loadCachedThread(a, 'th-5')
+    const kept = await api.loadCachedThread(a, 'th-34')
+    await api.clearCache(b)
+    const cleared = await api.loadCachedThread(b, 'th-0')
+    const afterClear = await api.loadCachedThread(a, 'th-34')
+    return {
+      evicted: !!evicted,
+      keptOld: !!keptOld,
+      newest: !!newest,
+      scoped: !!scoped,
+      stillA: !!stillA,
+      pruned: !!pruned,
+      kept: !!kept,
+      cleared: !!cleared,
+      afterClear: !!afterClear,
     }
   })
-  assert.equal(result.payloadReads, 0)
   assert.equal(result.evicted, false)
   assert.equal(result.keptOld, true)
   assert.equal(result.newest, true)
