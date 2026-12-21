@@ -551,3 +551,21 @@ async fn a_subagent_first_seen_after_stop_is_stopped_too() {
         "{log:?}"
     );
 }
+
+#[tokio::test]
+async fn a_stop_that_crosses_the_turn_end_leaves_no_warning() {
+    let mut rig = start("stop_crossed", key(), |_| {}, say("work"));
+    rig.until(|events| texts(events).join("").contains("working"))
+        .await;
+    rig.cmds.send(SessionCmd::Interrupt).unwrap();
+    rig.until(turn_completed).await;
+    let (events, log, _) = rig.finish().await;
+    assert_eq!(logged(&log, "turn/interrupt").len(), 1, "{log:?}");
+    assert_eq!(ends(&events), 1, "{events:#?}");
+    assert!(
+        !events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Notice { .. }))),
+        "a turn that ended on its own was reported as not interrupted: {events:#?}"
+    );
+}

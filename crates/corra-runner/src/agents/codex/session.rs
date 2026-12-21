@@ -977,8 +977,8 @@ async fn on_reply(
             }
         }
         RpcKind::Interrupt { thread, turn } => {
-            if thread != driver.thread_id {
-                tracing::debug!("codex didn't interrupt a subagent: {text}");
+            if thread != driver.thread_id || driver.has_ended(&turn) {
+                tracing::debug!("codex didn't interrupt {thread} {turn}: {text}");
             } else if text.contains("no active turn")
                 && driver.native == Native::Active(turn.clone())
                 && st.turns.is_open()

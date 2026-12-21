@@ -229,6 +229,9 @@ for line in sys.stdin:
             child_stop()
         elif scenario == "child_late":
             child_late()
+        elif scenario == "stop_crossed":
+            began("thread-1","turn-1")
+            said("thread-1","turn-1","msg-1","working")
         elif scenario in ("child_after_stop", "steer_stop"):
             began("thread-1","turn-1")
             said("thread-1","turn-1","msg-1","working")
@@ -248,6 +251,9 @@ for line in sys.stdin:
     elif m == "turn/interrupt" and scenario == "steer_stop":
         result({}); ended("thread-1","turn-1","interrupted")
         error(-32600, "no active turn to steer", state["steer"])
+    elif m == "turn/interrupt" and scenario == "stop_crossed":
+        ended("thread-1","turn-1")
+        error(-32600, "no active turn to interrupt")
     elif m == "turn/interrupt" and scenario == "child_after_stop":
         result({})
         if p.get("threadId") == "thread-1":
