@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use corra_proto::app::{
-    ExaSpend, LimitReading, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup,
-    UsageRange, UsageReport, UsageStep, UsageTotals,
+    ExaSpend, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup, UsageRange,
+    UsageReport, UsageStep, UsageTotals,
 };
 use corra_proto::{AgentKind, Choice, Event, MachineId, ModelUsage, ProjectId, ThreadId};
 use jiff::tz::TimeZone;
@@ -222,18 +222,10 @@ struct Key {
     edges: Vec<i64>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct LimitsKey {
-    since: Option<i64>,
-    agents: Option<Vec<AgentKind>>,
-}
-
 #[derive(Default)]
 pub(crate) struct Cache {
     usage_revision: Option<i64>,
     usage: Vec<(Key, Summary)>,
-    limits_revision: Option<i64>,
-    limits: Vec<(LimitsKey, (Vec<LimitReading>, bool))>,
 }
 
 impl Cache {
@@ -253,24 +245,6 @@ impl Cache {
             self.usage.remove(0);
         }
         self.usage.push((key, summary));
-    }
-
-    fn limits_get(&mut self, revision: i64, key: &LimitsKey) -> Option<(Vec<LimitReading>, bool)> {
-        if self.limits_revision != Some(revision) {
-            self.limits.clear();
-            self.limits_revision = Some(revision);
-        }
-        self.limits
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, limits)| limits.clone())
-    }
-
-    fn limits_put(&mut self, key: LimitsKey, limits: (Vec<LimitReading>, bool)) {
-        if self.limits.len() >= 8 {
-            self.limits.remove(0);
-        }
-        self.limits.push((key, limits));
     }
 }
 
@@ -319,7 +293,6 @@ fn plan_report(c: &Connection, ask: &Ask) -> rusqlite::Result<Plan> {
         c.query_row(
             "SELECT MIN(m) FROM (
                  SELECT MIN(ts) AS m FROM usage_turns
-                 UNION ALL SELECT MIN(at) FROM limit_readings
                  UNION ALL SELECT MIN(start_at) FROM machine_usage
                  UNION ALL SELECT MIN(ts) FROM exa_calls
              )",
@@ -353,32 +326,9 @@ fn key_of(ask: &Ask, plan: &Plan) -> Key {
     }
 }
 
-fn revision(c: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
-    c.query_row(
-        "SELECT revision FROM usage_revision WHERE id = ?1",
-        [id],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
-fn limits_filter(ask: &Ask, groups: &[UsageGroup]) -> Option<Vec<AgentKind>> {
-    let picked = match (&ask.filter.agent, &ask.filter.model, &ask.filter.project) {
-        (Some(agent), _, _) => Some(vec![*agent]),
-        (None, None, None) => None,
-        _ => Some(
-            groups
-                .iter()
-                .filter_map(|g| AgentKind::parse(&g.key))
-                .collect(),
-        ),
-    };
-    picked.map(|list| {
-        AgentKind::ALL
-            .into_iter()
-            .filter(|agent| list.contains(agent))
-            .collect()
-    })
+fn revision(c: &Connection) -> rusqlite::Result<Option<i64>> {
+    c.query_row("SELECT revision FROM usage_revision", [], |r| r.get(0))
+        .optional()
 }
 
 fn base_report(
@@ -400,8 +350,6 @@ fn base_report(
         projects: vec![],
         threads: vec![],
         more_threads: 0,
-        limits: vec![],
-        limits_thinned: false,
         machines: vec![],
         exa: vec![],
     }
@@ -420,11 +368,11 @@ pub(crate) fn report_cached(
     cache: &std::sync::Mutex<Cache>,
 ) -> rusqlite::Result<UsageReport> {
     let plan = plan_report(c, &ask)?;
-    let (Some(usage_revision), Some(limits_revision)) = (revision(c, 1)?, revision(c, 2)?) else {
+    let Some(revision) = revision(c)? else {
         return report(c, ask);
     };
     let key = key_of(&ask, &plan);
-    let cached = cache.lock().unwrap().usage_get(usage_revision, &key);
+    let cached = cache.lock().unwrap().usage_get(revision, &key);
     let summary = match cached {
         Some(summary) => summary,
         None => {
@@ -454,24 +402,6 @@ pub(crate) fn report_cached(
     report.more_threads = more_threads;
     report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
     report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
-    let limits_key = LimitsKey {
-        since: plan.scope_since,
-        agents: limits_filter(&ask, &report.agents),
-    };
-    let cached_limits = cache
-        .lock()
-        .unwrap()
-        .limits_get(limits_revision, &limits_key);
-    let limits = match cached_limits {
-        Some(limits) => limits,
-        None => {
-            let limits =
-                crate::limit_history::since(c, limits_key.since, limits_key.agents.as_deref())?;
-            cache.lock().unwrap().limits_put(limits_key, limits.clone());
-            limits
-        }
-    };
-    (report.limits, report.limits_thinned) = limits;
     Ok(report)
 }
 
@@ -501,9 +431,6 @@ fn finish(
     report.more_threads = more_threads;
     report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
     report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
-    let agents = limits_filter(ask, &report.agents);
-    (report.limits, report.limits_thinned) =
-        crate::limit_history::since(c, plan.scope_since, agents.as_deref())?;
     Ok(report)
 }
 

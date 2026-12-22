@@ -1843,11 +1843,6 @@ impl Db {
             .await
     }
 
-    pub async fn note_resume(&self, agent: AgentKind, thread: ThreadId, at: i64) -> Result<()> {
-        self.write(move |c| crate::limit_history::resumed(c, agent, thread, at))
-            .await
-    }
-
     pub async fn prices_due(&self, now: i64) -> Result<bool> {
         self.read(move |c| crate::model_prices::due(c, now)).await
     }

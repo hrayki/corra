@@ -32,8 +32,6 @@ const report = (turns: number): UsageReport => ({
   projects: [],
   threads: [],
   more_threads: 0,
-  limits: [],
-  limits_thinned: false,
 })
 
 test('a stored report is served for its own key and replaced by a newer one', () => {

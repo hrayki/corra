@@ -61,8 +61,6 @@ function report(turns: number, usd: number): UsageReport {
     projects: [],
     threads: [],
     more_threads: 0,
-    limits: [],
-    limits_thinned: false,
     machines: [],
     exa: [],
   }

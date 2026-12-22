@@ -3,7 +3,7 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_hub::usage::{self, accounts};
-use corra_proto::app::{HubToApp, LimitCause};
+use corra_proto::app::HubToApp;
 use corra_proto::{
     AgentKind, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow, new_id, now_ms,
 };
@@ -397,152 +397,6 @@ async fn everything(
         )
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn an_agent_filter_keeps_only_that_agents_limits() {
-    let (_dir, hub) = test_hub().await;
-    let resets = now_ms() + 3_600_000;
-    ingest(
-        &hub,
-        reading(vec![window("five_hour", "5-hour", 30.0, resets)]),
-    )
-    .await;
-    let thread = opencode_thread(&hub).await;
-    usage::record_limit_hit(
-        &hub,
-        &Thread {
-            id: thread,
-            ..some_thread(AgentKind::Codex)
-        },
-        None,
-        Some("usage limit reached"),
-    )
-    .await;
-    let only = |agent| {
-        let hub = hub.clone();
-        async move {
-            hub.db()
-                .usage_report(
-                    corra_proto::app::UsageRange::All,
-                    corra_proto::app::UsageFilter {
-                        agent: Some(agent),
-                        ..Default::default()
-                    },
-                    None,
-                    None,
-                    now_ms(),
-                )
-                .await
-                .unwrap()
-                .limits
-                .into_iter()
-                .map(|r| (r.agent, r.cause))
-                .collect::<Vec<_>>()
-        }
-    };
-    assert_eq!(
-        only(AgentKind::Codex).await,
-        [(AgentKind::Codex, LimitCause::Hit)]
-    );
-    assert_eq!(
-        only(AgentKind::Claude).await,
-        [(AgentKind::Claude, LimitCause::Reading)]
-    );
-    assert!(only(AgentKind::Antigravity).await.is_empty());
-}
-
-#[tokio::test]
-async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
-    let (_dir, hub) = test_hub().await;
-    let resets = now_ms() + 3_600_000;
-    let week = now_ms() + 5 * 86_400_000;
-    let first = reading(vec![
-        window("five_hour", "5-hour", 30.0, resets),
-        window("seven_day", "Weekly", 50.0, week),
-    ]);
-    ingest(&hub, first.clone()).await;
-    ingest(&hub, first).await;
-    ingest(
-        &hub,
-        reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
-    )
-    .await;
-    let thread = opencode_thread(&hub).await;
-    usage::record_limit_hit(
-        &hub,
-        &Thread {
-            id: thread,
-            ..some_thread(AgentKind::Codex)
-        },
-        None,
-        Some("usage limit reached"),
-    )
-    .await;
-    usage::record_limit_hit(
-        &hub,
-        &Thread {
-            id: thread,
-            ..some_thread(AgentKind::Codex)
-        },
-        None,
-        Some("usage limit reached"),
-    )
-    .await;
-    usage::note_turn_completed(&hub, &some_thread(AgentKind::Codex)).await;
-    let report = everything(&hub, None).await;
-    let kept: Vec<(AgentKind, &str, Option<f64>, bool)> = report
-        .limits
-        .iter()
-        .map(|r| (r.agent, r.window.as_str(), r.used_pct, r.blocked))
-        .collect();
-    let hits: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = report
-        .limits
-        .iter()
-        .filter(|r| r.agent == AgentKind::Codex)
-        .map(|r| (r.cause, r.thread))
-        .collect();
-    assert_eq!(
-        hits,
-        [
-            (LimitCause::Hit, Some(thread)),
-            (LimitCause::Hit, Some(thread)),
-            (LimitCause::Reading, None)
-        ],
-        "each hit is kept with its thread, even when the limit was already hit"
-    );
-    let of = |agent: AgentKind, window: &str| {
-        kept.iter()
-            .filter(|k| k.0 == agent && k.1 == window)
-            .map(|k| (k.2, k.3))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        of(AgentKind::Claude, "five_hour"),
-        [(Some(30.0), false), (Some(40.0), false)]
-    );
-    assert_eq!(of(AgentKind::Claude, "seven_day"), [(Some(50.0), false)]);
-    assert_eq!(
-        of(AgentKind::Codex, "limit"),
-        [(Some(100.0), true), (Some(100.0), true), (None, false)]
-    );
-    let one_thread = everything(&hub, Some(new_id())).await;
-    assert!(one_thread.limits.is_empty());
-
-    hub.db().delete_thread(thread).await.unwrap();
-    let after = everything(&hub, None).await;
-    let left: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = after
-        .limits
-        .iter()
-        .filter(|r| r.agent == AgentKind::Codex)
-        .map(|r| (r.cause, r.thread))
-        .collect();
-    assert_eq!(
-        left,
-        [(LimitCause::Reading, None)],
-        "a deleted thread takes its hits with it"
-    );
-    assert!(!after.limits_thinned);
 }
 
 async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str) {
@@ -1282,7 +1136,7 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
     let names: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
-             ('usage_turns_by_ts', 'limit_readings_by_at', 'limit_readings_by_agent_window', 'exa_calls_by_ts', 'machine_usage_by_end')
+             ('usage_turns_by_ts', 'exa_calls_by_ts', 'machine_usage_by_end')
              ORDER BY name",
         )
         .unwrap()
@@ -1294,8 +1148,6 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
         names,
         [
             "exa_calls_by_ts",
-            "limit_readings_by_agent_window",
-            "limit_readings_by_at",
             "machine_usage_by_end",
             "usage_turns_by_ts"
         ]
@@ -1312,7 +1164,7 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
     let revision: i64 = conn
         .query_row("SELECT COUNT(*) FROM usage_revision", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(revision, 2);
+    assert_eq!(revision, 1);
     let triggers: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%_revision_%'",
@@ -1320,7 +1172,7 @@ async fn a_v58_database_gains_the_usage_report_indexes() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(triggers, 11);
+    assert_eq!(triggers, 6);
 }
 
 #[tokio::test]
@@ -1368,16 +1220,6 @@ async fn limits_show_only_for_the_login_in_use_and_come_back_with_it() {
         five_hour().await,
         Some(95.0),
         "without a key the machine's own login is the one in use"
-    );
-    let history: Vec<Option<f64>> = everything(&hub, None)
-        .await
-        .limits
-        .iter()
-        .map(|l| l.used_pct)
-        .collect();
-    assert_eq!(
-        history,
-        [Some(90.0), None, Some(42.0), None, Some(43.0), Some(95.0)]
     );
 }
 

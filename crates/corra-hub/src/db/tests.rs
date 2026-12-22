@@ -546,46 +546,16 @@ async fn exa_and_machine_spend_group_and_clip_to_the_range() {
 }
 
 #[tokio::test]
-async fn a_cached_report_updates_only_the_part_whose_rows_changed() {
+async fn a_cached_report_counts_a_turn_that_finished_since() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
     let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (_, b, _) = usage_fixture(&db, &path, now_ms()).await;
-    let now = now_ms();
-    let conn = Connection::open(&path).unwrap();
-    conn.execute(
-        "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
-         VALUES ('claude', 'five_hour', ?1, '5-hour', 20.0, ?2, 0, 'reading', NULL)",
-        params![now - 3_600_000, now + 3_600_000],
-    )
-    .unwrap();
-    drop(conn);
     let first = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
     assert_eq!(first.totals.turns, 4);
-    assert_eq!(first.limits.len(), 1);
-    let now = now_ms() + 1;
-    two_model_turn(&db, b, now).await;
-    let after_turn = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
-    assert_eq!(after_turn.totals.turns, 5);
-    assert_eq!(
-        after_turn.limits, first.limits,
-        "a new turn keeps the limit cache"
-    );
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
-             VALUES ('claude', 'five_hour', ?1, '5-hour', 35.0, ?2, 0, 'reading', NULL)",
-            params![now + 1_000, now + 3_600_000],
-        )
-        .unwrap();
-    let after_limit = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
-    assert_eq!(after_limit.totals.turns, 5);
-    assert_eq!(
-        after_limit.limits.len(),
-        2,
-        "a new limit reading invalidates the cached limits"
-    );
+    two_model_turn(&db, b, now_ms() + 1).await;
+    let after = filtered(&db, app::UsageRange::All, app::UsageFilter::default()).await;
+    assert_eq!(after.totals.turns, 5);
 }
 
 #[tokio::test]
