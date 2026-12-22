@@ -90,3 +90,8 @@ export function dayLabel(ms: number, now = Date.now(), locale: Intl.LocalesArgum
 export const agoText = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
 export const epochMs = (t: number) => (t < 1e12 ? t * 1000 : t)
+
+export const minutesText = (n: number) => {
+  const [count, unit] = n % 60 === 0 ? [n / 60, 'hour'] : [n, 'minute']
+  return `${count} ${count === 1 ? unit : `${unit}s`}`
+}

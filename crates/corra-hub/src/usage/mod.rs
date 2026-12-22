@@ -13,7 +13,6 @@ pub mod opencode;
 
 use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
-use crate::limit_history::Why;
 
 const KEPT_FOR_MS: i64 = 40 * 24 * 60 * 60 * 1000;
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
@@ -91,7 +90,6 @@ async fn change_stored(
     hub: &Hub,
     agent: AgentKind,
     account: String,
-    why: Why,
     change: impl FnOnce(&mut AgentUsage) -> bool + Send + 'static,
 ) -> Option<AgentUsage> {
     let shown = match hub.hub_account(agent).await {
@@ -116,9 +114,6 @@ async fn change_stored(
             u.account = Some(account.clone());
             if !change(&mut u) {
                 return anyhow::Ok(None);
-            }
-            if shown {
-                crate::limit_history::keep(c, agent, why, &u.windows, now)?;
             }
             c.execute(
                 "INSERT INTO usage_readings (agent, account, at, reading) VALUES (?1, ?2, ?3, ?4)
@@ -190,20 +185,12 @@ pub async fn login_changed(hub: &Hub, agent: AgentKind) {
     let usage = load(hub, agent, now)
         .await
         .unwrap_or_else(|| nothing_read(agent, 0));
-    let windows = usage.windows.clone();
-    let kept = hub
-        .db()
-        .write(move |c| crate::limit_history::keep(c, agent, Why::Reading, &windows, now))
-        .await;
-    if let Err(e) = kept {
-        tracing::warn!("couldn't note the limits of the new login: {e:#}");
-    }
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
 pub async fn ingest_usage(hub: &Hub, account: String, incoming: AgentUsage) -> AgentUsage {
     let fallback = incoming.clone();
-    change_stored(hub, incoming.agent, account, Why::Reading, move |current| {
+    change_stored(hub, incoming.agent, account, move |current| {
         let now = now_ms();
         let source = incoming.source.as_deref().unwrap_or("reading");
         let reading = if incoming.complete {
@@ -229,7 +216,7 @@ pub async fn record_limit_hit(hub: &Hub, t: &Thread, resets_at: Option<i64>, err
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, 140));
     let account = hub.thread_account(t, t.agent).await;
-    change_stored(hub, t.agent, account, Why::Hit(t.id), move |current| {
+    change_stored(hub, t.agent, account, move |current| {
         let now = now_ms();
         let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
         prune_expired(&mut current.windows, now);
@@ -267,7 +254,7 @@ pub async fn record_limit_hit(hub: &Hub, t: &Thread, resets_at: Option<i64>, err
 
 pub async fn note_turn_completed(hub: &Hub, t: &Thread) {
     let account = hub.thread_account(t, t.agent).await;
-    change_stored(hub, t.agent, account, Why::Reading, |current| {
+    change_stored(hub, t.agent, account, |current| {
         let stuck = |w: &UsageWindow| w.blocked && w.resets_at.is_none();
         if !current.windows.iter().any(stuck) {
             return false;

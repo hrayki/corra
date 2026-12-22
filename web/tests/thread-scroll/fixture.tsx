@@ -52,7 +52,34 @@ function turnEvents(id: string, n: number): StoredEvent[] {
   ]
 }
 
+const wide = `Text above.
+
+| Where | What it reads | Height it expects | What breaks when they disagree |
+| --- | --- | --- | --- |
+| the list of rows | the thread's live status and whether you have seen its last reply | 36 px when quiet, 56 px otherwise | rows overlap, or gaps open between them |
+
+\`\`\`ts
+${'const a = 1; '.repeat(40)}
+\`\`\`
+
+- a list
+
+  \`\`\`ts
+  ${'const b = 2; '.repeat(40)}
+  \`\`\`
+
+| a | b |
+| --- | --- |
+| 1 | 2 |
+
+Text below.`
+
 const events: Record<string, StoredEvent[]> = {
+  w: Array.from({ length: 9 }, (_, i) =>
+    turnEvents('w', i + 1).map((e) =>
+      i === 4 && e.kind === 'item_completed' && e.item.type === 'agent_message' ? { ...e, item: { ...e.item, text: wide } } : e,
+    ),
+  ).flat(),
   a: Array.from({ length: 12 }, (_, i) => turnEvents('a', i + 1)).flat(),
   b: Array.from({ length: 8 }, (_, i) => turnEvents('b', i + 1)).flat(),
 }
@@ -101,7 +128,7 @@ setState({
   hubLoaded: true,
   conn: 'none',
   projects: { p: project },
-  threads: { a: makeThread('a'), b: makeThread('b') },
+  threads: { a: makeThread('a'), b: makeThread('b'), w: makeThread('w') },
   views: {},
   earlier: {},
 })
@@ -180,7 +207,7 @@ function Fixture() {
     setOpen(id)
   }
   return (
-    <div class="flex h-[640px] w-[760px] flex-col">
+    <div class="flex h-[640px] flex-col" style={{ width: open() === 'w' ? '100vw' : '760px' }}>
       <div class="flex shrink-0 gap-2 p-1">
         <button onClick={() => show('a')}>Open a</button>
         <button onClick={() => show('b')}>Open b</button>

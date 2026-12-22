@@ -1,38 +1,26 @@
 import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js'
-import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import PanelRight from 'lucide-solid/icons/panel-right'
-import Ellipsis from 'lucide-solid/icons/ellipsis'
-import ExternalLink from 'lucide-solid/icons/external-link'
-import GitBranch from 'lucide-solid/icons/git-branch'
-import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
-import { liveStatus, state, synced } from '../lib/state'
+import { state, synced } from '../lib/state'
 import { lazyPart } from '../lib/version'
-import { desktop } from '../lib/bridge'
-import { waitingWord } from '../lib/now'
-import { lastTab, panel, setPanel, windowWidth } from '../lib/panel'
-import { poppedOut, sidebarCollapsed } from '../lib/layout'
-import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
-import { clock, dayKey, dayLabel, tokens } from '../lib/format'
+import { besideChat, panel, setPanel } from '../lib/panel'
+import { threadFacts } from '../lib/threadFacts'
+import { isAwake } from '../lib/machines'
+import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
-import { isCompactCommand, openRequest, type TurnView } from '../lib/timeline'
+import { openRequest, type TurnView } from '../lib/timeline'
 import { askedFor } from './Requests'
-import { IconBtn, LazyPane } from './controls'
-import { Menu, type MenuItem } from './menus'
-import { ProviderIcon } from './icons'
-import { StatusMark } from './status'
+import { LazyPane } from './controls'
+import { ThreadHeader } from './ThreadHeader'
+import { ThreadSides } from './ThreadSides'
+import type { MenuItem } from './menus'
 import { Thumbs } from './pictures'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
-import { prOf, primaryBranch, refreshChanges, totals as changeTotals } from '../lib/changes'
-import { limitedNow } from '../lib/usage'
-import { paired } from '../lib/catalog'
+import { refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
-import { ThreadUsage } from './ThreadUsage'
-import { statusTone, statusWord, toneText } from '../lib/status'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 import { prefs, type ThreadPlace } from '../lib/prefs'
@@ -61,7 +49,7 @@ function Sending(props: { parts: InputPart[] }) {
       <Show when={props.parts.some((x) => x.type === 'text')}>
         <div
           data-ui="user-message"
-          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap opacity-60"
+          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap opacity-60"
         >
           <For each={props.parts}>{(x) => x.type === 'text' && <span>{x.text}</span>}</For>
         </div>
@@ -79,33 +67,8 @@ export function ThreadPane(props: { id: string }) {
   onCleanup(() => closeThread(props.id))
   const thread = () => state.threads[props.id]
   const view = () => state.views[props.id]
-  const compacting = () => {
-    const t = view()?.turns.at(-1)
-    if (!t || t.outcome) return false
-    const last = t.entries.at(-1)
-    return last?.type === 'item' && last.item.body.type === 'compaction' ? !last.item.done : isCompactCommand(t.input) && !t.entries.length
-  }
-  const project = () => (thread() ? state.projects[thread()!.project] : undefined)
-  const machine = () => threadMachine(props.id)
-  const removed = () => {
-    const m = machine()
-    return !!m && paired(m.provider) && (machineState(m) === 'removing' || machineState(m) === 'removed')
-  }
-  const awake = () => {
-    const m = machine()
-    return !!m && machineLook(m).tone === 'ok'
-  }
-  const word = () => {
-    const t = thread()
-    if (!t) return ''
-    const w = statusWord(liveStatus(t), {
-      limited: limitedNow(state.usage[t.agent]),
-      compacting: compacting(),
-      waited: liveStatus(t) === 'background' ? waitingWord(t) : undefined,
-    })
-    const m = machine()
-    return m && !paired(m.provider) && machineLook(m).word === w ? '' : w
-  }
+  const facts = threadFacts(props.id)
+  const machine = facts.machine
   const cwd = () => {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home
@@ -331,51 +294,12 @@ export function ThreadPane(props: { id: string }) {
     }),
   )
 
-  const context = () => {
-    const c = state.live[props.id]?.context
-    if (!c?.used_tokens) return undefined
-    return `${tokens(c.used_tokens)} tokens`
-  }
-  const contextHint = () => {
-    const c = state.live[props.id]?.context
-    if (!c?.used_tokens) return undefined
-    return c.window_tokens
-      ? `${c.used_tokens.toLocaleString()} of ${c.window_tokens.toLocaleString()} tokens of context (${Math.round((c.used_tokens / c.window_tokens) * 100)}%)`
-      : `${c.used_tokens.toLocaleString()} tokens of context`
-  }
-  const totals = () => {
-    const t = changeTotals(props.id)
-    return { n: t.files, a: t.added, r: t.removed }
-  }
-  const branchInfo = () => primaryBranch(props.id)
-  const pr = () => prOf(props.id)
-  const prSummary = () => {
-    const p = pr()
-    if (!p) return null
-    const c = p.checks
-    let tone: 'ok' | 'bad' | 'warn' | 'mute' = 'mute'
-    let checksNote = p.draft ? 'Draft' : 'Open'
-    if (c && c.total > 0) {
-      if (c.failing > 0) {
-        tone = 'bad'
-        checksNote = `${c.failing} failing`
-      } else if (c.pending > 0) {
-        tone = 'warn'
-        checksNote = `${c.pending} running`
-      } else {
-        tone = 'ok'
-        checksNote = `${c.total}/${c.total} passed`
-      }
-    }
-    return { pr: p, tone, title: `PR #${p.number}: ${p.title} (${checksNote})` }
-  }
-
   createEffect(
     on(
       () => {
         const v = view()
         const connected = state.conn === 'open'
-        if (!connected || !awake() || !v) return null
+        if (!connected || !facts.awake() || !v) return null
         return [props.id, v.turns.filter((t) => t.outcome).length] as const
       },
       (req) => {
@@ -391,7 +315,6 @@ export function ThreadPane(props: { id: string }) {
       ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
       : [],
   )
-  const showActions = () => poppedOut() || sidebarCollapsed() || windowWidth() < 768
 
   const [background, setBackground] = createSignal(false)
   createEffect(() => {
@@ -410,151 +333,9 @@ export function ThreadPane(props: { id: string }) {
     <Show when={thread()} fallback={<Missing id={props.id} />}>
       <div class="relative flex min-h-0 flex-1">
         <div data-ui="chat" class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
-          <header data-ui="header" class="flex h-[52px] shrink-0 items-center gap-2 border-b px-3 sm:px-5">
-            <a
-              href={href({ kind: 'home' })}
-              aria-label="Back to threads"
-              class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
-            >
-              <ArrowLeft size={18} />
-            </a>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <StatusMark status={liveStatus(thread()!)} />
-                <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
-              </div>
-              <div class="flex items-center gap-1.5 overflow-hidden pl-[22px] text-[12px] whitespace-nowrap text-mute [&>*]:shrink-0">
-                <span class="min-w-0 shrink! truncate" title={thread()!.cwd}>
-                  {threadPlace(thread()!)}
-                </span>
-                <Show when={!awake()}>
-                  <Show
-                    when={machine()}
-                    fallback={
-                      <>
-                        <span class="text-faint">·</span>
-                        <span class="inline-flex items-center gap-1">
-                          <ProviderIcon provider={project()?.provider ?? ''} mono size={12} />
-                          No machine yet
-                        </span>
-                      </>
-                    }
-                  >
-                    {(m) => (
-                      <>
-                        <span class="text-faint">·</span>
-                        <span
-                          class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
-                          title={
-                            removed()
-                              ? `${m().name} was removed from Corra`
-                              : m().ephemeral && m().expires_at
-                                ? `${m().name} · temporary machine until ${clock(m().expires_at!)}`
-                                : m().name
-                          }
-                        >
-                          <ProviderIcon provider={m().provider} mono size={12} />
-                          {paired(m().provider) ? m().name : machineLook(m()).word}
-                          <Show when={m().ephemeral}>
-                            <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
-                          </Show>
-                          <Show when={removed()}>
-                            <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
-                              {machineLook(m()).word.toLowerCase()}
-                            </span>
-                          </Show>
-                        </span>
-                      </>
-                    )}
-                  </Show>
-                </Show>
-                <Show when={branchInfo()}>
-                  {(b) => (
-                    <>
-                      <span class="text-faint max-lg:hidden">·</span>
-                      <span
-                        class="inline-flex max-w-36 items-center gap-1 truncate font-mono text-[11.5px] text-ink/75 max-lg:hidden"
-                        title={`Branch ${b().branch}`}
-                      >
-                        <GitBranch size={11} class="shrink-0 text-faint" />
-                        <span class="truncate">{b().branch}</span>
-                      </span>
-                    </>
-                  )}
-                </Show>
-                <Show when={prSummary()}>
-                  {(p) => (
-                    <a
-                      href={p().pr.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title={p().title}
-                      class="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-raised px-1.5 py-px font-mono text-[11px] hover:border-faint max-md:hidden"
-                    >
-                      <GitPullRequest size={11} class="text-mute" />
-                      <span>#{p().pr.number}</span>
-                      <span
-                        class="size-1.5 rounded-full"
-                        classList={{
-                          'bg-ok': p().tone === 'ok',
-                          'bg-bad': p().tone === 'bad',
-                          'bg-warn pulse': p().tone === 'warn',
-                          'bg-faint': p().tone === 'mute',
-                        }}
-                      />
-                    </a>
-                  )}
-                </Show>
-                <Show when={word()}>
-                  <span class="text-faint">·</span>
-                  <span class={statusTone[liveStatus(thread()!)]}>{word()}</span>
-                </Show>
-                <Show when={context()}>
-                  <span class="text-faint max-sm:hidden">·</span>
-                  <span class="num max-sm:hidden" title={contextHint()}>
-                    {context()}
-                  </span>
-                </Show>
-                <ThreadUsage thread={props.id} />
-              </div>
-            </div>
-            <Show when={poppedOut() ? null : desktop()}>
-              {(d) => (
-                <IconBtn
-                  label="Open thread in a new window"
-                  class="max-md:hidden"
-                  onClick={() => void d().windows.popOutThread(thread()!.id)}
-                >
-                  <ExternalLink size={15} />
-                </IconBtn>
-              )}
-            </Show>
-            <button
-              data-ui="button"
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
-              classList={{ 'bg-ink/5 text-ink': !!panel() }}
-              aria-label="Changes, files and terminal"
-              aria-expanded={!!panel()}
-              title="Changes, files and terminal"
-              onClick={() => setPanel(panel() ? null : lastTab())}
-            >
-              <Show when={totals().n > 0}>
-                <span class="num font-mono text-[11.5px] text-ok">+{totals().a}</span>
-                <span class="num font-mono text-[11.5px] text-bad">−{totals().r}</span>
-              </Show>
-              <PanelRight size={16} />
-            </button>
-            <Show when={showActions()}>
-              <Menu
-                label="Thread actions"
-                align="end"
-                items={menu()}
-                class="inline-flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
-              >
-                <Ellipsis size={16} />
-              </Menu>
-            </Show>
-          </header>
+          <Show when={besideChat().sides === 'none'}>
+            <ThreadHeader facts={facts} menu={menu()} />
+          </Show>
           <Show when={find.open()}>
             <FindBar find={find} />
           </Show>
@@ -585,7 +366,7 @@ export function ThreadPane(props: { id: string }) {
               onTouchMove={touched}
               onPointerDown={touched}
               onKeyDown={touched}
-              class="h-full overflow-y-auto"
+              class="@container/chat h-full overflow-y-auto"
             >
               <div ref={pin} class="mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6">
                 <Show when={earlier()}>
@@ -673,6 +454,16 @@ export function ThreadPane(props: { id: string }) {
                 </Show>
               </div>
             </div>
+            <Show when={besideChat().sides !== 'none'}>
+              <ThreadSides
+                thread={props.id}
+                facts={facts}
+                scroller={() => scroller}
+                onFind={find.show}
+                onError={setError}
+                onJump={() => setStick(false)}
+              />
+            </Show>
           </div>
           <Show when={!stick() && !(asking() && askSeen())}>
             <div class="pointer-events-none relative h-0">

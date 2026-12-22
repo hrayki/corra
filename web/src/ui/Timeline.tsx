@@ -561,7 +561,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
         <Show when={texts().length}>
           <div
             data-ui="user-message"
-            class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+            class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
           >
             <div
               ref={(el) => el.addEventListener('unclamp', () => setWhole(true))}
@@ -790,7 +790,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
             <div
               data-ui="user-message"
               data-find={found()}
-              class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+              class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
             >
               <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
             </div>

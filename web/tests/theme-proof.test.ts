@@ -96,8 +96,8 @@ test('a proof theme sets every region value, a wallpaper and glass', async () =>
     await selected.waitFor()
     assert.equal(await css(page, '[data-ui="thread-row"][data-selected="true"]', 'background-color'), 'rgb(34, 73, 111)')
     const rowColors = await selected.evaluate((el) => {
-      const spans = el.querySelectorAll(':scope > span')
-      return { title: getComputedStyle(spans[0]!).color, meta: getComputedStyle(spans[1]!).color }
+      const [title, meta] = [...el.querySelectorAll(':scope > span')].slice(-2)
+      return { title: getComputedStyle(title!).color, meta: getComputedStyle(meta!).color }
     })
     assert.deepEqual(rowColors, { title: 'rgb(244, 247, 251)', meta: 'rgb(194, 209, 227)' })
     const other = page.locator('[data-ui="thread-row"]:not([data-selected="true"])').first()

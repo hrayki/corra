@@ -1,5 +1,9 @@
 import { ErrorBoundary, For, Show, createSignal, type JSX } from 'solid-js'
+import ChevronsUpDown from 'lucide-solid/icons/chevrons-up-down'
 import Plus from 'lucide-solid/icons/plus'
+import { escapeCloses } from '../lib/keymap'
+import { useAction } from '../lib/action'
+import { Menu, type MenuItem } from './menus'
 
 export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
 
@@ -65,17 +69,24 @@ export function IconBtn(props: {
 
 export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised px-2.5 text-[13px] placeholder:text-faint focus:border-faint'
 
+export const addRowClass =
+  'flex w-full items-center gap-3 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12'
+
+export function AddLabel(props: { label: string }) {
+  return (
+    <>
+      <span class="flex w-5 shrink-0 justify-center">
+        <Plus size={15} />
+      </span>
+      {props.label}
+    </>
+  )
+}
+
 export function AddRow(props: { label: string; disabled?: boolean; onClick: () => void }) {
   return (
-    <button
-      data-ui="button"
-      type="button"
-      class="flex w-full items-center gap-2 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12"
-      disabled={props.disabled}
-      onClick={props.onClick}
-    >
-      <Plus size={15} />
-      {props.label}
+    <button data-ui="button" type="button" class={addRowClass} disabled={props.disabled} onClick={props.onClick}>
+      <AddLabel label={props.label} />
     </button>
   )
 }
@@ -105,17 +116,25 @@ export function Segmented<T extends string | boolean>(props: {
   label: string
   value: T
   options: { value: T; label: string }[]
+  fill?: boolean
   onChange: (v: T) => void
 }) {
   return (
-    <div role="group" aria-label={props.label} class="inline-flex max-w-full flex-wrap rounded-lg bg-panel p-0.5 ring-1 ring-line/80">
+    <div
+      role="group"
+      aria-label={props.label}
+      class="inline-flex max-w-full rounded-lg bg-panel p-0.5 ring-1 ring-line/80"
+      classList={{ 'flex-wrap': !props.fill, 'max-sm:flex max-sm:w-full': !!props.fill }}
+    >
       <For each={props.options}>
         {(o) => (
           <button
             data-ui="button"
             type="button"
-            class="h-7 rounded-md px-3 text-[13px]"
+            class="h-7 rounded-md text-[13px]"
             classList={{
+              'px-3': !props.fill,
+              'px-1 max-sm:flex-auto sm:px-3': !!props.fill,
               'bg-raised font-medium text-ink shadow-sm ring-1 ring-ink/[0.08]': props.value === o.value,
               'text-mute hover:text-ink': props.value !== o.value,
             }}
@@ -127,6 +146,77 @@ export function Segmented<T extends string | boolean>(props: {
         )}
       </For>
     </div>
+  )
+}
+
+export type Choice<T> = { label: string; detail?: string; value: T }
+
+export const quietMenu =
+  'inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute transition-colors duration-100 hover:bg-ink/5 hover:text-ink disabled:opacity-40 max-md:h-10'
+
+export function Pick<T>(props: {
+  label: string
+  shown: string
+  choices: Choice<T>[]
+  other?: { unit: string; start: string; read: (raw: string) => T | undefined; wrong: string }
+  disabled?: boolean
+  save: (value: T) => Promise<unknown>
+  onError: (message: string) => void
+}) {
+  const [typing, setTyping] = createSignal<string | null>(null)
+  const { run, busy } = useAction((message) => props.onError(message))
+  const cancel = () => {
+    setTyping(null)
+    props.onError('')
+  }
+  escapeCloses(() => typing() !== null, cancel)
+  const save = async (value: T) => {
+    if (await run(() => props.save(value))) setTyping(null)
+  }
+  const commit = () => {
+    const raw = typing()?.trim()
+    if (raw === undefined || busy()) return
+    if (!raw || raw === props.other?.start) return cancel()
+    const value = props.other?.read(raw)
+    if (value === undefined) props.onError(props.other?.wrong ?? '')
+    else void save(value)
+  }
+  const items = (): MenuItem[] => {
+    const list: MenuItem[] = props.choices.map((c) => ({
+      label: c.label,
+      detail: c.detail,
+      checked: c.label === props.shown,
+      onSelect: () => void save(c.value),
+    }))
+    const other = props.other
+    return other ? [...list, 'sep', { label: 'Another number…', onSelect: () => setTyping(other.start) }] : list
+  }
+  return (
+    <Show
+      when={typing() !== null}
+      fallback={
+        <Menu label={props.label} align="end" disabled={props.disabled || busy()} class={`${quietMenu} -mr-2 tabular-nums`} items={items()}>
+          {props.shown}
+          <ChevronsUpDown size={13} class="text-faint" />
+        </Menu>
+      }
+    >
+      <span class="inline-flex items-center gap-2">
+        <input
+          data-ui="input"
+          ref={(el) => queueMicrotask(() => el.select())}
+          aria-label={props.label}
+          class={`${inputClass} w-24 text-right tabular-nums max-md:h-10`}
+          inputmode="numeric"
+          disabled={busy()}
+          value={typing() ?? ''}
+          onInput={(e) => setTyping(e.currentTarget.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === 'Enter' && commit()}
+        />
+        <span class="text-mute">{props.other?.unit}</span>
+      </span>
+    </Show>
   )
 }
 
@@ -178,15 +268,17 @@ export function InlineConfirm(props: {
         </Show>
       }
     >
-      <span class="inline-flex flex-wrap items-center gap-1">
-        <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
-          {busy() ? '…' : (props.confirmLabel ?? props.label)}
-        </Btn>
-        <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
-          Cancel
-        </Btn>
+      <span class="inline-flex flex-col items-start gap-1.5">
+        <span class="inline-flex flex-wrap items-center gap-1">
+          <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
+            {busy() ? '…' : (props.confirmLabel ?? props.label)}
+          </Btn>
+          <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
+            Cancel
+          </Btn>
+        </span>
         <Show when={props.detail}>
-          <span class="w-full max-w-64 text-left text-[12px] leading-snug font-normal text-mute">{props.detail}</span>
+          <span class="max-w-72 text-left text-[12px] leading-snug font-normal text-mute">{props.detail}</span>
         </Show>
       </span>
     </Show>

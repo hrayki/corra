@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 import type { UpdateState } from '../src/lib/bridge.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
@@ -48,7 +48,7 @@ test('the hub settings show while the hub is still working out its version', asy
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
-    await page.getByRole('heading', { name: /^Devices/ }).waitFor({ timeout: 5000 })
+    await page.getByRole('heading', { name: 'Signed-in devices' }).waitFor({ timeout: 5000 })
     await page.getByRole('link', { name: 'General' }).waitFor({ timeout: 1000 })
     assert.equal(await page.getByRole('heading', { name: 'Desktop app' }).count(), 0)
   } finally {
@@ -130,7 +130,6 @@ test('the desktop app card is on the Hub page and not on General', async () => {
     assert.equal(await page.getByRole('heading', { name: 'Desktop app' }).count(), 0)
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
     await page.getByRole('heading', { name: 'Desktop app' }).waitFor({ timeout: 5000 })
-    await page.getByRole('heading', { name: 'Updates' }).waitFor({ timeout: 5000 })
     await page.getByText('https://hub.test').waitFor({ timeout: 5000 })
     await page.getByText('Local runner').waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
@@ -150,115 +149,117 @@ test('the desktop app card stays on the Hub page when the hub is offline', async
   })
 })
 
-async function machinesPage() {
+async function machinesPage(query = '') {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()
-  await page.goto(`${base}tests/settings/index.html#/settings/machines`)
+  await page.goto(`${base}tests/settings/index.html${query}#/settings/machines`)
   await page.getByRole('heading', { name: 'Machines', exact: true }).waitFor({ timeout: 5000 })
   return { context, page }
 }
 
-test('a project row shows its machine state and its actions', async () => {
+async function opened(page: Page, name: string) {
+  await page.getByRole('button', { name, exact: true }).click()
+  const panel = page.getByRole('group', { name, exact: true })
+  await panel.waitFor({ timeout: 2000 })
+  return panel
+}
+
+async function choose(page: Page, label: string, item: string) {
+  await page.locator(`button[aria-haspopup="menu"][aria-label="${label}"]`).click()
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+const picked = (page: Page, label: string, text: string) =>
+  page
+    .locator(`button[aria-haspopup="menu"][aria-label="${label}"]`)
+    .filter({ hasText: new RegExp(`^${text}$`) })
+    .waitFor({ timeout: 2000 })
+
+const changed = (page: Page, change: Record<string, unknown>) =>
+  page.waitForFunction(
+    (want) => window.settingsCalls.some((c) => c.op === 'set_settings' && JSON.stringify(c.settings) === want),
+    JSON.stringify(change),
+  )
+
+test('a sleeping project machine opens to Wake, and a delete asks first', async () => {
   const { context, page } = await machinesPage()
   try {
-    const projects = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Projects/ }) })
-    const alpha = projects
-      .locator('div.flex.flex-wrap.px-4')
-      .filter({ has: page.getByRole('link', { name: 'alpha', exact: true }) })
-      .first()
-    await alpha.getByText('Asleep', { exact: true }).waitFor({ timeout: 2000 })
-    await alpha.getByText(/Modal · corra-alpha-1/).waitFor({ timeout: 2000 })
-    await alpha.getByRole('link', { name: 'alpha', exact: true }).waitFor({ timeout: 1000 })
-    await alpha.getByRole('link', { name: 'Settings', exact: true }).waitFor({ timeout: 1000 })
+    const alpha = await opened(page, 'alpha')
+    await alpha.getByText('corra-alpha-1 · 1.5 GB of disk used · 1 open thread').waitFor({ timeout: 1000 })
     await alpha.getByRole('button', { name: 'Wake', exact: true }).waitFor({ timeout: 1000 })
     await alpha.getByRole('button', { name: 'Update runner', exact: true }).waitFor({ timeout: 1000 })
-    await alpha.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
-    const beta = projects
-      .locator('div.flex.flex-wrap.px-4')
-      .filter({ has: page.getByRole('link', { name: 'beta', exact: true }) })
-      .first()
-    await beta.getByText('Awake', { exact: true }).waitFor({ timeout: 2000 })
+    await alpha.getByRole('link', { name: 'Open project', exact: true }).waitFor({ timeout: 1000 })
+    await alpha.getByRole('button', { name: 'Delete machine', exact: true }).click()
+    await alpha.getByText(/Anything not pushed is lost/).waitFor({ timeout: 1000 })
+    assert.equal(await page.evaluate(() => window.settingsCalls.some((c) => c.op === 'destroy_machine')), false)
+    await alpha.getByRole('button', { name: 'Delete machine', exact: true }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'destroy_machine' && c.machine === 'm-alpha'))
+    const beta = await opened(page, 'beta')
     await beta.getByRole('button', { name: 'Sleep now', exact: true }).waitFor({ timeout: 1000 })
-    await beta.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
   } finally {
     await context.close()
   }
 })
 
-test('paired computers have their own section and settings', async () => {
+test('a paired computer is listed once, with the project it runs and its own settings', async () => {
   const { context, page } = await machinesPage()
   try {
-    const paired = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Paired computers/ }) })
-    await paired.waitFor({ timeout: 2000 })
-    const laptop = paired.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'my-laptop' }).first()
-    await laptop.getByText('Awake', { exact: true }).waitFor({ timeout: 2000 })
-    await laptop.getByRole('button', { name: 'Update runner', exact: true }).waitFor({ timeout: 1000 })
-    await laptop.getByRole('button', { name: 'Remove', exact: true }).waitFor({ timeout: 1000 })
-    await laptop.getByRole('button', { name: 'Options', exact: true }).click()
-    await paired.getByRole('switch', { name: "Use the hub's agent logins", exact: true }).waitFor({ timeout: 1000 })
-    await paired.getByRole('switch', { name: "Apply Corra's setup on this computer", exact: true }).waitFor({ timeout: 1000 })
-    await paired.getByRole('button', { name: 'Pair a computer', exact: true }).click()
-    await paired.getByText('ABCD-2345', { exact: true }).waitFor({ timeout: 2000 })
-    await paired.getByText(/corra-runner pair --hub/).waitFor({ timeout: 2000 })
+    assert.equal(await page.getByRole('button', { name: 'laptop', exact: true }).count(), 0, 'its project is not a second row')
+    await page.getByText('Your computer, runs laptop').waitFor({ timeout: 1000 })
+    const laptop = await opened(page, 'my-laptop')
+    await laptop.getByRole('switch', { name: "Use the hub's agent logins", exact: true }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'update_machine' && c.use_hub_logins === true))
+    await laptop.getByRole('switch', { name: "Apply Corra's setup on this computer", exact: true }).waitFor({ timeout: 1000 })
+    assert.equal(await laptop.getByRole('button', { name: 'Delete machine' }).count(), 0)
+    await laptop.getByRole('button', { name: 'Remove from Corra', exact: true }).waitFor({ timeout: 1000 })
+    await page.getByRole('button', { name: 'Pair a computer', exact: true }).click()
+    await page.getByText('ABCD-2345', { exact: true }).waitFor({ timeout: 2000 })
+    await page.getByText(/corra-runner pair --hub/).waitFor({ timeout: 2000 })
   } finally {
     await context.close()
   }
 })
 
-test('machines without a project and temporary machines stay listed', async () => {
+test('machines without a project and temporary machines stay listed and can be deleted', async () => {
   const { context, page } = await machinesPage()
   try {
-    const other = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Other machines/ }) })
-    await other.waitFor({ timeout: 2000 })
-    const temp = other.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'corra-alpha-tmp' }).first()
-    await temp.getByText('Temporary', { exact: true }).waitFor({ timeout: 2000 })
-    await temp.getByRole('button', { name: 'Delete', exact: true }).waitFor({ timeout: 1000 })
-    const orphan = other.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'orphan-vm' }).first()
-    await orphan.getByText(/Modal/).waitFor({ timeout: 2000 })
-    await orphan.getByRole('button', { name: 'Delete', exact: true }).waitFor({ timeout: 1000 })
+    await page.getByText(/^Modal · 4 CPUs, 8 GB · until /).waitFor({ timeout: 2000 })
+    await opened(page, 'alpha (temporary)')
+    const orphan = await opened(page, 'orphan-vm')
+    await orphan.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
   } finally {
     await context.close()
   }
 })
 
-test('the Android phone switch turns the hub phone on and offers its size', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
-  const page = await context.newPage()
+test('the Android phone turns on, takes a size, and is deleted only after a yes', async () => {
+  const { context, page } = await machinesPage()
   try {
-    await page.goto(`${base}tests/settings/index.html#/settings/general`)
-    assert.equal(await page.getByRole('switch', { name: 'Android phone', exact: true }).count(), 0)
-    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
-    const toggle = page.getByRole('switch', { name: 'Android phone', exact: true })
-    await toggle.waitFor({ timeout: 5000 })
-    assert.equal(await toggle.getAttribute('aria-checked'), 'false')
-    assert.equal(await page.getByRole('button', { name: "The phone's size", exact: true }).count(), 0)
-    await toggle.click()
-    const size = page.getByRole('button', { name: "The phone's size", exact: true })
-    await size.waitFor({ timeout: 2000 })
-    await page.waitForFunction(() =>
-      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { phone?: boolean }).phone === true),
+    const phone = await opened(page, 'Android phone')
+    await phone.getByRole('button', { name: 'Turn on', exact: true }).click()
+    await changed(page, { phone: true })
+    await choose(page, "The phone's size", '4 CPUs, 16 GB')
+    await changed(page, { phone_size: '4x16' })
+    await picked(page, "The phone's size", '4 CPUs, 16 GB')
+    await phone.getByRole('button', { name: 'Turn off', exact: true }).click()
+    await phone.getByText('Deletes the phone machine and its apps.').waitFor({ timeout: 1000 })
+    assert.equal(
+      await page.evaluate(() => window.settingsCalls.some((c) => (c.settings as { phone?: boolean } | undefined)?.phone === false)),
+      false,
     )
-    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
-    await size.click()
-    await page.getByRole('menuitem', { name: '4 CPUs, 16 GB', exact: true }).click()
-    await page.waitForFunction(() =>
-      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { phone_size?: string }).phone_size === '4x16'),
-    )
-    await page.getByText('4 CPUs, 16 GB', { exact: true }).waitFor({ timeout: 2000 })
+    await phone.getByRole('button', { name: 'Turn off and delete it', exact: true }).click()
+    await changed(page, { phone: false })
   } finally {
     await context.close()
   }
 })
 
 test('the phone waits for the key it runs on and never shows as another machine', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
-  const page = await context.newPage()
+  const { context, page } = await machinesPage('?phone-key-missing')
   try {
-    await page.goto(`${base}tests/settings/index.html?phone-key-missing#/settings/machines`)
-    const toggle = page.getByRole('switch', { name: 'Android phone', exact: true })
-    await toggle.waitFor({ timeout: 5000 })
-    assert.equal(await toggle.isDisabled(), true)
-    await page.getByText('It runs on Agent37: add its key in Keys first.').waitFor({ timeout: 1000 })
+    const phone = await opened(page, 'Android phone')
+    assert.equal(await phone.getByRole('button', { name: 'Turn on', exact: true }).isDisabled(), true)
+    await phone.getByText('It runs on Agent37: add its key in Accounts first.').waitFor({ timeout: 1000 })
     await page.getByText('orphan-vm').waitFor({ timeout: 1000 })
     assert.equal(await page.getByText('corra-phone-1').count(), 0)
   } finally {
@@ -271,7 +272,8 @@ test('shared rules keep unsaved text across tab switches and hub reconnects', as
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    const rules = page.getByLabel('Shared rules')
+    const rules = page.getByRole('textbox', { name: 'Shared rules' })
+    await page.getByRole('button', { name: 'Shared rules' }).click()
     await rules.waitFor({ timeout: 5000 })
     await rules.fill('unsaved shared rules')
     await page.getByRole('link', { name: 'General', exact: true }).first().click()
@@ -295,7 +297,8 @@ test('rules changed somewhere else show here, and never replace unsaved text', a
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    const rules = page.getByLabel('Shared rules')
+    const rules = page.getByRole('textbox', { name: 'Shared rules' })
+    await page.getByRole('button', { name: 'Shared rules' }).click()
     await rules.waitFor({ timeout: 5000 })
     const save = rules.locator('..').getByRole('button', { name: 'Save' })
     await page.evaluate(() => window.settingsFixture.setRules('from another device'))
@@ -315,7 +318,8 @@ test('finishing a shared rules save does not overwrite newer edits', async () =>
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    const rules = page.getByLabel('Shared rules')
+    const rules = page.getByRole('textbox', { name: 'Shared rules' })
+    await page.getByRole('button', { name: 'Shared rules' }).click()
     await rules.waitFor({ timeout: 5000 })
     const save = rules.locator('..').getByRole('button', { name: 'Save' })
     await page.evaluate(() => {
@@ -346,76 +350,33 @@ test('finishing a shared rules save does not overwrite newer edits', async () =>
   }
 })
 
-test('idle machines sleep after the minutes set on the Machines page', async () => {
+test('a number setting takes a usual one from its menu or another one typed in', async () => {
   const { context, page } = await machinesPage()
   try {
-    const field = page.getByLabel('Sleep idle machines after minutes', { exact: true })
-    await field.waitFor({ timeout: 2000 })
-    assert.equal(await field.inputValue(), '15')
-    await field.fill('30')
-    await field.blur()
-    await page.waitForFunction(() =>
-      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { idle_minutes?: number }).idle_minutes === 30),
-    )
-    await page.waitForFunction(
-      () => document.querySelector<HTMLInputElement>('[aria-label="Sleep idle machines after minutes"]')?.value === '30',
-    )
-    assert.equal(await field.inputValue(), '30')
-    await page.getByText('Cloud machines sleep after 30 idle minutes and keep their disk.').waitFor({ timeout: 2000 })
-    await field.fill('0')
-    await field.blur()
-    await page.getByText('A whole number of minutes from 1 to 1440 (24 hours).').waitFor({ timeout: 2000 })
+    await picked(page, 'Sleep when idle', '15 minutes')
+    await choose(page, 'Sleep when idle', '30 minutes')
+    await changed(page, { idle_minutes: 30 })
+    await picked(page, 'Sleep when idle', '30 minutes')
+
+    await choose(page, 'Sleep when idle', 'Another number…')
+    const field = page.getByRole('textbox', { name: 'Sleep when idle' })
     await field.fill('1441')
     await field.press('Enter')
     await page.getByText('A whole number of minutes from 1 to 1440 (24 hours).').waitFor({ timeout: 2000 })
-    assert.equal(
-      await page.evaluate(() =>
-        window.settingsCalls.some((c) => {
-          const minutes = (c.settings as { idle_minutes?: number } | undefined)?.idle_minutes
-          return c.op === 'set_settings' && (minutes === 0 || minutes === 1441)
-        }),
-      ),
-      false,
-    )
-  } finally {
-    await context.close()
-  }
-})
+    await field.press('Escape')
+    await picked(page, 'Sleep when idle', '30 minutes')
+    assert.equal(await page.getByText('A whole number of minutes from 1 to 1440 (24 hours).').count(), 0)
 
-test('temporary machine limits are editable and show use per project and in total', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
-    const section = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Temporary machines/ }) })
-    await section.waitFor({ timeout: 5000 })
-    const perProject = section.getByRole('textbox', { name: 'Temporary machines per project' })
-    const total = section.getByRole('textbox', { name: 'Temporary machines in total' })
-    assert.equal(await perProject.inputValue(), '3')
-    assert.equal(await total.inputValue(), '6')
-    await section.getByText('alpha 1 · beta 0 · laptop 0', { exact: true }).waitFor({ timeout: 2000 })
-    await section.getByText('1 in total', { exact: true }).waitFor({ timeout: 2000 })
-    await perProject.fill('5')
-    await perProject.press('Enter')
-    await page.waitForFunction(() =>
-      window.settingsCalls.some(
-        (c) =>
-          c.op === 'set_settings' &&
-          (c.settings as { max_temporary_machines_per_project?: number }).max_temporary_machines_per_project === 5,
-      ),
-    )
-    assert.equal(await perProject.inputValue(), '5')
-    await total.fill('9')
-    await total.press('Enter')
-    await page.waitForFunction(() =>
-      window.settingsCalls.some(
-        (c) => c.op === 'set_settings' && (c.settings as { max_temporary_machines_total?: number }).max_temporary_machines_total === 9,
-      ),
-    )
-    assert.equal(await total.inputValue(), '9')
-    await perProject.fill('0')
-    await perProject.press('Enter')
-    await section.getByText('Temporary machines per project must be between 1 and 100.').waitFor({ timeout: 2000 })
+    await choose(page, 'Sleep when idle', 'Another number…')
+    await field.fill('45')
+    await field.blur()
+    await changed(page, { idle_minutes: 45 })
+    await picked(page, 'Sleep when idle', '45 minutes')
+
+    await choose(page, 'Temporary machines per project', '5 a project')
+    await changed(page, { max_temporary_machines_per_project: 5 })
+    await choose(page, 'Temporary machines in total', '10 in all')
+    await changed(page, { max_temporary_machines_total: 10 })
   } finally {
     await context.close()
   }
@@ -450,26 +411,12 @@ test('switching settings sections resets the scroll position', async () => {
   }
 })
 
-test('thread behaviour lives on Agents, the phone on Machines, and General keeps appearance and notifications', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+test('a link to the old Keys page opens Accounts', async () => {
+  const context = await browser.newContext()
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/settings/index.html#/settings/general`)
-    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 5000 })
-    await page.getByRole('heading', { name: 'Notifications' }).waitFor({ timeout: 5000 })
-    assert.equal(await page.getByText('Auto-compact', { exact: true }).count(), 0)
-    assert.equal(await page.getByRole('heading', { name: 'Threads' }).count(), 0)
-    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    await page.getByRole('heading', { name: 'Threads' }).waitFor({ timeout: 5000 })
-    const threads = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Threads' }) })
-    await threads.getByText('Auto-compact', { exact: true }).waitFor({ timeout: 5000 })
-    await threads.getByText('Compact idle threads', { exact: true }).waitFor({ timeout: 5000 })
-    await threads.getByText('Auto-resume after usage limit', { exact: true }).waitFor({ timeout: 5000 })
-    await threads.getByText('Auto-settle idle threads', { exact: true }).waitFor({ timeout: 5000 })
-    assert.equal(await page.getByRole('heading', { name: 'Android phone' }).count(), 0)
-    await page.goto(`${base}tests/settings/index.html#/settings/machines`)
-    await page.getByRole('heading', { name: 'Android phone' }).waitFor({ timeout: 5000 })
-    assert.equal(await page.getByText('Auto-compact', { exact: true }).count(), 0)
+    await page.goto(`${base}tests/settings/index.html#/settings/keys`)
+    await page.getByRole('heading', { name: 'Accounts', exact: true }).waitFor({ timeout: 5000 })
   } finally {
     await context.close()
   }
@@ -479,69 +426,81 @@ test('the compaction settings say what each agent does with them', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    const threads = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Threads' }) })
+    await page.goto(`${base}tests/settings/index.html#/settings/threads`)
+    await page.getByRole('button', { name: 'Compact long threads', expanded: false }).first().click()
     const says = (agent: string, text: string) =>
-      threads
+      page
         .locator('dt', { hasText: agent })
         .locator('xpath=following-sibling::dd[1]')
-        .and(threads.getByText(text, { exact: true }))
+        .and(page.getByText(text, { exact: true }))
         .waitFor({ timeout: 5000 })
     const full = 'when its context is nearly full'
     const idle = ', and when idle over 200,000 tokens'
     await says('Claude Code', full + idle)
     await says('Antigravity', full)
 
-    await threads.getByRole('button', { name: 'Custom' }).click()
-    await threads.getByRole('button', { name: '1M', exact: true }).click()
+    await choose(page, 'Compact long threads', 'At 1M tokens')
     await says('Claude Code', `at 1,000,000 tokens${idle}`)
     await says('Codex', `at 784,800 tokens, its highest${idle}`)
     await says('OpenCode', `${full}, as it takes no custom size`)
 
-    await threads.getByRole('button', { name: 'Off' }).click()
+    await choose(page, 'Compact long threads', 'Another number…')
+    const field = page.getByRole('textbox', { name: 'Compact long threads' })
+    await field.fill('150k')
+    await field.press('Enter')
+    await says('Claude Code', `at 150,000 tokens${idle}`)
+
+    await choose(page, 'Compact idle threads', 'Never')
+    await says('Claude Code', 'at 150,000 tokens')
+    await choose(page, 'Compact idle threads', 'Over 400k tokens')
+    await says('Claude Code', 'at 150,000 tokens, and when idle over 400,000 tokens')
+
+    await choose(page, 'Compact long threads', 'Never')
     await says('OpenCode', 'never when long')
-    await says('Codex', `${full}, as it can't turn that off${idle}`)
   } finally {
     await context.close()
   }
 })
 
-test('saving shared rules and the git identity shows Saved beside the control', async () => {
+test('saving shared rules, the git identity and a key each say Saved', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
   const page = await context.newPage()
+  const saved = (panel: Locator) => panel.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
   try {
     await page.goto(`${base}tests/settings/index.html#/settings/agents`)
-    const rules = page.getByLabel('Shared rules')
-    await rules.waitFor({ timeout: 5000 })
-    await rules.fill('saved rules')
-    await rules.locator('..').getByRole('button', { name: 'Save' }).click()
-    await page.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
-    const git = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Git identity/ }) })
+    const rules = await opened(page, 'Shared rules')
+    await rules.getByRole('textbox').fill('saved rules')
+    await rules.getByRole('button', { name: 'Save' }).click()
+    await saved(rules)
+    const git = await opened(page, 'Git identity')
     await git.getByLabel('Name').fill('Ada')
     await git.getByRole('button', { name: 'Save', exact: true }).click()
-    await git.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
-    await page.waitForFunction(() =>
-      window.settingsCalls.some(
-        (c) => c.op === 'set_settings' && (c.settings as { git_identity?: { name: string } }).git_identity?.name === 'Ada',
-      ),
-    )
+    await saved(git)
+    await changed(page, { git_identity: { name: 'Ada', email: '' } })
+
+    await page.goto(`${base}tests/settings/index.html#/settings/accounts`)
+    const exa = await opened(page, 'Exa')
+    await exa.getByLabel('Exa API key').fill('exa-test-key')
+    await exa.getByRole('button', { name: 'Save', exact: true }).click()
+    await saved(exa)
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'set_secret' && c.name === 'exa.api_key'))
   } finally {
     await context.close()
   }
 })
 
-test('saving a key shows Saved beside its row', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+test('a trashed thread is restored in one click and deleted only after a second', async () => {
+  const context = await browser.newContext()
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/settings/index.html#/settings/keys`)
-    const services = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Services' }) })
-    await services.waitFor({ timeout: 5000 })
-    await services.getByRole('button', { name: 'Add', exact: true }).first().click()
-    await page.getByLabel('Exa').fill('exa-test-key')
-    await page.getByLabel('Exa').locator('..').getByRole('button', { name: 'Save', exact: true }).click()
-    await services.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 3000 })
-    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'set_secret' && c.name === 'exa.api_key'))
+    await page.goto(`${base}tests/settings/index.html#/settings/threads`)
+    const trash = await opened(page, 'In the trash')
+    await trash.getByRole('button', { name: 'Delete forever' }).click()
+    assert.equal(await page.evaluate(() => window.settingsCalls.some((c) => c.op === 'delete_thread')), false)
+    await trash.getByRole('button', { name: 'Delete forever' }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'delete_thread' && c.thread === 't-trashed'))
+    await trash.getByRole('button', { name: 'Restore' }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'update_thread' && c.hidden === false))
   } finally {
     await context.close()
   }
@@ -550,19 +509,16 @@ test('saving a key shows Saved beside its row', async () => {
 test('one check covers the hub and the app, and each offers its own update', async () => {
   await withDesktopPage(async (page) => {
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
-    const updates = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Updates' }) })
-    await updates.getByText('Not checked yet').waitFor({ timeout: 5000 })
-    await updates.getByRole('button', { name: 'Check now' }).click()
-    await updates.getByText('The hub and the app are up to date').waitFor({ timeout: 3000 })
-    await updates.getByText('Checked just now').waitFor({ timeout: 3000 })
+    await page.getByText('Not checked yet').waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Check now' }).click()
+    await page.waitForFunction(() => [...document.querySelectorAll('span')].filter((e) => e.textContent === 'Up to date').length >= 2)
 
     await page.goto(`${base}tests/settings/index.html?updates=1#/settings/hub`)
-    await updates.getByRole('button', { name: 'Check now' }).click()
-    await updates.getByText('The hub and the app have updates').waitFor({ timeout: 5000 })
-    await updates.getByRole('button', { name: 'Update app' }).click()
+    await page.getByRole('button', { name: 'Check now' }).click()
+    await page.getByRole('button', { name: 'Update app' }).click()
     await page.waitForFunction(() => window.appInstalls === 1)
-    await updates.getByRole('button', { name: 'Update hub' }).click()
-    await updates.getByRole('button', { name: 'Update now' }).click()
+    await page.getByRole('button', { name: 'Update hub' }).click()
+    await page.getByRole('button', { name: 'Update now' }).click()
     await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'switch_hub' && c.version === 'v0.18.0'))
   })
 })
@@ -572,15 +528,18 @@ test('every settings page fits a 320px wide screen without sideways scrolling', 
   const page = await context.newPage()
   try {
     const pages: [string, string][] = [
-      ['general', 'Appearance'],
+      ['general', 'General'],
+      ['accounts', 'Accounts'],
       ['agents', 'Agents'],
-      ['keys', 'Keys'],
+      ['threads', 'Threads'],
       ['machines', 'Machines'],
       ['hub', 'Hub'],
     ]
     for (const [pageKey, heading] of pages) {
       await page.goto(`${base}tests/settings/index.html#/settings/${pageKey}`)
-      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ timeout: 5000 })
+      await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor({ timeout: 5000 })
+      const folds = page.locator('button[aria-expanded="false"]:not([aria-haspopup])')
+      while (await folds.count()) await folds.first().dispatchEvent('click')
       const widths = await page.evaluate(() => {
         const pane = document.querySelector('div.overflow-y-auto')
         return {

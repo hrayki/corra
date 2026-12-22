@@ -1,13 +1,19 @@
-import { Show, createResource, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
+import { Show, createEffect, createResource, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Check from 'lucide-solid/icons/check'
+import Copy from 'lucide-solid/icons/copy'
 import { call } from '../../lib/transport'
-import { hubConnected } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
+import { now } from '../../lib/now'
+import { useAction } from '../../lib/action'
+import type { HarnessInfo } from '../../proto/HarnessInfo'
+import type { Reach } from '../../proto/Reach'
+import type { SharedAgentSettings } from '../../proto/SharedAgentSettings'
+import type { SharedReach } from '../../proto/SharedReach'
 import { Btn, InlineConfirm, inputClass } from '../controls'
 import { Row } from '../kit'
 import { Dot } from '../status'
-import { useAction } from '../../lib/action'
 
 const [wanted, setWanted] = createSignal(false)
 const [secretNames, secretsRes] = createRoot(() =>
@@ -23,9 +29,40 @@ export const hasSecret = (n: string) => {
   })
   return !!secretNames()?.includes(n)
 }
-export const refreshKeys = () => {
+const refreshKeys = () => {
   void secretsRes.refetch()
   refreshCatalog()
+}
+
+const NONE: SharedAgentSettings = {
+  rules: '',
+  skills: [],
+  git_name: '',
+  git_email: '',
+  memory: false,
+  attribution: false,
+  telemetry: false,
+}
+
+export const shared = (): SharedAgentSettings => state.settings?.agents ?? NONE
+
+export const listed = (names: string[]) =>
+  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+
+export function reaching(key: keyof SharedReach, reach: Reach): { text: string; one: boolean } | undefined {
+  const found = state.harnesses.filter((h: HarnessInfo) => h.shared[key] === reach).map((h) => h.name)
+  return found.length ? { text: listed(found), one: found.length === 1 } : undefined
+}
+
+export const counted = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+
+export const withCurrent = (numbers: number[], current: number | null | undefined) =>
+  [...new Set([...numbers, ...(current ? [current] : [])])].sort((a, b) => a - b)
+
+export function wholeNumber(raw: string, least: number, most: number): number | undefined {
+  const text = raw.replace(/[\s,_]/g, '')
+  const n = /^[0-9]+$/.test(text) ? Number(text) : NaN
+  return Number.isSafeInteger(n) && n >= least && n <= most ? n : undefined
 }
 
 export function useFlash() {
@@ -53,23 +90,12 @@ export function FlashNote(props: { show: boolean; text?: string }) {
   )
 }
 
-export function KeyRow(props: {
-  name: string
-  label: string
-  hint?: JSX.Element
-  icon?: JSX.Element
-  savedText?: string
-  unsetText?: string
-  indent?: boolean
-  inset?: boolean
-}) {
-  const [open, setOpen] = createSignal(false)
+export function KeyRow(props: { name: string; label: string; hint?: JSX.Element; adding?: boolean }) {
+  const [open, setOpen] = createSignal(untrack(() => !!props.adding && !hasSecret(props.name)))
   const [value, setValue] = createSignal('')
-  const [flashText, setFlashText] = createSignal('Saved')
   const flash = useFlash()
   const { run, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)
-  const status = () => (saved() ? (props.savedText ?? 'Saved') : (props.unsetText ?? 'Not set'))
   const toggle = () => {
     setOpen(!open())
     setValue('')
@@ -82,57 +108,38 @@ export function KeyRow(props: {
       setOpen(false)
       refreshKeys()
     })
-    if (ok) {
-      setFlashText('Saved')
-      flash.flash()
-    }
+    if (ok) flash.flash()
     return ok
   }
-  const remove = async () => {
-    const ok = await run(async () => {
+  const remove = () =>
+    run(async () => {
       await call({ op: 'delete_secret', name: props.name })
       setOpen(false)
       refreshKeys()
     })
-    if (ok) {
-      setFlashText('Removed')
-      flash.flash()
-    }
-    return ok
-  }
   return (
-    <>
+    <div>
       <Row
-        icon={props.icon}
-        wide={!!props.icon}
+        indent
         title={
-          props.icon ? (
-            <>
-              {props.label}
-              <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
-              <FlashNote show={flash.on()} text={flashText()} />
-            </>
-          ) : (
-            props.label
-          )
+          <>
+            {props.label}
+            <Show when={flash.on()} fallback={<Dot tone={saved() ? 'ok' : 'off'} text={saved() ? 'Saved' : 'Not set'} />}>
+              <FlashNote show />
+            </Show>
+          </>
         }
         detail={props.hint}
-        indent={props.indent}
-        inset={props.inset}
       >
-        <Show when={!props.icon}>
-          <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
-          <FlashNote show={flash.on()} text={flashText()} />
-        </Show>
-        <Btn small kind={open() ? 'ghost' : 'plain'} class={props.icon ? 'min-w-[4.5rem]' : 'ml-2 min-w-[4.5rem]'} onClick={toggle}>
+        <Btn small kind={open() ? 'ghost' : 'plain'} class="min-w-[4.5rem] max-md:h-10" onClick={toggle}>
           {open() ? 'Cancel' : saved() ? 'Replace' : 'Add'}
         </Btn>
       </Row>
       <Show when={open()}>
-        <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent || !!props.icon }}>
+        <div class="flex flex-wrap items-center gap-2 px-4 pb-3 sm:pl-[var(--indent,1rem)]">
           <input
             data-ui="input"
-            class={`${inputClass} min-w-48 flex-1`}
+            class={`${inputClass} min-w-48 flex-1 max-md:h-10`}
             type="password"
             autocomplete="off"
             autofocus
@@ -142,7 +149,7 @@ export function KeyRow(props: {
             onInput={(e) => setValue(e.currentTarget.value)}
             onKeyDown={(e) => e.key === 'Enter' && value() && void save()}
           />
-          <Btn kind="primary" disabled={!value()} onClick={() => void save()}>
+          <Btn kind="primary" class="max-md:h-10" disabled={!value()} onClick={() => void save()}>
             Save
           </Btn>
           <Show when={saved()}>
@@ -151,6 +158,7 @@ export function KeyRow(props: {
               confirmLabel="Remove key"
               danger
               kind="danger-ghost"
+              class="max-md:h-10"
               detail={`${props.label} stops working in threads until a new value is saved.`}
               onConfirm={remove}
             />
@@ -160,81 +168,65 @@ export function KeyRow(props: {
           </Show>
         </div>
       </Show>
-    </>
+    </div>
   )
 }
 
-const WHOLE = /^[1-9][0-9]*$/
-
-export function DaysField(props: {
-  label: string
-  saved: number | null
-  invalid: string
-  save: (v: number | null) => Promise<unknown>
-  onError: (e: string) => void
-}) {
-  const { run } = useAction(props.onError)
-  const flash = useFlash()
-  const [draft, setDraft] = createSignal<string | null>(null)
-  let seq = 0
-  const saved = () => (props.saved === null ? '' : String(props.saved))
-  const shown = () => draft() ?? saved()
-  const commit = async (v: string) => {
-    if (v && !WHOLE.test(v)) {
-      props.onError(props.invalid)
-      return
+export function SignInCode(props: { code: string; url: string; expires: number; note?: string }) {
+  const [copied, setCopied] = createSignal(false)
+  const [error, setError] = createSignal('')
+  let timer = 0
+  onCleanup(() => window.clearTimeout(timer))
+  createEffect(() => {
+    if (props.code) setCopied(false)
+  })
+  const copy = async () => {
+    window.clearTimeout(timer)
+    try {
+      await navigator.clipboard.writeText(props.code)
+      setError('')
+      setCopied(true)
+      timer = window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setError("Couldn't copy the code. Type it there instead.")
     }
-    const mine = ++seq
-    setDraft(v)
-    const ok = await run(async () => {
-      await props.save(v ? Number(v) : null)
-      if (mine === seq) setDraft(null)
-    })
-    if (ok) flash.flash()
   }
-  const typed = () => {
-    const v = draft()?.trim()
-    if (v === undefined) return
-    if (v === saved()) setDraft(null)
-    else void commit(v)
-  }
-  const step = (by: number) => {
-    const v = shown().trim()
-    const base = WHOLE.test(v) ? Number(v) : (props.saved ?? 0)
-    const next = base + by
-    void commit(next < 1 ? '' : String(next))
+  const left = () => {
+    const ms = props.expires - now()
+    return ms <= 0 ? 'Code expired. Cancel and start again.' : `Code expires in ${Math.ceil(ms / 60000)} min`
   }
   return (
-    <span class="inline-flex items-center gap-2">
-      <input
-        data-ui="input"
-        aria-label={props.label}
-        class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
-        inputmode="numeric"
-        placeholder="never"
-        value={shown()}
-        onInput={(e) => setDraft(e.currentTarget.value)}
-        onBlur={typed}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') typed()
-          else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault()
-            step(e.key === 'ArrowUp' ? 1 : -1)
-          }
-        }}
-      />
-      <FlashNote show={flash.on()} />
-    </span>
+    <div class="px-4 py-3 text-[12.5px] text-mute sm:pl-[var(--indent,1rem)]">
+      <div>
+        Enter this code at <ExtLink href={props.url} label={props.url.replace(/^https?:\/\//, '')} />
+        {props.note ? ` ${props.note}` : '.'}
+      </div>
+      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span class="font-mono text-[19px] font-semibold tracking-[0.14em] text-ink select-all">{props.code}</span>
+        <Btn small kind="ghost" class="max-md:h-10" onClick={() => void copy()}>
+          <Show when={copied()} fallback={<Copy size={13} />}>
+            <Check size={13} class="text-ok" />
+          </Show>
+          {copied() ? 'Copied' : 'Copy'}
+        </Btn>
+        <span class="tabular-nums">{left()}</span>
+      </div>
+      <Show when={error()}>
+        <p class="mt-1 text-bad">{error()}</p>
+      </Show>
+    </div>
   )
 }
 
 export const code = 'font-mono text-[12px] whitespace-nowrap'
 
+export const panelText = 'px-4 py-3 text-[12.5px] text-mute sm:pl-[var(--indent,1rem)]'
+
 export function LinkBtn(props: { href: string; children: JSX.Element }) {
   return (
     <a
       href={props.href}
-      class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint"
+      class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint max-md:h-10"
     >
       {props.children}
     </a>

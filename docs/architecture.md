@@ -193,12 +193,12 @@ Files and Terminal, shows the live screen, takes taps and typing, names the hold
 
 ## A project's setup
 
-A project names its repos, its rules (what its agents read first), the tools Corra installs with mise (by mise name, like
-`node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The hub
-keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
-project changes while the machine is awake, and on Re-run setup. A message that woke the machine waits until it's done.
-A paired computer applies a project's setup the first time a thread of that project starts after it connects: its repos
-always, and the rest only while "Apply Corra's setup on this computer" is on for it.
+A project names its repos, its rules (what its agents read first), the tools Corra installs with mise (by mise name,
+like `node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The
+hub keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
+the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
+waits until it's done. A paired computer applies a project's setup the first time a thread of that project starts after
+it connects: its repos always, and the rest only while "Apply Corra's setup on this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
 as it is, saying so in the log. It writes the tools into `~/.corra/setup/<project id>/mise.toml` and installs them,
@@ -208,7 +208,7 @@ project (its threads' agents, their terminals and its setup script) through `MIS
 first on `PATH`, so nobody's own mise config changes. mise reads that file as its system config: a repo's own mise
 config, and on a paired computer the user's global one, win where they name the same tool. The script gets the project's
 env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR` too. Tools install again when they change, and the script runs again
-when it changes or on Re-run setup, so it has to be safe to run twice. The project page shows the last setup's log, and
+when it changes or on **Run again**, so it has to be safe to run twice. The project page shows the last setup's log, and
 threads show when it failed.
 
 Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
@@ -255,10 +255,10 @@ check value, machine tokens and env var values). Settings sets and lists only th
 login rechecks that agent's usage. The hub keeps no key outside the registry.
 
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
-pastes it in Settings → Agents, and the hub saves it as `claude.token`.
+pastes it in Settings → Accounts, and the hub saves it as `claude.token`.
 
 Codex signs in once for every machine with Sign in with ChatGPT using OpenAI's device-code OAuth
-(`crates/corra-hub/src/chatgpt.rs`). Settings → Agents shows a short code and link to `auth.openai.com/codex/device`
+(`crates/corra-hub/src/chatgpt.rs`). Settings → Accounts shows a short code and link to `auth.openai.com/codex/device`
 while the hub polls OpenAI in the background, exchanges the approved code with its PKCE verifier, extracts account and
 plan metadata from the token claims, and stores the tokens. The hub hands out access tokens with at least ten minutes
 left; below that (or on a forced refresh after a 401, deduplicated per token/recent refresh) it refreshes one at a time
@@ -585,39 +585,35 @@ before a machine slept still arrive. A turn whose machine restarts or sleeps is 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
 sentence from `corra_proto::turn_error`, which the hub adds as the event's `summary` whenever it reads or appends one
-and never stores, so older turns get the same words. It is known only by the shapes each provider's errors take, such
-as a status code after `API Error:` or an error type like `overloaded_error`, so a tool's own 401 or a full disk stays
-as it came. The app shows the sentence with the raw error under Details, push and Desktop notifications show the
-sentence, and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came. A
-failed turn with no reset time marks its agent Limited on the Usage page only when the same classifier calls it a usage
-limit or a rate limit.
+and never stores, so older turns get the same words. It is known only by the shapes each provider's errors take, such as
+a status code after `API Error:` or an error type like `overloaded_error`, so a tool's own 401 or a full disk stays as
+it came. The app shows the sentence with the raw error under Details, push and Desktop notifications show the sentence,
+and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came. A failed turn
+with no reset time shows as Limited only when the same classifier calls it a usage limit or a rate limit.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
-continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With Auto-resume after usage limit
-off in Settings, the hub plans no continues and drops any already planned within 30 seconds. Usage comes from each
-harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's `agy /usage`, OpenCode Go's
-`https://opencode.ai/zen/go/v1/usage` (with the OpenCode key), and Codex's `https://chatgpt.com/backend-api/wham/usage`
-(with the hub's ChatGPT sign-in) every five minutes while a thread of theirs works and when the Usage page opens, plus
-`account/rateLimits/read` and `account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN`
-logins) and the ACP quota extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset
-times from `-32003` errors). Each window remembers which source it came from, and Codex's hub and runner readings share
-the same window keys so they merge instead of duplicating. Each reading belongs to an account: a fingerprint of the
-login its session was started with, which the hub names, or the machine when that machine uses its own login. Switching
-logins or signing out shows the new account's windows and blocks, and a late reading of the old account can't change
-them. Empty ACP quota snapshots are ignored so unavailable quota does not overwrite or fake freshness. A source that
-lists every window it has (the OpenCode Go and Antigravity polls, ACP `quota/status`) replaces only its own windows; a
-Claude response names only the windows its request touched, so each reading updates those and keeps the rest. A limit a
-turn hit stays blocked until its reset, or until a reading of that window shows room left (under 100%); a full reading
-that leaves the window out doesn't clear it, and a block with no reset time clears when a turn of that agent finishes.
-Claude Code's `get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a
-window is kept in `limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A
-turn that hits a limit is kept there too, with its thread, as is each continue after a reset; those rows go when their
-thread is deleted, as when the trash is emptied. The Usage report carries every reading of its range; past 1,000 it
-keeps every hit, continue and blocked reading, thins the rest to each window's highest reading per stretch of time, and
-says it did (`limits_thinned`).
+continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With **Resume after a usage
+limit** off in Settings › Threads, the hub plans no continues and drops any already planned within 30 seconds. Usage
+comes from each harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's
+`agy /usage`, OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the OpenCode key), and Codex's
+`https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five minutes while a thread of
+theirs works and when the usage panel in the sidebar opens, plus `account/rateLimits/read` and
+`account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN` logins) and the ACP quota
+extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset times from `-32003`
+errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same window keys
+so they merge instead of duplicating. Each reading belongs to an account: a fingerprint of the login its session was
+started with, which the hub names, or the machine when that machine uses its own login. Switching logins or signing out
+shows the new account's windows and blocks, and a late reading of the old account can't change them. Empty ACP quota
+snapshots are ignored so unavailable quota does not overwrite or fake freshness. A source that lists every window it has
+(the OpenCode Go and Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only
+the windows its request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked
+until its reset, or until a reading of that window shows room left (under 100%); a full reading that leaves the window
+out doesn't clear it, and a block with no reset time clears when a turn of that agent finishes. Claude Code's
+`get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. The hub keeps only each window's
+latest reading.
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
-the thread header: tokens, reasoning tokens (counted within output for every agent), cache reads and writes, running
+each thread's card: tokens, reasoning tokens (counted within output for every agent), cache reads and writes, running
 time, compactions and cost. A Codex turn adds up its requests, those of its subagents and compactions included. Claude
 Code reports each turn's cost per model at API list prices. OpenCode's reported session cost is ignored: its turns are
 priced from their tokens at list prices, with reasoning tokens counted as output. A turn with no cost Corra trusts, such
@@ -647,13 +643,11 @@ The Usage page asks for a range in the app's time zone: the last 24 hours by hou
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
 SQL, so the hub's memory doesn't grow with the history: totals, each agent's cost and tokens per hour, day, week or
 month, the agents, models and projects, and the 50 most expensive threads. The hub caches report summaries in memory by
-range, filter, thread, zone and time edges, and limit readings by range and agents, clearing the summaries when
-`usage_revision` bumps on turns or prices and the limits when it bumps on limit readings or a thread or project delete.
-The app caches up to 16 reports per range, filter, thread and zone. A filter by agent, model or project narrows
-all of it but its own list, which still offers the others, and narrows the usage limits to the agents it leaves; each
-limit window starts from its last reading before the range. Cost an agent reported, cost estimated from list prices and
-tokens of a model with no price stay apart, so tokens with no price never show as free. A thread's title call counts in
-the cost but isn't a turn, so the cost of an average turn leaves it out.
+range, filter, thread, zone and time edges, and clears them when `usage_revision` bumps on turns or prices. The app
+caches up to 16 reports per range, filter, thread and zone. A filter by agent, model or project narrows all of it but
+its own list, which still offers the others. Cost an agent reported, cost estimated from list prices and tokens of a
+model with no price stay apart, so tokens with no price never show as free. A thread's title call counts in the cost but
+isn't a turn, so the cost of an average turn leaves it out.
 
 A thread used after its prompt cache expires reads its whole history again at full price. Each agent's `HarnessInfo`
 records its compact command and how long its cache lasts: Claude's about an hour on a subscription and five minutes with
@@ -735,7 +729,17 @@ The sidebar lists pinned threads, then each project or computer with the newest 
 first, and its threads in that same order. The hub times only messages sent from the app, not ones an agent or the hub
 sends; a thread with none counts from when it started.
 
+Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
+its project's threads and opens a menu of them.
+
+A thread uses the space beside its chat. On the right is a card with the thread's details and actions; on the left are
+the messages I sent, with the one being read marked, and picking one jumps to it. `besideChat` in `web/src/lib/panel.ts`
+decides from the chat's width whether both show in full, small (pointing at one opens it in full) or not at all. On a
+phone, in a small window and beside an open side panel there's no room, so a header above the chat shows instead. A wide
+table or code block spreads into the same space, and the card and the list fade out while it passes them.
+
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
+The list of my messages comes from the same walk through the log (`said`), because a thread loads only its end at first.
 
 An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
 unless it's pinned. Settings changes both or turns them off.

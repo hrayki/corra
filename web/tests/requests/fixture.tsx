@@ -1,6 +1,6 @@
 import { render } from 'solid-js/web'
 import { RequestCard } from '../../src/ui/Requests'
-import { ContextMenuHost, Menu, openContextMenu } from '../../src/ui/menus'
+import { ContextMenuHost, Menu, contextMenu } from '../../src/ui/menus'
 
 function Fixture() {
   return (
@@ -10,7 +10,7 @@ function Fixture() {
         <Menu label="Thread actions" items={[{ label: 'Rename', onSelect: () => {} }]}>
           Actions
         </Menu>
-        <p onContextMenu={(e) => openContextMenu(e, [{ label: 'Copy', onSelect: () => {} }])}>A reply in the thread</p>
+        <p {...contextMenu(() => [{ label: 'Copy', onSelect: () => {} }])}>A reply in the thread</p>
         <div style={{ height: '400px' }} />
       </div>
       <div data-pane="timeline" style={{ height: '160px', 'overflow-y': 'auto' }}>

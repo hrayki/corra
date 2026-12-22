@@ -463,6 +463,17 @@ input:focus-visible,
   overflow-x: auto;
   font-size: 0.95em;
 }
+@container chat (min-width: 51rem) {
+  [data-ui='agent-message'] .md :is(table, .codewrap) {
+    --spread: calc((100cqw - 45rem) / 2 - 2.75rem);
+    position: relative;
+    left: 50%;
+    width: max-content;
+    min-width: 100%;
+    max-width: calc(100% + 2 * var(--spread));
+    transform: translateX(round(-50%, 1px));
+  }
+}
 .md th {
   text-align: left;
   font-weight: 600;

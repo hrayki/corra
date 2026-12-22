@@ -132,6 +132,7 @@ export const prefs = {
   panelWidth: pref('panel-width', number(0, 10_000), 560, String),
   settingsPage: optional('settings-page'),
   usageRange: <T extends string>(values: readonly T[], fallback: T) => pref<T>('usage-range', oneOf(values), fallback, text),
+  usageList: <T extends string>(values: readonly T[], fallback: T) => pref<T>('usage-list', oneOf(values), fallback, text),
   notifyOpen: pref('notify-open', flag, false, bit),
   lastNotice: pref<[string, number] | undefined>(
     'notified',

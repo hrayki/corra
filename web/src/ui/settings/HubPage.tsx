@@ -1,30 +1,26 @@
-import { For, Match, Show, Switch, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createResource, createSignal } from 'solid-js'
 import Smartphone from 'lucide-solid/icons/smartphone'
 import Tablet from 'lucide-solid/icons/tablet'
 import Laptop from 'lucide-solid/icons/laptop'
 import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
 import Server from 'lucide-solid/icons/server'
-import Undo2 from 'lucide-solid/icons/undo-2'
 import { renderSVG } from 'uqr'
 import { call } from '../../lib/transport'
-import { hubConnected, localConnected, state, thisComputer } from '../../lib/state'
-import { updateSettings } from '../../lib/hub'
+import { hubConnected, localConnected, thisComputer } from '../../lib/state'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { openHubSetup } from '../../lib/connect'
 import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
-import { agoText, bytes } from '../../lib/format'
+import { agoText } from '../../lib/format'
 import { desktop } from '../../lib/bridge'
 import type { DeviceForm } from '../../proto/DeviceForm'
 import type { SignInMethod } from '../../proto/SignInMethod'
 import type { SignedIn } from '../../proto/SignedIn'
 import type { Tone } from '../../lib/status'
-import { Btn } from '../controls'
-import { AddRow, InlineConfirm } from '../controls'
-import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
-import { DaysField, FlashNote, useFlash } from './shared'
+import { AddRow, Btn, InlineConfirm } from '../controls'
+import { Card, Fold, Line, Page, Problem, Section } from '../kit'
 import { Updates } from './Updates'
 import { Dot } from '../status'
-import { errorText, useAction } from '../../lib/action'
+import { useAction } from '../../lib/action'
 
 export function HubPage() {
   const hubUp = () => hubConnected()
@@ -38,8 +34,6 @@ export function HubPage() {
       </Show>
       <Show when={hubUp()}>
         <Devices />
-        <Data />
-        <Trash />
       </Show>
     </Page>
   )
@@ -67,75 +61,33 @@ function DeviceIcon(props: { form: DeviceForm | null }) {
   )
 }
 
-function sessionDetail(s: SignedIn): string {
-  const parts = [METHODS[s.method], agoText(s.created)]
-  if (s.used && !s.current) parts.push(`last used ${agoText(s.used)}`)
-  if (s.push) parts.push('notifications on')
-  return parts.join(' · ')
-}
-
 function Devices() {
   const [code, setCode] = createSignal('')
-  const flash = useFlash()
-  const { run, error, fail: setError } = useAction()
+  const { run, error } = useAction()
   const [sessions, { refetch }] = createResource(
     () => hubConnected(),
     (up) => (up ? call({ op: 'sessions' }) : Promise.resolve([] as SignedIn[])),
   )
-  const addDevice = async () => {
-    return run(async () => {
-      setCode(await newPairingCode())
+  const list = () => [...(sessions() ?? [])].sort((a, b) => Number(b.current) - Number(a.current))
+  const addDevice = () => run(async () => setCode(await newPairingCode()))
+  const end = (s: SignedIn) =>
+    run(async () => {
+      if (s.current) {
+        await signOut()
+        location.reload()
+        return
+      }
+      await call({ op: 'revoke_session', session: s.id })
+      await refetch()
     })
-  }
-  const signOutHere = () => signOut().then(() => location.reload())
   return (
-    <Section title="Devices" hint="Signing one out also ends its notifications">
+    <Section title="Signed-in devices">
       <Card>
         <For
-          each={sessions() ?? []}
+          each={list()}
           fallback={<p class="px-4 py-3 text-[13px] text-mute">{sessions.loading ? 'Loading…' : 'No signed-in devices.'}</p>}
         >
-          {(s) => (
-            <Row
-              icon={
-                <IconBox>
-                  <DeviceIcon form={s.form} />
-                </IconBox>
-              }
-              title={
-                <>
-                  <span class="min-w-0 truncate">{s.title}</span>
-                  <Show when={s.current}>
-                    <span class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-ink/[0.05] px-1.5 py-0.5 text-[11.5px] font-medium">
-                      <span class="size-1.5 rounded-full bg-accent" />
-                      This device
-                    </span>
-                  </Show>
-                </>
-              }
-              detail={sessionDetail(s)}
-            >
-              <InlineConfirm
-                label="Sign out"
-                confirmLabel="Sign out"
-                danger
-                class="max-md:h-10"
-                detail={
-                  s.current
-                    ? 'This device signs out of the hub and stops getting its notifications. Its projects and threads stay.'
-                    : 'Signs this device out of the hub. It stops getting the hub’s notifications.'
-                }
-                onConfirm={() =>
-                  (s.current
-                    ? signOutHere()
-                    : call({ op: 'revoke_session', session: s.id })
-                        .then(() => refetch())
-                        .then(() => flash.flash())
-                  ).catch((e) => setError(errorText(e)))
-                }
-              />
-            </Row>
-          )}
+          {(s) => <Device s={s} onEnd={() => end(s)} />}
         </For>
         <Show when={code()} fallback={<AddRow label="Add a device" onClick={() => void addDevice()} />}>
           <div class="flex flex-wrap items-center gap-4 bg-panel px-4 py-4">
@@ -157,92 +109,42 @@ function Devices() {
           </div>
         </Show>
       </Card>
-      <div class="flex flex-wrap items-center gap-x-3">
-        <FlashNote show={flash.on()} text="Signed out" />
-        <Problem text={error()} />
-      </div>
-    </Section>
-  )
-}
-
-function Data() {
-  const [status] = createResource(() => call({ op: 'db_stats' }))
-  const [error, setError] = createSignal('')
-  return (
-    <Section title="Data">
-      <Card>
-        <Row title="Database">
-          <span class="text-mute tabular-nums">{status()?.db_bytes != null ? bytes(status()!.db_bytes!) : '…'}</span>
-        </Row>
-        <Row title="Empty the trash" detail="Leave blank to keep trashed threads.">
-          <span class="text-mute">after</span>
-          <DaysField
-            label="Empty the trash after days"
-            saved={state.settings?.retention_days ?? null}
-            invalid="A whole number of days, or blank to keep them."
-            save={(v) => updateSettings({ retention_days: v })}
-            onError={setError}
-          />
-          <span class="text-mute">days</span>
-        </Row>
-      </Card>
       <Problem text={error()} />
     </Section>
   )
 }
 
-function Trash() {
-  const threads = createMemo(() =>
-    Object.values(state.threads)
-      .filter((t) => t.hidden_at)
-      .sort((a, b) => (b.hidden_at ?? 0) - (a.hidden_at ?? 0)),
-  )
-  const [error, setError] = createSignal('')
-  const flash = useFlash()
-  const [flashText, setFlashText] = createSignal('Restored')
-  const act = (p: Promise<unknown>, text: string) =>
-    p
-      .then(() => {
-        setFlashText(text)
-        flash.flash()
-      })
-      .catch((e) => setError(errorText(e)))
-  const count = () => threads().length
+function Device(props: { s: SignedIn; onEnd: () => Promise<boolean> }) {
+  const [open, setOpen] = createSignal(false)
+  const s = () => props.s
   return (
-    <Section title="Trash" hint={count() ? `${count()} ${count() === 1 ? 'thread' : 'threads'}` : undefined}>
-      <Card>
-        <For each={threads()} fallback={<p class="px-4 py-3 text-[13px] text-mute">The trash is empty.</p>}>
-          {(t) => (
-            <Row
-              title={<span class="min-w-0 truncate">{t.title}</span>}
-              detail={`${state.projects[t.project]?.name ?? 'No project'} · trashed ${agoText(t.hidden_at!)}`}
-            >
-              <Btn
-                small
-                class="max-md:h-10"
-                onClick={() => void act(call({ op: 'update_thread', thread: t.id, hidden: false }), 'Restored')}
-              >
-                <Undo2 size={14} />
-                Restore
-              </Btn>
-              <InlineConfirm
-                label="Delete forever"
-                kind="danger-ghost"
-                confirmLabel="Delete forever"
-                danger
-                class="max-md:h-10"
-                detail="Deletes this thread forever. It cannot be restored from the trash."
-                onConfirm={() => act(call({ op: 'delete_thread', thread: t.id }), 'Deleted')}
-              />
-            </Row>
-          )}
-        </For>
-      </Card>
-      <div class="flex flex-wrap items-center gap-x-3">
-        <FlashNote show={flash.on()} text={flashText()} />
-        <Problem text={error()} />
+    <Fold
+      icon={<DeviceIcon form={s().form} />}
+      name={s().title}
+      value={s().current ? 'This device' : s().used ? `Used ${agoText(s().used!)}` : 'Not used yet'}
+      open={open()}
+      onToggle={() => setOpen(!open())}
+    >
+      <div class="px-4 py-3 text-[12.5px] text-mute sm:pl-[var(--indent,1rem)]">
+        <p>
+          {METHODS[s().method]} {agoText(s().created)}. {s().push ? 'Gets notifications.' : "Doesn't get notifications."}
+        </p>
+        <div class="mt-2">
+          <InlineConfirm
+            label="Sign out"
+            danger
+            kind="danger-ghost"
+            class="-ml-2.5 max-md:h-10"
+            detail={
+              s().current
+                ? 'This device signs out of the hub and stops getting its notifications. Its projects and threads stay.'
+                : 'Signs this device out of the hub and ends its notifications.'
+            }
+            onConfirm={props.onEnd}
+          />
+        </div>
       </div>
-    </Section>
+    </Fold>
   )
 }
 
@@ -314,37 +216,16 @@ function DesktopApp() {
   return (
     <Section title="Desktop app">
       <Card>
-        <Row
-          icon={
-            <IconBox>
-              <Server size={16} />
-            </IconBox>
-          }
-          title="Hub"
-          detail={
-            <Show when={activeHub()} fallback="Not connected to a hub">
-              {(h) => <span class="font-mono text-[12px]">{h().url}</span>}
-            </Show>
-          }
+        <Line
+          icon={<Server size={16} />}
+          name="Hub address"
+          detail={<span class="font-mono text-[12px]">{activeHub()?.url ?? 'Not connected to a hub'}</span>}
         >
           <Btn small class="max-md:h-10" onClick={() => openHubSetup()}>
             Change hub
           </Btn>
-        </Row>
-        <Row
-          icon={
-            <IconBox>
-              <Laptop size={16} />
-            </IconBox>
-          }
-          title="Local runner"
-          detail={
-            <div class="flex min-w-0 flex-col gap-0.5">
-              <Dot {...runnerStatus(row())} />
-              <For each={runnerProblems()}>{(p) => <span class="break-words text-bad">{p}</span>}</For>
-            </div>
-          }
-        >
+        </Line>
+        <Line icon={<Laptop size={16} />} name="Local runner" detail={<Dot {...runnerStatus(row())} />}>
           <Switch>
             <Match when={row().kind === 'stopped'}>
               <Btn small class="max-md:h-10" disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
@@ -378,9 +259,9 @@ function DesktopApp() {
               </Btn>
             </Match>
           </Switch>
-        </Row>
+        </Line>
       </Card>
-      <Problem text={error()} />
+      <Problem text={[...runnerProblems(), error()].filter(Boolean).join(' ')} />
     </Section>
   )
 }

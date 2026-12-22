@@ -203,7 +203,7 @@ setState({
   harnesses,
   projects: Object.fromEntries(projects.map((p) => [p.id, p])),
   machines: Object.fromEntries(machines.map((m) => [m.id, m])),
-  threads: { 't-alpha': thread('t-alpha', 'p-alpha') },
+  threads: { 't-alpha': thread('t-alpha', 'p-alpha'), 't-trashed': { ...thread('t-trashed', 'p-alpha'), hidden_at: 1 } },
 })
 
 window.settingsFixture = {

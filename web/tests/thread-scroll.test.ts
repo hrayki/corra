@@ -215,3 +215,93 @@ test('an approval names the subagent that asks, and answering it leaves nothing 
     })
     await page.getByRole('button', { name: 'Jump to latest' }).waitFor({ state: 'detached', timeout: 2000 })
   }))
+
+test('wide tables and code spread evenly beside the text and never past the chat', async () => {
+  for (const width of [1600, 1068, 800, 390]) {
+    const context = await browser.newContext({ viewport: { width, height: 800 } })
+    const page = await context.newPage()
+    try {
+      await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
+      await page.getByText('Text below.').waitFor()
+      const seen = await page.evaluate(() => {
+        const box = (el: Element) => {
+          const r = el.getBoundingClientRect()
+          return { left: r.left, right: r.right, width: r.width }
+        }
+        const text = [...document.querySelectorAll('[data-ui="agent-message"] p')].find((p) => p.textContent === 'Text below.')!
+        const scroller = text.closest<HTMLElement>('.overflow-y-auto')!
+        const from = scroller.getBoundingClientRect().left
+        return {
+          text: box(text),
+          chat: { left: from, right: from + scroller.clientWidth },
+          sideways: scroller.scrollWidth - scroller.clientWidth,
+          blocks: [...document.querySelectorAll('[data-ui="agent-message"] :is(table, .codewrap)')].map(box),
+        }
+      })
+      const [table, code, nested, small] = seen.blocks
+      assert.equal(seen.sideways, 0, `the chat scrolls sideways at ${width} px`)
+      for (const b of seen.blocks) assert.ok(b.left >= seen.chat.left && b.right <= seen.chat.right, `past the chat at ${width} px`)
+      for (const b of [table!, code!]) {
+        const uneven = seen.text.left - b.left - (b.right - seen.text.right)
+        assert.ok(Math.abs(uneven) <= 1.5, `off center by ${uneven} px at ${width} px`)
+        assert.equal(b.width > seen.text.width + 100, width >= 1068, `${b.width} px wide at ${width} px`)
+      }
+      assert.equal(nested!.width > seen.text.width, width >= 1068)
+      assert.ok(Math.abs(small!.width - seen.text.width) < 1, 'a small table is not as wide as the text')
+    } finally {
+      await context.close()
+    }
+  }
+})
+
+test('the card beside the chat steps aside while a wide block passes, and scrolling over it scrolls the chat', async () => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 700 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
+    const card = page.getByRole('region', { name: 'Thread details' })
+    await card.waitFor()
+    const box = (await card.boundingBox())!
+    await page.mouse.move(box.x + 40, box.y + 60)
+    await page.mouse.wheel(0, -200)
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')!
+      return el.scrollHeight - el.scrollTop - el.clientHeight > 150
+    })
+    await scrollMessageTo(page, 'Text above.', 40)
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('button', { name: 'Changes, files and terminal' }).isVisible(), true)
+    await scrollMessageTo(page, 'Reply w 1', 40)
+    await card.waitFor({ state: 'visible' })
+  } finally {
+    await context.close()
+  }
+})
+
+test('my messages are listed beside the chat, mark the one I am reading, and jump there', async () => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 700 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/a`)
+    const list = page.getByRole('navigation', { name: 'Your messages' })
+    const marked = (text: string) => list.locator('[aria-current="true"]').getByText(text, { exact: true }).waitFor()
+    await marked('Ask a 12')
+    assert.equal(await list.getByRole('button').count(), 12)
+    for (const text of ['Ask a 2', 'Ask a 7', 'Ask a 11']) {
+      await list.getByRole('button', { name: text, exact: true }).click()
+      await marked(text)
+      assert.equal(await page.locator('[data-ui="user-message"]').getByText(text, { exact: true }).isVisible(), true)
+    }
+    await list.getByRole('button', { name: 'Ask a 2', exact: true }).click()
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector('.overflow-y-auto')!.getBoundingClientRect()
+      const bubble = [...document.querySelectorAll('[data-ui="user-message"]')].find((el) => el.textContent === 'Ask a 2')!
+      return Math.abs(bubble.getBoundingClientRect().top - scroller.top - 28) < 2
+    })
+    await page.locator('[data-ui="agent-message"]').first().hover()
+    await page.mouse.wheel(0, -4000)
+    await marked('Ask a 1')
+  } finally {
+    await context.close()
+  }
+})

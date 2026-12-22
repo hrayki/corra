@@ -8,43 +8,49 @@ import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 import type { CallOf } from '../lib/reply'
 
-export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
+type Act = Exclude<MenuItem, string | { heading: string }>
+
+export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; trash: Act }
+
+export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
   const set = (body: Omit<CallOf<'update_thread'>, 'op' | 'thread'>) => run(call({ op: 'update_thread', thread: t.id, ...body }))
-  const items: MenuItem[] = [
-    { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },
-    {
+  return {
+    pin: { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },
+    settle: {
       label: t.settled_at ? 'Reopen' : 'Settle',
       hint: t.settled_at ? '' : 'done for now',
       onSelect: () => set({ settled: !t.settled_at }),
     },
-    {
-      label: 'Rename',
-      onSelect: () => openRename(t),
-    },
-    {
+    rename: { label: 'Rename', onSelect: () => openRename(t) },
+    unread: {
       label: 'Mark as unread',
       disabled: t.status !== 'idle' || !t.last_reply_seq || unread(t),
       onSelect: () => run(markUnread(t)),
     },
-  ]
-  if (threadCaps(t.id).supports_fork)
-    items.push({
-      label: 'Fork',
-      hint: t.session_id ? '' : 'after the first reply',
-      disabled: !t.session_id,
-      onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
-    })
-  items.push('sep', {
-    label: 'Move to trash',
-    danger: true,
-    onSelect: () =>
-      run(
-        call({ op: 'update_thread', thread: t.id, hidden: true }).then(() => {
-          const r = route()
-          if (r.kind === 'thread' && r.id === t.id) go({ kind: 'home' })
-        }),
-      ),
-  })
-  return items
+    fork: threadCaps(t.id).supports_fork
+      ? {
+          label: 'Fork',
+          hint: t.session_id ? '' : 'after the first reply',
+          disabled: !t.session_id,
+          onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
+        }
+      : undefined,
+    trash: {
+      label: 'Move to trash',
+      danger: true,
+      onSelect: () =>
+        run(
+          call({ op: 'update_thread', thread: t.id, hidden: true }).then(() => {
+            const r = route()
+            if (r.kind === 'thread' && r.id === t.id) go({ kind: 'home' })
+          }),
+        ),
+    },
+  }
+}
+
+export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
+  const { pin, settle, rename, unread, fork, trash } = threadActs(t, onError)
+  return [pin, settle, rename, unread, ...(fork ? [fork] : []), 'sep', trash]
 }

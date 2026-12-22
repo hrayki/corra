@@ -372,29 +372,6 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
         "continued other than once"
     );
     assert_eq!(planned_continue(&hub, thread).await, None);
-    let kept: Vec<(corra_proto::app::LimitCause, Option<ThreadId>)> = hub
-        .db()
-        .usage_report(
-            corra_proto::app::UsageRange::All,
-            Default::default(),
-            None,
-            None,
-            reset + 120_000,
-        )
-        .await
-        .unwrap()
-        .limits
-        .into_iter()
-        .map(|r| (r.cause, r.thread))
-        .collect();
-    assert_eq!(
-        kept,
-        [
-            (corra_proto::app::LimitCause::Hit, Some(thread)),
-            (corra_proto::app::LimitCause::Resume, Some(thread))
-        ]
-    );
-
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());

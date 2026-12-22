@@ -1,7 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clusters, costNote, limitLines, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
-import type { LimitReading } from '../src/proto/LimitReading.ts'
+import {
+  byMachine,
+  costNote,
+  foldSmall,
+  money,
+  moneyAxis,
+  perTurn,
+  priceText,
+  ticks,
+  toggled,
+  withDeletedTogether,
+} from '../src/lib/usageStats.ts'
+import type { MachineSpend } from '../src/proto/MachineSpend.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
 const base: UsageTotals = {
@@ -41,7 +52,7 @@ test('a cost says how much of it is reported, estimated, or has no price, and un
   )
   assert.equal(
     costNote({ ...base, reported_usd: 1, unpriced_tokens: 12000 }),
-    "Reported by the agents. 12k tokens from models with no known price aren't in this total.",
+    'Reported by the agents. 12k tokens from models with no known price aren’t in this total.',
   )
   assert.equal(priceText({ ...base, unpriced_tokens: 12000 }), 'No price')
   assert.equal(priceText({ ...base, estimated_usd: 1.5 }), '$1.50 est.')
@@ -78,84 +89,47 @@ test('a money axis keeps one style for all its ticks', () => {
   assert.deepEqual(whole.map(moneyAxis(whole)), ['$0', '$500', '$1,000', '$1,500'])
 })
 
-const reading = (r: Partial<LimitReading> & { at: number }): LimitReading => ({
-  agent: 'claude',
-  window: 'five_hour',
-  label: '5-hour',
-  blocked: false,
-  cause: 'reading',
-  ...r,
+test('small rows fold away, but never a costly one, and never just one or two', () => {
+  const fold = (all: number[], most?: number) => {
+    const { shown, folded } = foldSmall(all, (n) => n, most)
+    return [shown.length, folded.length]
+  }
+  assert.deepEqual(fold([0.4, 28, 9, 5.8, 4.5, 0.3, 0.3, 0.3, 0.2]), [5, 4])
+  assert.deepEqual(fold([40, 30, 10, 8, 5, 4, 2, 0.1, 0.1, 0.1]), [7, 3])
+  assert.deepEqual(fold([40, 30, 10, 8, 5, 0.1, 0.1]), [7, 0])
+  assert.deepEqual(fold(Array<number>(50).fill(1), 10), [10, 40])
+  assert.deepEqual(fold([]), [0, 0])
+  assert.deepEqual(foldSmall([1, 3, 2], (n) => n).shown, [3, 2, 1])
 })
 
-test('a limit line drops to zero at its reset, starts at the range, and pairs a resume with its hit', () => {
-  const h = 3_600_000
-  const lines = limitLines(
-    [
-      reading({ at: -2 * h, used_pct: 40, resets_at: 2 * h }),
-      reading({ at: 1 * h, used_pct: 70, resets_at: 2 * h }),
-      reading({ at: 3 * h, used_pct: 10, resets_at: 8 * h }),
-      reading({ at: 4 * h, used_pct: 100, blocked: true, cause: 'hit', thread: 't1', resets_at: 8 * h }),
-      reading({ at: 8 * h, window: '', label: '', cause: 'resume', thread: 't1' }),
-      reading({ at: 2 * h, window: 'seven_day', label: 'Weekly', used_pct: 20 }),
-      reading({ at: 5 * h, window: 'seven_day', label: 'Weekly' }),
-      reading({ at: -1 * h, window: 'seven_day_opus', label: 'Weekly (Opus)', used_pct: 100, blocked: true, cause: 'hit', thread: 't2' }),
-      reading({ at: 3 * h, window: '', label: '', cause: 'resume', thread: 't2' }),
-      reading({ at: 3 * h, window: 'seven_day_opus', label: 'Weekly (Opus)', used_pct: 5 }),
-    ],
-    0,
-    10 * h,
-  )
-  const opus = lines.find((l) => l.window === 'seven_day_opus')!
-  assert.deepEqual(opus.hits, [], 'a hit before the range is not drawn')
+test('deleted projects add up into one row, and a single one keeps its own', () => {
+  const group = (key: string, reported_usd: number, turns: number) => ({ key, totals: { ...base, reported_usd, turns } })
+  const all = [group('a', 5, 10), group('x', 2, 3), group('y', 1, 4)]
+  const { groups, deleted } = withDeletedTogether(all, (key) => key === 'a')
   assert.deepEqual(
-    opus.resumes.map((e) => e.thread),
-    ['t2'],
-    'a resume finds its hit even when the hit came before the range',
+    groups.map((g) => g.key),
+    ['a'],
   )
-  const five = lines.find((l) => l.window === 'five_hour')!
-  assert.deepEqual(
-    five.points.map((p) => [p.at / h, p.pct, p.blocked]),
-    [
-      [0, 40, false],
-      [1, 70, false],
-      [2, 0, false],
-      [3, 10, false],
-      [4, 100, true],
-      [8, 0, false],
-    ],
-  )
-  assert.deepEqual(
-    five.hits.map((e) => [e.at / h, e.thread]),
-    [[4, 't1']],
-  )
-  assert.deepEqual(
-    five.resumes.map((e) => [e.at / h, e.thread]),
-    [[8, 't1']],
-  )
-  const week = lines.find((l) => l.window === 'seven_day')!
-  assert.deepEqual(
-    week.points.map((p) => [p.at / h, p.pct]),
-    [
-      [2, 20],
-      [5, undefined],
-    ],
-  )
+  assert.equal(deleted?.name, '2 deleted projects')
+  assert.equal(deleted?.totals.reported_usd, 3)
+  assert.equal(deleted?.totals.turns, 7)
+  assert.equal(all[1].totals.reported_usd, 2)
+  assert.equal(withDeletedTogether(all.slice(0, 2), (key) => key === 'a').deleted, undefined)
 })
 
-test('markers closer than the gap merge into one cluster, and clusters never come closer than the gap', () => {
-  const at = [40, 0, 10, 52, 20, 100, 115.9, 131.8]
-  const got = clusters(at, (x) => x, 16)
-  assert.deepEqual(
-    got.map((c) => [c.x0, c.x1, c.items.length]),
-    [
-      [0, 20, 3],
-      [40, 52, 2],
-      [100, 131.8, 3],
-    ],
-  )
-  for (let i = 1; i < got.length; i++) assert.ok(got[i].x0 - got[i - 1].x1 >= 16)
-  assert.deepEqual(
-    clusters([], (x: number) => x, 16),
-    [],
-  )
+test('a machine that changed size is one row with its whole cost', () => {
+  const span = (size: string, usd: number, at_most: boolean): MachineSpend => ({
+    machine: 'm1',
+    name: 'box',
+    provider: 'modal',
+    provider_label: 'Modal',
+    size,
+    awake_ms: 1000,
+    asleep_ms: 0,
+    usd,
+    at_most,
+  })
+  const [box, ...rest] = byMachine([span('4x8', 2, false), span('4x32', 3, true), span('4x8', 1, false)])
+  assert.equal(rest.length, 0)
+  assert.deepEqual([box.usd, box.awake_ms, box.at_most, box.sizes.length], [6, 3000, true, 2])
 })

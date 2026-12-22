@@ -24,12 +24,13 @@ export function ThreadLine(props: { t: Thread; project?: boolean }) {
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[14px]">{props.t.title}</span>
         <Show when={props.project}>
-          <span class="block truncate text-[12.5px] text-mute">
-            {threadPlace(props.t)} · <span class={statusTone[shown()]}>{word()}</span>
-          </span>
+          <span class="block truncate text-[12.5px] text-mute md:hidden">{threadPlace(props.t)}</span>
         </Show>
       </span>
-      <Show when={!props.project && word()}>
+      <Show when={props.project}>
+        <span class="max-w-52 shrink-0 truncate text-[12.5px] text-mute max-md:hidden">{threadPlace(props.t)}</span>
+      </Show>
+      <Show when={word()}>
         <span class={`shrink-0 text-[12.5px] font-medium ${props.t.settled_at && shown() === 'idle' ? 'text-faint' : statusTone[shown()]}`}>
           {word()}
         </span>

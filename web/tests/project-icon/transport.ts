@@ -30,6 +30,12 @@ export function call(c: AppCall): Promise<unknown> {
       const updated: Project = { ...p, icon: undefined }
       return Promise.resolve(updated)
     }
+    case 'update_project': {
+      const { op: _, project, ...fields } = c
+      for (const [key, value] of Object.entries(fields))
+        if (value !== null) setState('projects', project, key as keyof Project, value as never)
+      return Promise.resolve(state.projects[project])
+    }
     default:
       return Promise.resolve({})
   }

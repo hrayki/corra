@@ -1,12 +1,11 @@
-import { Show, createSignal } from 'solid-js'
+import { Show } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, sizeLabel } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
 import { ProviderIcon } from './icons'
-import { Segmented } from './controls'
 
 export type ProjectPlace = { key: string; label: string; provider: string }
 
@@ -61,6 +60,7 @@ export function PlaceAndKindPicker(props: {
           class={placePill}
           items={props.kinds.map((k) => ({
             label: k.label,
+            detail: k.about || undefined,
             checked: k.name === props.selectedKind?.name,
             onSelect: () => props.onSelectKind(k.name),
           }))}
@@ -73,128 +73,99 @@ export function PlaceAndKindPicker(props: {
   )
 }
 
-export function LimitPicker(props: {
+type SizeProps = {
   limits: SizeLimits
   size: string
   onChange: (size: string) => void
   pill?: string
   diskGb?: number
   onDiskChange?: (diskGb: number) => void
-  provider?: string
-}) {
-  const tip = () => providerOf(props.provider)?.billed || undefined
-  const [open, setOpen] = createSignal(false)
+}
+
+export function SizePicker(props: SizeProps) {
   const current = () => fitSize(props.limits, props.size)
   const cur = () => parseSize(current())
   const pill = () => props.pill ?? placePill
   const sizes = () => props.limits.sizes ?? []
   const range = () => (props.onDiskChange ? diskRange(props.limits, current()) : undefined)
   const disk = () => fitDisk(props.limits, current(), props.diskGb)
-  const sizeLabel = (size: string) => {
-    const s = parseSize(size)
-    return `${cpuLabel(s.cpu)}, ${s.memory_gb} GB`
-  }
   return (
     <>
-      <span class="inline-flex flex-wrap items-center gap-1.5">
-        <button
-          data-ui="button"
-          type="button"
-          data-tip={tip()}
-          aria-expanded={open()}
-          class="-mx-1 inline-flex h-8 items-center rounded-md px-1 text-[13px] text-mute underline decoration-faint decoration-dotted underline-offset-4 hover:text-ink max-md:h-10"
-          onClick={() => setOpen(!open())}
+      <Show
+        when={sizes().length}
+        fallback={
+          <>
+            <Menu
+              label="CPUs up to"
+              class={pill()}
+              items={props.limits.cpus.map((n) => ({
+                label: cpuLabel(n),
+                checked: n === cur().cpu,
+                onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
+              }))}
+            >
+              <span class="num">{cpuLabel(cur().cpu)}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+            <Menu
+              label="Memory up to"
+              class={pill()}
+              items={props.limits.memory_gb.map((n) => ({
+                label: `${n} GB`,
+                checked: n === cur().memory_gb,
+                onSelect: () => props.onChange(`${cur().cpu}x${n}`),
+              }))}
+            >
+              <span class="num">{cur().memory_gb} GB</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </>
+        }
+      >
+        <Menu
+          label="Size"
+          class={pill()}
+          items={sizes().map((size) => ({
+            label: sizeLabel(size) ?? size,
+            checked: size === current(),
+            onSelect: () => props.onChange(size),
+          }))}
         >
-          Limit:
-        </button>
-        <Show
-          when={sizes().length}
-          fallback={
-            <>
-              <Menu
-                label="CPUs up to"
-                class={pill()}
-                items={props.limits.cpus.map((n) => ({
-                  label: cpuLabel(n),
-                  checked: n === cur().cpu,
-                  onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
-                }))}
-              >
-                <span class="num">{cpuLabel(cur().cpu)}</span>
-                <ChevronDown size={13} class="text-faint" />
-              </Menu>
-              <Menu
-                label="Memory up to"
-                class={pill()}
-                items={props.limits.memory_gb.map((n) => ({
-                  label: `${n} GB`,
-                  checked: n === cur().memory_gb,
-                  onSelect: () => props.onChange(`${cur().cpu}x${n}`),
-                }))}
-              >
-                <span class="num">{cur().memory_gb} GB</span>
-                <ChevronDown size={13} class="text-faint" />
-              </Menu>
-            </>
-          }
-        >
-          <Menu
-            label="Size"
-            class={pill()}
-            items={sizes().map((size) => ({
-              label: sizeLabel(size),
-              checked: size === current(),
-              onSelect: () => props.onChange(size),
-            }))}
-          >
-            <span class="num">{sizeLabel(current())}</span>
-            <ChevronDown size={13} class="text-faint" />
-          </Menu>
-        </Show>
-        <Show when={range()}>
-          {(r) => (
-            <span class={pill()}>
-              <span>Disk</span>
-              <input
-                data-ui="input"
-                type="number"
-                aria-label="Disk in GB"
-                class="num w-12 bg-transparent text-right outline-none"
-                min={r().min_gb}
-                max={r().max_gb}
-                step={1}
-                value={disk()}
-                title={`${r().min_gb} to ${r().max_gb} GB`}
-                onInput={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isInteger(n) && n >= r().min_gb && n <= r().max_gb) props.onDiskChange?.(n)
-                }}
-                onBlur={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
-                  if (fitted !== undefined) {
-                    e.currentTarget.value = String(fitted)
-                    if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
-                  }
-                }}
-              />
-              <span>GB</span>
-            </span>
-          )}
-        </Show>
-      </span>
-      <Show when={open()}>
-        <p class="basis-full text-[12.5px] text-mute">{tip()}</p>
+          <span class="num">{sizeLabel(current()) ?? current()}</span>
+          <ChevronDown size={13} class="text-faint" />
+        </Menu>
+      </Show>
+      <Show when={range()}>
+        {(r) => (
+          <span class={pill()}>
+            <span>Disk</span>
+            <input
+              data-ui="input"
+              type="number"
+              aria-label="Disk in GB"
+              class="num w-12 bg-transparent text-right outline-none"
+              min={r().min_gb}
+              max={r().max_gb}
+              step={1}
+              value={disk()}
+              title={`${r().min_gb} to ${r().max_gb} GB`}
+              onInput={(e) => {
+                const n = e.currentTarget.valueAsNumber
+                if (Number.isInteger(n) && n >= r().min_gb && n <= r().max_gb) props.onDiskChange?.(n)
+              }}
+              onBlur={(e) => {
+                const n = e.currentTarget.valueAsNumber
+                const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
+                if (fitted !== undefined) {
+                  e.currentTarget.value = String(fitted)
+                  if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
+                }
+              }}
+            />
+            <span>GB</span>
+          </span>
+        )}
       </Show>
     </>
-  )
-}
-
-export function MainAndTagsPicker(props: { value: boolean; onChange: (allowMain: boolean) => void }) {
-  return (
-    <div>
-      <Segmented label="Main and tags" value={props.value} options={MAIN_POLICY} onChange={props.onChange} />
-      <p class="mt-1.5 text-[12.5px] text-mute">{MAIN_POLICY.find((m) => m.value === props.value)?.hint}</p>
-    </div>
   )
 }

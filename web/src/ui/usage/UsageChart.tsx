@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import { tokens } from '../../lib/format'
 import { harnessOf, state } from '../../lib/state'
 import { byHarnessOrder } from '../../lib/harness'
-import { allTokens, cost, isAgent, money, moneyAxis, priceText, seriesColor, ticks } from '../../lib/usageStats'
+import { allTokens, amountText, cost, isAgent, money, moneyAxis, priceText, seriesColor, ticks } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { UsageBucket } from '../../proto/UsageBucket'
@@ -17,7 +17,7 @@ const TOP = 8
 const AXIS = 22
 const GAP = 2
 
-type Part = { agent: AgentKind; solid: number; tint: number; totals: UsageTotals }
+type Part = { agent: AgentKind; value: number; totals: UsageTotals }
 
 function partsOf(b: UsageBucket, measure: Measure, harnesses: HarnessInfo[]): Part[] {
   const order = byHarnessOrder(harnesses)
@@ -27,8 +27,7 @@ function partsOf(b: UsageBucket, measure: Measure, harnesses: HarnessInfo[]): Pa
         ? [
             {
               agent: g.key,
-              solid: measure === 'cost' ? g.totals.reported_usd : allTokens(g.totals),
-              tint: measure === 'cost' ? g.totals.estimated_usd : 0,
+              value: measure === 'cost' ? cost(g.totals) : allTokens(g.totals),
               totals: g.totals,
             },
           ]
@@ -79,7 +78,11 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
   const agents = createMemo(() =>
     [...new Set(props.buckets.flatMap((b) => b.agents.map((g) => g.key)))].filter(isAgent).sort(byHarnessOrder(state.harnesses)),
   )
-  const anyTint = createMemo(() => props.measure === 'cost' && props.buckets.some((b) => b.agents.some((g) => g.totals.estimated_usd > 0)))
+  const labelAt = (i: number) => {
+    if (band() < 40 && i === 0) return { x: left(), anchor: 'start' as const }
+    if (band() < 40 && i === props.buckets.length - 1) return { x: w(), anchor: 'end' as const }
+    return { x: left() + (i + 0.5) * band(), anchor: 'middle' as const }
+  }
   const pointAt = (e: PointerEvent) => {
     if (!box) return
     const x = e.clientX - box.getBoundingClientRect().left - left()
@@ -103,12 +106,6 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
             </button>
           )}
         </For>
-        <Show when={anyTint()}>
-          <span class="flex items-center gap-1.5">
-            <span class="size-2.5 rounded-[calc(3px_*_var(--round))] bg-ink/25" />
-            Faded: estimated from list prices
-          </span>
-        </Show>
       </div>
       <div
         ref={box}
@@ -133,7 +130,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
                     stroke-width="1"
                     shape-rendering="crispEdges"
                   />
-                  <text x={left() - 8} y={y(t)} dy="0.32em" text-anchor="end" class="num fill-faint text-[11px]">
+                  <text x="0" y={y(t)} dy="0.32em" class="num fill-faint text-[11px]">
                     {format()(t)}
                   </text>
                 </>
@@ -146,22 +143,15 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
               {(b, i) => {
                 const x = () => left() + i() * band() + (band() - barW()) / 2
                 const segments = () => {
-                  const out: { y: number; h: number; color: string; tint: boolean; top: boolean }[] = []
                   let base = 0
-                  const parts = partsOf(b, props.measure, state.harnesses).filter((p) => p.solid + p.tint > 0)
-                  parts.forEach((p, n) => {
-                    const gap = n > 0 ? GAP : 0
-                    const y0 = y(base) - gap
-                    const yMid = y(base + p.solid)
-                    const y1 = y(base + p.solid + p.tint)
-                    const last = n === parts.length - 1
-                    if (p.solid > 0)
-                      out.push({ y: yMid, h: Math.max(0, y0 - yMid), color: seriesColor(p.agent), tint: false, top: last && p.tint === 0 })
-                    if (p.tint > 0)
-                      out.push({ y: y1, h: Math.max(0, Math.min(y0, yMid) - y1), color: seriesColor(p.agent), tint: true, top: last })
-                    base += p.solid + p.tint
-                  })
-                  return out.filter((s) => s.h > 0)
+                  const parts = partsOf(b, props.measure, state.harnesses).filter((p) => p.value > 0)
+                  return parts
+                    .map((p, n) => {
+                      const bottom = y(base) - (n > 0 ? GAP : 0)
+                      base += p.value
+                      return { y: y(base), h: Math.max(0, bottom - y(base)), color: seriesColor(p.agent), top: n === parts.length - 1 }
+                    })
+                    .filter((s) => s.h > 0)
                 }
                 return (
                   <For each={segments()}>
@@ -171,7 +161,6 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
                         <path
                           d={`M${x()},${s.y + s.h}V${s.y + r()}q0,${-r()} ${r()},${-r()}H${x() + barW() - r()}q${r()},0 ${r()},${r()}V${s.y + s.h}Z`}
                           fill={s.color}
-                          fill-opacity={s.tint ? 0.42 : 1}
                         />
                       )
                     }}
@@ -182,12 +171,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
             <For each={props.buckets}>
               {(b, i) => (
                 <Show when={i() % labelEvery() === 0}>
-                  <text
-                    x={left() + i() * band() + band() / 2}
-                    y={HEIGHT - 6}
-                    text-anchor={i() === 0 && band() < 40 ? 'start' : 'middle'}
-                    class="num fill-faint text-[11px]"
-                  >
+                  <text x={labelAt(i()).x} y={HEIGHT - 6} text-anchor={labelAt(i()).anchor} class="num fill-faint text-[11px]">
                     {bucketLabel(b, props.step)}
                   </text>
                 </Show>
@@ -208,32 +192,34 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
           </Show>
         </Show>
       </div>
-      <table class="sr-only">
-        <caption>
-          {props.measure === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(props.step)}, by agent
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">{stepWord(props.step)}</th>
-            <For each={agents()}>{(a) => <th scope="col">{harnessOf(a).name}</th>}</For>
-          </tr>
-        </thead>
-        <tbody>
-          <For each={props.buckets}>
-            {(b) => (
-              <tr>
-                <th scope="row">{bucketLabel(b, props.step, true)}</th>
-                <For each={agents()}>
-                  {(a) => {
-                    const g = b.agents.find((x) => x.key === a)
-                    return <td>{g ? (props.measure === 'cost' ? priceText(g.totals) : tokens(allTokens(g.totals))) : '—'}</td>
-                  }}
-                </For>
-              </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
+      <div class="sr-only">
+        <table>
+          <caption>
+            {props.measure === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(props.step)}, by agent
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">{stepWord(props.step)}</th>
+              <For each={agents()}>{(a) => <th scope="col">{harnessOf(a).name}</th>}</For>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.buckets}>
+              {(b) => (
+                <tr>
+                  <th scope="row">{bucketLabel(b, props.step, true)}</th>
+                  <For each={agents()}>
+                    {(a) => {
+                      const g = b.agents.find((x) => x.key === a)
+                      return <td>{g ? (props.measure === 'cost' ? priceText(g.totals) : tokens(allTokens(g.totals))) : '—'}</td>
+                    }}
+                  </For>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
@@ -262,7 +248,7 @@ function Tip(props: { bucket: UsageBucket; step: UsageStep; measure: Measure; x:
           <div class="mt-1 flex items-center gap-2">
             <span class="h-0.5 w-2.5 shrink-0 rounded-full" style={{ background: seriesColor(p.agent) }} />
             <span class="min-w-0 flex-1 truncate text-mute">{harnessOf(p.agent).name}</span>
-            <span class="num text-ink">{props.measure === 'cost' ? priceText(p.totals) : tokens(allTokens(p.totals))}</span>
+            <span class="num text-ink">{props.measure === 'cost' ? amountText(p.totals) : tokens(allTokens(p.totals))}</span>
           </div>
         )}
       </For>

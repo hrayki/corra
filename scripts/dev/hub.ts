@@ -1368,84 +1368,45 @@ function putTitle(db, t, tid, ts) {
   });
 }
 
-const WINDOWS = {
+const LIMITS = {
   claude: [
-    { key: "five_hour", label: "5-hour", span: 5 * HOUR, step: [3, 11], heavy: [2, 9, 23] },
-    { key: "seven_day", label: "Weekly", span: 7 * DAY, step: [0.2, 0.9], heavy: [] },
+    { key: "five_hour", label: "5-hour", used: 62, left: 1.3 * HOUR },
+    { key: "seven_day", label: "Weekly", used: 19, left: 5.4 * DAY },
   ],
   codex: [
-    { key: "five_hour", label: "5-hour", span: 5 * HOUR, step: [1, 6], heavy: [5] },
-    { key: "seven_day", label: "Weekly", span: 7 * DAY, step: [0.1, 0.5], heavy: [] },
+    { key: "five_hour", label: "5-hour", used: 4, left: 2.2 * HOUR },
+    { key: "seven_day", label: "Weekly", used: 74, left: 4.8 * DAY },
   ],
   antigravity: [
-    { key: "gemini-5h", label: "Gemini · 5-hour", span: 5 * HOUR, step: [1, 5], heavy: [] },
-    { key: "gemini-weekly", label: "Gemini · Weekly", span: 7 * DAY, step: [0.1, 0.4], heavy: [] },
+    { key: "gemini-5h", label: "Gemini · 5-hour", used: 13, left: 4.5 * HOUR },
+    { key: "gemini-weekly", label: "Gemini · Weekly", used: 58, left: 4.8 * DAY },
   ],
   opencode: [
-    { key: "five_hour", label: "Go · 5-hour", span: 5 * HOUR, step: [1, 4], heavy: [] },
-    { key: "seven_day", label: "Go · Weekly", span: 7 * DAY, step: [0.1, 0.6], heavy: [12] },
+    { key: "five_hour", label: "Go · 5-hour", used: 0, left: 5 * HOUR },
+    { key: "seven_day", label: "Go · Weekly", used: 3, left: 6 * DAY },
+    { key: "monthly", label: "Go · Monthly", used: 100, left: 12 * DAY },
   ],
 };
 
-const HIT_THREADS = { claude: [1, 4, 16], codex: [22], antigravity: [11], opencode: [23] };
-
 function putLimits(db, now) {
-  db.exec("DELETE FROM limit_readings");
   const ins = db.prepare(
-    "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO usage_readings (agent, account, at, reading) VALUES (?, 'machine:seed', ?, ?) ON CONFLICT(agent, account) DO UPDATE SET at = excluded.at, reading = excluded.reading",
   );
-  const putNow = db.prepare(
-    "INSERT INTO usage_readings (agent, reading) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
-  );
-  for (const [agent, windows] of Object.entries(WINDOWS)) {
-    const rnd = seeded(agent.length * 31 + agent.charCodeAt(0));
-    const state = windows.map((w) => ({ ...w, used: 0, resets: 0, blocked: false }));
-    const hitThreads = HIT_THREADS[agent].map((n) => id("c", n));
-    let hits = 0;
-    let at = now - 42 * DAY;
-    while (at < now - 5 * MIN) {
-      at += Math.round((20 + rnd() * 70) * MIN);
-      const hour = new Date(at).getUTCHours();
-      if (hour < 7 || hour > 22) continue;
-      const daysAgo = Math.floor((now - at) / DAY);
-      for (const w of state) {
-        if (at >= w.resets) {
-          if (w.blocked) {
-            ins.run(agent, "", w.resets, "", null, null, 0, "resume", hitThreads[hits % hitThreads.length]);
-            hits++;
-          }
-          w.used = 0;
-          w.blocked = false;
-          w.resets =
-            w.span === 7 * DAY
-              ? now - 45 * DAY + (Math.floor((at - now + 45 * DAY) / w.span) + 1) * w.span
-              : at + w.span;
-        }
-        if (w.blocked) continue;
-        const heavy = w.heavy.includes(daysAgo);
-        const [lo, hi] = w.step;
-        w.used = Math.min(100, w.used + (heavy ? 18 + rnd() * 14 : lo + rnd() * (hi - lo)));
-        if (w.used >= 100) {
-          w.blocked = true;
-          ins.run(agent, w.key, at, w.label, 100, w.resets, 1, "hit", hitThreads[hits % hitThreads.length]);
-        } else {
-          ins.run(agent, w.key, at, w.label, Math.round(w.used), w.resets, 0, "reading", null);
-        }
-      }
-    }
-    putNow.run(
+  for (const [agent, windows] of Object.entries(LIMITS)) {
+    ins.run(
       agent,
+      now,
       JSON.stringify({
         agent,
-        updated_at: at,
+        updated_at: now,
         refreshable: false,
         complete: true,
-        windows: state.map((w) => ({
+        windows: windows.map((w) => ({
           key: w.key,
           label: w.label,
-          used_pct: w.blocked ? 100 : Math.round(w.used),
-          resets_at: w.resets,
-          blocked: w.blocked,
+          used_pct: w.used,
+          resets_at: Math.round(now + w.left),
+          blocked: w.used >= 100,
         })),
       }),
     );

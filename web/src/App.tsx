@@ -7,25 +7,23 @@ import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
 import { RenameDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
+import { Strip } from './ui/Strip'
+import { HubNote } from './ui/HubNotice'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
 import { paletteOpen, setPaletteOpen } from './lib/dialogs'
-import { canLeaveHubSetup, hubConfigured, hubDown, localActive, localUnsynced, screen } from './lib/state'
+import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
 import { lazyPart } from './lib/version'
 import './lib/theme'
-import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
-import SquarePen from 'lucide-solid/icons/square-pen'
-import SettingsIcon from 'lucide-solid/icons/settings'
-import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
+import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './lib/layout'
 
-const rail = 'flex size-8 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
 import { href } from './lib/route'
-import { keyLabel, pressed, useKeys } from './lib/keymap'
+import { pressed, useKeys } from './lib/keymap'
 
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
 const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
@@ -90,7 +88,6 @@ export default function App() {
 function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
-  const offline = () => hubConfigured() && hubDown()
   useKeys('global', (e) => {
     if (!pressed(e, 'mod+k')) return false
     setPaletteOpen((v) => !v)
@@ -108,31 +105,7 @@ function Main() {
         </LazyPane>
       </Show>
       <Show when={!poppedOut() && sidebarCollapsed()}>
-        <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
-          <div data-ui="sidebar-wallpaper" aria-hidden="true" />
-          <div class="flex flex-col items-center gap-1 py-2.5">
-            <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
-              <img src="/favicon.svg" alt="" class="size-[22px]" />
-            </a>
-            <a href={href({ kind: 'new' })} class={rail} aria-label="New thread" title="New thread">
-              <SquarePen size={16} />
-            </a>
-          </div>
-          <div class="flex-1" />
-          <a href={href({ kind: 'settings' })} class={rail} aria-label="Settings" title="Settings">
-            <SettingsIcon size={16} />
-          </a>
-          <div class="mt-1 flex h-[52px] w-full items-center justify-center border-t border-line">
-            <button
-              class={rail}
-              aria-label="Show the sidebar"
-              title={`Show the sidebar (${keyLabel('mod+b')})`}
-              onClick={() => toggleSidebar(false)}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
-          </div>
-        </div>
+        <Strip />
       </Show>
       <div
         class="relative h-full shrink-0 md:border-r md:border-sidebar-border"
@@ -177,14 +150,9 @@ function Main() {
         </div>
       </div>
       <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' && !poppedOut() }}>
-        <Show when={offline()}>
-          <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
-            <Show when={localActive()} fallback="Reconnecting to the hub…">
-              Hub offline · local computer active
-              <Show when={localUnsynced() > 0}> · {localUnsynced()} queued to sync</Show>
-            </Show>
-          </div>
-        </Show>
+        <div classList={{ 'md:hidden': !sidebarCollapsed() && !poppedOut() }}>
+          <HubNote />
+        </div>
         <Switch>
           <Match when={r().kind === 'thread' && (r() as { id: string }).id} keyed>
             {(id) => <ThreadPane id={id} />}

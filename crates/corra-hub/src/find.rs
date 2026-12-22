@@ -1,6 +1,6 @@
 use anyhow::Result;
 use corra_proto::ThreadId;
-use corra_proto::app::Found;
+use corra_proto::app::{Found, Said};
 
 use crate::hub::Hub;
 
@@ -10,6 +10,13 @@ impl Hub {
         let query = query.to_string();
         self.db()
             .read(move |c| corra_core::find::find(c, thread, &query))
+            .await
+    }
+
+    pub async fn said(&self, thread: ThreadId) -> Result<Vec<Said>> {
+        self.thread_ready(thread).await?;
+        self.db()
+            .read(move |c| corra_core::find::said(c, thread))
             .await
     }
 

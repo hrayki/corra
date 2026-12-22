@@ -1,9 +1,7 @@
 import '../../src/index.css'
 import { createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
-import { setState } from '../../src/lib/state'
-import { LimitPicker } from '../../src/ui/ProjectForm'
-import type { ProviderInfo } from '../../src/proto/ProviderInfo'
+import { SizePicker } from '../../src/ui/ProjectForm'
 
 declare global {
   interface Window {
@@ -11,20 +9,6 @@ declare global {
     pickedDisks: number[]
   }
 }
-
-const provider = (name: string, billed: string): ProviderInfo => ({
-  name,
-  label: name,
-  about: '',
-  creates_machines: true,
-  credentials: [],
-  kinds: [],
-  connected: true,
-  billed,
-  changes: '',
-})
-
-setState('providers', [provider('modal', 'Billed for what it uses.'), provider('agent37', 'Billed for its size while awake.')])
 
 window.pickedSizes = []
 window.pickedDisks = []
@@ -36,7 +20,7 @@ const range = (shape: string, max_gb: number) => ({ size: shape, min_gb: 2, max_
 render(
   () => (
     <div class="p-6">
-      <LimitPicker
+      <SizePicker
         limits={{
           cpus: [2, 4, 8],
           memory_gb: [4, 8, 16, 32, 64],
@@ -52,7 +36,6 @@ render(
           ],
         }}
         size={size()}
-        provider="agent37"
         diskGb={disk()}
         onChange={(next) => {
           window.pickedSizes.push(next)

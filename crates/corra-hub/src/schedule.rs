@@ -188,12 +188,6 @@ pub async fn reset_resumes(db: &Db, thread: ThreadId) {
     }
 }
 
-async fn note_resume(hub: &Hub, agent: AgentKind, thread: ThreadId, now: i64) {
-    if let Err(e) = hub.db().note_resume(agent, thread, now).await {
-        tracing::warn!(%thread, "couldn't keep the thread's resume in the limit history: {e:#}");
-    }
-}
-
 pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
     let on = auto_resume(hub);
     let planned: Vec<ThreadId> = hub
@@ -235,7 +229,6 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         }
         add_try(hub.db(), thread).await?;
         tracing::info!(%thread, "the usage limit reset, so the thread continues");
-        note_resume(hub, t.agent, thread, now).await;
         hub.send(
             thread,
             vec![InputPart::Text {
@@ -452,7 +445,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             thread,
             NoticeLevel::Info,
             format!(
-                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Agents.",
+                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Threads.",
                 c.tokens / 1000,
                 over / 1000
             ),

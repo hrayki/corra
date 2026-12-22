@@ -22,10 +22,10 @@ use corra_proto::reply::FoundSession;
 pub struct Codex;
 
 pub const SIGN_IN: &str =
-    "Codex needs a sign-in: continue with ChatGPT or add an OpenAI API key in Settings → Agents.";
+    "Codex needs a sign-in: continue with ChatGPT or add an OpenAI API key in Settings → Accounts.";
 
 pub const REFUSED: &str =
-    "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings → Agents.";
+    "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings → Accounts.";
 
 pub const CHATGPT_AUTH: &str = "CORRA_CHATGPT_AUTH";
 pub const CODEX_ACCESS_TOKEN: &str = "CODEX_ACCESS_TOKEN";

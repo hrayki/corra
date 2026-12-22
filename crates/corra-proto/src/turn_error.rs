@@ -202,7 +202,7 @@ pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
     Some(match cause(&lower, code)? {
         Cause::SignIn => {
             format!(
-                "{name}'s sign-in has expired or isn't valid. Sign in again in Settings → Agents."
+                "{name}'s sign-in has expired or isn't valid. Sign in again in Settings → Accounts."
             )
         }
         Cause::TooLong => {
@@ -241,7 +241,7 @@ mod tests {
     }
 
     const SIGN_IN_CLAUDE: &str =
-        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Agents.";
+        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.";
     const TOO_LONG: &str =
         "The conversation is too long for the model. Compact it or start a new thread.";
 
@@ -364,7 +364,7 @@ mod tests {
                 "exceeded retry limit, last status: 401 Unauthorized",
                 "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again.",
             ],
-            "Codex's sign-in has expired or isn't valid. Sign in again in Settings → Agents.",
+            "Codex's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.",
         );
         all_say(
             Codex,
@@ -436,7 +436,7 @@ mod tests {
             &[
                 r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#,
             ],
-            "Antigravity's sign-in has expired or isn't valid. Sign in again in Settings → Agents.",
+            "Antigravity's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.",
         );
         all_say(
             Opencode,

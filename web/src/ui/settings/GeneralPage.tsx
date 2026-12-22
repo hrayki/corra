@@ -5,7 +5,7 @@ import { updateSettings } from '../../lib/hub'
 import { ThemePicker } from './ThemePicker'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, Toggle } from '../controls'
-import { Card, Page, Problem, Row, Section } from '../kit'
+import { Card, Page, Problem, Section, Setting } from '../kit'
 import { FlashNote, useFlash } from './shared'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
 import { useAction } from '../../lib/action'
@@ -61,7 +61,7 @@ function Notifications() {
   return (
     <Section title="Notifications">
       <Card>
-        <Row title={push() === 'desktop' ? 'This app' : 'This browser'} detail={reason() || undefined}>
+        <Setting name={push() === 'desktop' ? 'This app' : 'This browser'} note={reason() || undefined}>
           <Show when={push() === 'desktop' || on()}>
             <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }), 'Test sent')}>
               Send a test
@@ -76,11 +76,11 @@ function Notifications() {
             />
           </Show>
           <FlashNote show={testFlash.on()} text="Test sent" />
-        </Row>
-        <Row title="When a thread">
+        </Setting>
+        <Setting name="When a thread">
           <For each={KINDS}>
             {(k) => (
-              <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
+              <label class="flex h-7 cursor-pointer items-center gap-1.5 pl-2 max-md:h-10">
                 <input
                   data-ui="input"
                   type="checkbox"
@@ -92,7 +92,7 @@ function Notifications() {
               </label>
             )}
           </For>
-        </Row>
+        </Setting>
       </Card>
       <Problem text={note()} />
     </Section>

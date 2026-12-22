@@ -263,8 +263,9 @@ function PendingImage(props: { image: Image }) {
         role="button"
         tabindex="0"
         aria-label={`View ${props.image.file.name || 'image'}`}
-        onClick={() => viewPicture(props.image.url)}
-        onKeyDown={(e) => e.key === 'Enter' && viewPicture(props.image.url)}
+        data-picture={props.image.url}
+        onClick={(e) => viewPicture(props.image.url, e.currentTarget)}
+        onKeyDown={(e) => e.key === 'Enter' && viewPicture(props.image.url, e.currentTarget)}
         onError={() => setBroken(true)}
       />
     </Show>
@@ -514,7 +515,7 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
   )
 }
 
-const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+export const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
 export type Waiting = { text: string; onShow?: () => void }
 

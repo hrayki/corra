@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isNewer, updateSummary, versionName } from '../src/lib/hubversion.ts'
+import { appStanding, hubStanding, isNewer, versionName } from '../src/lib/hubversion.ts'
 import type { UpdateState } from '../src/lib/bridge.ts'
 import type { HubVersion } from '../src/proto/HubVersion.ts'
 
@@ -15,20 +15,19 @@ const hub = (o: Partial<HubVersion>): HubVersion => ({
 test('nothing is called up to date before the release server has answered', () => {
   const checked = { latest: '2026.11.26-150000-1111111', checked_at: Date.now() }
   const app = (status: UpdateState['status']): UpdateState => ({ status, currentVersion: 'v0.17.0' })
-  assert.doesNotMatch(updateSummary(hub({}), null, false), /up to date/)
-  assert.doesNotMatch(updateSummary(hub({ checked_at: Date.now() }), null, false), /up to date/)
-  assert.doesNotMatch(updateSummary(hub({ ...checked, check_error: 'no answer' }), null, false), /up to date/)
-  assert.doesNotMatch(updateSummary(hub(checked), app('idle'), false), /up to date/)
-  assert.doesNotMatch(updateSummary(hub(checked), app('error'), false), /up to date/)
-  assert.equal(updateSummary(hub(checked), app('up_to_date'), false), 'The hub and the app are up to date')
-  assert.equal(updateSummary(hub({ ...checked, managed: false }), app('up_to_date'), false), 'The app is up to date')
+  for (const i of [hub({}), hub({ checked_at: Date.now() }), hub({ ...checked, check_error: 'no answer' }), hub({ managed: false })])
+    assert.doesNotMatch(hubStanding(i, false).text, /up to date/i)
+  assert.doesNotMatch(hubStanding(hub(checked), true).text, /up to date/i)
+  assert.equal(hubStanding(hub(checked), false).text, 'Up to date')
+  for (const u of [null, app('idle'), app('checking'), app('error')]) assert.doesNotMatch(appStanding(u).text, /up to date/i)
+  assert.equal(appStanding(app('up_to_date')).text, 'Up to date')
 })
 
 test('an update that failed to start is not offered as a fresh one', () => {
-  const update = '2026.11.27-150000-2222222'
+  const update = 'v0.18.0'
   const failed = { version: update, reason: 'it stopped', at: 1, log: [], newer_database: false }
-  assert.equal(updateSummary(hub({ update }), null, false), 'The hub has an update')
-  assert.equal(updateSummary(hub({ update, failed }), null, false), "The hub's last update failed")
+  assert.equal(hubStanding(hub({ update }), false).text, 'v0.18.0 is available')
+  assert.equal(hubStanding(hub({ update, failed }), false).text, 'Its last update failed')
 })
 
 test('a release name reads as the moment it was built, with its commit', () => {

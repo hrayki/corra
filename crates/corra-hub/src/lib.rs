@@ -18,7 +18,6 @@ pub mod hub;
 pub mod import;
 pub mod keys;
 pub mod lifecycle;
-pub mod limit_history;
 pub mod machine_usage;
 pub mod manage;
 pub mod model_prices;

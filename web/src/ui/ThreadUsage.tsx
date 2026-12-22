@@ -2,29 +2,53 @@ import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-
 import { Portal } from 'solid-js/web'
 import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
-import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
-import { Breakdown, UsageFigures, cachedReport, usageReport } from './usage/parts'
+import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
+import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
 
-export function ThreadUsage(props: { thread: string }) {
+function threadCost(thread: () => string) {
   const finished = createMemo(() => {
-    const v = state.views[props.thread]
+    const v = state.views[thread()]
     return v ? v.turns.filter((t) => t.outcome).length : null
   })
   const ask = createMemo(() => {
     const turns = finished()
     if (!hubConnected() || turns === null) return null
-    if (turns === 0 && state.earlier[props.thread] == null) return null
-    return { thread: props.thread, turns }
+    if (turns === 0 && state.earlier[thread()] == null) return null
+    return { thread: thread(), turns }
   })
   const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
-  const report = () => (data.state === 'errored' ? undefined : (data.latest ?? cachedReport('all', {}, props.thread)))
-  const totals = () => report()?.totals
+  const report = () => (data.state === 'errored' ? undefined : (data.latest ?? cachedReport('all', {}, thread())))
+  const label = () => {
+    const t = report()?.totals
+    if (!t?.turns) return ''
+    return cost(t) > 0 ? priceText(t) : priceOf(t).kind === 'unpriced' ? `${tokens(allTokens(t))} tokens` : '$0'
+  }
+  return { report, label }
+}
+
+export function ThreadCost(props: { thread: string; children: (cost: () => string) => JSX.Element }) {
+  const { label } = threadCost(() => props.thread)
+  return <Show when={label()}>{props.children(label)}</Show>
+}
+
+export function ThreadUsage(props: {
+  thread: string
+  class: string
+  before?: JSX.Element
+  children: (cost: () => string) => JSX.Element
+  onOpen?: (open: boolean) => void
+}) {
+  const { report, label } = threadCost(() => props.thread)
   const by = () => {
     const t = state.threads[props.thread]
     return t ? harnessOf(t.agent).name : undefined
   }
-  const [open, setOpen] = createSignal(false)
+  const [open, setOpenRaw] = createSignal(false)
+  const setOpen = (v: boolean) => {
+    setOpenRaw(v)
+    props.onOpen?.(v)
+  }
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
@@ -44,20 +68,17 @@ export function ThreadUsage(props: { thread: string }) {
       top: `${p.y + p.h + 6}px`,
       left: `${Math.max(8, Math.min(p.x - width, vw - width - 8))}px`,
       width: `${width}px`,
+      'max-height': `min(80vh, ${window.innerHeight - p.y - p.h - 14}px)`,
     }
   }
-  const label = () => {
-    const t = totals()
-    return t ? (cost(t) > 0 ? priceText(t) : priceOf(t).kind === 'unpriced' ? `${tokens(allTokens(t))} tokens` : '$0') : ''
-  }
   return (
-    <Show when={totals() && totals()!.turns > 0}>
-      <span class="text-faint">·</span>
+    <Show when={label()}>
+      {props.before}
       <button
         data-ui="button"
         ref={btn}
         type="button"
-        class="num -mx-1 shrink-0 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
+        class={props.class}
         classList={{ 'bg-ink/5 text-ink': open() }}
         aria-haspopup="dialog"
         aria-expanded={open()}
@@ -65,7 +86,7 @@ export function ThreadUsage(props: { thread: string }) {
         title="Usage of this thread"
         onClick={toggle}
       >
-        {label()}
+        {props.children(label)}
       </button>
       <Show when={open() && report()}>
         {(r) => (
@@ -76,11 +97,14 @@ export function ThreadUsage(props: { thread: string }) {
               aria-label="Usage of this thread"
               data-ui="dialog"
               style={style()}
-              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
+              class="z-50 overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <UsageFigures totals={r().totals} by={by()} compact />
-              <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">
-                <Breakdown groups={r().models} name={modelName} />
+              <AgentCost totals={r().totals} by={by()} size="small" />
+              <div class="mt-5">
+                <UsageFigures totals={r().totals} compact />
+              </div>
+              <div class="-mx-4 mt-4 -mb-4 border-t border-line">
+                <ModelCosts models={r().models} />
               </div>
             </div>
           </Portal>

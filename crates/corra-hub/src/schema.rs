@@ -176,6 +176,7 @@ const MIGRATIONS: &[Migration] = &[
     usage_by_account,
     lost_sessions,
     daytona_disks,
+    drop_limit_history,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2143,6 +2144,16 @@ fn daytona_disks(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "UPDATE projects SET disk_gb = NULL WHERE provider = 'daytona';
          UPDATE machines SET disk_gb = NULL WHERE provider = 'daytona';",
+    )?;
+    Ok(())
+}
+
+fn drop_limit_history(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "DROP TRIGGER threads_revision_delete;
+         DROP TRIGGER projects_revision_delete;
+         DROP TABLE limit_readings;
+         DELETE FROM usage_revision WHERE id = 2;",
     )?;
     Ok(())
 }

@@ -202,7 +202,11 @@ function FileDiffView(props: { f: FileDiff; focus: boolean }) {
   createEffect(
     on(
       () => props.focus,
-      (f) => f && queueMicrotask(() => el?.scrollIntoView({ block: 'start' })),
+      (f) => {
+        if (!f) return
+        setOpen(true)
+        queueMicrotask(() => el?.scrollIntoView({ block: 'start' }))
+      },
     ),
   )
   return (

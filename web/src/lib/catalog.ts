@@ -59,6 +59,11 @@ export function fitSize(limits: SizeLimits, want: string) {
 
 export const cpuLabel = (n: number) => (n === 1 ? '1 CPU' : `${n} CPUs`)
 
+export function sizeLabel(size: string): string | undefined {
+  const s = exactSize(size)
+  return s && `${cpuLabel(s.cpu)}, ${s.memory_gb} GB`
+}
+
 export function diskRange(limits: SizeLimits, size: string) {
   const fitted = fitSize(limits, size)
   return (limits.disk_shapes ?? []).find((d) => fitSize(limits, d.size) === fitted) ?? limits.disk_gb

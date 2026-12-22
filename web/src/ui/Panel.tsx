@@ -1,5 +1,4 @@
 import { Show, createMemo, lazy, type JSX } from 'solid-js'
-import X from 'lucide-solid/icons/x'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
 import FolderTree from 'lucide-solid/icons/folder-tree'
@@ -12,6 +11,7 @@ import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { StartedPanel } from './panel/StartedPanel'
+import { PanelToggle } from './PanelToggle'
 import { IconBtn, LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
@@ -108,9 +108,7 @@ export function SidePanel(props: { thread: string }) {
             <RotateCw size={15} />
           </IconBtn>
         </Show>
-        <IconBtn label="Close panel" class="max-md:size-10" onClick={() => setPanel(null)}>
-          <X size={16} />
-        </IconBtn>
+        <PanelToggle />
       </div>
       <div
         role="tabpanel"

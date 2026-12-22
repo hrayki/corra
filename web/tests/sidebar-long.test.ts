@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createServer } from 'vite'
-import { chromium } from 'playwright'
+import { chromium, devices } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
 
@@ -67,7 +67,7 @@ test('a nested list with 100 threads renders only around the viewport and collap
     assert.ok((await rows(page).count()) < 40)
     assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
-      nav.scrollTop = 5700
+      nav.scrollTop = 3700
       nav.dispatchEvent(new Event('scroll'))
     })
     await page.locator('nav a[href="#/t/c100"]').waitFor()
@@ -142,6 +142,81 @@ test('status markers, pinning, folded groups and Find stay live on a long sideba
     assert.equal(await rows(page).count(), 1)
   }))
 
+test('losing the hub says so and keeps every button inside the narrowest sidebar', () =>
+  withSidebar(async (page) => {
+    await page.evaluate(() => (document.getElementById('root')!.style.width = '216px'))
+    for (const [how, words] of [
+      ['alone', 'Reconnecting to the hub'],
+      ['linked', 'The hub is offline'],
+    ] as const) {
+      await fire(page, 'lose-hub', how)
+      await page.locator('aside').getByText(words).waitFor()
+      const outside = await page.locator('aside').evaluate((aside) => {
+        const { left, right } = aside.getBoundingClientRect()
+        return [...aside.querySelectorAll('a, button')].flatMap((el) => {
+          const r = el.getBoundingClientRect()
+          return r.width && (r.left < left - 1 || r.right > right + 1) ? [el.getAttribute('aria-label') ?? el.textContent] : []
+        })
+      })
+      assert.deepEqual(outside, [], `outside the sidebar with "${words}"`)
+    }
+  }))
+
+for (const [device, viewport] of [
+  ['desktop', { width: 1280, height: 720 }],
+  ['phone', { width: 390, height: 844 }],
+] as const)
+  test(`rows of every state sit right under each other on a ${device}`, () =>
+    withSidebar(async (page) => {
+      await page.setViewportSize(viewport)
+      await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+      await fire(page, 'wait-thread', 'c002')
+      await fire(page, 'work-thread', 'c004')
+      await fire(page, 'wait-thread', 'aaaa')
+      await page.locator('nav a[href="#/t/c002"]').getByText('Needs you').waitFor()
+      const check = () =>
+        page.locator('nav [data-vkey="row:aaaa"], nav [data-vkey^="row:c"]').evaluateAll((slots) =>
+          slots.slice(1).flatMap((slot, i) => {
+            const gap = slot.getBoundingClientRect().top - slots[i]!.getBoundingClientRect().bottom
+            return Math.abs(gap) > 0.6 ? [`${slot.getAttribute('data-vkey')}: ${gap}`] : []
+          }),
+        )
+      assert.deepEqual(await check(), [])
+      const quiet = await page.locator('nav a[href="#/t/c003"]').evaluate((el) => el.getBoundingClientRect().height)
+      const waiting = await page.locator('nav a[href="#/t/c002"]').evaluate((el) => el.getBoundingClientRect().height)
+      assert.ok(quiet < waiting, `a quiet row takes ${quiet} px, one that needs you ${waiting} px`)
+      await fire(page, 'idle-thread', 'c002')
+      await page.locator('nav a[href="#/t/c002"]').getByText('Needs you').waitFor({ state: 'detached' })
+      assert.deepEqual(await check(), [])
+    }))
+
+test('holding a thread on an iPhone opens its actions and letting go stays on the list', async () => {
+  const context = await browser.newContext(devices['iPhone 14'])
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/long.html`)
+    const row = page.locator('nav a[href="#/t/d001"]')
+    const box = (await row.boundingBox())!
+    const touch = await context.newCDPSession(page)
+    const touchPoints = [{ x: box.x + 60, y: box.y + 15 }]
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints })
+    await page.getByRole('menuitem', { name: 'Rename' }).waitFor()
+    await page.evaluate(() =>
+      window.addEventListener('touchend', (e) => document.body.setAttribute('data-let-go', String(e.defaultPrevented))),
+    )
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.locator('body[data-let-go]').waitFor()
+    assert.equal(await page.locator('body').getAttribute('data-let-go'), 'true', 'letting go would also open the thread')
+    assert.equal(await page.getByRole('menuitem', { name: 'Rename' }).isVisible(), true)
+    assert.equal(await page.evaluate(() => location.hash), '')
+    await page.keyboard.press('Escape')
+    await row.tap()
+    assert.equal(await page.evaluate(() => location.hash), '#/t/d001')
+  } finally {
+    await context.close()
+  }
+})
+
 test('Tab moves through offscreen virtualized rows and scrolls them into view', () =>
   withSidebar(async (page) => {
     await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
@@ -170,6 +245,23 @@ test('Tab moves through offscreen virtualized rows and scrolls them into view', 
     assert.equal(new Set(hrefs).size, hrefs.length)
     assert.equal(hrefs.at(-1), '#/t/c024')
     assert.ok((await page.locator('nav').evaluate((nav) => nav.scrollTop)) > 0)
+  }))
+
+test('Tab still reaches the next row when the list has scrolled but not redrawn yet', () =>
+  withSidebar(async (page) => {
+    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+    await page.locator('nav a[href="#/t/c001"]').waitFor()
+    const [from, to] = await page.evaluate(async () => {
+      const nav = document.querySelector('nav')!
+      const last = [...nav.querySelectorAll<HTMLElement>('a[href^="#/t/c"]')].at(-1)!
+      nav.scrollTop += last.getBoundingClientRect().top - nav.getBoundingClientRect().top - nav.clientHeight / 2
+      last.focus({ preventScroll: true })
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+      await Promise.resolve()
+      return [last, document.activeElement].map((el) => Number(el?.getAttribute('href')?.slice(-3)))
+    })
+    assert.equal(to, from! + 1)
   }))
 
 test('the Settled pane virtualizes its rows and reaches the last one', () =>

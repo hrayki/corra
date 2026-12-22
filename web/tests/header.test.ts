@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -65,22 +65,45 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   }
 }
 
-test('without the sidebar the thread actions are in the header on a phone and in a popped-out window', async () => {
-  for (const [viewport, route] of [
-    [{ width: 390, height: 844 }, '#/t/a'],
-    [{ width: 1280, height: 800 }, '?popout=1#/t/a'],
-  ] as const) {
-    await withPage(viewport, route, async (page) => {
-      assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
-      const button = page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' })
-      await button.click()
-      assertActions(await menuLabels(page), true)
-    })
-  }
+test('a popped-out window has the thread actions in its header', async () => {
+  await withPage({ width: 900, height: 800 }, '?popout=1#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
+    await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).click()
+    assertActions(await menuLabels(page), true)
+  })
+})
+
+test('beside a wide chat the thread has a card, small until pointed at, in place of the header', async () => {
+  const card = (page: Page) => page.getByRole('region', { name: 'Thread details' })
+  const actions = ['Find in thread', 'Rename', 'Pin', 'Settle', 'Fork', 'Move to trash']
+  const buttons = (page: Page) => card(page).evaluate((el) => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
+  await withPage({ width: 1400, height: 800 }, '?popout=1#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="header"]').count(), 0)
+    const found = await buttons(page)
+    assert.deepEqual(
+      actions.filter((a) => !found.includes(a)),
+      [],
+    )
+  })
+  await withPage({ width: 1100, height: 800 }, '?popout=1#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="header"]').count(), 0)
+    assert.equal(await card(page).count(), 0)
+    const small = page.getByRole('button', { name: 'Thread details' })
+    await small.hover()
+    await card(page).waitFor()
+    await page.locator('[data-composer]').hover()
+    await card(page).waitFor({ state: 'detached' })
+    await small.focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
+    assert.equal(await card(page).evaluate((el) => el.contains(document.activeElement)), true)
+    await page.keyboard.press('Escape')
+    await card(page).waitFor({ state: 'detached' })
+  })
 })
 
 test('with the sidebar the thread actions open by right-click and move to the header when it is hidden', async () => {
-  await withPage({ width: 1280, height: 800 }, '#/t/a', async (page) => {
+  await withPage({ width: 1000, height: 800 }, '#/t/a', async (page) => {
     assert.equal(await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).count(), 0)
     await page.locator('a[href="#/t/a"]').click({ button: 'right' })
     assertActions(await menuLabels(page), false)
@@ -125,5 +148,37 @@ test('fork shows in the thread menu and on the timeline for the same threads', a
     } finally {
       await context.close()
     }
+  }
+})
+
+test('the side panel closes from the same spot it opens from', async () => {
+  for (const [viewport, route] of [
+    [{ width: 1440, height: 800 }, '#/t/a'],
+    [{ width: 1280, height: 800 }, '?popout=1#/t/a'],
+    [{ width: 900, height: 700 }, '#/t/a'],
+    [{ width: 390, height: 844 }, '#/t/a'],
+  ] as const) {
+    await withPage(viewport, route, async (page) => {
+      const open = page.getByRole('button', { name: 'Changes, files and terminal' })
+      const close = page.getByRole('button', { name: 'Close panel' })
+      const spot = async (button: Locator) => {
+        const box = (await button.locator('svg').boundingBox())!
+        return { x: box.x, y: box.y }
+      }
+      const { x, y } = await spot(open)
+      await page.mouse.click(x + 8, y + 8)
+      await close.waitFor()
+      assert.deepEqual(await spot(close), { x, y }, `moved at ${viewport.width} px`)
+      assert.equal(await open.count(), 0)
+      await page.mouse.click(x + 8, y + 8)
+      await close.waitFor({ state: 'detached' })
+      assert.deepEqual(await spot(open), { x, y })
+      await open.focus()
+      await page.keyboard.press('Enter')
+      await close.waitFor()
+      await page.keyboard.press('Enter')
+      await close.waitFor({ state: 'detached' })
+      assert.equal(await open.evaluate((el) => el === document.activeElement), true)
+    })
   }
 })

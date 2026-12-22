@@ -114,13 +114,23 @@ export function CommandPalette() {
     }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 
+    const settings = (id: string, label: string, page: string) => ({
+      id: `settings:${id}`,
+      label,
+      run: () => go({ kind: 'settings', page }),
+    })
     const settingsPages: { id: string; label: string; run: () => void }[] = [
-      { id: 'settings:general', label: 'General', run: () => go({ kind: 'settings', page: 'general' }) },
-      { id: 'settings:agents', label: 'Agents', run: () => go({ kind: 'settings', page: 'agents' }) },
-      { id: 'settings:skills', label: 'Skills', run: () => go({ kind: 'settings', page: 'agents' }) },
-      { id: 'settings:machines', label: 'Machines', run: () => go({ kind: 'settings', page: 'machines' }) },
-      { id: 'settings:keys', label: 'Keys', run: () => go({ kind: 'settings', page: 'keys' }) },
-      { id: 'settings:hub', label: 'Hub', run: () => go({ kind: 'settings', page: 'hub' }) },
+      settings('general', 'General', 'general'),
+      settings('accounts', 'Accounts', 'accounts'),
+      settings('keys', 'Keys', 'accounts'),
+      settings('env', 'Env vars', 'accounts'),
+      settings('agents', 'Agents', 'agents'),
+      settings('rules', 'Shared rules', 'agents'),
+      settings('skills', 'Skills', 'agents'),
+      settings('threads', 'Threads', 'threads'),
+      settings('trash', 'Trash', 'threads'),
+      settings('machines', 'Machines', 'machines'),
+      settings('hub', 'Hub', 'hub'),
       { id: 'settings:usage', label: 'Usage', run: () => go({ kind: 'usage' }) },
     ]
     for (const s of settingsPages) {

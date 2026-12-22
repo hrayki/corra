@@ -10,6 +10,8 @@ export type MenuItem =
       icon?: JSX.Element
       danger?: boolean
       checked?: boolean
+      current?: boolean
+      tail?: JSX.Element
       disabled?: boolean
       onSelect: () => void
     }
@@ -32,8 +34,10 @@ const moved = (el: Element, at: Box) => {
 export function Menu(props: {
   items: MenuItem[]
   align?: 'start' | 'end'
-  side?: 'top' | 'bottom'
+  side?: 'top' | 'bottom' | 'right'
   label: string
+  title?: string
+  disabled?: boolean
   class?: string
   children: JSX.Element
 }) {
@@ -117,6 +121,17 @@ export function Menu(props: {
   const style = (): JSX.CSSProperties => {
     const p = pos()
     const s: JSX.CSSProperties = { position: 'fixed' }
+    if (props.side === 'right') {
+      const room = window.innerHeight - p.y - 4
+      const up = room < 320 && p.y + p.h > room
+      const left = p.x + p.w + 10
+      s.left = `${left}px`
+      s.width = `${Math.min(300, window.innerWidth - left - 8)}px`
+      if (up) s.bottom = `${window.innerHeight - p.y - p.h - 4}px`
+      else s.top = `${p.y - 4}px`
+      s['max-height'] = `${up ? p.y + p.h - 4 : room}px`
+      return s
+    }
     const above = p.y - 12
     const below = window.innerHeight - p.y - p.h - 12
     const want = props.side ?? 'bottom'
@@ -144,9 +159,10 @@ export function Menu(props: {
         ref={btn}
         type="button"
         aria-label={props.label}
-        title={props.label}
+        title={props.title ?? props.label}
         aria-haspopup="menu"
         aria-expanded={open()}
+        disabled={props.disabled}
         class={props.class}
         onClick={toggle}
         onKeyDown={onMenuKey}
@@ -182,7 +198,8 @@ export function Menu(props: {
                         role="menuitem"
                         disabled={it.disabled}
                         class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40"
-                        classList={{ 'text-bad': it.danger }}
+                        classList={{ 'text-bad': it.danger, 'bg-ink/[0.06]': it.current }}
+                        aria-current={it.current ? 'page' : undefined}
                         onClick={() => {
                           close()
                           it.onSelect()
@@ -202,6 +219,9 @@ export function Menu(props: {
                         <Show when={it.hint}>
                           <span class="min-w-0 flex-1 truncate text-right text-[11.5px] text-faint">{it.hint}</span>
                         </Show>
+                        <Show when={it.tail}>
+                          <span class="num shrink-0 text-[12px]">{it.tail}</span>
+                        </Show>
                         <Show when={it.checked}>
                           <span class="text-accent">✓</span>
                         </Show>
@@ -220,11 +240,43 @@ export function Menu(props: {
 
 const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[]; anchor: Element | null; box: Box | null } | null>(null)
 
-export function openContextMenu(e: MouseEvent, items: MenuItem[]) {
-  e.preventDefault()
-  const raw = e.target instanceof Element ? e.target : null
-  const anchor = raw?.closest('a,button,[tabindex]') ?? (e.currentTarget instanceof Element ? e.currentTarget : raw)
-  setCtx({ x: e.clientX, y: e.clientY, items, anchor, box: anchor ? boxOf(anchor) : null })
+const NO_LONG_PRESS =
+  typeof navigator !== 'undefined' &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1))
+const LONG_PRESS_MS = 500
+
+export function contextMenu(items: () => MenuItem[]) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let held = false
+  const open = (at: { target: EventTarget | null; clientX: number; clientY: number }) => {
+    const raw = at.target instanceof Element ? at.target : null
+    const anchor = raw?.closest('a,button,[tabindex]') ?? raw
+    setCtx({ x: at.clientX, y: at.clientY, items: items(), anchor, box: anchor ? boxOf(anchor) : null })
+  }
+  const stop = () => clearTimeout(timer)
+  onCleanup(stop)
+  return {
+    onContextMenu: (e: MouseEvent) => {
+      e.preventDefault()
+      open(e)
+    },
+    onTouchStart: (e: TouchEvent) => {
+      stop()
+      held = false
+      const touch = e.touches[0]
+      if (!NO_LONG_PRESS || !touch || e.touches.length > 1) return
+      timer = setTimeout(() => {
+        held = true
+        open(touch)
+      }, LONG_PRESS_MS)
+    },
+    onTouchMove: stop,
+    onTouchCancel: stop,
+    onTouchEnd: (e: TouchEvent) => {
+      stop()
+      if (held) e.preventDefault()
+    },
+  }
 }
 
 export function ContextMenuHost() {

@@ -400,7 +400,7 @@ export function PhonePanel() {
       <Match when={status() === 'failed'}>
         <Notice
           title="The phone didn't start"
-          text={`Check that ${providerLabel(state.phone?.provider)} is connected in Settings, under Keys, then try again.`}
+          text={`Check that ${providerLabel(state.phone?.provider)} is connected in Settings, under Accounts, then try again.`}
         >
           <Btn
             kind="primary"

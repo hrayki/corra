@@ -215,6 +215,7 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
             .collect();
         before.remove("secrets");
         before.remove("swarms");
+        before.remove("limit_readings");
         let workers = before.remove("swarm_workers");
         let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
@@ -227,6 +228,9 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         }
         if let Some(moving) = before.get_mut("moving").filter(|_| version < 44) {
             *moving = after["threads"];
+        }
+        if let Some(revisions) = before.get_mut("usage_revision") {
+            *revisions = 1;
         }
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
@@ -1626,52 +1630,6 @@ async fn reasoning_tokens_of_turns_counted_before_they_were_kept_are_kept() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(kept, [("t1".to_string(), 77)]);
-}
-
-#[tokio::test]
-async fn the_last_limit_reading_of_each_agent_starts_its_history() {
-    let dir = fixture_of("corra-v37.db");
-    let path = dir.path().join("corra.db");
-    let reading = json!({ "agent": "claude", "updated_at": 1_764_000_000_000_i64, "refreshable": false, "windows": [
-        { "key": "five_hour", "label": "5-hour", "used_pct": 34.0, "resets_at": 1_764_003_600_000_i64, "blocked": false },
-        { "key": "seven_day", "label": "Weekly", "used_pct": 100.0, "blocked": true }
-    ] });
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE usage_readings SET reading = ?1 WHERE agent = 'claude'",
-            [reading.to_string()],
-        )
-        .unwrap();
-    let hub = migrate(dir.path()).await;
-    let report = hub
-        .db()
-        .usage_report(
-            corra_proto::app::UsageRange::All,
-            Default::default(),
-            None,
-            None,
-            1_764_000_000_001,
-        )
-        .await
-        .unwrap();
-    let kept: Vec<String> = report
-        .limits
-        .iter()
-        .map(|r| {
-            format!(
-                "{} {:?} {:?} {} {}",
-                r.window, r.used_pct, r.resets_at, r.blocked, r.at
-            )
-        })
-        .collect();
-    assert_eq!(
-        kept,
-        [
-            "five_hour Some(34.0) Some(1764003600000) false 1764000000000",
-            "seven_day Some(100.0) None true 1764000000000",
-        ]
-    );
 }
 
 #[tokio::test]

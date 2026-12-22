@@ -15,3 +15,16 @@ export function lastSentBy(threads: Thread[], sent: Record<string, number>, grou
 
 export const newestSentFirst = (sent: Record<string, number>) => (a: Thread, b: Thread) =>
   lastSentAt(b, sent) - lastSentAt(a, sent) || a.id.localeCompare(b.id)
+
+export function byProject(open: Thread[], all: Thread[], sent: Record<string, number>, nameOf: (t: Thread) => string) {
+  const last = lastSentBy(all, sent, nameOf)
+  const lists = new Map<string, Thread[]>()
+  for (const t of open) {
+    const list = lists.get(nameOf(t))
+    if (list) list.push(t)
+    else lists.set(nameOf(t), [t])
+  }
+  return [...lists]
+    .map(([name, list]) => ({ name, open: list.sort(newestSentFirst(sent)) }))
+    .sort((a, b) => (last.get(b.name) ?? 0) - (last.get(a.name) ?? 0) || a.name.localeCompare(b.name))
+}

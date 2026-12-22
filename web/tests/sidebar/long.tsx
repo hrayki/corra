@@ -1,6 +1,7 @@
 import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
+import { ContextMenuHost } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
@@ -85,4 +86,24 @@ window.addEventListener('work-thread', (e) => {
   setState('working', id, { agents: 1, commands: 0 })
 })
 
-render(() => <Sidebar />, document.getElementById('root')!)
+window.addEventListener('lose-hub', (e) => {
+  const linked = idOf(e) === 'linked'
+  setState({
+    hub: 'open',
+    hubUpdate: { version: '9.9.9', changes: 'https://example.com' },
+    connection: linked ? 'runner-linked' : 'hub',
+    conn: linked ? 'open' : 'closed',
+    connDown: !linked,
+  })
+  setState('local', { connected: linked, hubConnected: false, unsynced: 3 })
+})
+
+render(
+  () => (
+    <>
+      <ContextMenuHost />
+      <Sidebar />
+    </>
+  ),
+  document.getElementById('root')!,
+)
