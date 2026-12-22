@@ -61,7 +61,7 @@ function Sending(props: { parts: InputPart[] }) {
       <Show when={props.parts.some((x) => x.type === 'text')}>
         <div
           data-ui="user-message"
-          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap opacity-60"
+          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap opacity-60"
         >
           <For each={props.parts}>{(x) => x.type === 'text' && <span>{x.text}</span>}</For>
         </div>
