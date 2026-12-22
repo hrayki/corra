@@ -9,14 +9,14 @@ import { isAwake } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
-import type { InputPart } from '../proto/InputPart'
-import { openRequest, type TurnView } from '../lib/timeline'
+import type { Pending } from '../lib/model'
+import { openRequest, unanswered, type TurnView } from '../lib/timeline'
 import { askedFor } from './Requests'
 import { LazyPane } from './controls'
+import { PanelCorner } from './PanelToggle'
 import { ThreadHeader } from './ThreadHeader'
 import { ThreadSides } from './ThreadSides'
 import type { MenuItem } from './menus'
-import { Thumbs } from './pictures'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
 import { refreshChanges } from '../lib/changes'
@@ -38,26 +38,11 @@ function rememberPlace(thread: string, place: ThreadPlace) {
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
   const before = turns[i - 1]
-  if (!before || !t.error || t.error !== before.error || t.input.length) return false
+  if (!t || !before || !t.error || t.error !== before.error || t.input.length) return false
   return t.entries.every((e) => (e.type === 'notice' && e.text === t.error) || (e.type === 'item' && !!e.item.parent))
 }
 
-function Sending(props: { parts: InputPart[] }) {
-  return (
-    <div class="flex flex-col items-end gap-1 pb-4">
-      <Thumbs parts={props.parts} class="mb-1 opacity-60" />
-      <Show when={props.parts.some((x) => x.type === 'text')}>
-        <div
-          data-ui="user-message"
-          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap opacity-60"
-        >
-          <For each={props.parts}>{(x) => x.type === 'text' && <span>{x.text}</span>}</For>
-        </div>
-      </Show>
-      <div class="text-[12px] text-faint">Sending</div>
-    </div>
-  )
-}
+const asTurn = (p: Pending): TurnView => ({ id: p.client, input: p.parts, settings: {}, started: p.at, entries: [], after: [] })
 
 export function ThreadPane(props: { id: string }) {
   openThread(props.id)
@@ -73,6 +58,27 @@ export function ThreadPane(props: { id: string }) {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home
     return home && c.startsWith('~/') ? home + c.slice(1) : c
+  }
+
+  const turnsById = createMemo(() => new Map((view()?.turns ?? []).map((t) => [t.id, t])))
+  const sending = createMemo(() => (state.pending[props.id] ?? []).filter((p) => !p.queued))
+  const starts = createMemo(() => {
+    const last = view()?.turns.at(-1)
+    const first = sending()[0]
+    return last && !last.outcome && last.id !== first?.client ? undefined : first
+  })
+  const rows = createMemo(() => {
+    const first = starts()
+    return [...new Set(first ? [...turnsById().keys(), first.client] : turnsById().keys())]
+  })
+  const doing = () => {
+    if (thread()?.status !== 'starting') return starts() && !turnsById().has(starts()!.client) ? 'Sending' : 'Working'
+    const stage = state.projectStatus[thread()!.project]?.stage
+    return stage ?? (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')
+  }
+  const saysDoing = () => {
+    const last = view()?.turns.at(-1)
+    return !!starts() || (!!last && unanswered(last))
   }
 
   let scroller!: HTMLDivElement
@@ -366,8 +372,18 @@ export function ThreadPane(props: { id: string }) {
               onTouchMove={touched}
               onPointerDown={touched}
               onKeyDown={touched}
-              class="@container/chat h-full overflow-y-auto"
+              class="h-full overflow-y-auto [container:chat/size]"
             >
+              <Show when={besideChat().sides !== 'none'}>
+                <ThreadSides
+                  thread={props.id}
+                  facts={facts}
+                  scroller={() => scroller}
+                  onFind={find.show}
+                  onError={setError}
+                  onJump={() => setStick(false)}
+                />
+              </Show>
               <div ref={pin} class="mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6">
                 <Show when={earlier()}>
                   <div class="pb-7 text-center">
@@ -381,7 +397,7 @@ export function ThreadPane(props: { id: string }) {
                     </button>
                   </div>
                 </Show>
-                <Show when={!view() && state.loading[props.id]}>
+                <Show when={!view() && state.loading[props.id] && !starts()}>
                   <div class="space-y-6 py-4" aria-label="Loading thread">
                     <div class="flex justify-end">
                       <div class="h-10 w-56 rounded-2xl rounded-br-md bg-panel pulse" />
@@ -400,28 +416,40 @@ export function ThreadPane(props: { id: string }) {
                     </div>
                   )}
                 </For>
-                <For each={view()?.turns ?? []}>
-                  {(t, i) => {
+                <For each={rows()}>
+                  {(id, i) => {
+                    const t = createMemo<TurnView>((was) => {
+                      const known = turnsById().get(id)
+                      const p = starts()
+                      return p?.client === id ? { ...asTurn(p), entries: known?.entries ?? [] } : (known ?? was!)
+                    })
+                    const last = () => i() === rows().length - 1
                     const showDay = () => {
-                      if (!t.started) return false
-                      const turns = view()?.turns ?? []
+                      if (!t().started) return false
                       if (i() === 0) return true
-                      const prev = turns[i() - 1]
-                      return !prev?.started || dayKey(prev.started) !== dayKey(t.started)
+                      const prev = turnsById().get(rows()[i() - 1])
+                      return !prev?.started || dayKey(prev.started) !== dayKey(t().started)
                     }
                     return (
                       <>
                         <Show when={showDay()}>
                           <div class="mb-5 flex items-center gap-3 text-[11.5px] font-medium text-faint">
                             <span class="h-px flex-1 bg-line/70" />
-                            <span>{dayLabel(t.started)}</span>
+                            <span>{dayLabel(t().started)}</span>
                             <span class="h-px flex-1 bg-line/70" />
                           </div>
                         </Show>
-                        <Show when={!repeatsError(view()!.turns, i())}>
-                          <TurnBlock thread={props.id} turn={t} last={i() === (view()?.turns.length ?? 0) - 1} cwd={cwd()} />
+                        <Show when={!repeatsError(view()?.turns ?? [], i())}>
+                          <TurnBlock
+                            thread={props.id}
+                            turn={t()}
+                            last={last()}
+                            cwd={cwd()}
+                            doing={doing()}
+                            sending={last() ? sending().filter((p) => p !== starts()) : undefined}
+                          />
                         </Show>
-                        <For each={t.after}>
+                        <For each={t().after}>
                           {(e) => (
                             <div class="pb-4">
                               <EntryView thread={props.id} entry={e} />
@@ -432,12 +460,10 @@ export function ThreadPane(props: { id: string }) {
                     )
                   }}
                 </For>
-                <For each={(state.pending[props.id] ?? []).filter((p) => !p.queued)}>{(p) => <Sending parts={p.parts} />}</For>
-                <Show when={thread()!.status === 'starting'}>
+                <Show when={thread()!.status === 'starting' && !saysDoing()}>
                   <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
                     <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
-                    {state.projectStatus[thread()!.project]?.stage ??
-                      (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')}
+                    {doing()}
                   </div>
                 </Show>
                 <Show
@@ -455,14 +481,7 @@ export function ThreadPane(props: { id: string }) {
               </div>
             </div>
             <Show when={besideChat().sides !== 'none'}>
-              <ThreadSides
-                thread={props.id}
-                facts={facts}
-                scroller={() => scroller}
-                onFind={find.show}
-                onError={setError}
-                onJump={() => setStick(false)}
-              />
+              <PanelCorner thread={props.id} />
             </Show>
           </div>
           <Show when={!stick() && !(asking() && askSeen())}>

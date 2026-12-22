@@ -101,7 +101,7 @@ function Peeked(props: Props) {
   return (
     <section
       aria-label="Your messages"
-      class="absolute top-0 -left-2 z-10 flex max-h-[min(26rem,calc(100vh-12rem))] w-80 flex-col rounded-xl border border-line bg-raised shadow-[var(--shadow)]"
+      class="absolute top-0 -left-2 z-10 flex max-h-[min(26rem,calc(100cqh-1.5rem))] w-80 flex-col rounded-xl border border-line bg-raised shadow-[var(--shadow)]"
     >
       <h2 class="shrink-0 px-4 pt-3 pb-1 text-[12px] font-medium text-faint">Your messages</h2>
       <div ref={list} class="relative min-h-0 overflow-y-auto px-1.5 pb-1.5 text-[13px]">

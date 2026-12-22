@@ -47,7 +47,7 @@ export type LiveStatus = {
 
 export type DraftRestore = { parts: InputPart[][]; replace: boolean }
 
-export type Pending = { id: number; parts: InputPart[]; queued: boolean; client?: string }
+export type Pending = { id: number; parts: InputPart[]; queued: boolean; client: string; at: number }
 
 export type State = {
   hub: HubPhase
@@ -358,25 +358,13 @@ export function reduce(s: State, m: StateMessage) {
   }
 }
 
-export const userMessages = (events: StoredEvent[]) =>
-  new Set(events.flatMap((e) => (e.kind === 'item_completed' && e.item.type === 'user_message' ? [e.item.id] : [])))
+const confirmedBy = (e: StoredEvent) =>
+  e.kind === 'turn_started' ? e.turn : e.kind === 'item_completed' && e.item.type === 'user_message' ? e.item.id.replace(/:input$/, '') : ''
 
-export function takeEvents(s: State, thread: string, seen: Set<string>, fresh: StoredEvent[]) {
-  let arrived = 0
-  for (const e of fresh)
-    if (e.kind === 'item_completed' && e.item.type === 'user_message' && !seen.has(e.item.id)) {
-      seen.add(e.item.id)
-      arrived++
-    }
-  const pending = s.pending[thread]
-  if (arrived && pending?.length) {
-    const gone = new Set(
-      pending
-        .filter((p) => !p.queued)
-        .slice(0, arrived)
-        .map((p) => p.id),
-    )
-    s.pending[thread] = pending.filter((p) => !gone.has(p.id))
+export function takeEvents(s: State, thread: string, fresh: StoredEvent[]) {
+  if (s.pending[thread]?.length) {
+    const confirmed = new Set(fresh.map(confirmedBy))
+    s.pending[thread] = s.pending[thread].filter((p) => p.queued || !confirmed.has(p.client))
   }
   s.views[thread] ??= emptyView()
   for (const e of fresh) apply(s.views[thread], e)

@@ -327,13 +327,11 @@ test('a folded window loads its folded steps only when something needs them', as
     const before = {
       seqs: api.eventsOf('th-fold').map((e) => e.seq),
       entries: api.entriesOf('th-fold'),
-      fold: api.foldAt('th-fold', 3)?.steps ?? null,
     }
-    await api.ensureEvent('th-fold', 3)
+    await api.loadFold('th-fold', { turn: 't-fold', at: 0, steps: 2, ranges: [{ from_seq: 3, to_seq: 4 }] })
     const after = {
       seqs: api.eventsOf('th-fold').map((e) => e.seq),
       entries: api.entriesOf('th-fold'),
-      fold: api.foldAt('th-fold', 3)?.steps ?? null,
     }
     api.closeThread('th-fold')
     api.disconnect()
@@ -345,14 +343,12 @@ test('a folded window loads its folded steps only when something needs them', as
     ['fold', 2],
     ['item', 'answer'],
   ])
-  assert.equal(result.before.fold, 2)
   assert.deepEqual(result.after.seqs, [1, 2, 3, 4, 6, 7])
   assert.deepEqual(result.after.entries, [
     ['item', 'a'],
     ['item', 'b'],
     ['item', 'answer'],
   ])
-  assert.equal(result.after.fold, null)
   assert.deepEqual(fetched, [[{ from_seq: 3, to_seq: 4 }]])
   await page.close()
 })
@@ -420,7 +416,7 @@ test('a cached folded window paints its fold and loads it again', async () => {
         await new Promise((r) => requestAnimationFrame(() => r(undefined)))
       }
       const before = api.entriesOf('th-cache-fold')
-      await api.ensureEvent('th-cache-fold', 3)
+      await api.loadFold('th-cache-fold', folds[0])
       const after = api.eventsOf('th-cache-fold').map((e) => e.seq)
       api.closeThread('th-cache-fold')
       api.disconnect()
@@ -649,7 +645,7 @@ test('inactive thread history is bounded while active and folding threads stay a
   const after = await page.evaluate(async () => {
     const api = window.feedApi
     for (let i = 0; i < 120; i++) {
-      if (!api.foldAt('th-fold', 3)) break
+      if (!api.entriesOf('th-fold').some(([type]) => type === 'fold')) break
       await new Promise((r) => requestAnimationFrame(() => r(undefined)))
     }
     const foldSeqs = api.eventsOf('th-fold').map((e) => e.seq)

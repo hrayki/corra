@@ -40,7 +40,6 @@ type Route = {
   events: StoredEvent[]
   folds?: FoldBlock[]
   hidden: StoredEvent[]
-  find?: { seq: number; n: number }
 }
 
 async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknown) => void) => Promise<void>) {
@@ -74,8 +73,6 @@ async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknow
       } else if (msg.op === 'fold_events') {
         fetches.push(msg.ranges ?? [])
         ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: route.hidden }))
-      } else if (msg.op === 'find') {
-        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { capped: false, hits: route.find ? [route.find] : [] } }))
       } else if (msg.op === 'usage_stats' || msg.op === 'changes') {
         ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: {} }))
       }
@@ -144,54 +141,10 @@ test('unfolding a completed turn fetches its steps and keeps the fold open', asy
     await page.getByRole('button', { name: /2 steps/ }).click()
     await page.getByText('echo a').waitFor()
     assert.equal(await page.locator('[data-ui="tool-call"]').count(), 2)
+    assert.equal(await page.getByText('Done.').isVisible(), true, 'the reply under the fold is gone')
     assert.equal(await page.getByRole('button', { name: /2 steps/ }).getAttribute('aria-expanded'), 'true')
   })
   assert.deepEqual(fetches, [[{ from_seq: 3, to_seq: 4 }]])
-})
-
-test('Find unfolds the fold holding its match and loads the hidden message', async () => {
-  const route: Route = {
-    thread: 'a',
-    events: [
-      { seq: 1, ts: 1, kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} },
-      {
-        seq: 2,
-        ts: 2,
-        kind: 'item_completed',
-        turn: 't1',
-        item: { id: 't1:input', type: 'user_message', content: [{ type: 'text', text: 'go' }] },
-      },
-      { seq: 5, ts: 5, kind: 'item_completed', turn: 't1', item: { id: 'answer', type: 'agent_message', text: 'Done.' } },
-      { seq: 6, ts: 6, kind: 'turn_completed', turn: 't1', outcome: 'completed' },
-    ],
-    folds: [{ turn: 't1', at: 0, steps: 1, ranges: [{ from_seq: 3, to_seq: 4 }] }],
-    hidden: [
-      { seq: 3, ts: 3, kind: 'item_completed', turn: 't1', item: { id: 'mid', type: 'agent_message', text: 'hidden zebra' } },
-      {
-        seq: 4,
-        ts: 4,
-        kind: 'item_completed',
-        turn: 't1',
-        item: {
-          id: 'a',
-          type: 'tool_call',
-          name: 'Bash',
-          input: { command: 'echo a' },
-          output: { text: 'a', is_error: false },
-          status: 'completed',
-        },
-      },
-    ],
-    find: { seq: 3, n: 1 },
-  }
-  await withFoldedPage(route, async (page) => {
-    await page.getByText('Done.').waitFor()
-    await page.keyboard.press('Control+f')
-    await page.getByPlaceholder('Find in thread').fill('zebra')
-    await page.getByText('hidden zebra').waitFor()
-    assert.equal(await page.getByText('hidden zebra').isVisible(), true)
-    assert.equal(await page.locator('[data-ui="tool-call"]').count(), 1)
-  })
 })
 
 test('a running turn folds finished steps and streams its current step whole', async () => {

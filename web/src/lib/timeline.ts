@@ -66,6 +66,10 @@ export type TurnView = {
   unread?: boolean
 }
 
+export const isSaid = (e: Entry) => e.type === 'item' && e.item.body.type === 'user_message'
+
+export const unanswered = (t: TurnView) => !t.outcome && t.entries.every(isSaid)
+
 export type ThreadView = {
   lastSeq: number
   partial?: boolean
@@ -88,8 +92,6 @@ export const isWork = (e: Entry) =>
 
 export const foldKey = (fold: { turn: string; ranges: FoldRange[] }) =>
   `${fold.turn}:${fold.ranges.map((r) => `${r.from_seq}-${r.to_seq}`).join(',')}`
-
-export const foldHasSeq = (fold: { ranges: FoldRange[] }, seq: number) => fold.ranges.some((r) => seq >= r.from_seq && seq <= r.to_seq)
 
 const isThought = (e: Entry) => e.type === 'item' && e.item.body.type === 'reasoning'
 
@@ -122,30 +124,32 @@ export function askedBy(v: ThreadView | undefined, request: AgentRequest): strin
   return agent.body.subagent?.description || 'unnamed'
 }
 
-export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
+export type Part = { type: 'entry'; entry: Entry } | { type: 'work'; entries: Entry[] }
 
-export function folds(turn: string, entries: Entry[]): Fold[] {
-  const out: Fold[] = []
-  let lead: Entry | undefined
-  let cur: Entry[] = []
-  const close = () => {
-    let end = cur.length
-    while (end > 0 && isThought(cur[end - 1])) end--
-    const body = end > 0 ? cur.slice(0, end) : []
-    const trailing = cur.slice(end)
-    let last = -1
-    body.forEach((e, i) => {
-      if (isWork(e)) last = i
-    })
-    out.push({ lead, work: [...body.slice(0, last + 1), ...trailing], rest: body.slice(last + 1) })
+export function parts(entries: Entry[], done: boolean): Part[] {
+  const work = entries.map(isWork)
+  if (done) for (let i = entries.length - 2; i >= 0; i--) work[i] ||= entries[i].type === 'notice' && work[i + 1]
+  const out: Part[] = []
+  let from = 0
+  const tuck = () => {
+    const last = out.at(-1)
+    if (!done || out.length - from < 2 || last?.type !== 'work' || !last.entries.every(isThought)) return
+    out.pop()
+    const before = out.slice(from).findLast((p) => p.type === 'work')
+    if (before) before.entries.push(...last.entries)
+    else out.splice(from, 0, last)
   }
-  for (const e of entries)
-    if ((e.type === 'item' && e.item.body.type === 'user_message' && e.item.id !== `${turn}:input`) || isCompaction(e)) {
-      close()
-      lead = e
-      cur = []
-    } else cur.push(e)
-  close()
+  entries.forEach((entry, i) => {
+    const run = out.at(-1)
+    if (!work[i]) {
+      const splits = isSaid(entry) || isCompaction(entry)
+      if (splits) tuck()
+      out.push({ type: 'entry', entry })
+      if (splits) from = out.length
+    } else if (run?.type === 'work') run.entries.push(entry)
+    else out.push({ type: 'work', entries: [entry] })
+  })
+  tuck()
   return out
 }
 

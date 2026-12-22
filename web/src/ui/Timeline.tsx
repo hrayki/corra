@@ -19,17 +19,20 @@ import { state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import {
-  folds,
   hubNote,
   isCompactCommand,
   isCompaction,
-  isWork,
+  isSaid,
+  parts,
+  unanswered,
   type Entry,
   type ItemView,
+  type Part,
   type RequestView,
   type TurnView,
 } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
+import type { Pending } from '../lib/model'
 import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
 import { setPanel } from '../lib/panel'
 import { Btn } from './controls'
@@ -48,6 +51,9 @@ import { download, downloadStarting, startingLabel } from '../lib/download'
 
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
+const stepsOf = (p: Part) => (p.type === 'work' ? p.entries : undefined)
+const entryOf = (p: Part) => (p.type === 'entry' ? p.entry : undefined)
+
 const worked = (outcome?: string) => (outcome === 'interrupted' ? 'Stopped after' : 'Worked for')
 
 export function TurnBlock(props: {
@@ -58,6 +64,8 @@ export function TurnBlock(props: {
   root?: string
   kids?: Map<string, ItemView[]>
   readonly?: boolean
+  doing?: string
+  sending?: Pending[]
 }) {
   const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
   const children = createMemo(() => {
@@ -76,8 +84,8 @@ export function TurnBlock(props: {
   const compactOnly = createMemo(
     () => isCompactCommand(props.turn.input) && props.turn.entries.every((e) => isCompaction(e) || e.type === 'notice'),
   )
-  const parts = createMemo(() => folds(props.turn.id, top()))
-  const firstFold = () => parts().findIndex((p) => p.work.length > 0)
+  const shown = createMemo(() => parts(top(), done()))
+  const latest = () => (done() ? -1 : shown().findLastIndex((p) => p.type === 'work' || !isSaid(p.entry)))
   const stepsIn = (es: Entry[]) => {
     let n = 0
     const walk = (items: ItemView[]) => {
@@ -95,34 +103,11 @@ export function TurnBlock(props: {
     }
     return n
   }
-  const foldLabel = (i: number, lead?: Entry) => {
-    if (i === firstFold()) return `${worked(props.turn.outcome)} ${took()}`
-    const at = lead?.type === 'item' ? lead.item.at : undefined
-    return at && props.turn.ended ? `Continued for ${duration(props.turn.ended - at)}` : 'Continued'
-  }
   const took = () => (props.turn.ended && props.turn.started ? duration(props.turn.ended - props.turn.started) : '')
-  const showTook = () => firstFold() < 0 && took()
   const changes = createMemo(() => {
     const files = (props.turn.checkpoint ?? []).flatMap((r) => r.files.map((f) => ({ ...f, repo: r.repo })))
     if (!files.length) return undefined
     return { files, added: files.reduce((a, f) => a + f.added, 0), removed: files.reduce((a, f) => a + f.removed, 0) }
-  })
-  const segments = createMemo(() => {
-    const heads: Entry[] = []
-    const runs = new Map<Entry, Entry[]>()
-    let run: Entry[] | undefined
-    for (const e of top()) {
-      if (!isWork(e)) {
-        heads.push(e)
-        run = undefined
-      } else if (run) run.push(e)
-      else {
-        run = [e]
-        heads.push(e)
-        runs.set(e, run)
-      }
-    }
-    return { heads, runs }
   })
   const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} ended={done()} />
   const sought = () => {
@@ -152,62 +137,37 @@ export function TurnBlock(props: {
       </Show>
       <Show when={!done() || top().length > 0}>
         <div class="space-y-3">
-          <Show
-            when={done()}
-            fallback={
-              <>
-                <Index each={segments().heads}>
-                  {(head, i) => (
-                    <Show when={segments().runs.get(head())} fallback={render(head())}>
-                      {(run) => <Steps thread={props.thread} entries={run()} current={i === segments().heads.length - 1} render={render} />}
-                    </Show>
-                  )}
-                </Index>
-                <Show when={props.last && segments().heads.length === 0 && state.threads[props.thread]?.status !== 'starting'}>
-                  <Show
-                    when={compactOnly()}
-                    fallback={
-                      <div class="flex items-center gap-2 text-[13px] text-mute">
-                        <span class="size-2 rounded-full bg-accent pulse" />
-                        Working
-                      </div>
-                    }
-                  >
-                    <CompactionLine running since={props.turn.started} />
+          <Index each={shown()}>
+            {(p, i) => (
+              <Show
+                when={stepsOf(p())}
+                fallback={
+                  <Show when={entryOf(p())} keyed>
+                    {render}
                   </Show>
-                </Show>
-              </>
-            }
-          >
-            <Index each={parts()}>
-              {(p, i) => (
-                <>
-                  <Show when={p().lead}>{(l) => render(l())}</Show>
-                  <Show when={p().work.length > 0}>
-                    <div>
-                      <FoldCore
-                        thread={props.thread}
-                        label={
-                          <>
-                            {foldLabel(i, p().lead)}
-                            <Show when={stepsIn(p().work) > 0}>
-                              <span class="text-faint">
-                                {' '}
-                                · {stepsIn(p().work)} {stepsIn(p().work) === 1 ? 'step' : 'steps'}
-                              </span>
-                            </Show>
-                          </>
-                        }
-                        entries={() => p().work}
-                        live={false}
-                        render={render}
-                      />
-                    </div>
-                  </Show>
-                  <For each={p().rest}>{render}</For>
-                </>
-              )}
-            </Index>
+                }
+              >
+                {(run) => (
+                  <Steps thread={props.thread} entries={run()} current={i === latest()} live={!done()} count={stepsIn} render={render} />
+                )}
+              </Show>
+            )}
+          </Index>
+          <Show when={!done()}>
+            <For each={props.sending}>{(p) => <Said parts={p.parts} note="Sending" />}</For>
+            <Show when={props.last && unanswered(props.turn)}>
+              <Show
+                when={compactOnly()}
+                fallback={
+                  <div class="flex min-h-6 items-center gap-2 text-[13px] text-mute">
+                    <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
+                    {props.doing ?? 'Working'}
+                  </div>
+                }
+              >
+                <CompactionLine running since={props.turn.started} />
+              </Show>
+            </Show>
           </Show>
         </div>
       </Show>
@@ -302,9 +262,9 @@ export function TurnBlock(props: {
           </div>
         )}
       </Show>
-      <Show when={done() && !compactOnly() && top().length > 0 && (props.turn.ended || showTook())}>
+      <Show when={done() && !compactOnly() && top().length > 0 && (props.turn.ended || took())}>
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
-          <Show when={showTook()}>
+          <Show when={took()}>
             <span>
               {worked(props.turn.outcome)} {took()}
             </span>
@@ -312,7 +272,7 @@ export function TurnBlock(props: {
           <Show when={props.turn.ended}>
             {(ts) => (
               <time class={`num ${stamp}`} title={fullTimestamp(ts())}>
-                <Show when={firstFold() < 0 && took()}>· </Show>
+                <Show when={took()}>· </Show>
                 {timeOfDay(ts())}
               </time>
             )}
@@ -340,10 +300,6 @@ function FoldCore(props: { thread: string; label: JSX.Element; entries: () => En
       .catch((e) => setFailure(errorText(e)))
       .finally(() => setLoading(false))
   }
-  createEffect(() => {
-    const t = findTarget()
-    if (t && t.thread === props.thread && holds(props.entries(), t.item)) setOpen(true)
-  })
   createEffect(() => {
     if (open() && pending() && !loading() && !failure()) fetch()
   })
@@ -386,10 +342,16 @@ function FoldCore(props: { thread: string; label: JSX.Element; entries: () => En
   )
 }
 
-function Steps(props: { thread: string; entries: Entry[]; current: boolean; render: (e: Entry) => JSX.Element }) {
+function Steps(props: {
+  thread: string
+  entries: Entry[]
+  current: boolean
+  live: boolean
+  count: (es: Entry[]) => number
+  render: (e: Entry) => JSX.Element
+}) {
   const folded = () => (props.current ? props.entries.slice(0, -1) : props.entries)
-  const count = () =>
-    folded().reduce((n, e) => n + (e.type === 'fold' ? e.fold.steps : e.type === 'item' && e.item.body.type === 'tool_call' ? 1 : 0), 0)
+  const count = () => props.count(folded())
   return (
     <div class="space-y-2.5">
       <Show when={folded().length > 0}>
@@ -398,7 +360,7 @@ function Steps(props: { thread: string; entries: Entry[]; current: boolean; rend
             thread={props.thread}
             label={count() === 0 ? 'Thought' : `${count()} ${count() === 1 ? 'step' : 'steps'}`}
             entries={folded}
-            live
+            live={props.live}
             render={props.render}
           />
         </div>
@@ -514,6 +476,35 @@ function HubNote(props: { text: string; find?: string }) {
       <div class="min-w-0 flex-1 [&_.md]:text-[13px]">
         <Markdown text={props.text} find={props.find} />
       </div>
+    </div>
+  )
+}
+
+function Said(props: { parts: InputPart[]; at?: number; note?: string; find?: string; children?: JSX.Element }) {
+  const line = 'num pr-0.5 text-[11.5px] text-faint'
+  return (
+    <div class="flex flex-col items-end gap-1">
+      <Thumbs parts={props.parts} class="mb-1" />
+      <Show when={props.parts.some((p) => p.type === 'text')}>
+        <div
+          data-ui="user-message"
+          data-find={props.find}
+          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
+        >
+          <For each={props.parts}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
+        </div>
+      </Show>
+      <Show when={props.note}>
+        <span class={line}>{props.note}</span>
+      </Show>
+      <Show when={props.at}>
+        {(ts) => (
+          <time class={`${line} ${stamp}`} title={fullTimestamp(ts())}>
+            {timeOfDay(ts())}
+          </time>
+        )}
+      </Show>
+      {props.children}
     </div>
   )
 }
@@ -784,28 +775,11 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />
       </Match>
       <Match when={b().type === 'user_message'}>
-        <div class="flex flex-col items-end gap-1">
-          <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
-          <Show when={(b() as { content: InputPart[] }).content.some((p) => p.type === 'text')}>
-            <div
-              data-ui="user-message"
-              data-find={found()}
-              class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
-            >
-              <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
-            </div>
-          </Show>
-          <Show when={props.item.at}>
-            {(ts) => (
-              <time class={`num pr-0.5 text-[11.5px] text-faint ${stamp}`} title={fullTimestamp(ts())}>
-                {timeOfDay(ts())}
-              </time>
-            )}
-          </Show>
+        <Said parts={(b() as { content: InputPart[] }).content} at={props.item.at} find={found()}>
           <Show when={props.item.unread && props.thread}>
             {(t) => <NotRead thread={t()} input={(b() as { content: InputPart[] }).content} />}
           </Show>
-        </div>
+        </Said>
       </Match>
     </Switch>
   )

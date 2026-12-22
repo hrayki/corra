@@ -29,6 +29,8 @@ import { createPeek } from './peek'
 import { StatusMark } from './status'
 import { ThreadCost, ThreadUsage } from './ThreadUsage'
 
+export const fits = 'max-h-[calc(100cqh-1.25rem)] overflow-y-auto'
+
 const card = 'rounded-xl border border-line bg-raised text-[13px]'
 const row = 'flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
 const link = `${row} hover:bg-ink/[0.04]`
@@ -258,7 +260,7 @@ export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onErr
       </button>
       <Show when={full.open()}>
         <div class="absolute top-0 right-0 z-10 w-[264px]">
-          <ThreadCard {...props} onPopover={full.hold} class="shadow-[var(--shadow)]" />
+          <ThreadCard {...props} onPopover={full.hold} class={`${fits} shadow-[var(--shadow)]`} />
         </div>
       </Show>
     </div>

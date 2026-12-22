@@ -3,7 +3,7 @@ import ExternalLink from 'lucide-solid/icons/external-link'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import { desktop } from '../lib/bridge'
 import { poppedOut } from '../lib/layout'
-import { lastTab, panel, setPanel } from '../lib/panel'
+import { besideChat, lastTab, panel, setPanel } from '../lib/panel'
 import type { ThreadFacts } from '../lib/threadFacts'
 import { IconBtn } from './controls'
 
@@ -54,6 +54,19 @@ export function PopOut(props: { thread: string }) {
           <ExternalLink size={15} />
         </IconBtn>
       )}
+    </Show>
+  )
+}
+
+export function PanelCorner(props: { thread: string }) {
+  return (
+    <Show when={!panel()}>
+      <div class="absolute top-[9.5px] right-3 z-20 flex">
+        <Show when={besideChat().sides === 'full'}>
+          <PopOut thread={props.thread} />
+        </Show>
+        <PanelToggle />
+      </div>
     </Show>
   )
 }

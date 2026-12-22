@@ -22,7 +22,7 @@ before(async () => {
   await server.listen()
   base = server.resolvedUrls!.local[0]
   try {
-    browser = await chromium.launch()
+    browser = await chromium.launch({ args: ['--enable-blink-features=MiddleClickAutoscroll'] })
   } catch (e) {
     throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
   }
@@ -99,7 +99,7 @@ test('confirming a sent message does not jump the timeline when reading near the
       })
     const before = await messageTop(page, 'Reply a 4')
     await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
-    await page.evaluate(() => window.threadFixture.confirmPending('a', 1, 'ping'))
+    await page.evaluate(() => window.threadFixture.confirmPending('a', 'ping'))
     await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     const after = await messageTop(page, 'Reply a 4')
@@ -107,12 +107,49 @@ test('confirming a sent message does not jump the timeline when reading near the
     assert.ok((await fromBottom(page)) > 4, 'the timeline jumped to the bottom')
   }))
 
+test('a message stays exactly where it was sent, once, while the hub confirms it', () =>
+  withPage(async (page) => {
+    const bubbles = page.locator('[data-ui="user-message"]')
+    const settled = () => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+    const seen = async (text: string) => {
+      await settled()
+      const mine = bubbles.getByText(text, { exact: true })
+      assert.equal(await mine.count(), 1, `${text} shows ${await mine.count()} times`)
+      return { top: await messageTop(page, text), before: await messageTop(page, 'Reply a 12'), end: await fromBottom(page) }
+    }
+    await page.evaluate(() => window.threadFixture.sendPending('a', 'first'))
+    const sent = await seen('first')
+    await page.getByText('Sending', { exact: true }).waitFor()
+    const bubble = await bubbles.last().elementHandle()
+    await page.evaluate(() => window.threadFixture.startPending('a'))
+    await page.getByText('Working', { exact: true }).waitFor()
+    assert.deepEqual(await seen('first'), sent)
+    assert.equal(await bubble!.evaluate((el) => el.isConnected), true, 'the message was drawn again')
+    await page.evaluate(() => window.threadFixture.sendPending('a', 'and this'))
+    const steered = await seen('and this')
+    await page.evaluate(() => window.threadFixture.steerPending('a'))
+    await page.getByText('Sending', { exact: true }).waitFor({ state: 'detached' })
+    assert.deepEqual(await seen('and this'), steered)
+  }))
+
+test('an answer that beats the news of its turn leaves the message in place', () =>
+  withPage(async (page) => {
+    const below = async () => (await messageTop(page, 'first')) - (await messageTop(page, 'Reply a 12'))
+    await page.evaluate(() => window.threadFixture.sendPending('a', 'first'))
+    const sent = await below()
+    await page.evaluate(() => window.threadFixture.answerEarly('a', 'Early words'))
+    await page.getByText('Early words').waitFor()
+    assert.equal(await below(), sent)
+    await page.evaluate(() => window.threadFixture.startPending('a'))
+    assert.equal(await below(), sent)
+  }))
+
 test('confirming a sent message leaves a scrolled-up reader where they were', () =>
   withPage(async (page) => {
     await scrollMessageTo(page, 'Reply a 4', 40)
     const before = await messageTop(page, 'Reply a 4')
     await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
-    await page.evaluate(() => window.threadFixture.confirmPending('a', 2, 'ping'))
+    await page.evaluate(() => window.threadFixture.confirmPending('a', 'ping'))
     await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     const after = await messageTop(page, 'Reply a 4')
@@ -268,11 +305,43 @@ test('the card beside the chat steps aside while a wide block passes, and scroll
       const el = document.querySelector('.overflow-y-auto')!
       return el.scrollHeight - el.scrollTop - el.clientHeight > 150
     })
+    const top = () => page.evaluate(() => document.querySelector('.overflow-y-auto')!.scrollTop)
+    for (const side of [card, page.getByRole('navigation', { name: 'Your messages' })]) {
+      const at = (await side.boundingBox())!
+      const from = await top()
+      await page.mouse.click(at.x + 30, at.y + 20, { button: 'middle' })
+      await page.mouse.move(at.x + 30, at.y - 5)
+      await page.mouse.move(at.x + 30, 0)
+      await page.waitForFunction((from) => document.querySelector('.overflow-y-auto')!.scrollTop !== from, from)
+      await page.keyboard.press('Escape')
+    }
     await scrollMessageTo(page, 'Text above.', 40)
     await card.waitFor({ state: 'hidden' })
     assert.equal(await page.getByRole('button', { name: 'Changes, files and terminal' }).isVisible(), true)
     await scrollMessageTo(page, 'Reply w 1', 40)
     await card.waitFor({ state: 'visible' })
+  } finally {
+    await context.close()
+  }
+})
+
+test('what opens beside the chat ends above the composer, however long the draft', async () => {
+  const context = await browser.newContext({ viewport: { width: 1140, height: 640 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
+    const composer = page.locator('[data-ui="composer"]')
+    await composer.locator('textarea').fill(Array(12).fill('a line of the draft').join('\n'))
+    for (const name of ['Your messages', 'Thread details']) {
+      await page.getByRole('button', { name }).hover()
+      const opened = page.getByRole('region', { name })
+      await opened.waitFor()
+      const [a, b] = [(await opened.boundingBox())!, (await composer.boundingBox())!]
+      assert.ok(a.y + a.height <= b.y, `${name} ends at ${a.y + a.height} and the composer starts at ${b.y}`)
+      assert.ok(a.height > 100, `${name} is only ${a.height} tall`)
+      await composer.hover()
+      await opened.waitFor({ state: 'detached' })
+    }
   } finally {
     await context.close()
   }

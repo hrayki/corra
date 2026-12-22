@@ -515,31 +515,63 @@ fn is_work(e: &PlanEntry) -> bool {
     }
 }
 
-struct Group {
-    lead: Option<usize>,
+struct Run {
+    anchor: usize,
     work: Vec<usize>,
-    rest: Vec<usize>,
 }
 
-fn close_group(entries: &[PlanEntry], lead: Option<usize>, cur: Vec<usize>) -> Group {
-    let mut end = cur.len();
-    while end > 0
-        && matches!(&entries[cur[end - 1]].kind, PlanKind::Item { ty, .. } if ty == "reasoning")
-    {
-        end -= 1;
+fn is_thought(e: &PlanEntry) -> bool {
+    matches!(&e.kind, PlanKind::Item { ty, .. } if ty == "reasoning")
+}
+
+fn splits(e: &PlanEntry) -> bool {
+    match &e.kind {
+        PlanKind::Item { ty, .. } => ty == "user_message" || ty == "compaction",
+        PlanKind::Compacted => true,
+        PlanKind::Request { .. } | PlanKind::Notice { .. } => false,
     }
-    let body = &cur[..end];
-    let trailing = &cur[end..];
-    let last = body.iter().rposition(|&i| is_work(&entries[i]));
-    let (work, rest) = match last {
-        Some(last) => {
-            let mut work = body[..=last].to_vec();
-            work.extend_from_slice(trailing);
-            (work, body[last + 1..].to_vec())
+}
+
+fn completed_runs(entries: &[PlanEntry], top: &[usize]) -> Vec<Run> {
+    let mut work: Vec<bool> = top.iter().map(|&ei| is_work(&entries[ei])).collect();
+    for i in (0..top.len().saturating_sub(1)).rev() {
+        work[i] |= matches!(entries[top[i]].kind, PlanKind::Notice { .. }) && work[i + 1];
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    let mut first = 0;
+    let mut from = 0;
+    for pos in 0..=top.len() {
+        if pos < top.len() && work[pos] {
+            match runs[first..].last_mut() {
+                Some(run) if pos > from && work[pos - 1] => run.work.push(top[pos]),
+                _ => runs.push(Run {
+                    anchor: pos,
+                    work: vec![top[pos]],
+                }),
+            }
+            continue;
         }
-        None => (trailing.to_vec(), body.to_vec()),
-    };
-    Group { lead, work, rest }
+        if pos < top.len() && !splits(&entries[top[pos]]) {
+            continue;
+        }
+        let trails = pos > from
+            && work[pos - 1]
+            && runs[first..].last().is_some_and(|r| {
+                r.anchor > from && r.work.iter().all(|&ei| is_thought(&entries[ei]))
+            });
+        if trails && let Some(mut thoughts) = runs.pop() {
+            match runs[first..].last_mut() {
+                Some(run) => run.work.append(&mut thoughts.work),
+                None => {
+                    thoughts.anchor = from;
+                    runs.push(thoughts);
+                }
+            }
+        }
+        first = runs.len();
+        from = pos + 1;
+    }
+    runs
 }
 
 fn count_steps(entries: &[PlanEntry], work: &[usize]) -> u32 {
@@ -597,8 +629,7 @@ fn coalesce_ranges(mut seqs: Vec<i64>) -> Vec<FoldRange> {
 }
 
 struct PendingFold {
-    group: Option<Group>,
-    anchor: Option<usize>,
+    anchor: usize,
     steps: u32,
     hidden: Vec<i64>,
 }
@@ -631,30 +662,7 @@ fn under_hidden(
     false
 }
 
-fn completed_groups(entries: &[PlanEntry], top: &[usize], turn_id: &str) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    let mut lead: Option<usize> = None;
-    let mut cur: Vec<usize> = Vec::new();
-    for &ei in top {
-        let is_lead = match &entries[ei].kind {
-            PlanKind::Item { ty, id, .. } => {
-                (ty == "user_message" && id != &format!("{turn_id}:input")) || ty == "compaction"
-            }
-            PlanKind::Compacted => true,
-            PlanKind::Request { .. } | PlanKind::Notice { .. } => false,
-        };
-        if is_lead {
-            groups.push(close_group(entries, lead, std::mem::take(&mut cur)));
-            lead = Some(ei);
-        } else {
-            cur.push(ei);
-        }
-    }
-    groups.push(close_group(entries, lead, cur));
-    groups
-}
-
-fn group_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
+fn run_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
     work.iter().any(|&ei| match &entries[ei].kind {
         PlanKind::Item { ty, name, .. } => {
             ty == "download"
@@ -664,7 +672,7 @@ fn group_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
     })
 }
 
-fn group_hidden_seqs(
+fn run_hidden_seqs(
     entries: &[PlanEntry],
     work: &[usize],
     parents: &HashMap<String, Option<String>>,
@@ -714,28 +722,22 @@ fn last_seq_is_hidden(seqs: &[i64], last_seq: Option<i64>) -> bool {
 fn completed_pending(
     entries: &[PlanEntry],
     top: &[usize],
-    turn_id: &str,
     parents: &HashMap<String, Option<String>>,
     last_seq: Option<i64>,
 ) -> Vec<PendingFold> {
     let mut pending = Vec::new();
-    for g in completed_groups(entries, top, turn_id) {
-        if g.work.is_empty() || group_is_lifted(entries, &g.work) {
+    for run in completed_runs(entries, top) {
+        if run_is_lifted(entries, &run.work) {
             continue;
         }
-        let seqs = group_hidden_seqs(entries, &g.work, parents);
-        if seqs.is_empty() || last_seq_is_hidden(&seqs, last_seq) {
+        let hidden = run_hidden_seqs(entries, &run.work, parents);
+        if hidden.is_empty() || last_seq_is_hidden(&hidden, last_seq) {
             continue;
         }
         pending.push(PendingFold {
-            steps: count_steps(entries, &g.work),
-            hidden: seqs,
-            group: Some(Group {
-                lead: g.lead,
-                work: g.work,
-                rest: g.rest,
-            }),
-            anchor: None,
+            anchor: run.anchor,
+            steps: count_steps(entries, &run.work),
+            hidden,
         });
     }
     pending
@@ -834,46 +836,12 @@ fn running_pending(
         };
         let anchor = top_pos.get(&folded[0]).copied().unwrap_or(0);
         pending.push(PendingFold {
-            group: None,
-            anchor: Some(anchor),
+            anchor,
             steps,
             hidden,
         });
     }
     pending
-}
-
-fn completed_anchor(group: &Group, top_pos: &HashMap<usize, usize>) -> usize {
-    let rest_pos = group
-        .rest
-        .iter()
-        .filter_map(|ei| top_pos.get(ei).copied())
-        .min();
-    let lead_pos = group.lead.and_then(|ei| top_pos.get(&ei).copied());
-    let group_start = lead_pos
-        .into_iter()
-        .chain(
-            group
-                .work
-                .iter()
-                .chain(group.rest.iter())
-                .filter_map(|ei| top_pos.get(ei).copied()),
-        )
-        .min()
-        .unwrap_or(0);
-    let group_end = lead_pos
-        .map(|x| x + 1)
-        .into_iter()
-        .chain(
-            group
-                .work
-                .iter()
-                .chain(group.rest.iter())
-                .map(|ei| top_pos.get(ei).copied().unwrap_or(0) + 1),
-        )
-        .max()
-        .unwrap_or(group_start);
-    rest_pos.unwrap_or(group_end)
 }
 
 fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
@@ -894,7 +862,7 @@ fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
         }
         let parents = turn_parents(entries);
         let pending = if turn.done {
-            completed_pending(entries, &top, &turn.id, &parents, last_seq)
+            completed_pending(entries, &top, &parents, last_seq)
         } else {
             running_pending(entries, &top, &top_pos, last_seq)
         };
@@ -915,13 +883,7 @@ fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
             })
             .collect();
         for p in pending {
-            let anchor = p.anchor.unwrap_or_else(|| {
-                completed_anchor(
-                    p.group.as_ref().expect("completed fold has a group"),
-                    &top_pos,
-                )
-            });
-            let at = (0..anchor.min(top.len()))
+            let at = (0..p.anchor.min(top.len()))
                 .filter(|&pos| !hidden_top[pos])
                 .count() as u32;
             let ranges = coalesce_ranges(p.hidden.clone());
@@ -1080,6 +1042,58 @@ mod tests {
         assert_eq!(
             fetched.iter().map(|e| e.seq).collect::<Vec<_>>(),
             vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn what_the_agent_wrote_between_its_steps_never_folds() {
+        let tool = |seq: i64, id: &str| {
+            stored(
+                seq,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": id, "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "output": { "text": "src", "is_error": false }, "status": "completed" } }),
+            )
+        };
+        let says = |seq: i64, id: &str| {
+            stored(
+                seq,
+                json!({ "kind": "item_completed", "turn": "t1", "item": { "id": id, "type": "agent_message", "text": id } }),
+            )
+        };
+        let mut events = turn_prefix();
+        events.truncate(2);
+        events.extend([
+            tool(3, "a"),
+            tool(4, "b"),
+            says(5, "finding"),
+            tool(6, "c"),
+            stored(
+                7,
+                json!({ "kind": "notice", "level": "info", "text": "Retrying" }),
+            ),
+            tool(8, "d"),
+            says(9, "answer"),
+            tool(10, "e"),
+            stored(
+                11,
+                json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
+            ),
+        ]);
+        let source = MemorySource::new(events, 11);
+        let window = tail_window_if_needed(&source, new_id(), 0, 11, 4)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            window.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 5, 9, 11]
+        );
+        assert_eq!(
+            window
+                .folds
+                .unwrap()
+                .iter()
+                .map(|f| (f.at, f.steps))
+                .collect::<Vec<_>>(),
+            vec![(0, 2), (1, 2), (2, 1)]
         );
     }
 

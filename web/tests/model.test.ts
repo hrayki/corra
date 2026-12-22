@@ -1,15 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  computerLink,
-  hydrateSnapshot,
-  initialState,
-  isLocalThread,
-  reduce,
-  takeEvents,
-  userMessages,
-  type StateMessage,
-} from '../src/lib/model.ts'
+import { computerLink, hydrateSnapshot, initialState, isLocalThread, reduce, takeEvents, type StateMessage } from '../src/lib/model.ts'
 import type { LocalState } from '../src/proto/LocalState.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Project } from '../src/proto/Project.ts'
@@ -254,8 +245,8 @@ test('computerLink reads this computer from one snapshot and the runner local st
 test('a message the hub could not deliver comes back to the draft', () => {
   const s = initialState()
   s.pending['t'] = [
-    { id: 1, parts: [{ type: 'text', text: 'first' }], queued: false, client: 'a' },
-    { id: 2, parts: [{ type: 'text', text: 'second' }], queued: true, client: 'b' },
+    { id: 1, parts: [{ type: 'text', text: 'first' }], queued: false, client: 'a', at: 1 },
+    { id: 2, parts: [{ type: 'text', text: 'second' }], queued: true, client: 'b', at: 1 },
   ]
   reduce(s, { t: 'not_sent', thread: 't', client_id: 'a' })
   assert.deepEqual(
@@ -278,26 +269,24 @@ test('a queued offline message the hub rejects comes back to the draft even afte
   assert.deepEqual(s.restore['t'], { parts: [[{ type: 'text', text: 'saved offline' }]], replace: false })
 })
 
-test('a user message arriving settles the oldest message still sending', () => {
+test('a sent message settles the moment its own turn or its own words arrive, not for anyone else', () => {
   const s = initialState()
-  s.pending['t'] = [
-    { id: 1, parts: [], queued: true },
-    { id: 2, parts: [], queued: false },
-    { id: 3, parts: [], queued: false },
-  ]
+  const waiting = (id: number, client: string, queued = false) => ({ id, client, parts: [], queued, at: 1 })
+  const left = () => s.pending['t'].map((p) => p.client)
   const said = (seq: number, id: string): StoredEvent => ({
     seq,
     ts: seq,
     kind: 'item_completed',
-    turn: 'turn-1',
-    item: { id, type: 'user_message', content: [{ type: 'text', text: id }] },
+    turn: 'one',
+    item: { id: `${id}:input`, type: 'user_message', content: [{ type: 'text', text: id }] },
   })
-  const known = [said(1, 'u1')]
-  takeEvents(s, 't', userMessages(known), [said(2, 'u1'), said(3, 'u2')])
-  assert.deepEqual(
-    s.pending['t'].map((p) => p.id),
-    [1, 3],
-  )
+  s.pending['t'] = [waiting(1, 'queued', true), waiting(2, 'one'), waiting(3, 'two')]
+  takeEvents(s, 't', [said(1, 'from-my-phone')])
+  assert.deepEqual(left(), ['queued', 'one', 'two'])
+  takeEvents(s, 't', [{ seq: 2, ts: 2, kind: 'turn_started', turn: 'one', input: [{ type: 'text', text: 'one' }], settings: {} }])
+  assert.deepEqual(left(), ['queued', 'two'], 'the turn and the bubble that waits for it would both show')
+  takeEvents(s, 't', [said(3, 'one'), said(4, 'two')])
+  assert.deepEqual(left(), ['queued'])
 })
 
 test('cached snapshot hydrates before live data arrives and never overwrites a live snapshot', () => {
