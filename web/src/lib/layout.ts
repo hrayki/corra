@@ -1,6 +1,5 @@
 import { createSignal } from 'solid-js'
 import { prefs } from './prefs'
-import { bind, pressed } from './keymap'
 
 export const SIDEBAR_MIN = 216
 export const SIDEBAR_MAX = 440
@@ -22,14 +21,7 @@ export function setSidebarWidth(w: number) {
   savedWidth.set(v)
 }
 
-export function toggleSidebar(on?: boolean) {
-  const v = on ?? !collapsed()
+export function collapseSidebar(v: boolean) {
   setCollapsedRaw(v)
   prefs.sidebarCollapsed.set(v)
 }
-
-bind('global', (e) => {
-  if (!pressed(e, 'mod+b')) return false
-  toggleSidebar()
-  return true
-})

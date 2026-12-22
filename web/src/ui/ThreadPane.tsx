@@ -11,8 +11,8 @@ import { liveStatus, state, synced } from '../lib/state'
 import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
-import { lastTab, panel, setPanel, windowWidth } from '../lib/panel'
-import { poppedOut, sidebarCollapsed } from '../lib/layout'
+import { lastTab, panel, setPanel, sidebarFolded, windowWidth } from '../lib/panel'
+import { poppedOut } from '../lib/layout'
 import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
@@ -391,7 +391,7 @@ export function ThreadPane(props: { id: string }) {
       ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
       : [],
   )
-  const showActions = () => poppedOut() || sidebarCollapsed() || windowWidth() < 768
+  const showActions = () => poppedOut() || sidebarFolded() || windowWidth() < 768
 
   const [background, setBackground] = createSignal(false)
   createEffect(() => {
