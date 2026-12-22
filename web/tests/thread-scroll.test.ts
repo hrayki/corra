@@ -277,3 +277,31 @@ test('the card beside the chat steps aside while a wide block passes, and scroll
     await context.close()
   }
 })
+
+test('my messages are listed beside the chat, mark the one I am reading, and jump there', async () => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 700 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/a`)
+    const list = page.getByRole('navigation', { name: 'Your messages' })
+    const marked = (text: string) => list.locator('[aria-current="true"]').getByText(text, { exact: true }).waitFor()
+    await marked('Ask a 12')
+    assert.equal(await list.getByRole('button').count(), 12)
+    for (const text of ['Ask a 2', 'Ask a 7', 'Ask a 11']) {
+      await list.getByRole('button', { name: text, exact: true }).click()
+      await marked(text)
+      assert.equal(await page.locator('[data-ui="user-message"]').getByText(text, { exact: true }).isVisible(), true)
+    }
+    await list.getByRole('button', { name: 'Ask a 2', exact: true }).click()
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector('.overflow-y-auto')!.getBoundingClientRect()
+      const bubble = [...document.querySelectorAll('[data-ui="user-message"]')].find((el) => el.textContent === 'Ask a 2')!
+      return Math.abs(bubble.getBoundingClientRect().top - scroller.top - 28) < 2
+    })
+    await page.locator('[data-ui="agent-message"]').first().hover()
+    await page.mouse.wheel(0, -4000)
+    await marked('Ask a 1')
+  } finally {
+    await context.close()
+  }
+})

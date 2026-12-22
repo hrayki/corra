@@ -44,6 +44,9 @@ pub enum AppCall {
         thread: ThreadId,
         query: String,
     },
+    Said {
+        thread: ThreadId,
+    },
     EventDetail {
         thread: ThreadId,
         seq: i64,
@@ -932,6 +935,16 @@ pub struct Found {
 pub struct FindHit {
     pub seq: i64,
     pub n: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Said {
+    pub seq: i64,
+    pub item: String,
+    pub text: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

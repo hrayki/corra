@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Show, type JSX } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import CircleDollarSign from 'lucide-solid/icons/circle-dollar-sign'
 import FileDiff from 'lucide-solid/icons/file-diff'
@@ -18,7 +18,6 @@ import { clock } from '../lib/format'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { machineLook, threadPlace } from '../lib/machines'
 import { panel, setPanel } from '../lib/panel'
-import { escapeCloses } from '../lib/keymap'
 import { href } from '../lib/route'
 import { harnessOf, liveStatus } from '../lib/state'
 import { statusTone, toneText } from '../lib/status'
@@ -26,6 +25,7 @@ import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
 import { AgentIcon, ProviderIcon } from './icons'
 import { Changed } from './PanelToggle'
+import { createPeek } from './peek'
 import { StatusMark } from './status'
 import { ThreadCost, ThreadUsage } from './ThreadUsage'
 
@@ -193,50 +193,10 @@ export function ThreadCard(props: {
   )
 }
 
-const OPEN_MS = 120
-const CLOSE_MS = 200
-
-export function peek() {
-  const [open, setOpen] = createSignal(false)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let held = false
-  const later = (value: boolean, ms: number) => {
-    clearTimeout(timer)
-    timer = setTimeout(() => (value || !held) && setOpen(value), ms)
-  }
-  let root: HTMLElement | undefined
-  onCleanup(() => clearTimeout(timer))
-  escapeCloses(open, () => setOpen(false))
-  createEffect(() => {
-    if (!open()) return
-    const away = (e: PointerEvent) => {
-      if (!held && e.target instanceof Node && !root?.contains(e.target)) setOpen(false)
-    }
-    window.addEventListener('pointerdown', away, true)
-    onCleanup(() => window.removeEventListener('pointerdown', away, true))
-  })
-  return {
-    open,
-    root: (el: HTMLElement) => (root = el),
-    toggle: () => {
-      clearTimeout(timer)
-      setOpen(!open())
-    },
-    hold: (on: boolean) => {
-      held = on
-      if (!on) later(false, CLOSE_MS)
-    },
-    pointer: {
-      onPointerEnter: (e: PointerEvent) => e.pointerType === 'mouse' && later(true, OPEN_MS),
-      onPointerLeave: (e: PointerEvent) => e.pointerType === 'mouse' && later(false, CLOSE_MS),
-    },
-  }
-}
-
 export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void }) {
   const f = () => props.facts
   const thread = () => f().thread()!
-  const full = peek()
+  const full = createPeek()
   const titled = () => poppedOut() || sidebarCollapsed()
   const line = (icon: JSX.Element, value: JSX.Element) => (
     <span class={small}>

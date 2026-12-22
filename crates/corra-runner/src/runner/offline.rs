@@ -169,6 +169,12 @@ impl Runner {
                     .and_then(|s| Ok(corra_core::find::find(&s, thread, &query)?)),
             );
         }
+        if let AppCall::Said { thread } = call {
+            return client.answer(
+                self.offline_source(thread)
+                    .and_then(|s| Ok(corra_core::find::said(&s, thread)?)),
+            );
+        }
         needs_hub(client);
     }
 
@@ -265,6 +271,7 @@ impl Runner {
                 | AppCall::EventDetail { .. }
                 | AppCall::FoldEvents { .. }
                 | AppCall::Find { .. }
+                | AppCall::Said { .. }
         ) {
             return self.offline_read_call(client, subs, call);
         }

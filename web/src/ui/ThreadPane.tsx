@@ -455,7 +455,14 @@ export function ThreadPane(props: { id: string }) {
               </div>
             </div>
             <Show when={besideChat().sides !== 'none'}>
-              <ThreadSides facts={facts} scroller={() => scroller} onFind={find.show} onError={setError} />
+              <ThreadSides
+                thread={props.id}
+                facts={facts}
+                scroller={() => scroller}
+                onFind={find.show}
+                onError={setError}
+                onJump={() => setStick(false)}
+              />
             </Show>
           </div>
           <Show when={!stick() && !(asking() && askSeen())}>

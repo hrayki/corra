@@ -1,5 +1,5 @@
 use corra_hub::hub::{HubRef, NewProject};
-use corra_proto::app::{AppCall, Found};
+use corra_proto::app::{AppCall, Found, Said};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -498,4 +498,50 @@ async fn find_reads_a_long_log_in_chunks_without_losing_or_repeating_a_match() {
     let f = find(&hub, log.thread, "okapi").await;
     assert_eq!(seqs(&f), said);
     assert_eq!(said[1..], [2000, 2001, 4000, 4001]);
+}
+
+#[tokio::test]
+async fn said_lists_every_message_i_sent_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let mut log = Log::new(&hub).await;
+    let mut want = vec![];
+    for i in 0..3 {
+        let turn = format!("t{i}");
+        let asked = log.ask(&turn, &format!("Ask\n\n  {i}")).await;
+        want.push((asked, format!("{turn}:input"), format!("Ask {i}")));
+        log.say(&turn, "On it.").await;
+        let midway = format!("mid{i}");
+        let seq = log
+            .add(json!({
+                "kind": "item_completed", "turn": turn,
+                "item": { "id": midway, "type": "user_message", "content": [{ "type": "text", "text": "also this" }] },
+            }))
+            .await;
+        want.push((seq, midway, "also this".into()));
+        log.say_as(&turn, "sub", Some("parent"), "A subagent speaks.")
+            .await;
+        log.done(&turn).await;
+    }
+    for (turn, text) in [
+        ("note", "[corra] Reminder: look at it"),
+        ("compact", "/compact"),
+        ("blank", "  "),
+    ] {
+        log.ask(turn, text).await;
+        log.done(turn).await;
+    }
+    let long = "word ".repeat(200);
+    let seq = log.ask("long", &long).await;
+    want.push((
+        seq,
+        "long:input".into(),
+        long.trim().chars().take(200).collect(),
+    ));
+    let v = corra_hub::calls::exec_call(&hub, AppCall::Said { thread: log.thread })
+        .await
+        .unwrap();
+    let said: Vec<Said> = serde_json::from_value(v).unwrap();
+    let got: Vec<_> = said.into_iter().map(|s| (s.seq, s.item, s.text)).collect();
+    assert_eq!(got, want);
 }

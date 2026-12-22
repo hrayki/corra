@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{AppCall, Found, HubSettings, SkillDetails, UsageReport};
+use corra_proto::app::{AppCall, Found, HubSettings, Said, SkillDetails, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -212,6 +212,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
         c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
+        c @ AppCall::Said { .. } => to(said(hub, c), |r| r.said),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
         c @ AppCall::RemoveRepo { .. } => to(remove_repo(hub, c), |r| r.remove_repo),
@@ -418,6 +419,13 @@ async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {
         return Err(misrouted());
     };
     hub.find(thread, &query).await
+}
+
+async fn said(hub: &HubRef, call: AppCall) -> Result<Vec<Said>> {
+    let AppCall::Said { thread } = call else {
+        return Err(misrouted());
+    };
+    hub.said(thread).await
 }
 
 async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
