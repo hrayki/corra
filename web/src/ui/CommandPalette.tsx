@@ -13,7 +13,7 @@ import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
-import { toggleSidebar } from '../lib/panel'
+import { toggleSidebar } from '../lib/layout'
 import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
 import { threadActions } from './actions'
@@ -85,7 +85,7 @@ export function CommandPalette() {
         label: 'Toggle sidebar',
         hint: keyLabel('mod+b'),
         icon: 'sidebar',
-        run: toggleSidebar,
+        run: () => toggleSidebar(),
       },
       {
         id: 'act:theme',

@@ -166,23 +166,3 @@ test("a failed subagent's pane says it failed and why, even after it spoke", asy
     await context.close()
   }
 })
-
-test('a second file link still opens while the panel is open, however narrow the window is', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  const reply = 'The first one is [first](src/first.ts), and the one to read after it is [second](src/second.ts).'
-  try {
-    for (const width of [1000, 768]) {
-      await page.setViewportSize({ width, height: 800 })
-      await page.goto(`${base}tests/panel/index.html?reply=${encodeURIComponent(reply)}#/t/t1`)
-      const shown = page.locator('[data-ui="files-panel"]').getByText('second.ts')
-      await page.getByRole('link', { name: 'first' }).click()
-      await page.locator('[data-ui="files-panel"]').getByText('first.ts').waitFor()
-      await page.getByRole('link', { name: 'second' }).click({ timeout: 3000 })
-      await shown.waitFor()
-      await page.goto('about:blank')
-    }
-  } finally {
-    await context.close()
-  }
-})

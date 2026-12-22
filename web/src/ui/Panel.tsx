@@ -9,7 +9,7 @@ import Bot from 'lucide-solid/icons/bot'
 import Network from 'lucide-solid/icons/network'
 import { state } from '../lib/state'
 import { lazyPart } from '../lib/version'
-import { panel, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
+import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { StartedPanel } from './panel/StartedPanel'
 import { IconBtn, LazyPane } from './controls'
@@ -39,7 +39,8 @@ export function SidePanel(props: { thread: string }) {
     <aside
       data-ui="side-panel"
       class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
-      style={{ width: windowWidth() >= 768 ? `${panelWidth()}px` : undefined }}
+      classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
+      style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">

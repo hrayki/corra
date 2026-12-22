@@ -18,8 +18,7 @@ import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import SettingsIcon from 'lucide-solid/icons/settings'
-import { poppedOut, setSidebarWidth, sidebarWidth } from './lib/layout'
-import { sidebarFolded, sidebarMost, toggleSidebar } from './lib/panel'
+import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
 
 const rail = 'flex size-8 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 import './lib/typeto'
@@ -108,7 +107,7 @@ function Main() {
           <CommandPalette />
         </LazyPane>
       </Show>
-      <Show when={!poppedOut() && sidebarFolded()}>
+      <Show when={!poppedOut() && sidebarCollapsed()}>
         <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
           <div data-ui="sidebar-wallpaper" aria-hidden="true" />
           <div class="flex flex-col items-center gap-1 py-2.5">
@@ -124,7 +123,12 @@ function Main() {
             <SettingsIcon size={16} />
           </a>
           <div class="mt-1 flex h-[52px] w-full items-center justify-center border-t border-line">
-            <button class={rail} aria-label="Show the sidebar" title={`Show the sidebar (${keyLabel('mod+b')})`} onClick={toggleSidebar}>
+            <button
+              class={rail}
+              aria-label="Show the sidebar"
+              title={`Show the sidebar (${keyLabel('mod+b')})`}
+              onClick={() => toggleSidebar(false)}
+            >
               <PanelLeftOpen size={16} />
             </button>
           </div>
@@ -137,7 +141,7 @@ function Main() {
           'max-md:hidden': r().kind !== 'home',
           'max-md:w-full': r().kind === 'home',
           'md:w-[var(--sidebar)]': true,
-          'md:hidden': sidebarFolded(),
+          'md:hidden': sidebarCollapsed(),
           hidden: poppedOut(),
         }}
       >
@@ -152,7 +156,7 @@ function Main() {
             e.preventDefault()
             const start = e.clientX
             const from = sidebarWidth()
-            const move = (ev: PointerEvent) => setSidebarWidth(Math.min(from + ev.clientX - start, sidebarMost()))
+            const move = (ev: PointerEvent) => setSidebarWidth(from + ev.clientX - start)
             const up = () => {
               window.removeEventListener('pointermove', move)
               window.removeEventListener('pointerup', up)

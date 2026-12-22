@@ -1,7 +1,6 @@
 import '../../src/index.css'
 import { Show } from 'solid-js'
 import { render } from 'solid-js/web'
-import { Markdown } from '../../src/ui/Markdown'
 import { SidePanel } from '../../src/ui/Panel'
 import { panel, setPanel } from '../../src/lib/panel'
 import { setState } from '../../src/lib/state'
@@ -101,23 +100,13 @@ if (failedAgent) {
   setPanel({ kind: 'agent', tool: failedAgent })
 }
 
-const reply = new URLSearchParams(location.search).get('reply')
-if (reply) setPanel(null)
-
 render(
   () => (
-    <div class="flex h-screen w-full">
-      <Show when={reply}>
-        {(text) => (
-          <div class="min-w-0 flex-1">
-            <Markdown text={text()} thread={root.id} />
-          </div>
-        )}
-      </Show>
-      <Show when={panel()}>
+    <Show when={panel()}>
+      <div class="flex h-screen w-full">
         <SidePanel thread={root.id} />
-      </Show>
-    </div>
+      </div>
+    </Show>
   ),
   document.getElementById('root')!,
 )

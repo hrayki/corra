@@ -28,6 +28,7 @@ import { ago } from '../lib/format'
 import { go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
+import { toggleSidebar } from '../lib/layout'
 import { mostUrgent, needsYou, shownStatus, statusTone, statusWord, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
@@ -38,7 +39,7 @@ import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/mach
 import { nestUnder, nestedMark, nestedTally } from '../lib/nested'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
-import { toggleSidebar, windowWidth } from '../lib/panel'
+import { windowWidth } from '../lib/panel'
 import { clampScroll, scrollFor, type VirtualSpan } from '../lib/virtual'
 
 const UpdateButton = lazy(lazyPart(() => import('./UpdateButton').then((m) => ({ default: m.UpdateButton }))))
@@ -681,7 +682,7 @@ export function Sidebar() {
             class={`${headBtn} max-md:hidden`}
             aria-label="Hide the sidebar"
             title={`Hide the sidebar (${keyLabel('mod+b')})`}
-            onClick={toggleSidebar}
+            onClick={() => toggleSidebar(true)}
           >
             <PanelLeftClose size={17} />
           </button>

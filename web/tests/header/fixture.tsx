@@ -10,8 +10,7 @@ import { setState } from '../../src/lib/state'
 import { setPaletteOpen } from '../../src/lib/dialogs'
 import { buildView } from '../../src/lib/timeline'
 import { blankHarness } from '../../src/lib/harness'
-import { poppedOut } from '../../src/lib/layout'
-import { sidebarFolded } from '../../src/lib/panel'
+import { poppedOut, sidebarCollapsed } from '../../src/lib/layout'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
 import type { Thread } from '../../src/proto/Thread'
@@ -88,7 +87,7 @@ const shown = location.hash.split('/t/')[1] ?? 'a'
 function Fixture() {
   return (
     <div class="flex h-screen w-full">
-      <Show when={!poppedOut() && !sidebarFolded()}>
+      <Show when={!poppedOut() && !sidebarCollapsed()}>
         <div class="h-full w-64 shrink-0 max-md:hidden">
           <Sidebar />
         </div>

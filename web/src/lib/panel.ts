@@ -1,7 +1,5 @@
 import { createSignal } from 'solid-js'
-import { bind, pressed } from './keymap'
-import { collapseSidebar, poppedOut, sidebarCollapsed, sidebarWidth } from './layout'
-import { route } from './nav'
+import { sidebarCollapsed, sidebarWidth } from './layout'
 import { prefs } from './prefs'
 
 export type Panel =
@@ -29,44 +27,22 @@ export function openFile(ref: { path: string; line?: number }) {
   setPanel({ kind: 'files', path: ref.path, line: ref.line })
 }
 
-const PANE_MIN = 360
-const CHAT_WANTS = 480
-const RAIL = 48
+const CHAT_MIN = 480
+const sidebar = () => (sidebarCollapsed() ? 48 : sidebarWidth())
 const [windowWidth, setWindowWidth] = createSignal(window.innerWidth)
 window.addEventListener('resize', () => setWindowWidth(window.innerWidth))
 export { windowWidth }
 
-const panelShown = () => !!panel() && route().kind === 'thread'
-
-export function sidebarMost() {
-  return panelShown() ? windowWidth() - 2 * PANE_MIN : Infinity
+export function panelWidth() {
+  return Math.max(360, Math.min(panelWidthSignal(), windowWidth() - sidebar() - CHAT_MIN))
 }
 
-const crowded = () => windowWidth() >= 768 && !poppedOut() && sidebarWidth() > sidebarMost()
-
-export const sidebarFolded = () => sidebarCollapsed() || crowded()
-
-export function toggleSidebar() {
-  const show = sidebarFolded()
-  if (crowded()) setPanel(null)
-  collapseSidebar(!show)
+export function panelOverlays() {
+  return windowWidth() >= 768 && windowWidth() - sidebar() - CHAT_MIN < 360
 }
-
-bind('global', (e) => {
-  if (!pressed(e, 'mod+b')) return false
-  toggleSidebar()
-  return true
-})
-
-function fitted(w: number) {
-  const sidebar = poppedOut() ? 0 : sidebarFolded() ? RAIL : sidebarWidth()
-  return Math.max(PANE_MIN, Math.min(w, windowWidth() - sidebar - CHAT_WANTS))
-}
-
-export const panelWidth = () => fitted(panelWidthSignal())
 
 export function setPanelWidth(w: number) {
-  const v = fitted(w)
+  const v = Math.max(360, Math.min(w, windowWidth() - sidebar() - CHAT_MIN))
   setPanelWidthSignal(v)
   prefs.panelWidth.set(v)
 }
