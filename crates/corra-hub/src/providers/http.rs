@@ -176,7 +176,7 @@ where
 pub async fn secret(hub: &Hub, name: &str) -> Result<String> {
     optional_secret(hub, name)
         .await?
-        .ok_or_else(|| anyhow!("add {name} in Settings → Keys"))
+        .ok_or_else(|| anyhow!("add {name} in Settings → Accounts"))
 }
 
 pub async fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {

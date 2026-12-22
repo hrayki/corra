@@ -255,10 +255,10 @@ check value, machine tokens and env var values). Settings sets and lists only th
 login rechecks that agent's usage. The hub keeps no key outside the registry.
 
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
-pastes it in Settings → Agents, and the hub saves it as `claude.token`.
+pastes it in Settings → Accounts, and the hub saves it as `claude.token`.
 
 Codex signs in once for every machine with Sign in with ChatGPT using OpenAI's device-code OAuth
-(`crates/corra-hub/src/chatgpt.rs`). Settings → Agents shows a short code and link to `auth.openai.com/codex/device`
+(`crates/corra-hub/src/chatgpt.rs`). Settings → Accounts shows a short code and link to `auth.openai.com/codex/device`
 while the hub polls OpenAI in the background, exchanges the approved code with its PKCE verifier, extracts account and
 plan metadata from the token claims, and stores the tokens. The hub hands out access tokens with at least ten minutes
 left; below that (or on a forced refresh after a 401, deduplicated per token/recent refresh) it refreshes one at a time

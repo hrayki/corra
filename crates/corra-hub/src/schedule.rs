@@ -445,7 +445,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             thread,
             NoticeLevel::Info,
             format!(
-                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Agents.",
+                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Threads.",
                 c.tokens / 1000,
                 over / 1000
             ),

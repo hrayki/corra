@@ -12,9 +12,9 @@ use crate::hub::{Hub, HubRef, Outbound};
 pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
 pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
-const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Keys";
+const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Accounts";
 pub(crate) const SIGNED_OUT: &str =
-    "the hub isn't signed in to GitHub; sign in with GitHub in Settings → Keys";
+    "the hub isn't signed in to GitHub; sign in with GitHub in Settings → Accounts";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
