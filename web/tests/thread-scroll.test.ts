@@ -280,9 +280,10 @@ test('wide tables and code spread evenly beside the text and never past the chat
           chat: { left: from, right: from + scroller.clientWidth },
           sideways: scroller.scrollWidth - scroller.clientWidth,
           blocks: [...document.querySelectorAll('[data-ui="agent-message"] :is(table, .codewrap)')].map(box),
+          quote: box(document.querySelector('[data-ui="agent-message"] blockquote')!),
         }
       })
-      const [table, code, nested, small] = seen.blocks
+      const [table, code, nested, small, quoted] = seen.blocks
       assert.equal(seen.sideways, 0, `the chat scrolls sideways at ${width} px`)
       for (const b of seen.blocks) assert.ok(b.left >= seen.chat.left && b.right <= seen.chat.right, `past the chat at ${width} px`)
       for (const b of [table!, code!]) {
@@ -292,6 +293,8 @@ test('wide tables and code spread evenly beside the text and never past the chat
       }
       assert.equal(nested!.width > seen.text.width, width >= 1068)
       assert.ok(Math.abs(small!.width - seen.text.width) < 1, 'a small table is not as wide as the text')
+      const inQuote = quoted!.left > seen.quote.left && quoted!.right <= seen.quote.right
+      assert.ok(inQuote, `a quoted table leaves its quote at ${width} px`)
     } finally {
       await context.close()
     }

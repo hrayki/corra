@@ -206,7 +206,7 @@ export function TurnBlock(props: {
           </Show>
           <Show when={props.turn.resetsAt !== undefined || props.turn.summary}>
             <details class="group/details mt-1">
-              <summary class="w-fit cursor-pointer text-[12px] text-mute select-none hover:text-ink">Details</summary>
+              <summary class="w-fit text-[12px] text-mute hover:text-ink">Details</summary>
               <pre class="mt-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-mute">{props.turn.error}</pre>
             </details>
           </Show>

@@ -76,6 +76,10 @@ ${'const a = 1; '.repeat(40)}
 | --- | --- |
 | 1 | 2 |
 
+> | Theme | Light | Dark |
+> | --- | --- | --- |
+> | Harbor | a long line about the picture behind the light theme and its museum | a long line about the picture behind the dark theme and its museum |
+
 Text below.`
 
 const events: Record<string, StoredEvent[]> = {
