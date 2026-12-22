@@ -95,6 +95,7 @@ fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         efforts: vec![],
         modes: vec![],
         harness: Some(Box::new(HarnessInfo::of(AgentKind::Claude))),
+        version: None,
     });
 }
 

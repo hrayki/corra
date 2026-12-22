@@ -54,6 +54,7 @@ fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability>
                 kind,
                 version: Some(v),
                 update: None,
+                latest: None,
                 harness: None,
             }),
             None => known,
@@ -68,6 +69,7 @@ fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability>
                     kind,
                     version: None,
                     update: None,
+                    latest: None,
                     harness: None,
                 })
             });

@@ -9,24 +9,31 @@ export type SwatchColours = {
   mute: string
   faint: string
   accent: string
+  art?: string
 }
 
 export type ThemeInfo = {
   name: string
   modes: readonly ThemeMode[]
   swatches: Partial<Record<ThemeMode, SwatchColours>>
+  credits?: Partial<Record<ThemeMode, string>>
 }
 
-export type Theme = ThemeInfo & { id: string }
+export type SceneInfo = { file: string; front?: boolean; files?: string[] }
 
-const found = import.meta.glob<{ default: ThemeInfo }>('./*/index.ts', { eager: true })
-const values = import.meta.glob('./*/values.css')
-const styles = import.meta.glob('./*/theme.css')
+export type ShelfTheme = ThemeInfo & { id: string; version: string; files: Record<string, { size: number }>; scene?: SceneInfo }
 
-export const THEMES: readonly Theme[] = Object.entries(found)
-  .map(([file, m]) => ({ ...m.default, id: file.split('/')[1] }))
-  .sort((a, b) => Number(b.id === 'corra') - Number(a.id === 'corra') || a.name.localeCompare(b.name))
+export type Theme = ThemeInfo & { id: string } & Partial<Pick<ShelfTheme, 'version' | 'files' | 'scene'>>
 
-export function loadThemeStyles(id: string): Promise<unknown> {
-  return Promise.all([values[`./${id}/values.css`]?.(), styles[`./${id}/theme.css`]?.()])
-}
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+export const isShelfTheme = (v: unknown): v is ShelfTheme =>
+  isObject(v) &&
+  [v.id, v.version, v.name].every((x) => typeof x === 'string' && x !== '') &&
+  Array.isArray(v.modes) &&
+  v.modes.length > 0 &&
+  v.modes.every((m) => (m === 'light' || m === 'dark') && isObject(v.swatches) && isObject(v.swatches[m])) &&
+  isObject(v.files) &&
+  (v.credits === undefined || (isObject(v.credits) && Object.values(v.credits).every((c) => typeof c === 'string')))
+
+export const themeFile = (t: Pick<Theme, 'id' | 'version'>, name: string) => `/themes/${t.id}/${t.version}/${name}`

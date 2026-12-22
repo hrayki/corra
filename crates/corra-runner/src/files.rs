@@ -87,6 +87,9 @@ pub async fn handle_with_git_proxy(
             }
             to_value(h.title(prompt, env, tokens).await?)
         }
+        RunnerRequest::AgentModels { agent, env } => {
+            to_value(crate::agents::choices(agent, env, tokens).await?)
+        }
         RunnerRequest::AgentSessions { agents } => {
             to_value(crate::agents::found_sessions(agents, tokens).await)
         }
@@ -116,6 +119,8 @@ pub async fn handle_with_git_proxy(
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }
         | RunnerRequest::UpdateRunner
+        | RunnerRequest::CheckAgents
+        | RunnerRequest::UpdateAgent { .. }
         | RunnerRequest::Phone { .. } => {
             bail!("handled elsewhere")
         }

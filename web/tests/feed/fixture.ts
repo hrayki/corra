@@ -3,9 +3,7 @@ import {
   addPending,
   closeThread,
   dropPending,
-  ensureEvent,
   eventsOf,
-  foldAt,
   loadFold,
   openThread,
   receiveFeed,
@@ -30,8 +28,6 @@ declare global {
       openThread: typeof openThread
       closeThread: typeof closeThread
       eventsOf: typeof eventsOf
-      ensureEvent: typeof ensureEvent
-      foldAt: typeof foldAt
       loadFold: typeof loadFold
       entriesOf: (id: string) => Array<[string, number | string]>
       hasView: (id: string) => boolean
@@ -60,8 +56,6 @@ window.feedApi = {
   openThread,
   closeThread,
   eventsOf,
-  ensureEvent,
-  foldAt,
   loadFold,
   entriesOf: (id: string) =>
     (state.views[id]?.turns[0]?.entries ?? []).map<[string, number | string]>((e) =>

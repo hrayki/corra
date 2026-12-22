@@ -1,7 +1,23 @@
-import { For, Show } from 'solid-js'
+import { For, Show, onMount } from 'solid-js'
 import { Setting } from '../kit'
-import { Segmented } from '../controls'
-import { choice, mode, pickTheme, setChoice, theme, themeDetail, themes, themeSwatch, type Theme, type ThemeChoice } from '../../lib/theme'
+import { Btn, Segmented } from '../controls'
+import { themeFile } from '../../themes'
+import {
+  choice,
+  chosen,
+  fetching,
+  mode,
+  putOn,
+  refreshShelf,
+  setChoice,
+  shelfState,
+  theme,
+  themeDetail,
+  themes,
+  themeSwatch,
+  type Theme,
+  type ThemeChoice,
+} from '../../lib/theme'
 
 const MODES: { value: ThemeChoice; label: string }[] = [
   { value: 'auto', label: 'Auto' },
@@ -11,12 +27,13 @@ const MODES: { value: ThemeChoice; label: string }[] = [
 
 export function ThemePicker() {
   const buttons = new Map<string, HTMLButtonElement>()
+  onMount(() => void refreshShelf())
   const move = (step: number) => {
     const list = themes()
     if (!list.length) return
-    const at = list.findIndex((t) => t.id === theme().id)
+    const at = list.findIndex((t) => t.id === chosen())
     const next = list[(at + step + list.length) % list.length]
-    pickTheme(next.id)
+    putOn(next)
     buttons.get(next.id)?.focus()
   }
   const onKeyDown = (e: KeyboardEvent) => {
@@ -32,6 +49,15 @@ export function ThemePicker() {
         <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3">
           <For each={themes()}>{(t) => <Swatch theme={t} buttonRef={(el) => buttons.set(t.id, el)} />}</For>
         </div>
+        <Show when={theme().credits?.[mode()]}>{(credit) => <p class="mt-3 text-[12px] text-faint">{credit()}</p>}</Show>
+        <Show when={shelfState() === 'failed'}>
+          <div class="mt-3 flex items-center gap-3 text-[13px] text-mute">
+            Couldn't load the other themes.
+            <Btn small onClick={() => void refreshShelf()}>
+              Try again
+            </Btn>
+          </div>
+        </Show>
       </div>
       <Show when={theme().modes.length > 1}>
         <Setting name="Mode">
@@ -43,7 +69,7 @@ export function ThemePicker() {
 }
 
 function Swatch(props: { theme: Theme; buttonRef: (el: HTMLButtonElement) => void }) {
-  const on = () => theme().id === props.theme.id
+  const on = () => chosen() === props.theme.id
   const shown = () => (props.theme.modes.includes(mode()) ? mode() : props.theme.modes[0])
   const colours = () => themeSwatch(props.theme, shown())
   return (
@@ -55,32 +81,40 @@ function Swatch(props: { theme: Theme; buttonRef: (el: HTMLButtonElement) => voi
       aria-checked={on()}
       tabindex={on() ? 0 : -1}
       class="group min-w-0 text-left"
-      onClick={() => pickTheme(props.theme.id)}
+      onClick={() => putOn(props.theme)}
     >
       <div
+        data-swatch={props.theme.id}
         class="rounded-lg p-0.5 ring-1 transition-shadow"
-        classList={{ 'ring-line group-hover:ring-faint': !on(), 'ring-2 ring-accent': on() }}
+        classList={{ 'ring-line group-hover:ring-faint': !on(), 'ring-2 ring-accent': on(), pulse: fetching() === props.theme.id }}
       >
-        <div data-swatch={props.theme.id} class="flex h-[4.5rem] overflow-hidden rounded-md">
+        <div
+          data-swatch-bg
+          class="flex h-[4.5rem] overflow-hidden rounded-md bg-cover"
+          style={{
+            'background-color': colours().bg,
+            'background-image': colours().art && `url(${themeFile(props.theme, colours().art!)})`,
+          }}
+        >
           <div
             data-swatch-panel
             class="flex w-[34%] flex-col gap-1.5 p-2"
-            style={{ background: colours().panel, 'border-right': `1px solid ${colours().line}` }}
+            style={{
+              background: `rgb(from ${colours().panel} r g b / ${colours().art ? 0.78 : 1})`,
+              'border-right': `1px solid ${colours().line}`,
+            }}
           >
-            <span class="h-1 w-4/5 rounded-full" style={{ background: colours().ink, opacity: 0.55 }} />
-            <span data-swatch-faint class="h-1 w-3/5 rounded-full" style={{ background: colours().faint }} />
-            <span class="h-1 w-2/3 rounded-full" style={{ background: colours().faint }} />
+            <span data-swatch-ink class="h-1 w-4/5 rounded-full" style={{ background: colours().ink }} />
+            <span data-swatch-mute class="h-1 w-3/5 rounded-full" style={{ background: colours().mute }} />
+            <span data-swatch-faint class="h-1 w-2/3 rounded-full" style={{ background: colours().faint }} />
           </div>
-          <div data-swatch-bg class="flex flex-1 flex-col gap-1.5 p-2" style={{ background: colours().bg }}>
-            <span data-swatch-ink class="h-1 w-11/12 rounded-full" style={{ background: colours().ink }} />
-            <span data-swatch-mute class="h-1 w-3/4 rounded-full" style={{ background: colours().mute }} />
-            <span class="mt-auto flex items-center gap-1">
-              <span data-swatch-accent class="h-2.5 w-7 rounded-full" style={{ background: colours().accent }} />
-              <span
-                data-swatch-raised
-                class="h-2.5 flex-1 rounded-full"
-                style={{ background: colours().raised, border: `1px solid ${colours().line}` }}
-              />
+          <div class="flex flex-1 items-end p-1.5">
+            <span
+              data-swatch-raised
+              class="flex h-3.5 flex-1 items-center justify-end rounded px-1"
+              style={{ background: colours().raised, border: `1px solid ${colours().line}` }}
+            >
+              <span data-swatch-accent class="size-1.5 rounded-full" style={{ background: colours().accent }} />
             </span>
           </div>
         </div>

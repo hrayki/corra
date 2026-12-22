@@ -1,6 +1,7 @@
-import type { ThemeInfo } from '..'
+import type { Theme } from '..'
 
-export default {
+export const CORRA: Theme = {
+  id: 'corra',
   name: 'Corra',
   modes: ['light', 'dark'],
   swatches: {
@@ -25,4 +26,4 @@ export default {
       accent: '#ff8a4c',
     },
   },
-} satisfies ThemeInfo
+}

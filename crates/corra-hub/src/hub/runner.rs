@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use super::choices::Listed;
 use super::requests::RequestId;
 use super::{Hub, Outbound};
 use corra_core::{from_json, json, uuid};
@@ -284,10 +285,13 @@ impl Hub {
         };
         let hub_seq = stored.seq;
         let event = stored.event.clone();
-        if let Ok(Some(t)) = self.db.thread(thread).await
-            && let Some(m) = t.machine
-        {
-            self.touch_machine(m);
+        if let Ok(Some(t)) = self.db.thread(thread).await {
+            if let Some(m) = t.machine {
+                self.touch_machine(m);
+            }
+            if let Some(seen) = Listed::of(&event) {
+                self.saw_choices(t.agent, seen).await;
+            }
         }
         let settled = if matches!(&event, Event::RequestResolved { .. }) {
             Some(self.settled_status(thread).await?)
@@ -991,7 +995,7 @@ impl Hub {
     }
 
     pub async fn runner_agents(
-        &self,
+        self: &Arc<Self>,
         machine: MachineId,
         agents: Vec<AgentAvailability>,
     ) -> Result<()> {
@@ -1001,6 +1005,7 @@ impl Hub {
             .await?
         {
             self.publish_machine(machine).await;
+            self.learn_choices(machine);
         }
         Ok(())
     }
@@ -1283,6 +1288,7 @@ impl Hub {
             self.release_runner(machine, conn_id);
             return Err(e);
         }
+        self.learn_choices(machine);
         if copy {
             self.copy_runner_connected(machine, conn_id, tx).await;
         }

@@ -4,6 +4,7 @@ import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
 import { escapeCloses } from '../lib/keymap'
+import { backCloses } from '../lib/nav'
 import { deviceToken } from '../lib/auth'
 import { blobSrc } from '../lib/upload'
 const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
@@ -115,6 +116,7 @@ export function PictureViewer() {
     if (prev?.isConnected) prev.focus()
   }
   escapeCloses(viewing, close, 'dialog')
+  backCloses(viewing, close)
   return (
     <Show when={viewing()} keyed>
       {(v) => (

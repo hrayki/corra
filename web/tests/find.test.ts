@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { holds, itemAt, keep, label, occurrences, shows, spotAt, step } from '../src/lib/find.ts'
-import { buildView, folds } from '../src/lib/timeline.ts'
+import { itemAt, keep, label, occurrences, shows, spotAt, step } from '../src/lib/find.ts'
+import { buildView } from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 const found = (text: string, query: string) => occurrences(text, query).map(([a, b]) => text.slice(a, b))
@@ -84,24 +84,4 @@ test('a match the window hasnt loaded is found once the turns down to it are', (
   assert.deepEqual(itemAt(all, all[0].seq), { turn: 't1', item: 't1:input' })
   assert.equal(shows(buildView(all, false), 'late'), true)
   assert.equal(shows(buildView(all, false), 't2:input'), true)
-})
-
-test('only the fold that holds a message opens for it', () => {
-  seq = 0
-  const v = buildView(
-    [
-      ...ask('t1', 'fix it'),
-      bash('t1', 'a'),
-      say('t1', 'interim', 'the zebra test fails'),
-      bash('t1', 'b'),
-      say('t1', 'final', 'fixed'),
-      done('t1'),
-    ],
-    false,
-  )
-  const t = v.turns[0]
-  const [only] = folds(t.id, t.entries)
-  assert.equal(holds(only.work, 'interim'), true)
-  assert.equal(holds(only.work, 'final'), false, 'the final answer is shown outside the fold')
-  assert.equal(shows(v, 'interim'), true)
 })

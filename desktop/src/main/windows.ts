@@ -140,6 +140,7 @@ export class WindowManager {
         webDir: () => this.packagedWebDir(),
         activeHubUrl: () => this.config.activeHub()?.url ?? null,
         localDirs: this.localDirs,
+        themesDir: () => this.config.themesDir(),
       }),
     );
   }

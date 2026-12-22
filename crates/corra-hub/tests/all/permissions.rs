@@ -355,6 +355,7 @@ async fn fork_follows_what_the_harness_and_its_session_can_do() {
                 efforts: vec![],
                 modes: vec![],
                 harness: Some(Box::new(reported)),
+                version: None,
             },
         )
         .await
@@ -492,6 +493,7 @@ fn claude_models(current: &str) -> Event {
         ],
         modes: vec![],
         harness: None,
+        version: Some("1.0.0".into()),
     }
 }
 

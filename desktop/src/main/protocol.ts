@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import directives from "../../../web/csp.json" with { type: "json" };
+import sceneDirectives from "../../../web/csp-scene.json" with { type: "json" };
 
 export const CORRA_APP_SCHEME = "corra-app";
 export const CORRA_APP_ORIGIN = `${CORRA_APP_SCHEME}://local`;
@@ -192,6 +193,73 @@ function shelvedBlob(u: URL, dirs: LocalDirs | null): Response | null {
   });
 }
 
+const THEME_FILE =
+  /^\/themes(?:\/[a-z0-9-]+\/[a-z0-9-]+\/[a-zA-Z0-9][\w.-]*)?$/;
+const THEME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function themeCopy(dir: string, pathname: string): string {
+  const name = pathname.slice("/themes".length).replace(/^\//, "");
+  return path.join(dir, name || "list.json");
+}
+
+function keptTheme(file: string): Response | null {
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch {
+    return null;
+  }
+  const ext = path.extname(file).toLowerCase();
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      "content-type":
+        ext === ".js"
+          ? "text/plain; charset=utf-8"
+          : (MIME[ext] ?? "application/octet-stream"),
+      "content-security-policy": THEME_POLICY,
+      "cache-control": "no-cache",
+    },
+  });
+}
+
+async function theme(
+  pathname: string,
+  hub: string | null,
+  dir: string | null,
+  ask: typeof fetch,
+): Promise<Response> {
+  if (!THEME_FILE.test(pathname)) return json(404, { error: "No such theme" });
+  const copy = dir ? themeCopy(dir, pathname) : null;
+  const listed = pathname === "/themes";
+  const kept = copy && !listed ? keptTheme(copy) : null;
+  if (kept) return kept;
+  try {
+    if (!hub) throw new Error("no hub");
+    const got = await ask(`${hubBase(hub)}${pathname}`);
+    if (!got.ok) throw new Error(`the hub answered ${got.status}`);
+    const bytes = Buffer.from(await got.arrayBuffer());
+    if (copy) {
+      fs.mkdirSync(path.dirname(copy), { recursive: true });
+      const part = `${copy}.${crypto.randomBytes(4).toString("hex")}.part`;
+      fs.writeFileSync(part, bytes);
+      fs.renameSync(part, copy);
+      return keptTheme(copy) ?? json(500, { error: "The copy is gone" });
+    }
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        "content-type":
+          got.headers.get("content-type") ?? "application/octet-stream",
+        "content-security-policy": THEME_POLICY,
+      },
+    });
+  } catch {
+    const last = copy ? keptTheme(copy) : null;
+    return last ?? json(502, { error: "Couldn't get the theme" });
+  }
+}
+
 const HUB_PROXY_PREFIXES = [
   "/auth/",
   "/download/",
@@ -222,6 +290,7 @@ export async function handleCorraAppRequest(
     webDir: () => string;
     activeHubUrl: () => string | null;
     localDirs?: () => LocalDirs | null;
+    themesDir?: () => string | null;
     fetchImpl?: typeof fetch;
   },
 ): Promise<Response> {
@@ -234,6 +303,14 @@ export async function handleCorraAppRequest(
     ? shelvedBlob(u, local)
     : null;
   if (shelved) return shelved;
+  if (/^\/themes(\/|$)/.test(u.pathname)) {
+    return theme(
+      u.pathname,
+      opts.activeHubUrl(),
+      opts.themesDir?.() ?? null,
+      opts.fetchImpl ?? fetch,
+    );
+  }
   if (isHubProxyPath(u.pathname)) {
     const hub = opts.activeHubUrl();
     if (!hub) {
@@ -324,7 +401,10 @@ export async function handleCorraAppRequest(
     status: 200,
     headers: {
       "content-type": asset.contentType,
-      "content-security-policy": appCsp(opts.activeHubUrl()),
+      "content-security-policy":
+        u.pathname === "/scene.html"
+          ? sceneDirectives.join("; ")
+          : appCsp(opts.activeHubUrl()),
     },
   });
 }

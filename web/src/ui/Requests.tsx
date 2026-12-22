@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onCleanup } from 'solid-js'
+import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from 'solid-js'
 import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
@@ -13,6 +13,10 @@ import { Markdown } from './Markdown'
 import { SignInForm } from './SignInForm'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
+import { hiddenByTheme, takeOffTheme } from '../lib/theme'
+import { pushToast } from '../lib/toast'
+
+const SETTLED_MS = 1500
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
@@ -106,8 +110,15 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   const [sending, setSending] = createSignal(false)
   let stuck: number | undefined
   onCleanup(() => clearTimeout(stuck))
+  let card: HTMLDivElement | undefined
+  const tookThemeOff = () => {
+    if (!card || !hiddenByTheme(card)) return false
+    takeOffTheme()
+    pushToast('The theme covered a request, so Corra took it off. Read it before you answer.', 'info')
+    return true
+  }
   const respond = (response: RequestResponse) => {
-    if (sending()) return
+    if (sending() || tookThemeOff()) return
     setSending(true)
     setError('')
     stuck = window.setTimeout(() => setSending(false), 15_000)
@@ -117,7 +128,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       setError(errorText(e))
     })
   }
-  let card: HTMLDivElement | undefined
+  onMount(() => {
+    const looks = setTimeout(() => pending() && tookThemeOff(), SETTLED_MS)
+    onCleanup(() => clearTimeout(looks))
+  })
   const allowEnter = () => pending() && req().type === 'tool_approval'
   const allowEscape = () => pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn()))
   useKeys(
@@ -158,9 +172,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     >
       <div
         ref={card}
+        data-safe
         data-request={props.r.id}
         data-approval={allowEscape() ? '' : undefined}
-        class="rounded-2xl border border-warn/50 bg-warn/[0.06] p-4"
+        class="rounded-2xl border border-warn/50 bg-[color-mix(in_oklab,var(--warn)_6%,var(--raised))] p-4"
       >
         <Switch>
           <Match when={req().type === 'tool_approval' && req()}>
@@ -202,7 +217,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                     <Btn kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
                       Deny
                     </Btn>
-                    <span class="self-center text-[12px] text-faint max-md:hidden">Enter allows once, Esc denies</span>
+                    <span class="self-center text-[12px] text-mute max-md:hidden">Enter allows once, Esc denies</span>
                   </div>
                 </>
               )

@@ -14,7 +14,7 @@ import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
-import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
+import { choice, putOn, setChoice, takeOffTheme, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
 import { threadActions } from './actions'
 import { pushToast } from '../lib/toast'
@@ -95,10 +95,20 @@ export function CommandPalette() {
         icon: 'theme',
         run: () => {
           const all = themes()
-          pickTheme(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length].id)
+          putOn(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length])
         },
       },
     ]
+    if (theme().id !== 'corra') {
+      actions.push({
+        id: 'act:plain',
+        section: 'Actions',
+        label: 'Back to the Corra theme',
+        hint: keyLabel('mod+alt+c'),
+        icon: 'theme',
+        run: takeOffTheme,
+      })
+    }
     if (theme().modes.length > 1) {
       actions.push({
         id: 'act:mode',
@@ -244,7 +254,7 @@ export function CommandPalette() {
     <Show when={paletteOpen()}>
       <Portal>
         <div
-          class="fixed inset-0 z-50 flex items-start justify-center bg-ink/25 px-4 pt-[12vh] backdrop-blur-[1px]"
+          class="fixed inset-0 z-50 flex items-start justify-center bg-scrim px-4 pt-[12vh] backdrop-blur-[1px]"
           onClick={() => setPaletteOpen(false)}
         >
           <div
@@ -294,7 +304,7 @@ export function CommandPalette() {
                         {renderIcon(item)}
                         <span class="min-w-0 flex-1 truncate font-medium">{item.label}</span>
                         <Show when={item.hint}>
-                          <span class="shrink-0 truncate text-[12px] text-faint">{item.hint}</span>
+                          <span class="shrink-0 truncate text-[12px] text-mute">{item.hint}</span>
                         </Show>
                       </button>
                     </>

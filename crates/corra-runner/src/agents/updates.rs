@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use corra_proto::{AgentAvailability, AgentKind, AgentUpdate, HarnessInfo, ThreadStatus, now_ms};
+use corra_core::versions::newer;
+use corra_proto::{AgentAvailability, AgentKind, AgentUpdate, HarnessInfo, now_ms};
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Digest;
@@ -17,7 +19,11 @@ const AGY_MANIFESTS: &str =
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 
-const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+const EVERY_MS: i64 = 60 * 60 * 1000;
+
+const RETRY_MS: i64 = 24 * 60 * 60 * 1000;
+
+const STALE_PART: Duration = Duration::from_secs(60 * 60);
 
 pub(super) const PART: &str = "corra-part";
 
@@ -150,6 +156,15 @@ pub struct Record {
     pub checked_at: i64,
     #[serde(default)]
     pub agents: Vec<AgentAvailability>,
+    #[serde(default)]
+    pub failed: Vec<FailedAt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FailedAt {
+    pub agent: AgentKind,
+    pub to: String,
+    pub at: i64,
 }
 
 impl Record {
@@ -172,18 +187,8 @@ impl Record {
     }
 }
 
-pub fn may_start(
-    statuses: impl IntoIterator<Item = ThreadStatus>,
-    checked_at: i64,
-    now: i64,
-) -> bool {
-    let due = !(0..EVERY_MS).contains(&(now - checked_at));
-    due && !statuses.into_iter().any(|s| {
-        matches!(
-            s,
-            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-        )
-    })
+pub fn due(checked_at: i64, now: i64) -> bool {
+    !(0..EVERY_MS).contains(&(now - checked_at))
 }
 
 pub(super) fn parse_version(out: &str) -> Option<String> {
@@ -203,22 +208,6 @@ pub(super) fn parse_version(out: &str) -> Option<String> {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
         })
         .map(str::to_string)
-}
-
-fn numbers(v: &str) -> Option<Vec<u64>> {
-    v.split(['-', '+'])
-        .next()?
-        .split('.')
-        .map(|p| p.parse().ok())
-        .collect()
-}
-
-fn newer(latest: &str, installed: &str) -> bool {
-    match (numbers(latest), numbers(installed)) {
-        (Some(l), Some(i)) => l > i,
-        (Some(_), None) => true,
-        _ => false,
-    }
 }
 
 fn shown_version(out: &str) -> Option<String> {
@@ -274,12 +263,12 @@ pub fn installed_version(bin: &Path, wait: Duration) -> Option<String> {
 
 pub fn recall(mut agents: Vec<AgentAvailability>, record: &Record) -> Vec<AgentAvailability> {
     for a in &mut agents {
-        let kept = record
-            .agents
-            .iter()
-            .find(|r| r.kind == a.kind)
-            .and_then(|r| r.update.clone());
-        a.update = kept.filter(|u| match u {
+        let Some(kept) = record.agents.iter().find(|r| r.kind == a.kind) else {
+            a.update = None;
+            continue;
+        };
+        a.latest.clone_from(&kept.latest);
+        a.update = kept.update.clone().filter(|u| match u {
             AgentUpdate::Updating { .. } => false,
             AgentUpdate::Failed { to, .. } => to.is_none() || *to != a.version,
             AgentUpdate::Outdated { latest } => {
@@ -305,6 +294,7 @@ fn set(
             kind,
             version,
             update,
+            latest: None,
             harness: Some(HarnessInfo::of(kind)),
         }),
         None => {}
@@ -510,6 +500,7 @@ pub(super) fn prune_dirs(root: &Path, keep: &[PathBuf]) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
+    let busy = running();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let path = e.path();
@@ -517,6 +508,7 @@ pub(super) fn prune_dirs(root: &Path, keep: &[PathBuf]) {
             || parse_version(&name).as_deref() != Some(name.as_str())
             || path.is_symlink()
             || !path.is_dir()
+            || busy.iter().any(|exe| exe.starts_with(&path))
         {
             continue;
         }
@@ -534,61 +526,182 @@ pub(super) fn expose(places: &Places, name: &str, target: &Path) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Hourly,
+    Now,
+    Update(AgentKind),
+    Before(AgentKind),
+}
+
+impl Ask {
+    fn covers(self, kind: AgentKind) -> bool {
+        match self {
+            Ask::Hourly | Ask::Now => true,
+            Ask::Update(k) | Ask::Before(k) => k == kind,
+        }
+    }
+
+    fn retries(self) -> bool {
+        matches!(self, Ask::Now | Ask::Update(_))
+    }
+
+    fn may_touch_theirs(self) -> bool {
+        matches!(self, Ask::Update(_))
+    }
+}
+
+struct Checked {
+    kind: AgentKind,
+    installed: Option<String>,
+    owned: bool,
+    bin: Option<PathBuf>,
+    release: Result<Release>,
+}
+
+async fn check(
+    client: &reqwest::Client,
+    places: &Places,
+    found: &Found,
+    kind: AgentKind,
+) -> Option<Checked> {
+    let harness = super::harness(kind);
+    let (bin, owned) = (found.bin(kind).cloned(), harness.owns(places, found));
+    if bin.is_none() && !owned {
+        return None;
+    }
+    let version = async {
+        let b = bin.clone()?;
+        tokio::task::spawn_blocking(move || installed_version(&b, RUN_WAIT))
+            .await
+            .ok()
+            .flatten()
+    };
+    let (installed, release) = tokio::join!(version, harness.latest(client, places));
+    Some(Checked {
+        kind,
+        installed,
+        owned,
+        bin,
+        release,
+    })
+}
+
+async fn update_theirs(kind: AgentKind, bin: &Path, to: &str) -> Result<String> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(super::harness(kind).own_update())
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(NPM_WAIT, cmd.output())
+        .await
+        .map_err(|_| anyhow!("its own update took over 30 minutes"))??;
+    let b = bin.to_path_buf();
+    let now = tokio::task::spawn_blocking(move || installed_version(&b, RUN_WAIT)).await?;
+    match now {
+        Some(v) if !newer(to, &v) => Ok(v),
+        _ => bail!("{}", said(&out)),
+    }
+}
+
+fn said(out: &std::process::Output) -> String {
+    let text = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).into_owned());
+    let line = text
+        .iter()
+        .flat_map(|t| t.lines().rev())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("its own update changed nothing");
+    line.chars().take(300).collect()
+}
+
+static ONE_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn run(
     places: &Places,
     found: &Found,
-    mut agents: Vec<AgentAvailability>,
+    known: impl FnOnce() -> Vec<AgentAvailability>,
+    ask: Ask,
     report: impl Fn(&[AgentAvailability]),
 ) -> Record {
+    let _one = ONE_RUN.lock().await;
+    let mut agents = known();
     tidy(places);
+    let mut before = Record::load(places);
     let client = client();
-    for kind in AgentKind::ALL {
-        let harness = super::harness(kind);
-        let (bin, owned) = (found.bin(kind).cloned(), harness.owns(places, found));
-        if bin.is_none() && !owned {
-            continue;
-        }
-        let installed = match bin {
-            Some(b) => tokio::task::spawn_blocking(move || installed_version(&b, RUN_WAIT))
-                .await
-                .ok()
-                .flatten(),
-            None => None,
-        };
-        let release = match harness.latest(&client, places).await {
+    let checks = AgentKind::ALL
+        .into_iter()
+        .filter(|kind| ask.covers(*kind))
+        .map(|kind| check(&client, places, found, kind));
+    let mut due = vec![];
+    let mut seen = vec![];
+    for c in join_all(checks).await.into_iter().flatten() {
+        let release = match c.release {
             Ok(r) => r,
             Err(e) => {
-                let failed = owned.then(|| AgentUpdate::Failed {
+                let failed = c.owned.then(|| AgentUpdate::Failed {
                     to: None,
                     error: format!("{e:#}"),
                 });
-                set(&mut agents, kind, installed, failed);
+                set(&mut agents, c.kind, c.installed, failed);
                 continue;
             }
         };
         let latest = release.version.clone();
-        if installed.as_deref().is_some_and(|v| !newer(&latest, v)) {
-            set(&mut agents, kind, installed, None);
+        seen.push((c.kind, latest.clone()));
+        if c.installed.as_deref().is_some_and(|v| !newer(&latest, v)) {
+            before.failed.retain(|f| f.agent != c.kind);
+            set(&mut agents, c.kind, c.installed, None);
             continue;
         }
-        if !owned {
-            let outdated = installed
+        let theirs = (!c.owned && ask.may_touch_theirs())
+            .then_some(c.bin)
+            .flatten();
+        if !c.owned && theirs.is_none() {
+            let outdated = c
+                .installed
                 .is_some()
                 .then_some(AgentUpdate::Outdated { latest });
-            set(&mut agents, kind, installed, outdated);
+            set(&mut agents, c.kind, c.installed, outdated);
+            continue;
+        }
+        let failed_lately = before.failed.iter().any(|f| {
+            f.agent == c.kind && f.to == latest && (0..RETRY_MS).contains(&(now_ms() - f.at))
+        });
+        if failed_lately && !ask.retries() {
             continue;
         }
         set(
             &mut agents,
-            kind,
-            installed.clone(),
-            Some(AgentUpdate::Updating { to: latest.clone() }),
+            c.kind,
+            c.installed.clone(),
+            Some(AgentUpdate::Updating { to: latest }),
         );
-        report(&agents);
-        match harness.update(&client, places, &release).await {
+        due.push((c.kind, c.installed, theirs, release));
+    }
+    for (kind, latest) in seen {
+        if let Some(a) = agents.iter_mut().find(|a| a.kind == kind) {
+            a.latest = Some(latest);
+        }
+    }
+    report(&agents);
+    for (kind, installed, theirs, release) in due {
+        let latest = release.version.clone();
+        let updated = match &theirs {
+            Some(bin) => update_theirs(kind, bin, &latest).await,
+            None => super::harness(kind).update(&client, places, &release).await,
+        };
+        before.failed.retain(|f| f.agent != kind);
+        match updated {
             Ok(v) => set(&mut agents, kind, Some(v), None),
             Err(e) => {
                 tracing::warn!("couldn't update {}: {e:#}", kind.name());
+                before.failed.push(FailedAt {
+                    agent: kind,
+                    to: latest.clone(),
+                    at: now_ms(),
+                });
                 set(
                     &mut agents,
                     kind,
@@ -600,16 +713,26 @@ pub async fn run(
                 )
             }
         }
+        report(&agents);
     }
     let record = Record {
-        checked_at: now_ms(),
+        checked_at: match ask {
+            Ask::Hourly | Ask::Now => now_ms(),
+            Ask::Update(_) | Ask::Before(_) => before.checked_at,
+        },
         agents,
+        failed: before.failed,
     };
     if let Err(e) = record.save(places) {
         tracing::warn!("couldn't save when the agents were last updated: {e:#}");
     }
-    report(&record.agents);
     record
+}
+
+fn stale(path: &Path) -> bool {
+    path.symlink_metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_PART))
 }
 
 fn tidy(places: &Places) {
@@ -622,10 +745,10 @@ fn tidy(places: &Places) {
             continue;
         };
         for e in entries.flatten() {
-            if !e.file_name().to_string_lossy().ends_with(PART) {
+            let path = e.path();
+            if !e.file_name().to_string_lossy().ends_with(PART) || !stale(&path) {
                 continue;
             }
-            let path = e.path();
             let gone = if path.is_dir() && !path.is_symlink() {
                 std::fs::remove_dir_all(&path)
             } else {
@@ -868,25 +991,123 @@ mod tests {
     }
 
     #[test]
-    fn a_check_runs_once_a_day_and_never_while_a_turn_is_on() {
-        let day = EVERY_MS;
-        let now = 10 * day;
-        assert!(may_start([], 0, now));
-        assert!(may_start(
-            [ThreadStatus::Idle, ThreadStatus::Error],
-            now - day,
-            now
+    fn a_check_is_due_every_hour_and_after_the_clock_went_back() {
+        let hour = EVERY_MS;
+        let now = 1_000 * hour;
+        assert!(due(0, now));
+        assert!(due(now - hour, now));
+        assert!(!due(now - hour + 60_000, now));
+        assert!(due(now + hour, now));
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_waits_a_day_unless_someone_asks() {
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let base = serve(files.clone()).await;
+        let good = script("2.1.2 (Claude Code)", true);
+        release_claude(&files, "2.1.2", b"not the build".to_vec(), &good);
+        let modal = places(home.path(), &base, true);
+        put(
+            &modal.claude_launcher(),
+            &script("2.1.1 (Claude Code)", true),
+        );
+        let found = found_at(&[(AgentKind::Claude, &modal.claude_launcher())]);
+        let check = async |ask| {
+            let record = run(
+                &modal,
+                &found,
+                || Record::load(&modal).agents,
+                ask,
+                |_: &[AgentAvailability]| {},
+            )
+            .await;
+            let claude = record
+                .agents
+                .into_iter()
+                .find(|a| a.kind == AgentKind::Claude);
+            claude.unwrap()
+        };
+        assert!(matches!(
+            check(Ask::Hourly).await.update,
+            Some(AgentUpdate::Failed { to: Some(v), .. }) if v == "2.1.2"
         ));
-        assert!(!may_start([], now - day + 60_000, now));
-        assert!(!may_start([], now - 1, now));
-        assert!(may_start([], now + day, now));
-        for busy in [
-            ThreadStatus::Running,
-            ThreadStatus::Waiting,
-            ThreadStatus::Starting,
-        ] {
-            assert!(!may_start([ThreadStatus::Idle, busy], 0, now), "{busy:?}");
+        release_claude(&files, "2.1.2", good.clone(), &good);
+        for ask in [Ask::Hourly, Ask::Before(AgentKind::Claude)] {
+            let still = check(ask).await;
+            assert_eq!(still.version.as_deref(), Some("2.1.1"), "{ask:?}");
+            assert!(matches!(still.update, Some(AgentUpdate::Failed { .. })));
         }
+        let now = check(Ask::Now).await;
+        assert_eq!(now.version.as_deref(), Some("2.1.2"));
+        assert_eq!(now.update, None);
+        assert!(Record::load(&modal).failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_button_runs_an_agent_s_own_update_and_says_why_it_failed() {
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let base = serve(files.clone()).await;
+        let good = script("2.1.2 (Claude Code)", true);
+        release_claude(&files, "2.1.2", good.clone(), &good);
+        let theirs = home.path().join("bin/claude");
+        let paired = places(home.path(), &base, false);
+        let found = found_at(&[(AgentKind::Claude, &theirs)]);
+        let version_file = home.path().join("version");
+        let with_update = |update: &str| {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = update ]; then {update}; exit; fi\ncat {}\n",
+                version_file.display()
+            )
+            .into_bytes()
+        };
+        std::fs::write(&version_file, "2.1.1 (Claude Code)").unwrap();
+        let click = async || {
+            let ask = Ask::Update(AgentKind::Claude);
+            let record = run(&paired, &found, Vec::new, ask, |_: &[AgentAvailability]| {}).await;
+            record.agents.into_iter().next().unwrap()
+        };
+
+        put(
+            &theirs,
+            &with_update("echo Checking; echo Managed by pacman >&2"),
+        );
+        assert_eq!(
+            click().await.update,
+            Some(AgentUpdate::Failed {
+                to: Some("2.1.2".into()),
+                error: "Managed by pacman".into()
+            })
+        );
+
+        let write = format!("echo '2.1.2 (Claude Code)' > {}", version_file.display());
+        put(&theirs, &with_update(&write));
+        let done = click().await;
+        assert_eq!(done.version.as_deref(), Some("2.1.2"));
+        assert_eq!(done.update, None);
+        assert!(!paired.claude_launcher().exists());
+    }
+
+    #[tokio::test]
+    async fn a_version_still_running_is_not_removed() {
+        let home = tempfile::tempdir().unwrap();
+        for v in ["0.1.0", "0.2.0", "0.3.0"] {
+            std::fs::create_dir_all(home.path().join(v)).unwrap();
+        }
+        let bin = home.path().join("0.1.0/agent");
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        let mut child = tokio::process::Command::new(&bin)
+            .arg("600")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        prune_dirs(home.path(), &[PathBuf::from("0.3.0")]);
+        assert!(bin.exists());
+        assert!(!home.path().join("0.2.0").exists());
+        child.kill().await.unwrap();
+        prune_dirs(home.path(), &[PathBuf::from("0.3.0")]);
+        assert!(!bin.exists());
     }
 
     #[test]
@@ -1171,7 +1392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_day_s_check_updates_corra_s_agents_and_only_reports_the_user_s() {
+    async fn an_hourly_check_updates_corra_s_agents_and_only_reports_the_user_s() {
         let home = tempfile::tempdir().unwrap();
         let files: Files = Default::default();
         let base = serve(files.clone()).await;
@@ -1196,9 +1417,13 @@ mod tests {
             (AgentKind::Codex, &their_codex),
         ]);
         let reports = Mutex::new(vec![]);
-        let record = run(&paired, &found, vec![], |a: &[AgentAvailability]| {
-            reports.lock().unwrap().push(a.to_vec())
-        })
+        let record = run(
+            &paired,
+            &found,
+            Vec::new,
+            Ask::Hourly,
+            |a: &[AgentAvailability]| reports.lock().unwrap().push(a.to_vec()),
+        )
         .await;
         assert_eq!(
             installed_version(&theirs, RUN_WAIT).as_deref(),
@@ -1225,6 +1450,7 @@ mod tests {
             Some("1.5.20")
         );
         assert_eq!(by(AgentKind::Antigravity).update, None);
+        assert_eq!(by(AgentKind::Antigravity).latest.as_deref(), Some("1.5.20"));
         assert_eq!(by(AgentKind::Codex).version.as_deref(), Some("2.12.0"));
         assert_eq!(
             by(AgentKind::Codex).update,
@@ -1248,12 +1474,13 @@ mod tests {
 
         let saved = Record::load(&paired);
         assert!(now_ms() - saved.checked_at < 60_000);
-        assert!(!may_start([], saved.checked_at, now_ms()));
+        assert!(!due(saved.checked_at, now_ms()));
         let back = recall(
             vec![AgentAvailability {
                 kind: AgentKind::Claude,
                 version: Some("2.1.1".into()),
                 update: None,
+                latest: None,
                 harness: None,
             }],
             &saved,
@@ -1269,6 +1496,7 @@ mod tests {
                 kind: AgentKind::Claude,
                 version: Some("2.1.2".into()),
                 update: None,
+                latest: None,
                 harness: None,
             }],
             &saved,
@@ -1279,7 +1507,14 @@ mod tests {
         files.lock().unwrap().remove("/agy/cli.tar.gz");
         let found = found_at(&[(AgentKind::Antigravity, &modal.agy_bin())]);
         std::fs::write(modal.agy_bin(), script("1.5.19", true)).unwrap();
-        let record = run(&modal, &found, vec![], |_: &[AgentAvailability]| {}).await;
+        let record = run(
+            &modal,
+            &found,
+            Vec::new,
+            Ask::Hourly,
+            |_: &[AgentAvailability]| {},
+        )
+        .await;
         let by = |kind| {
             record
                 .agents

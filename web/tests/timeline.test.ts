@@ -5,9 +5,9 @@ import {
   applyDelta,
   buildView,
   emptyView,
-  folds,
   isCompactCommand,
   openRequest,
+  parts,
   patchItemDetail,
   type Entry,
 } from '../src/lib/timeline.ts'
@@ -23,6 +23,8 @@ const answer = (turn: string, id: string, ts: number, text: string) =>
   ev(ts, { kind: 'item_completed', turn, item: { id, type: 'agent_message', text } })
 
 const ids = (es: Entry[]) => es.map((e) => (e.type === 'item' ? e.item.id : e.type))
+
+const shape = (es: Entry[], done = true) => parts(es, done).map((p) => (p.type === 'work' ? ids(p.entries) : ids([p.entry])[0]))
 
 function turnOf(events: StoredEvent[]) {
   const v = emptyView()
@@ -41,15 +43,8 @@ test('a message sent mid-turn stays out of the folded work, which splits around 
     answer('t1', 'm', 6000, "I've stopped."),
     ev(6000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
   ])
-  const f = folds(t.id, t.entries)
-  assert.deepEqual(
-    f.map((x) => ({ lead: x.lead && ids([x.lead]), work: ids(x.work), rest: ids(x.rest) })),
-    [
-      { lead: undefined, work: ['a', 'b'], rest: [] },
-      { lead: ['t2:input'], work: ['c'], rest: ['m'] },
-    ],
-  )
-  const lead = f[1].lead!
+  assert.deepEqual(shape(t.entries), [['a', 'b'], 't2:input', ['c'], 'm'])
+  const lead = t.entries[2]
   assert.equal(lead.type === 'item' && lead.item.at, 4000)
 })
 
@@ -62,15 +57,7 @@ test('two messages in a row sit together, with no empty fold between them', () =
     tool('t1', 'b', 4000),
     ev(5000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
   ])
-  const f = folds(t.id, t.entries)
-  assert.deepEqual(
-    f.map((x) => [x.lead ? ids([x.lead])[0] : null, ids(x.work).length]),
-    [
-      [null, 1],
-      ['t2:input', 0],
-      ['t3:input', 1],
-    ],
-  )
+  assert.deepEqual(shape(t.entries), [['a'], 't2:input', 't3:input', ['b']])
 })
 
 test('a message that gets more text after a step moves to its latest place and stays one item', () => {
@@ -88,10 +75,7 @@ test('a message that gets more text after a step moves to its latest place and s
     ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
   ])
   assert.deepEqual(ids(before.entries), ['a', 'm'])
-  assert.deepEqual(
-    folds('t1', v.turns[0].entries).map((x) => [ids(x.work), ids(x.rest)]),
-    [[['a'], ['m']]],
-  )
+  assert.deepEqual(shape(v.turns[0].entries, false), [['a'], 'm'])
   apply(v, answer('t1', 'm', 3000, 'Let me check.'))
   apply(v, ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }))
   assert.deepEqual(ids(v.turns[0].entries), ['a', 'm'])
@@ -99,30 +83,43 @@ test('a message that gets more text after a step moves to its latest place and s
   assert.ok(m.type === 'item' && m.item.done && m.item.body.type === 'agent_message' && m.item.body.text === 'Let me check.')
 })
 
-test('a turn without one folds its work once, as before', () => {
+test('whatever the agent wrote stays out of the folds, while it works and after', () => {
   const t = turnOf([
-    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'why is it slow?' }], settings: {} }),
+    answer('t1', 'first', 1500, 'Let me look.'),
     tool('t1', 'a', 2000),
-    answer('t1', 'm', 3000, 'done'),
-    ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+    tool('t1', 'b', 2500),
+    answer('t1', 'finding', 3000, 'The query has no index.'),
+    tool('t1', 'c', 4000),
+    said('t1', 't2:input', 5000, 'is it safe to add one?'),
+    answer('t1', 'reply', 6000, 'Yes, the table is small.'),
+    tool('t1', 'd', 7000),
+    ev(8000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
   ])
-  const f = folds(t.id, t.entries)
-  assert.equal(f.length, 1)
-  assert.deepEqual([ids(f[0].work), ids(f[0].rest)], [['a'], ['m']])
+  const expected = ['first', ['a', 'b'], 'finding', ['c'], 't2:input', 'reply', ['d']]
+  assert.deepEqual(shape(t.entries, false), expected)
+  assert.deepEqual(shape(t.entries, true), expected)
 })
 
-test('a thought saved after the reply folds with the work and leaves the reply out', () => {
-  const thought = (turn: string, id: string, ts: number) =>
-    ev(ts, { kind: 'item_completed', turn, item: { id, type: 'reasoning', text: 'hmm' } })
+test('a thought saved after the reply joins the steps before it, and a notice the steps after it', () => {
+  const thought = (id: string, ts: number) => ev(ts, { kind: 'item_completed', turn: 't1', item: { id, type: 'reasoning', text: 'hmm' } })
+  const start = ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} })
+  const notice = (ts: number) => ev(ts, { kind: 'notice', level: 'info', text: `Retrying ${ts}` })
   const t = turnOf([
-    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
+    start,
     tool('t1', 'a', 2000),
+    notice(2500),
+    tool('t1', 'b', 2600),
     answer('t1', 'm', 3000, 'done'),
-    thought('t1', 'r', 3000),
-    ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+    notice(3500),
+    thought('r', 4000),
   ])
-  const f = folds(t.id, t.entries)
-  assert.deepEqual([ids(f[0].work), ids(f[0].rest)], [['a', 'r'], ['m']])
+  assert.deepEqual(shape(t.entries), [['a', 'notice', 'b'], 'm', ['notice', 'r']])
+  const plain = turnOf([start, tool('t1', 'a', 2000), answer('t1', 'm', 3000, 'done'), thought('r', 3000)])
+  assert.deepEqual(shape(plain.entries), [['a', 'r'], 'm'])
+  assert.deepEqual(shape(plain.entries, false), [['a'], 'm', ['r']], 'while it works the thought is its latest step')
+  const alone = turnOf([start, answer('t1', 'm', 3000, 'done'), thought('r', 3000)])
+  assert.deepEqual(shape(alone.entries), [['r'], 'm'])
 })
 
 test('a thread opened on its last turns ignores steps of earlier turns until those load', () => {
@@ -263,14 +260,7 @@ test('a compaction in the middle of a turn stays out of the folded work, which s
     answer('c1', 'm1', 6000, 'Done.'),
     ev(7000, { kind: 'turn_completed', turn: 'c1', outcome: 'completed' }),
   ])
-  const parts = folds(t.id, t.entries)
-  assert.deepEqual(
-    parts.map((p) => [p.lead && ids([p.lead])[0], ids(p.work), ids(p.rest)]),
-    [
-      [undefined, ['a', 'b'], []],
-      ['compact:1', ['c'], ['m1']],
-    ],
-  )
+  assert.deepEqual(shape(t.entries), [['a', 'b'], 'compact:1', ['c'], 'm1'])
 })
 
 test('only a bare /compact counts as a compaction command', () => {
@@ -440,8 +430,7 @@ test('a folded block keeps its place as one work item with its step count', () =
   assert.equal(entries[0].type, 'fold')
   assert.ok(entries[0].type === 'fold' && entries[0].fold.steps === 12)
   assert.ok(entries[1].type === 'item' && entries[1].item.id === 'm')
-  const [part] = folds('t1', entries)
-  assert.deepEqual([part.work.map((e) => e.type), part.rest.map((e) => (e.type === 'item' ? e.item.id : e.type))], [['fold'], ['m']])
+  assert.deepEqual(shape(entries), [['fold'], 'm'])
 })
 
 test('a request that comes after its turn ended shows after the turn and leaves the reply out of the work', () => {
@@ -457,11 +446,7 @@ test('a request that comes after its turn ended shows after the turn and leaves 
   assert.equal(openRequest(v)?.id, 'r1')
   apply(v, ev(6000, { kind: 'request_resolved', id: 'r1', response: { type: 'allow', always: false } }))
   const t = v.turns[0]
-  const f = folds(t.id, t.entries)
-  assert.deepEqual(
-    f.map((x) => ({ work: ids(x.work), rest: ids(x.rest) })),
-    [{ work: ['spawn'], rest: ['m'] }],
-  )
+  assert.deepEqual(shape(t.entries), [['spawn'], 'm'])
   assert.deepEqual(
     t.after.map((e) => (e.type === 'request' ? [e.request.id, e.request.response?.type] : e.type)),
     [['r1', 'allow']],

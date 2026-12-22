@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use super::child::{JsonlChild, with_output};
 use super::session::{Asks, Turns, Work, add_usage};
-use super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
+use super::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
 
 mod agent;
 mod asks;
@@ -975,11 +975,11 @@ async fn exited(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> anyhow::Erro
     anyhow!("{} exited", acp.program)
 }
 
-fn announce(ctx: &SessionCtx, st: &State) {
-    let pick = |c: &Option<(String, Vec<Choice>, String)>| {
-        c.as_ref().map(|(_, l, _)| l.clone()).unwrap_or_default()
-    };
-    let models = pick(&st.choices.model)
+fn listed(st: &State) -> Listed {
+    let model = st.choices.model.as_ref();
+    let models = model
+        .map(|(_, l, _)| l.clone())
+        .unwrap_or_default()
         .into_iter()
         .map(|c| {
             let efforts = st.choices.efforts_of(&c.id);
@@ -989,14 +989,22 @@ fn announce(ctx: &SessionCtx, st: &State) {
             }
         })
         .collect();
+    Listed {
+        model: model.map(|(_, _, v)| v.clone()).filter(|v| !v.is_empty()),
+        models,
+        modes: st.choices.mode_list(),
+    }
+}
+
+fn announce(ctx: &SessionCtx, st: &State) {
+    let Listed {
+        model,
+        models,
+        modes,
+    } = listed(st);
     ctx.out.event(Event::Session {
         session_id: st.session.clone(),
-        model: st
-            .choices
-            .model
-            .as_ref()
-            .map(|(_, _, v)| v.clone())
-            .filter(|v| !v.is_empty()),
+        model,
         cwd: ctx.cwd.to_string_lossy().to_string(),
         tools: vec![],
         slash_commands: st.slash.clone(),
@@ -1006,9 +1014,15 @@ fn announce(ctx: &SessionCtx, st: &State) {
             st.choices.mode_current().map(|m| st.choices.to_corra(&m))
         },
         models,
-        efforts: pick(&st.choices.effort),
-        modes: st.choices.mode_list(),
+        efforts: st
+            .choices
+            .effort
+            .as_ref()
+            .map(|(_, l, _)| l.clone())
+            .unwrap_or_default(),
+        modes,
         harness: Some(Box::new(st.harness.clone())),
+        version: None,
     });
 }
 

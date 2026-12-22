@@ -1,5 +1,4 @@
-import type { AgentKind } from '../proto/AgentKind'
-import type { Choice } from '../proto/Choice'
+import { isShelfTheme, type ShelfTheme } from '../themes/index.ts'
 import type { OmarchyTheme } from '../../../desktop/src/shared/bridge.ts'
 
 const PREFIX = 'corra:'
@@ -70,15 +69,6 @@ function json<T>(check: (v: unknown) => boolean) {
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const isFlags = (v: unknown) => isObject(v) && Object.values(v).every((x) => typeof x === 'boolean')
-const isChoices = (v: unknown) => Array.isArray(v) && v.every((c) => isObject(c) && typeof c.id === 'string')
-
-export type Remembered = { model?: string; models?: Choice[]; modes?: Choice[] }
-const isRemembered = (v: unknown) =>
-  isObject(v) &&
-  (v.model === undefined || typeof v.model === 'string') &&
-  (v.models === undefined || isChoices(v.models)) &&
-  (v.modes === undefined || isChoices(v.modes))
-
 export type SavedImage = { name?: string; media_type: string; data: string }
 export type Sending = { id: string; owner: string; text: string }
 const isSending = (v: unknown) => Array.isArray(v) && v.every((s) => s && [s.id, s.owner, s.text].every((x) => typeof x === 'string'))
@@ -120,6 +110,7 @@ export const prefs = {
   token: (hub: string) => optional(hub ? `token:${hub}` : 'token'),
   theme: pref<ThemeChoice>('theme', oneOf(MODES), 'auto', text),
   themeName: pref('theme-name', text, '', text),
+  worn: pref<ShelfTheme | null>('worn-theme', json(isShelfTheme), null, JSON.stringify),
   omarchy: pref<OmarchyTheme | null>('omarchy', json(isOmarchy), null, JSON.stringify),
   draft: (key: string) => pref('draft:' + key, text, '', text),
   sending: (key: string) => pref<Sending[]>('sending:' + key, json(isSending), [], JSON.stringify),
@@ -143,7 +134,6 @@ export const prefs = {
   lastProject: optional('last-project'),
   lastAgent: optional('last-agent'),
   lastFolder: (project: string) => optional(`last-folder:${project}`),
-  choices: (agent: AgentKind) => pref<Remembered>(`choices:${agent}`, json(isRemembered), {}, JSON.stringify),
   terminal: (thread: string) => optional(`terminal:${thread}`, 'session'),
   threadPlaces: pref<Record<string, ThreadPlace>>('thread-places', json(isThreadPlaces), {}, JSON.stringify),
   reloadedAt: pref('reloaded-at', number(0, Number.MAX_SAFE_INTEGER), 0, String, 'session'),

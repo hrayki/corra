@@ -7,7 +7,7 @@ use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-async fn open(dir: &std::path::Path) -> HubRef {
+pub async fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
@@ -20,7 +20,7 @@ async fn open(dir: &std::path::Path) -> HubRef {
     .hub
 }
 
-async fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>) {
+pub async fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>) {
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),

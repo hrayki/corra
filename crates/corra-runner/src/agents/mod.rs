@@ -14,7 +14,7 @@ pub mod updates;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
@@ -166,6 +166,12 @@ pub trait Harness: Sync {
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>>;
 
+    fn choices(
+        &'static self,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Listed>>;
+
     fn forget(&self, cwd: &Path, session: &str) {
         for f in self.session_files(cwd, session) {
             if let Err(e) = std::fs::remove_file(&f) {
@@ -193,6 +199,10 @@ pub trait Harness: Sync {
         release: &'a Release,
     ) -> BoxFuture<'a, Result<String>>;
 
+    fn own_update(&self) -> &'static [&'static str] {
+        &["update"]
+    }
+
     fn install_dirs(&self, places: &Places) -> Vec<PathBuf>;
 
     fn skills_folder(&self) -> Option<PathBuf> {
@@ -203,6 +213,38 @@ pub trait Harness: Sync {
         let name = self.kind().name();
         Box::pin(async move { bail!("{name} doesn't report its usage to Corra") })
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listed {
+    pub model: Option<String>,
+    pub models: Vec<Choice>,
+    pub modes: Vec<Choice>,
+}
+
+pub async fn choices(
+    agent: AgentKind,
+    env: Env,
+    tokens: Option<crate::agent_token::Client>,
+) -> Result<AgentChoices> {
+    let h = harness(agent);
+    let bin = h
+        .installed()
+        .ok_or_else(|| anyhow!("{} isn't on this machine", agent.name()))?;
+    let version =
+        tokio::task::spawn_blocking(move || updates::installed_version(&bin, updates::RUN_WAIT))
+            .await?
+            .ok_or_else(|| anyhow!("{} didn't say which version it is", agent.name()))?;
+    let listed = tokio::time::timeout(LISTING_FOR, h.choices(env, tokens))
+        .await
+        .map_err(|_| anyhow!("{} took too long to list its models", agent.name()))??;
+    Ok(AgentChoices {
+        agent,
+        version,
+        model: listed.model,
+        models: listed.models,
+        modes: listed.modes,
+    })
 }
 
 const HARNESSES: [&dyn Harness; 4] = [
@@ -546,8 +588,21 @@ fn prepare_sends(ctx: &mut SessionCtx) {
     });
 }
 
-pub fn spawn(mut ctx: SessionCtx) {
+pub struct Ready {
+    pub saying: Option<String>,
+    pub done: BoxFuture<'static, Option<String>>,
+}
+
+pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
     tokio::spawn(async move {
+        if let Some(Ready { saying, done }) = ready {
+            if let Some(text) = saying {
+                ctx.out.notice(NoticeLevel::Info, text);
+            }
+            if let Some(text) = done.await {
+                ctx.out.notice(NoticeLevel::Warning, text);
+            }
+        }
         ctx.out.uses_model(ctx.spec.settings.model.as_ref());
         prepare_sends(&mut ctx);
         if let Some(Message { id, input }) = ctx.initial.take() {
@@ -789,6 +844,7 @@ mod tests {
                 rules: String::new(),
                 github_sign_in: false,
                 images: Default::default(),
+                agent_version: None,
                 project: None,
             },
             cwd: PathBuf::from("/tmp"),

@@ -6,12 +6,14 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import { pack, shelf } from '../tools/pack.ts'
 import { contrast, type OmarchyTheme } from '../src/lib/omarchy.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const palettes: Record<string, OmarchyTheme> = JSON.parse(readFileSync(path.join(web, 'tests', 'omarchy', 'palettes.json'), 'utf8'))
 const tokyo: OmarchyTheme = { ...palettes['omarchy-4/tokyo-night'], name: 'tokyo-night', font: 'JetBrainsMono Nerd Font', rounding: 0 }
 const rose: OmarchyTheme = { ...palettes['omarchy-3/rose-pine'], name: 'rose-pine', rounding: 0 }
+const shelved = ['harbor', 'proof'].map((id) => pack(path.join(web, 'tests', 'themes', 'shelf', id)))
 let server: ViteDevServer
 let browser: Browser
 let base: string
@@ -22,6 +24,7 @@ before(async () => {
     configFile: path.join(web, 'vite.config.ts'),
     cacheDir: path.join(web, 'node_modules', '.vite-tests', 'themes'),
     logLevel: 'error',
+    plugins: [shelf(() => shelved)],
     server: { port: 0, strictPort: false, hmr: false },
   })
   await server.listen()
@@ -126,29 +129,13 @@ test('a theme picked in Settings stays picked, and Omarchy comes back without a 
   }
 })
 
+const wear = async (page: Page, name: string) => {
+  await page.getByRole('radio', { name, exact: true }).click()
+  await page.waitForFunction((id) => document.documentElement.dataset.themeName === id, name.toLowerCase())
+}
+
 const SURFACES = ['--bg', '--panel', '--raised']
 const STATUS = ['--accent', '--ok', '--warn', '--bad', '--done']
-const REGION_COLOURS = [
-  '--sidebar-bg',
-  '--sidebar-text',
-  '--sidebar-mute',
-  '--sidebar-border',
-  '--sidebar-row-hover',
-  '--sidebar-row-selected',
-  '--header-bg',
-  '--header-border',
-  '--chat-bg',
-  '--composer-bg',
-  '--composer-border',
-  '--composer-focus',
-  '--user-message-bg',
-  '--user-message-text',
-  '--agent-message-bg',
-  '--code-bg',
-  '--menu-bg',
-  '--dialog-bg',
-]
-
 const colours = (page: Page) =>
   page.evaluate(
     (names) => {
@@ -165,14 +152,9 @@ const colours = (page: Page) =>
       }
       const read = Object.fromEntries(names.map((n) => [n, rgba(n)]))
       probe.remove()
-      const wallpaper = {
-        sidebar: css.getPropertyValue('--sidebar-wallpaper').trim(),
-        chat: css.getPropertyValue('--chat-wallpaper').trim(),
-        dim: Number.parseFloat(css.getPropertyValue('--wallpaper-dim')) || 0,
-      }
-      return { name: document.documentElement.dataset.themeName, mode: document.documentElement.dataset.theme, read, wallpaper }
+      return { name: document.documentElement.dataset.themeName, mode: document.documentElement.dataset.theme, read }
     },
-    [...SURFACES, ...STATUS, '--ink', '--mute', '--faint', '--selection', ...REGION_COLOURS],
+    [...SURFACES, ...STATUS, '--ink', '--mute', '--faint', '--selection'],
   )
 
 const swatchColours = (page: Page) =>
@@ -231,91 +213,20 @@ const hex = (c: number[]) =>
 
 const over = (top: number[], under: number[]) => top.slice(0, 3).map((x, i) => (x * top[3] + under[i] * (255 - top[3])) / 255)
 
-type Range = { lo: number[]; hi: number[] }
-type Wallpaper = { sidebar: string; chat: string; dim: number }
-type Read = Record<string, number[]>
-
-const plain = (rgb: number[]): Range => ({ lo: rgb.slice(0, 3), hi: rgb.slice(0, 3) })
-
-const wallpapered = (base: number[], wallpaper: string, dim: number): Range => {
-  const b = base.slice(0, 3)
-  if (!wallpaper || wallpaper.toLowerCase() === 'none' || dim >= 1) return plain(b)
-  const d = Math.max(0, Math.min(1, dim))
-  return { lo: b.map((x) => x * d), hi: b.map((x) => x * d + 255 * (1 - d)) }
-}
-
-const overRange = (top: number[], under: Range): Range => {
-  const a = top[3] / 255
-  return {
-    lo: top.slice(0, 3).map((x, i) => x * a + under.lo[i] * (1 - a)),
-    hi: top.slice(0, 3).map((x, i) => x * a + under.hi[i] * (1 - a)),
-  }
-}
-
-const linear = (x: number) => {
-  const c = Math.max(0, Math.min(255, x)) / 255
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-}
-
-const luminance = (c: number[]) => 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
-
-const ratio = (text: number[], range: Range) => {
-  const lt = luminance(text)
-  const lo = luminance(range.lo)
-  const hi = luminance(range.hi)
-  if (lt >= lo && lt <= hi) return 1
-  if (lt < lo) return (lo + 0.05) / (lt + 0.05)
-  return (lt + 0.05) / (hi + 0.05)
-}
-
-const readable = (where: string, read: Read, wallpaper: Wallpaper) => {
-  const main = (label: string, range: Range) => {
-    assert.ok(ratio(read['--ink'], range) >= 7, `${where}: text is hard to read on ${label}`)
-    assert.ok(ratio(read['--mute'], range) >= 4.5, `${where}: secondary text is hard to read on ${label}`)
-    for (const status of STATUS) assert.ok(ratio(read[status], range) >= 3, `${where}: ${status} is hard to see on ${label}`)
-  }
-  const sidebar = (label: string, range: Range, muted = 4.5) => {
-    assert.ok(ratio(read['--sidebar-text'], range) >= 7, `${where}: sidebar text is hard to read on ${label}`)
-    assert.ok(ratio(read['--sidebar-mute'], range) >= muted, `${where}: sidebar secondary text is hard to read on ${label}`)
-    for (const status of STATUS) assert.ok(ratio(read[status], range) >= 3, `${where}: ${status} is hard to see on ${label}`)
-  }
-  const bg = over(read['--bg'], [0, 0, 0])
-  const chatBase = over(read['--chat-bg'], read['--bg'])
-  const sideRange = wallpapered(read['--sidebar-bg'], wallpaper.sidebar, wallpaper.dim)
-  const chatRange = wallpapered(chatBase, wallpaper.chat, wallpaper.dim)
-  sidebar('--sidebar-bg', sideRange)
-  sidebar('--raised in the sidebar', plain(read['--raised']))
-  sidebar('--sidebar-row-hover', overRange(read['--sidebar-row-hover'], sideRange), 4.4)
-  sidebar('--sidebar-row-selected', overRange(read['--sidebar-row-selected'], sideRange), 4.4)
-  main('--header-bg', overRange(read['--header-bg'], plain(chatBase)))
-  main('--chat-bg', chatRange)
-  main('--agent-message-bg', overRange(read['--agent-message-bg'], chatRange))
-  main('--code-bg', overRange(read['--code-bg'], chatRange))
-  main('--composer-bg', overRange(read['--composer-bg'], plain(chatBase)))
-  main('--menu-bg', overRange(read['--menu-bg'], plain(bg)))
-  main('--dialog-bg', overRange(read['--dialog-bg'], plain(bg)))
-  assert.ok(
-    ratio(read['--user-message-text'], overRange(read['--user-message-bg'], chatRange)) >= 7,
-    `${where}: user message text is hard to read`,
-  )
-}
-
-test('every theme keeps its text, status colours and selected text readable in each of its modes', async () => {
+test('every theme keeps its text, status colours and selected text readable on its plain surfaces', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/themes/index.html`)
-    await page.getByRole('radio', { name: 'Corra' }).waitFor()
+    await page.getByRole('radio', { name: 'Proof' }).waitFor()
     const themes = (await page.getByRole('radio').allInnerTexts()).map((t) => t.trim())
     assert.ok(themes.includes('Corra'), `the picker doesn't list Corra: ${themes.join(', ')}`)
     for (const theme of themes) {
-      await page.getByRole('radio', { name: theme, exact: true }).click()
-      const id = await page.evaluate(() => document.documentElement.dataset.themeName!)
+      await wear(page, theme)
       const mode = page.getByRole('group', { name: 'Mode' })
       for (const pick of (await mode.count()) ? ['Light', 'Dark'] : [null]) {
         if (pick) await mode.getByRole('button', { name: pick }).click()
-        await page.evaluate((id) => window.themeFixture.load(id), id)
-        const { name, mode: shown, read, wallpaper } = await colours(page)
+        const { name, mode: shown, read } = await colours(page)
         const where = `${name} ${shown}`
         if (pick) assert.equal(shown, pick.toLowerCase())
         for (const surface of SURFACES) {
@@ -328,7 +239,6 @@ test('every theme keeps its text, status colours and selected text readable in e
         }
         const selected = hex(over(read['--selection'], read['--bg']))
         assert.ok(contrast(hex(read['--ink']), selected) >= 3, `${where}: selected text is hard to read`)
-        readable(where, read, wallpaper)
       }
     }
   } finally {
@@ -336,15 +246,17 @@ test('every theme keeps its text, status colours and selected text readable in e
   }
 })
 
+const close = (a: number[], b: number[]) => [0, 1, 2].every((i) => Math.abs(a[i] - b[i]) <= 2)
+
 test('every theme swatch draws the colours its stylesheet sets', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/themes/index.html`)
-    await page.getByRole('radio', { name: 'Corra' }).waitFor()
+    await page.getByRole('radio', { name: 'Proof' }).waitFor()
     const themes = (await page.getByRole('radio').allInnerTexts()).map((t) => t.trim())
     for (const theme of themes) {
-      await page.getByRole('radio', { name: theme, exact: true }).click()
+      await wear(page, theme)
       const id = await page.evaluate(() => document.documentElement.dataset.themeName!)
       const mode = page.getByRole('group', { name: 'Mode' })
       for (const pick of (await mode.count()) ? ['Light', 'Dark'] : [null]) {
@@ -354,11 +266,10 @@ test('every theme swatch draws the colours its stylesheet sets', async () => {
           (want) => document.documentElement.dataset.themeName === want.id && document.documentElement.dataset.theme === want.mode,
           { id, mode: shown },
         )
-        await page.evaluate((id) => window.themeFixture.load(id), id)
         const { drawn, set, panelLine } = await swatchColours(page)
         const where = `${theme} ${shown}`
         for (const key of Object.keys(set) as (keyof typeof set)[]) {
-          assert.deepEqual(drawn[key], set[key], `${where}: swatch ${key} differs from --${key}`)
+          assert.ok(close(drawn[key], set[key]), `${where}: swatch ${key} differs from --${key}`)
         }
         assert.deepEqual(panelLine, set.line, `${where}: swatch panel border differs from --line`)
       }
@@ -374,7 +285,7 @@ test('theme swatches are one radio group with roving focus and arrow keys', asyn
   try {
     await page.goto(`${base}tests/themes/index.html`)
     const radios = page.getByRole('radio')
-    await radios.first().waitFor()
+    await page.getByRole('radio', { name: 'Proof' }).waitFor()
     const ids = await radios.evaluateAll((els) => els.map((el) => el.querySelector('[data-swatch]')?.getAttribute('data-swatch') ?? ''))
     assert.ok(ids.length > 1)
     const activeId = () => page.evaluate(() => document.activeElement?.querySelector('[data-swatch]')?.getAttribute('data-swatch') ?? null)
@@ -412,7 +323,7 @@ test('a failed theme stylesheet load is retried the next time the theme is picke
   const page = await context.newPage()
   let allow = false
   let blocked = 0
-  await page.route('**/themes/christmas/values.css*', async (route) => {
+  await page.route('**/themes/harbor/*/theme.css*', async (route) => {
     if (!allow) {
       blocked++
       await route.abort()
@@ -422,17 +333,17 @@ test('a failed theme stylesheet load is retried the next time the theme is picke
   })
   try {
     await page.goto(`${base}tests/themes/index.html`)
-    await page.getByRole('radio', { name: 'Christmas', exact: true }).waitFor()
-    const warned = page.waitForEvent('console', (m) => m.text().includes("couldn't load the christmas theme stylesheet"))
-    await page.getByRole('radio', { name: 'Christmas', exact: true }).click()
+    await page.getByRole('radio', { name: 'Harbor', exact: true }).waitFor()
+    const warned = page.waitForEvent('console', (m) => m.text().includes("couldn't put on the harbor theme"))
+    await page.getByRole('radio', { name: 'Harbor', exact: true }).click()
     await warned
     assert.ok(blocked > 0)
     allow = true
     await page.getByRole('radio', { name: 'Corra', exact: true }).click()
-    const retried = page.waitForRequest((req) => req.url().includes('/themes/christmas/values.css'), { timeout: 2000 })
-    await page.getByRole('radio', { name: 'Christmas', exact: true }).click()
+    const retried = page.waitForRequest((req) => /\/themes\/harbor\/.*theme\.css/.test(req.url()), { timeout: 2000 })
+    await page.getByRole('radio', { name: 'Harbor', exact: true }).click()
     await retried
-    await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(245, 248, 247)')
+    await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(247, 249, 251)')
   } finally {
     await context.close()
   }

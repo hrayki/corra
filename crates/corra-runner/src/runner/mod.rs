@@ -91,6 +91,7 @@ struct Session {
     returning: Vec<HeldPrompt>,
     turn: Option<String>,
     restart: Option<StartSpec>,
+    version: Option<String>,
 }
 
 impl Session {

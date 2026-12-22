@@ -13,7 +13,7 @@ use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
     npm_latest, try_binary, unpack_one,
 };
-use super::{Brought, Env, Titled, Wanted};
+use super::{Brought, Env, Listed, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 mod saved;
@@ -88,6 +88,14 @@ impl Harness for Opencode {
         Box::pin(super::acp::titled::title(self, prompt, env))
     }
 
+    fn choices(
+        &'static self,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Listed>> {
+        Box::pin(super::acp::titled::choices(self, env))
+    }
+
     fn owns(&self, places: &Places, found: &Found) -> bool {
         owns(places, found)
     }
@@ -107,6 +115,10 @@ impl Harness for Opencode {
         release: &'a Release,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(update(client, places, release))
+    }
+
+    fn own_update(&self) -> &'static [&'static str] {
+        &["upgrade"]
     }
 
     fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
@@ -695,6 +707,7 @@ mod context_tests {
                 rules: rules.into(),
                 github_sign_in: false,
                 images: Default::default(),
+                agent_version: None,
             },
             cwd: cwd.into(),
             extra_dirs: vec![extra.into()],

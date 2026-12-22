@@ -33,6 +33,7 @@ after(async () => {
   await server?.close()
 })
 
+const CARD = ['Find in thread', 'Rename', 'Pin', 'Settle', 'Fork', 'Move to trash']
 const ACTIONS = ['Pin', 'Settle', 'Rename', 'Mark as unread', 'Fork', 'Move to trash']
 
 async function menuLabels(page: Page): Promise<string[]> {
@@ -41,11 +42,7 @@ async function menuLabels(page: Page): Promise<string[]> {
   return menu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.textContent?.replace(/\s+/g, ' ').trim() ?? ''))
 }
 
-function assertActions(labels: string[], findFirst: boolean) {
-  if (findFirst) {
-    assert.match(labels[0] ?? '', /^Find in thread/)
-    labels = labels.slice(1)
-  }
+function assertActions(labels: string[]) {
   for (const action of ACTIONS)
     assert.ok(
       labels.some((l) => l.startsWith(action)),
@@ -65,28 +62,57 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   }
 }
 
-test('a popped-out window has the thread actions in its header', async () => {
-  await withPage({ width: 900, height: 800 }, '?popout=1#/t/a', async (page) => {
-    assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
-    await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).click()
-    assertActions(await menuLabels(page), true)
+test('where a card has no room, the title floats over the chat, steps aside while you read on, and opens the card', async () => {
+  await withPage({ width: 900, height: 500 }, '?popout=1#/t/a', async (page) => {
+    const title = page.getByRole('button', { name: 'Thread details' })
+    const shown = () => title.evaluate((el) => getComputedStyle(el.closest('.absolute')!).opacity)
+    const chat = page.locator('[data-ui="timeline"] .overflow-y-auto')
+    const scroll = (by: number) =>
+      chat.evaluate(
+        (el, by) =>
+          new Promise<void>((done) => {
+            el.addEventListener('scroll', () => requestAnimationFrame(() => done()), { once: true })
+            el.scrollTop += by
+          }),
+        by,
+      )
+    const settles = (opacity: string) =>
+      page.waitForFunction(
+        (o) => getComputedStyle(document.querySelector('[aria-label="Thread details"]')!.closest('.absolute')!).opacity === o,
+        opacity,
+      )
+    assert.equal(await shown(), '1')
+    await page.locator('[data-ui="timeline"] .max-w-3xl').evaluate((el) => (el.style.minHeight = '3000px'))
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-ui="timeline"] .overflow-y-auto')!
+      return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+    })
+    await scroll(-5000)
+    await settles('1')
+    await scroll(400)
+    await settles('0')
+    await scroll(-40)
+    await settles('1')
+    await title.click()
+    const card = page.getByRole('region', { name: 'Thread details' })
+    await card.waitFor()
+    for (const name of CARD) assert.equal(await card.getByRole('button', { name }).count(), 1, `${name} is missing`)
+    await page.keyboard.press('Escape')
+    await card.waitFor({ state: 'detached' })
   })
 })
 
 test('beside a wide chat the thread has a card, small until pointed at, in place of the header', async () => {
   const card = (page: Page) => page.getByRole('region', { name: 'Thread details' })
-  const actions = ['Find in thread', 'Rename', 'Pin', 'Settle', 'Fork', 'Move to trash']
   const buttons = (page: Page) => card(page).evaluate((el) => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
   await withPage({ width: 1400, height: 800 }, '?popout=1#/t/a', async (page) => {
-    assert.equal(await page.locator('[data-ui="header"]').count(), 0)
     const found = await buttons(page)
     assert.deepEqual(
-      actions.filter((a) => !found.includes(a)),
+      CARD.filter((a) => !found.includes(a)),
       [],
     )
   })
   await withPage({ width: 1100, height: 800 }, '?popout=1#/t/a', async (page) => {
-    assert.equal(await page.locator('[data-ui="header"]').count(), 0)
     assert.equal(await card(page).count(), 0)
     const small = page.getByRole('button', { name: 'Thread details' })
     await small.hover()
@@ -102,22 +128,15 @@ test('beside a wide chat the thread has a card, small until pointed at, in place
   })
 })
 
-test('with the sidebar the thread actions open by right-click and move to the header when it is hidden', async () => {
+test('the thread actions open by right-click in the sidebar', async () => {
   await withPage({ width: 1000, height: 800 }, '#/t/a', async (page) => {
-    assert.equal(await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).count(), 0)
     await page.locator('a[href="#/t/a"]').click({ button: 'right' })
-    assertActions(await menuLabels(page), false)
-    await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'Hide the sidebar' }).click()
-    const button = page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' })
-    await button.click()
-    assertActions(await menuLabels(page), true)
+    assertActions(await menuLabels(page))
   })
 })
 
 test('the command palette offers every action for the open thread when the sidebar hides them', async () => {
   await withPage({ width: 1280, height: 800 }, '#/t/a', async (page) => {
-    assert.equal(await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).count(), 0)
     await page.evaluate(() => window.headerFixture.openPalette())
     const palette = page.locator('[data-ui="command-palette"]')
     await palette.waitFor()

@@ -124,6 +124,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         rules: String::new(),
         github_sign_in: false,
         images: Default::default(),
+        agent_version: None,
         project: None,
     };
     Session {
@@ -146,7 +147,39 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         returning: vec![],
         turn: None,
         restart: None,
+        version: None,
     }
+}
+
+#[tokio::test]
+async fn a_thread_restarts_only_for_a_newer_agent_its_machine_can_have() {
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut session = closing_session(new_id(), cmds);
+    let next = |v: Option<&str>| StartSpec {
+        agent_version: v.map(String::from),
+        ..session.spec.clone()
+    };
+    let (none, same, newer) = (next(None), next(Some("2.1.8")), next(Some("2.1.9")));
+    let here = |version: &str, update: Option<AgentUpdate>| AgentAvailability {
+        kind: AgentKind::Claude,
+        version: Some(version.into()),
+        update,
+        latest: None,
+        harness: None,
+    };
+    let theirs = |version: &str| {
+        let latest = "2.1.9".to_string();
+        here(version, Some(AgentUpdate::Outdated { latest }))
+    };
+    assert!(!session.spec_changed(&newer, Some(&here("2.1.8", None))));
+    session.version = Some("2.1.8".into());
+    assert!(session.spec_changed(&newer, Some(&here("2.1.8", None))));
+    assert!(session.spec_changed(&newer, Some(&here("2.1.9", None))));
+    assert!(!session.spec_changed(&none, Some(&here("2.1.9", None))));
+    assert!(!session.spec_changed(&same, Some(&here("2.1.9", None))));
+    assert!(!session.spec_changed(&newer, Some(&theirs("2.1.8"))));
+    session.spec.agent_version = Some("2.1.9".into());
+    assert!(!session.spec_changed(&newer, Some(&here("2.1.8", None))));
 }
 
 #[tokio::test]
@@ -1994,6 +2027,7 @@ async fn a_message_doesnt_pin_the_model_the_agent_picked_for_itself() {
         efforts: vec![],
         modes: vec![],
         harness: None,
+        version: None,
     };
     r.on_agent(thread, AgentOut::Event(session), Some(&tx));
     let mut asked = |r: &mut Runner, settings: AgentSettings, id: &str| {

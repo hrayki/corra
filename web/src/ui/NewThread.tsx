@@ -280,6 +280,9 @@ export function NewThread(props: { project?: string }) {
     get harness() {
       return offered()?.harness
     },
+    get machine() {
+      return machine()
+    },
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
   const place = 'inline-flex h-8 shrink-0 items-center gap-1.5 text-[13px] max-md:h-10'

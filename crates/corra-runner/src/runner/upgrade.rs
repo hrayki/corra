@@ -3,13 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
+use corra_core::versions::newer;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{Ending, OutTx, Runner, settled, tell};
 use crate::agents::SessionCmd;
+use crate::agents::updates::Ask;
 use crate::{agents, update};
 
 const AGENTS_AFTER_CONNECT: Duration = Duration::from_secs(10);
@@ -110,11 +113,18 @@ impl Upgrade {
     }
 }
 
+const UPDATE_FIRST_FOR: Duration = Duration::from_secs(5 * 60);
+
+pub(super) struct Updating {
+    pub(super) checked: oneshot::Receiver<()>,
+    done: oneshot::Receiver<()>,
+}
+
 pub(super) struct AgentWatch {
     known: Arc<Mutex<Option<Vec<AgentAvailability>>>>,
     keep: bool,
     managed: bool,
-    job: Option<JoinHandle<()>>,
+    jobs: Vec<JoinHandle<()>>,
     at: Option<Instant>,
 }
 
@@ -124,7 +134,7 @@ impl AgentWatch {
             known: Arc::default(),
             keep,
             managed: false,
-            job: None,
+            jobs: vec![],
             at: None,
         }
     }
@@ -133,8 +143,22 @@ impl AgentWatch {
         self.managed
     }
 
+    pub(super) fn keeps(&self) -> bool {
+        self.keep
+    }
+
     pub(super) fn known(&self) -> Option<Vec<AgentAvailability>> {
         self.known.lock().unwrap().clone()
+    }
+
+    pub(super) fn one(&self, kind: AgentKind) -> Option<AgentAvailability> {
+        self.known
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .find(|a| a.kind == kind)
+            .cloned()
     }
 
     pub(super) fn set_known(&self, agents: Vec<AgentAvailability>) {
@@ -157,7 +181,7 @@ impl AgentWatch {
     }
 
     fn busy(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| !j.is_finished())
+        self.jobs.iter().any(|j| !j.is_finished())
     }
 }
 
@@ -211,26 +235,93 @@ impl Runner {
             return;
         }
         let places = agents::updates::Places::here(self.agents.managed);
-        let checked = agents::updates::Record::load(&places).checked_at;
-        if !agents::updates::may_start(self.sessions.values().map(|s| s.status), checked, now_ms())
-        {
-            return;
+        if agents::updates::due(agents::updates::Record::load(&places).checked_at, now_ms()) {
+            self.update_agents(Ask::Hourly);
         }
+    }
+
+    pub(super) fn update_agents(&mut self, ask: Ask) -> Updating {
+        let (checked, when_checked) = oneshot::channel();
+        let (done, when_done) = oneshot::channel();
+        let places = agents::updates::Places::here(self.agents.managed);
         let shared = self.agents.known.clone();
         let out = OutTx(self.bg_tx.clone());
-        self.agents.job = Some(tokio::spawn(async move {
+        self.agents.jobs.retain(|j| !j.is_finished());
+        self.agents.jobs.push(tokio::spawn(async move {
             let Ok(found) = tokio::task::spawn_blocking(agents::found).await else {
                 return;
             };
-            let start = shared.lock().unwrap().clone().unwrap_or_default();
-            agents::updates::run(&places, &found, start, |now: &[AgentAvailability]| {
-                *shared.lock().unwrap() = Some(now.to_vec());
-                out.send(RunnerMsg::Agents {
-                    agents: now.to_vec(),
-                });
-            })
+            let known = || shared.lock().unwrap().clone().unwrap_or_default();
+            let checked = Mutex::new(Some(checked));
+            agents::updates::run(
+                &places,
+                &found,
+                known,
+                ask,
+                |now: &[AgentAvailability]| {
+                    *shared.lock().unwrap() = Some(now.to_vec());
+                    out.send(RunnerMsg::Agents {
+                        agents: now.to_vec(),
+                    });
+                    if let Some(checked) = checked.lock().unwrap().take() {
+                        checked.send(()).ok();
+                    }
+                },
+            )
             .await;
+            done.send(()).ok();
         }));
+        Updating {
+            checked: when_checked,
+            done: when_done,
+        }
+    }
+
+    pub(super) fn newer_agent_first(
+        &mut self,
+        kind: AgentKind,
+        wanted: Option<&String>,
+    ) -> Option<agents::Ready> {
+        let wanted = wanted?.clone();
+        let here = self.agents.one(kind)?;
+        let version = here.version.filter(|v| newer(&wanted, v))?;
+        let name = kind.name();
+        if !self.agents.keep || matches!(here.update, Some(AgentUpdate::Outdated { .. })) {
+            let text = format!(
+                "{name} {version} on this machine is older than the {wanted} this model came with, so it may run another model. Update it from the Update button."
+            );
+            return Some(agents::Ready {
+                saying: None,
+                done: Box::pin(async { Some(text) }),
+            });
+        }
+        let updating = self.update_agents(Ask::Before(kind));
+        let known = self.agents.known.clone();
+        Some(agents::Ready {
+            saying: Some(format!(
+                "Updating {name} first: this model needs a newer version than {version}."
+            )),
+            done: Box::pin(async move {
+                tokio::time::timeout(UPDATE_FIRST_FOR, updating.done)
+                    .await
+                    .ok();
+                let now = known
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .flatten()
+                    .find(|a| a.kind == kind)
+                    .cloned();
+                let old = now.filter(|a| a.version.as_ref().is_some_and(|v| newer(&wanted, v)))?;
+                let why = match old.update {
+                    Some(AgentUpdate::Failed { error, .. }) => error,
+                    _ => "it took too long".into(),
+                };
+                Some(format!(
+                    "Couldn't update {name}, so this runs on {version}: {why}"
+                ))
+            }),
+        })
     }
 
     pub(super) fn switch(&mut self) {

@@ -177,6 +177,7 @@ const MIGRATIONS: &[Migration] = &[
     lost_sessions,
     daytona_disks,
     drop_limit_history,
+    agent_choices,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2155,6 +2156,38 @@ fn drop_limit_history(tx: &Transaction) -> Result<()> {
          DROP TABLE limit_readings;
          DELETE FROM usage_revision WHERE id = 2;",
     )?;
+    Ok(())
+}
+
+fn agent_choices(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE agent_choices (
+           agent TEXT NOT NULL,
+           version TEXT NOT NULL,
+           at INTEGER NOT NULL,
+           model TEXT,
+           models TEXT NOT NULL,
+           modes TEXT NOT NULL,
+           extra TEXT NOT NULL,
+           PRIMARY KEY (agent, version)
+         ) WITHOUT ROWID;",
+    )?;
+    let agents: Vec<String> = tx
+        .prepare("SELECT DISTINCT agent FROM threads")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for agent in agents {
+        tx.execute(
+            "INSERT INTO agent_choices (agent, version, at, model, models, modes, extra)
+             SELECT ?1, '', ts, json_extract(data, '$.model'), json_extract(data, '$.models'),
+                    json_extract(data, '$.modes'), '[]'
+               FROM events INDEXED BY events_by_kind
+              WHERE kind = 'session' AND json_valid(data) AND json_array_length(data, '$.models') > 0
+                AND thread IN (SELECT id FROM threads WHERE agent = ?1 ORDER BY updated_at DESC LIMIT 20)
+              ORDER BY ts DESC LIMIT 1",
+            [&agent],
+        )?;
+    }
     Ok(())
 }
 

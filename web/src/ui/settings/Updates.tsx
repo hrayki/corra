@@ -1,4 +1,4 @@
-import { Show, createEffect, createResource, createSignal, on, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
 import Server from 'lucide-solid/icons/server'
@@ -8,9 +8,14 @@ import { desktop } from '../../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import { bytes } from '../../lib/format'
 import { appStanding, failedUpdate, hubStanding, isNewer, named, versionName, when } from '../../lib/hubversion'
-import { hubConnected } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
-import { checkForUpdates } from '../../lib/updates'
+import { changes, checkForUpdates } from '../../lib/updates'
+import { keepsAgents, latestAgents, type AgentChange } from '../../lib/agentupdates'
+import { UpdateAgentButton, changeText, updatingAgent } from '../AgentUpdates'
+import { AgentIcon } from '../icons'
+import type { AgentKind } from '../../proto/AgentKind'
+import type { Tone } from '../../lib/status'
 import type { HubFailure } from '../../proto/HubFailure'
 import type { HubVersion } from '../../proto/HubVersion'
 import { Btn } from '../controls'
@@ -79,9 +84,7 @@ export function Updates() {
       <Card>
         <Show when={hubConnected()}>
           <Show when={hub()} fallback={<Line icon={<Server size={16} />} name="Hub" detail={<Dot tone="off" text="Loading…" />} />}>
-            {(i) => (
-              <Hub info={i()} checking={checking.busy()} update={hubUpdate()} check={managed() ? check() : undefined} onSwitch={setAsked} />
-            )}
+            {(i) => <Hub info={i()} checking={checking.busy()} update={hubUpdate()} check={check()} onSwitch={setAsked} />}
           </Show>
         </Show>
         <Show when={app}>
@@ -90,7 +93,7 @@ export function Updates() {
             name={`App ${named(desktopUpdate()?.currentVersion ?? '')}`.trim()}
             detail={<Dot {...appStanding(desktopUpdate())} />}
           >
-            <Show when={desktopUpdate()?.status === 'available'} fallback={managed() && !hubUpdate() ? undefined : check()}>
+            <Show when={desktopUpdate()?.status === 'available'} fallback={hub() && !hubUpdate() ? undefined : check()}>
               <span class="text-[12.5px]">
                 <Show when={desktopUpdate()?.changesUrl}>{(url) => <ExtLink href={url()} label="What's new" />}</Show>
               </span>
@@ -99,6 +102,9 @@ export function Updates() {
               </Btn>
             </Show>
           </Line>
+        </Show>
+        <Show when={hubConnected()}>
+          <For each={agentKinds()}>{(h) => <AgentLine kind={h.kind} name={h.name} onError={setFailed} />}</For>
         </Show>
         <Show when={hub()?.failed}>
           {(f) => (
@@ -124,6 +130,57 @@ export function Updates() {
       </Show>
       <Problem text={failed() || hub()?.launcher_error || hub()?.check_error || ''} />
     </section>
+  )
+}
+
+const withAgent = (kind: AgentKind) =>
+  Object.values(state.machines).filter((m) => keepsAgents(m) && m.info?.agents.some((a) => a.kind === kind && a.version))
+
+const agentKinds = () => state.harnesses.filter((h) => withAgent(h.kind).length)
+
+function agentStanding(behind: AgentChange[]): { tone: Tone; text: string } {
+  const on = (n: number) => (n === 1 ? '1 machine' : `${n} machines`)
+  const count = (state: AgentChange['state']) => behind.filter((c) => c.state === state && !updatingAgent(c)).length
+  const updating = behind.filter(updatingAgent).length
+  if (count('failed')) return { tone: 'bad', text: `Didn’t update on ${on(count('failed'))}` }
+  if (updating) return { tone: 'accent', text: `Updating on ${on(updating)}…` }
+  if (count('ready')) return { tone: 'accent', text: `Behind on ${on(count('ready'))}` }
+  const asleep = behind.filter((c) => c.state === 'away' && c.alone).length
+  if (asleep) return { tone: 'off', text: `${on(asleep)} ${asleep === 1 ? 'gets it when it wakes' : 'get it when they wake'}` }
+  return { tone: 'ok', text: 'Up to date' }
+}
+
+function AgentLine(props: { kind: AgentKind; name: string; onError: (message: string) => void }) {
+  const [open, setOpen] = createSignal(false)
+  const behind = () => changes().filter((c) => c.agent === props.kind)
+  const machines = createMemo(() => {
+    const late = new Set(behind().map((c) => c.machine))
+    return withAgent(props.kind).sort((a, b) => Number(late.has(b.id)) - Number(late.has(a.id)) || a.name.localeCompare(b.name))
+  })
+  const latest = () => latestAgents(Object.values(state.machines))[props.kind]
+  return (
+    <Fold
+      icon={<AgentIcon agent={props.kind} size={16} />}
+      name={`${props.name} ${latest() ?? ''}`.trim()}
+      detail={latest() ? <Dot {...agentStanding(behind())} /> : <Dot tone="off" text="Not checked yet" />}
+      open={open()}
+      onToggle={() => setOpen(!open())}
+    >
+      <For each={machines()}>
+        {(m) => {
+          const change = () => behind().find((c) => c.machine === m.id)
+          return (
+            <Row
+              indent
+              title={m.name}
+              detail={change() ? changeText(change()!) : m.info?.agents.find((a) => a.kind === props.kind)?.version}
+            >
+              <Show when={change()}>{(c) => <UpdateAgentButton change={c()} onError={props.onError} />}</Show>
+            </Row>
+          )
+        }}
+      </For>
+    </Fold>
   )
 }
 

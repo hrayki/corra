@@ -7,6 +7,9 @@
   <body>
     <div id="root"></div>
     <script>
+      const asked = new URLSearchParams(location.search)
+      localStorage.setItem('corra:theme-name', asked.get('theme') ?? 'proof')
+      localStorage.setItem('corra:theme', asked.get('mode') ?? 'dark')
       location.hash = '#/t/aa000000-0000-4000-8000-000000000001'
     </script>
     <script type="module" src="./proof-fixture.tsx"></script>

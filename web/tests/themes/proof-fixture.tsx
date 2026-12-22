@@ -1,4 +1,5 @@
 import '../../src/index.css'
+import { Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
@@ -8,6 +9,8 @@ import { ContextMenuHost, Menu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
 import { openRename, setPaletteOpen } from '../../src/lib/dialogs'
+import { theme, themeReady } from '../../src/lib/theme'
+import Scene from '../../src/ui/Scene'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
 import type { Thread } from '../../src/proto/Thread'
@@ -88,6 +91,13 @@ events.push(
   },
   {
     ...next(),
+    kind: 'request',
+    id: 'proof-request',
+    turn: 't7',
+    request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -r build' } },
+  },
+  {
+    ...next(),
     kind: 'item_completed',
     turn: 't7',
     item: {
@@ -112,18 +122,20 @@ events.push(
 
 const threadAValue = makeThread(threadA, 'Proof thread')
 const threadBValue = makeThread(threadB, 'Another thread')
+const failed: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000003', 'A failed thread'), status: 'error', last_reply_seq: 2 }
+const waiting: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000004', 'A thread with a question'), status: 'waiting' }
+const working: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000005', 'A working thread'), status: 'running' }
 
 setState({
   hubLoaded: true,
   conn: 'none',
   projects: { [project.id]: project },
-  threads: { [threadA]: threadAValue, [threadB]: threadBValue },
+  threads: Object.fromEntries([threadAValue, threadBValue, failed, waiting, working].map((t) => [t.id, t])),
   views: { [threadA]: buildView(events, false) },
   earlier: { [threadA]: null },
 })
 
-document.documentElement.dataset.themeName = 'proof'
-document.documentElement.dataset.theme = 'dark'
+const pane = new URLSearchParams(location.search).get('pane')
 
 window.proofFixture = {
   openRename: () => openRename(threadAValue),
@@ -132,21 +144,22 @@ window.proofFixture = {
 
 function Fixture() {
   return (
-    <div class="flex h-screen w-full">
-      <div class="h-full w-64 shrink-0">
+    <div class="isolate flex h-screen w-full">
+      <div data-ui="art" aria-hidden="true" />
+      <Scene />
+      <div class="h-full w-64 shrink-0" classList={{ hidden: pane === 'thread', 'max-md:w-full': pane === 'sidebar' }}>
         <Sidebar />
       </div>
-      <div class="flex min-w-0 flex-1 flex-col">
+      <main class="flex min-w-0 flex-1 flex-col" classList={{ hidden: pane === 'sidebar' }}>
         <ThreadPane id={threadA} />
-      </div>
-      <div class="fixed top-2 right-2 z-40 flex items-center gap-2">
-        <Menu label="Proof menu" items={[{ label: 'An item', onSelect: () => {} }]}>
-          Proof menu
-        </Menu>
-        <div data-swatch data-theme-name="proof" data-theme="dark" style={{ background: 'var(--bg)' }}>
-          swatch
+      </main>
+      <Show when={theme().id === 'proof'}>
+        <div class="fixed top-2 right-2 z-40 flex items-center gap-2">
+          <Menu label="Proof menu" items={[{ label: 'An item', onSelect: () => {} }]}>
+            Proof menu
+          </Menu>
         </div>
-      </div>
+      </Show>
       <RenameDialog />
       <CommandPalette />
       <ContextMenuHost />
@@ -154,6 +167,4 @@ function Fixture() {
   )
 }
 
-void Promise.all([import('./proof/values.css'), import('./proof/theme.css')]).then(() =>
-  render(() => <Fixture />, document.getElementById('root')!),
-)
+void themeReady.then(() => render(() => <Fixture />, document.getElementById('root')!))

@@ -4,6 +4,7 @@ use corra_proto::*;
 use rusqlite::OptionalExtension;
 
 use super::super::Hub;
+use super::super::choices::joined;
 
 struct Known {
     current: Option<String>,
@@ -32,53 +33,55 @@ impl Hub {
     }
 
     async fn known_models(&self, agent: AgentKind, thread: Option<ThreadId>) -> Known {
+        let own = match thread {
+            Some(t) => self.last_session(agent, t).await,
+            None => None,
+        };
+        let newest = self.newest_choices(agent).await;
+        match (own, newest) {
+            (
+                Some(Event::Session {
+                    model,
+                    models,
+                    version,
+                    ..
+                }),
+                newest,
+            ) => Known {
+                current: model,
+                models: match newest {
+                    Some(n) if version.as_ref() != Some(&n.version) => joined(&n.all(), &models),
+                    _ => models,
+                },
+            },
+            (_, newest) => Known {
+                current: None,
+                models: newest.map(|n| n.all()).unwrap_or_default(),
+            },
+        }
+    }
+
+    async fn last_session(&self, agent: AgentKind, thread: ThreadId) -> Option<Event> {
         let found = self
             .db
-            .read(move |c| -> rusqlite::Result<(bool, Option<String>)> {
-                if let Some(t) = thread {
-                    let own = c
-                        .query_row(
-                            "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' ORDER BY seq DESC LIMIT 1",
-                            [t.to_string()],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if own.is_some() {
-                        return Ok((true, own));
-                    }
-                }
-                let another = c
-                    .query_row(
-                        "SELECT data FROM events INDEXED BY events_by_kind WHERE kind = 'session' AND thread IN (SELECT id FROM threads WHERE agent = ?1 ORDER BY updated_at DESC LIMIT 20) ORDER BY ts DESC LIMIT 1",
-                        [agent.as_str()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                Ok((false, another))
+            .read(move |c| {
+                c.query_row(
+                    "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' ORDER BY seq DESC LIMIT 1",
+                    [thread.to_string()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
             })
             .await;
-        let (own, session) = match found {
-            Ok((own, data)) => (
-                own,
-                data.and_then(|d| serde_json::from_str::<Event>(&d).ok()),
-            ),
+        match found {
+            Ok(data) => data.and_then(|d| serde_json::from_str(&d).ok()),
             Err(e) => {
                 tracing::warn!(
                     agent = agent.as_str(),
                     "couldn't read the agent's models: {e:#}"
                 );
-                (false, None)
+                None
             }
-        };
-        match session {
-            Some(Event::Session { model, models, .. }) => Known {
-                current: model.filter(|_| own),
-                models,
-            },
-            _ => Known {
-                current: None,
-                models: vec![],
-            },
         }
     }
 

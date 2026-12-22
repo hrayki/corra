@@ -10,7 +10,7 @@ import { cacheScope, deleteCachedThread, loadCachedThread, saveCachedThread } fr
 import * as model from './model'
 import type { DraftRestore } from './model'
 import { setState, state } from './state'
-import { buildView, emptyView, foldHasSeq, foldKey, patchItemDetail, type FoldView, type ItemView, type ThreadView } from './timeline'
+import { buildView, emptyView, foldKey, patchItemDetail, type FoldView, type ItemView, type ThreadView } from './timeline'
 import { call } from './transport'
 
 const TAIL = 4
@@ -101,9 +101,9 @@ function hydrateThread(id: string) {
 
 export const eventsOf = (id: string) => raw.get(id) ?? []
 
-export function addPending(thread: string, parts: InputPart[], queued = false, client?: string) {
+export function addPending(thread: string, parts: InputPart[], queued: boolean, client: string) {
   const id = ++pendingId
-  setState('pending', thread, (l) => [...(l ?? []), { id, parts, queued, client }])
+  setState('pending', thread, (l) => [...(l ?? []), { id, parts, queued, client, at: Date.now() }])
   return id
 }
 
@@ -176,11 +176,10 @@ function addEvents(thread: string, events: StoredEvent[]) {
     fresh.push(e)
   }
   if (!fresh.length) return
-  const seen = model.userMessages(list)
   list.push(...fresh)
   raw.delete(thread)
   raw.set(thread, list)
-  setState(produce((s) => model.takeEvents(s, thread, seen, fresh)))
+  setState(produce((s) => model.takeEvents(s, thread, fresh)))
   returnUnread(thread, fresh)
   scheduleSave(thread)
   trim()
@@ -384,10 +383,6 @@ export function loadEarlier(id: string, toSeq?: number): Promise<void> {
 
 export const loadingEarlier = (id: string) => fetching.get(id)
 
-export function foldAt(thread: string, seq: number): FoldBlock | undefined {
-  return (foldBlocks.get(thread) ?? []).find((f) => foldHasSeq(f, seq))
-}
-
 function restoredTopEntries(events: StoredEvent[]) {
   const items = new Set<string>()
   let notices = 0
@@ -482,19 +477,7 @@ function hasSeq(thread: string, seq: number) {
 }
 
 export async function ensureEvent(thread: string, seq: number): Promise<void> {
-  if (hasSeq(thread, seq)) return
-  const loadHere = async () => {
-    const fold = foldAt(thread, seq)
-    if (!fold) return false
-    await loadFold(thread, fold)
-    return hasSeq(thread, seq)
-  }
-  if (await loadHere()) return
-  if (state.earlier[thread] != null) {
-    await loadEarlier(thread, seq).catch(() => {})
-    if (hasSeq(thread, seq)) return
-    await loadHere()
-  }
+  if (!hasSeq(thread, seq) && state.earlier[thread] != null) await loadEarlier(thread, seq).catch(() => {})
 }
 
 export function findIn(id: string, query: string) {

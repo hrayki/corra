@@ -3,6 +3,7 @@ mod children;
 pub mod client;
 mod found;
 mod install;
+mod listed;
 mod session;
 mod spend;
 mod stream;
@@ -16,7 +17,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::updates::{Found, Places, Release};
-use super::{Brought, Env, Harness, SessionCtx, Titled, Wanted};
+use super::{Brought, Env, Harness, Listed, SessionCtx, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Codex;
@@ -80,6 +81,14 @@ impl Harness for Codex {
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(titled::title(prompt, env, tokens))
+    }
+
+    fn choices(
+        &'static self,
+        env: Env,
+        tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Listed>> {
+        Box::pin(listed::choices(env, tokens))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {

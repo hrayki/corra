@@ -16,6 +16,7 @@ use super::commands::Send;
 use super::machine::machine_info_with_cache;
 use super::{Ending, Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
+use crate::agents::updates::Ask;
 use crate::{agents, files};
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
 
@@ -621,6 +622,8 @@ impl Runner {
             }
             RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
             RunnerRequest::UpdateRunner => self.update_on_request(id, out),
+            RunnerRequest::CheckAgents => self.check_agents(id, out),
+            RunnerRequest::UpdateAgent { agent } => self.update_agent(id, agent, out),
             RunnerRequest::Phone { action } => {
                 let phone = self.phone.clone();
                 let token = phone.stream_token();
@@ -651,6 +654,7 @@ impl Runner {
             | RunnerRequest::ImportSession { .. }
             | RunnerRequest::AgentUsage { .. }
             | RunnerRequest::Title { .. }
+            | RunnerRequest::AgentModels { .. }
             | RunnerRequest::AgentSignIn { .. }
             | RunnerRequest::AgentSignInCode { .. }
             | RunnerRequest::AgentSignInStop { .. }) => self.handle_in_background(id, other, out),
@@ -677,6 +681,32 @@ impl Runner {
             }
             reply(&out, id, Ok(serde_json::json!({})));
         });
+    }
+
+    fn check_agents(&mut self, id: u64, out: &OutTx) {
+        if !self.agents.keeps() {
+            reply(out, id, Ok(serde_json::json!({})));
+            return;
+        }
+        self.answer_when_checked(id, Ask::Now, out);
+    }
+
+    fn answer_when_checked(&mut self, id: u64, ask: Ask, out: &OutTx) {
+        let updating = self.update_agents(ask);
+        let out = out.clone();
+        tokio::spawn(async move {
+            updating.checked.await.ok();
+            reply(&out, id, Ok(serde_json::json!({})));
+        });
+    }
+
+    fn update_agent(&mut self, id: u64, agent: AgentKind, out: &OutTx) {
+        if self.agents.keeps() {
+            self.answer_when_checked(id, Ask::Update(agent), out);
+            return;
+        }
+        let why = "This runner was started without updates, so it doesn't update agents.";
+        reply(out, id, Err::<serde_json::Value, _>(why.into()));
     }
 
     fn update_on_request(&mut self, id: u64, out: &OutTx) {

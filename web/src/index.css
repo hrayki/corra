@@ -1,3 +1,4 @@
+@layer guard, theme, base, components, utilities;
 @import 'tailwindcss';
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
@@ -17,6 +18,8 @@
 
 @theme inline {
   --color-bg: var(--bg);
+  --color-pane: rgb(from var(--bg) r g b / calc(1 - (1 - var(--text-veil)) * 0.4));
+  --color-scrim: light-dark(rgb(from var(--ink) r g b / 0.25), rgb(0 0 0 / 0.5));
   --color-panel: var(--panel);
   --color-raised: var(--raised);
   --color-line: var(--line);
@@ -85,8 +88,6 @@
   --sidebar-border: var(--line);
   --sidebar-row-hover: color-mix(in oklab, var(--ink) 3%, transparent);
   --sidebar-row-selected: color-mix(in oklab, var(--ink) 4.5%, transparent);
-  --header-bg: var(--bg);
-  --header-border: var(--line);
   --chat-bg: var(--bg);
   --composer-bg: var(--raised);
   --composer-border: var(--line);
@@ -97,67 +98,170 @@
   --code-bg: var(--panel);
   --menu-bg: var(--raised);
   --dialog-bg: var(--raised);
-  --sidebar-wallpaper: none;
-  --chat-wallpaper: none;
-  --wallpaper-dim: 0;
+  --card-bg: var(--raised);
+  --art: none;
+  --art-position: 50% 50%;
+  --sidebar-veil: 1;
+  --text-veil: 1;
+  --edge-veil: 1;
+  --page-veil: max(var(--text-veil), 0.78);
+  --text-tone: none;
+  --text-halo: none;
   --glass-blur: none;
   --motion: 1;
+}
+
+@property --scene-x {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-y {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-tilt {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-glow {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+@layer guard {
+  [data-safe]:not(iframe) {
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+}
+
+[data-ui='art'] {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--art) var(--art-position) / cover no-repeat;
+}
+
+[data-ui='scene'] {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  color-scheme: light;
+}
+
+[data-ui='scene'][data-layer='front'] {
+  z-index: 30;
 }
 
 [data-ui='sidebar'] {
   position: relative;
   isolation: isolate;
-  background-color: var(--sidebar-bg);
+  --raised: var(--card-bg);
+  --under-text: rgb(from var(--sidebar-bg) r g b / var(--sidebar-veil));
+  background-image: linear-gradient(
+    var(--under-text) 6.5rem,
+    rgb(from var(--sidebar-bg) r g b / calc(var(--sidebar-veil) * var(--sidebar-veil))) 10rem calc(100% - 7rem),
+    var(--under-text) calc(100% - 3.5rem)
+  );
   color: var(--sidebar-text);
 }
 
-[data-ui='sidebar-wallpaper'],
-[data-ui='chat-wallpaper'] {
+main {
+  --raised: var(--card-bg);
+}
+
+main.wide {
+  --column: 32rem;
+}
+
+main.page:not([data-page='new'], [data-page='home']) {
+  --text-veil: var(--page-veil);
+}
+
+main.page,
+[data-ui='chat'] {
+  position: relative;
+  isolation: isolate;
+  text-shadow: var(--text-halo);
+  --edge: rgb(from var(--chat-bg) r g b / var(--edge-veil));
+  --middle: rgb(from var(--chat-bg) r g b / var(--text-veil));
+  --veiled: calc(var(--text-veil) - var(--edge-veil));
+  --outer: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.16));
+  --half: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.5));
+  --inner: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.84));
+  --side: calc(50% - var(--column, 25rem));
+  background-image: linear-gradient(
+    90deg,
+    var(--edge),
+    var(--outer) calc(var(--side) * 0.25),
+    var(--half) calc(var(--side) * 0.5),
+    var(--inner) calc(var(--side) * 0.75),
+    var(--middle) var(--side),
+    var(--middle) calc(100% - var(--side)),
+    var(--inner) calc(100% - var(--side) * 0.75),
+    var(--half) calc(100% - var(--side) * 0.5),
+    var(--outer) calc(100% - var(--side) * 0.25),
+    var(--edge)
+  );
+}
+
+main.page::before,
+[data-ui='chat']::before {
+  content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
+  backdrop-filter: var(--text-tone);
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    rgb(0 0 0 / 0.16) calc(var(--side) * 0.25),
+    rgb(0 0 0 / 0.5) calc(var(--side) * 0.5),
+    rgb(0 0 0 / 0.84) calc(var(--side) * 0.75),
+    #000 var(--side),
+    #000 calc(100% - var(--side)),
+    rgb(0 0 0 / 0.84) calc(100% - var(--side) * 0.75),
+    rgb(0 0 0 / 0.5) calc(100% - var(--side) * 0.5),
+    rgb(0 0 0 / 0.16) calc(100% - var(--side) * 0.25),
+    transparent
+  );
 }
 
-[data-ui='sidebar-wallpaper'] {
-  background-image: var(--sidebar-wallpaper);
+main
+  :is(
+    [data-ui='user-message'],
+    [data-ui='composer'],
+    [data-ui='code-block'],
+    [data-ui='thread-card'],
+    [data-ui='message-list'],
+    [data-ui='menu'],
+    [data-ui='dialog'],
+    .bg-raised,
+    .bg-accent,
+    .bg-ink,
+    .bg-bad,
+    .bg-ok
+  ) {
+  text-shadow: none;
 }
 
-[data-ui='chat-wallpaper'] {
-  background-image: var(--chat-wallpaper);
-}
-
-[data-ui='sidebar-wallpaper']::after,
-[data-ui='chat-wallpaper']::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  opacity: var(--wallpaper-dim);
-}
-
-[data-ui='sidebar-wallpaper']::after {
-  background-color: var(--sidebar-bg);
-}
-
-[data-ui='chat-wallpaper']::after {
-  background-color: var(--chat-bg);
-}
-
-[data-ui='chat'] {
-  background-color: var(--chat-bg);
+[data-ui='message-list'] {
+  background-color: rgb(from var(--card-bg) r g b / min(0.9, (1 - var(--edge-veil)) * 2));
 }
 
 [data-ui='timeline'] {
   position: relative;
   isolation: isolate;
-}
-
-[data-ui='header'] {
-  background-color: var(--header-bg);
-  border-color: var(--header-border);
 }
 
 [data-ui='composer'] {
@@ -262,8 +366,12 @@ body {
   background: var(--selection);
 }
 
-button {
+button,
+summary {
   cursor: pointer;
+}
+summary {
+  user-select: none;
 }
 button:disabled {
   cursor: default;
@@ -464,7 +572,7 @@ input:focus-visible,
   font-size: 0.95em;
 }
 @container chat (min-width: 51rem) {
-  [data-ui='agent-message'] .md :is(table, .codewrap) {
+  [data-ui='agent-message'] .md :is(table, .codewrap):not(blockquote *) {
     --spread: calc((100cqw - 45rem) / 2 - 2.75rem);
     position: relative;
     left: 50%;
@@ -534,4 +642,20 @@ input:focus-visible,
 [data-theme='dark'] .shiki,
 [data-theme='dark'] .shiki span {
   color: var(--shiki-dark);
+}
+
+@property --islands {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.under-islands {
+  --islands: 4rem;
+  mask-image: linear-gradient(to bottom, transparent calc(var(--islands) * 0.6), black var(--islands));
+  transition: --islands 200ms;
+}
+
+.under-islands.islands-away {
+  --islands: 0px;
 }

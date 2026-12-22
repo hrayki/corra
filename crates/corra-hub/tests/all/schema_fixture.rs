@@ -440,6 +440,27 @@ async fn fixture_disk(hub: &HubRef) {
         .unwrap();
 }
 
+pub fn fixture_session(version: Option<&str>) -> Event {
+    Event::Session {
+        session_id: "session-lead-the-fixture-work".into(),
+        model: Some("claude-opus-5-6".into()),
+        cwd: "~/projects/fixture".into(),
+        tools: vec![],
+        slash_commands: vec![],
+        permission_mode: None,
+        models: vec![Choice {
+            id: "opus".into(),
+            name: "Opus".into(),
+            resolved_model: Some("claude-opus-5-6".into()),
+            ..Default::default()
+        }],
+        efforts: vec![],
+        modes: vec![],
+        harness: None,
+        version: version.map(String::from),
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -474,6 +495,14 @@ async fn make_the_schema_fixture() {
         .await
         .unwrap();
     fixture_image(&hub, &lead).await;
+    hub.append(
+        lead.id,
+        None,
+        1_764_000_003_000,
+        fixture_session(Some("2.1.9")),
+    )
+    .await
+    .unwrap();
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     drop(
         hub.push_answer("fixture-push", "main", async {

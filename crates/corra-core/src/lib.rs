@@ -6,6 +6,7 @@ pub mod events;
 pub mod find;
 pub mod schema;
 pub mod threads;
+pub mod versions;
 pub mod window;
 
 pub use changes::ChangeKind;

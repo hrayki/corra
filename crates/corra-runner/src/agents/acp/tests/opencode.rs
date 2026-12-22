@@ -1189,6 +1189,7 @@ fn second_shared_ctx(project: ProjectId) -> SessionCtx {
             rules: String::new(),
             github_sign_in: false,
             images: Default::default(),
+            agent_version: None,
         },
         cwd: std::path::PathBuf::from("/tmp"),
         extra_dirs: vec![],

@@ -39,6 +39,8 @@ And if you need them:
   keys and pairing codes are rate limited per visitor rather than per proxy.
 - `CORRA_RELEASES`: the address to fetch releases from, laid out like GitHub's (`<address>/latest/download/VERSION` and
   `<address>/download/<version>/<file>`). Default is Corra's GitHub releases.
+- `CORRA_THEMES`: where themes come from, as an `https://` address or a `file://` folder. Default is
+  `https://themes.corra.build`. [Themes](themes.md) has the layout.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
 - `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's

@@ -235,6 +235,7 @@ up() {
   [[ -n ${CORRA_CHATGPT_BACKEND:-} ]] && standin+=(CORRA_CHATGPT_BACKEND="$CORRA_CHATGPT_BACKEND")
   start hub "$state" "${base[@]}" PATH=/usr/bin:/bin HOME="$state/home-hub" RUST_LOG=corra_hub=info "${standin[@]}" \
     CORRA_RELEASES=http://127.0.0.1:9/no-releases \
+    CORRA_THEMES="${CORRA_THEMES:-http://127.0.0.1:9/no-themes}" \
     "$state/bin/corra-hub" --data "$state/data" serve --listen "127.0.0.1:$hub_port" --dev-no-auth
   wait_http "$hub_url/healthz" "" || failed "the hub didn't answer on $hub_url" hub
 

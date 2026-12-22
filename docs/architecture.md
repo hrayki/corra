@@ -125,6 +125,12 @@ cap 10 s), resends `send` and `create_thread` calls carrying a `client_id` (a cl
 that the hub deduplicates, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is
 offline.
 
+Themes come through the hub (`themes.rs`), which checks and keeps their files. `boxed.ts` wraps a theme's CSS in a scope
+that stops at `[data-safe]`, the attribute on requests, sign-in and setup. `Scene.tsx` runs its scene in a frame with
+`sandbox="allow-scripts"` and a policy of its own (`web/csp-scene.json`), and passes it the messages in `scene.ts`.
+`hiddenByTheme` in `theme.ts` looks for a request the theme hides or covers, when one appears and again when it's
+answered. [themes.md](themes.md) describes the format.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
@@ -142,8 +148,7 @@ machine that dies comes back with the next message, from its last sleep or fresh
 to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
 dead. Delete machine on the project page or in Settings deletes the machine and its disk. The sidebar shows a project
 only while it has threads; New thread starts one in any of them, in the project's folder or any other folder on its
-machine. Once a day the runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine
-on its providers that it doesn't know.
+machine. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -236,7 +241,8 @@ only from folders in the home folder, so the runner links them into `~/.agents/s
 app-server starts, so with telemetry off the runner passes those settings directly as `-c` flags to `codex app-server`.
 What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
 
-Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself.
+Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself, as
+Updates below describes.
 
 ## Keys and permissions
 
@@ -495,7 +501,20 @@ time, as many as the machine's memory allows.
 
 Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-linux-x64.tar.gz` into `desktop.next`,
 swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.
-When both have a newer release, the Update button lets you update Desktop, the hub, or both.
+
+Every hour, busy or not, a runner checks for newer versions of its agents and installs them for the agents it installed
+itself. Running sessions keep their version: a new one takes effect when a session starts. A version that failed to
+install is tried again after a day, or when you ask. For an agent you installed yourself, the runner only reports the
+newer version, and Update runs that agent's own updater.
+
+The Update button lists what's newer: Desktop, the hub, and each agent with the machines it's behind on. Update all
+updates everything listed.
+
+The model picker works before any thread has run. When a runner reports an agent version the hub hasn't seen, the hub
+asks it for that version's models and keeps them in `agent_choices`, for the newest 30 versions of each agent. For an
+agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also knows the first version
+that lists a model, and sends it with a start (`StartSpec.agent_version`). A runner with an older version updates the
+agent first, and a running session restarts on the newer version when its thread switches to such a model.
 
 ## Threads
 

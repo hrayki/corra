@@ -712,6 +712,7 @@ async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
         efforts: vec![],
         modes: vec![],
         harness: None,
+        version: None,
     };
     hub.append(t.id, None, now, session("../../secret"))
         .await

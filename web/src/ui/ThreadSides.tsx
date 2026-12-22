@@ -1,18 +1,18 @@
 import { Show, createEffect, createMemo, createResource, createSignal, mapArray, on, onCleanup, onMount } from 'solid-js'
 import { errorText } from '../lib/action'
-import { besideChat, panel } from '../lib/panel'
+import { besideChat } from '../lib/panel'
 import { ensureEvent, allSaid } from '../lib/feed'
 import { saidIn, withEarlier, type Message } from '../lib/said'
 import { hubConnected, state } from '../lib/state'
 import type { ThreadFacts } from '../lib/threadFacts'
-import { PanelToggle, PopOut } from './PanelToggle'
 import { createPeek } from './peek'
-import { SmallCard, ThreadCard } from './ThreadCard'
+import { SmallCard, ThreadCard, fits } from './ThreadCard'
 import { MessageList, MessageTicks } from './YourMessages'
 
 const WIDE = '[data-ui="agent-message"] :is(table, .codewrap)'
 const NEAR = 10
 const READING = 0.4
+const RIGHT = 12
 const HANDS = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
 
 const keyOf = (el: Element) => (el instanceof HTMLElement && el.dataset.find) || el.querySelector<HTMLElement>('[data-find]')?.dataset.find
@@ -27,6 +27,7 @@ export function ThreadSides(props: {
 }) {
   const room = besideChat
   const [covered, setCovered] = createSignal({ left: false, right: false })
+  const [bar, setBar] = createSignal(0)
   const [now, setNow] = createSignal<string>()
   const turns = mapArray(
     () => state.views[props.thread]?.turns ?? [],
@@ -79,13 +80,17 @@ export function ThreadSides(props: {
   }
   const soon = () => (frame ||= requestAnimationFrame(look))
   const byHand = (e: Event) => {
+    if (e.target instanceof Node && left?.contains(e.target)) return
     picked = undefined
     if (e.type !== 'pointerdown') soon()
   }
   onMount(() => {
     const scroller = props.scroller()
     if (!scroller) return
-    const ro = new ResizeObserver(soon)
+    const ro = new ResizeObserver(() => {
+      setBar(scroller.offsetWidth - scroller.clientWidth)
+      soon()
+    })
     for (const el of [right, scroller, ...scroller.children]) ro.observe(el)
     scroller.addEventListener('scroll', soon, { passive: true })
     for (const e of HANDS) scroller.addEventListener(e, byHand, { passive: true })
@@ -124,57 +129,41 @@ export function ThreadSides(props: {
     }
     soon()
   }
-  const onWheel = (e: WheelEvent) => {
-    const scroller = props.scroller()
-    if (!scroller || e.ctrlKey) return
-    for (let el = e.target instanceof Element ? e.target : null; el && el !== e.currentTarget; el = el.parentElement)
-      if (el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY === 'auto') return
-    scroller.dispatchEvent(new WheelEvent('wheel'))
-    scroller.scrollBy({ top: e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 16 : e.deltaY, behavior: 'instant' })
-  }
-  const side = 'absolute z-10 transition-[opacity,visibility] duration-150'
+  const fades = 'pointer-events-auto transition-[opacity,visibility] duration-150'
   const away = 'invisible opacity-0'
   return (
-    <>
-      <Show when={said().length > 1}>
-        <div class="pointer-events-none absolute top-3 bottom-12 left-4 z-10" style={{ width: `${room().width}px` }}>
-          <div
-            ref={(el) => {
-              left = el
-              soon()
-            }}
-            class="pointer-events-auto flex max-h-full flex-col transition-[opacity,visibility] duration-150"
-            classList={{ [away]: covered().left && !peek.open(), 'w-fit': room().sides === 'small' }}
-            onWheel={onWheel}
-          >
-            <Show
-              when={room().sides === 'full'}
-              fallback={<MessageTicks said={said()} now={now()} going={going()} onPick={(m) => void jump(m)} peek={peek} />}
+    <div class="sticky top-0 z-10 h-0">
+      <div class="pointer-events-none absolute inset-x-0 top-0 h-[100cqh] overflow-clip">
+        <Show when={said().length > 1}>
+          <div class="absolute top-3 bottom-12 left-4" style={{ width: `${room().width}px` }}>
+            <div
+              ref={(el) => {
+                left = el
+                soon()
+              }}
+              class={`${fades} flex max-h-full flex-col`}
+              classList={{ [away]: covered().left && !peek.open(), 'w-fit': room().sides === 'small' }}
             >
-              <MessageList said={said()} now={now()} going={going()} onPick={(m) => void jump(m)} />
-            </Show>
+              <Show
+                when={room().sides === 'full'}
+                fallback={<MessageTicks said={said()} now={now()} going={going()} onPick={(m) => void jump(m)} peek={peek} />}
+              >
+                <MessageList said={said()} now={now()} going={going()} onPick={(m) => void jump(m)} />
+              </Show>
+            </div>
           </div>
-        </div>
-      </Show>
-      <div
-        ref={right}
-        class={`${side} top-2.5 right-3`}
-        classList={{ [away]: covered().right }}
-        style={{ width: `${room().width}px` }}
-        onWheel={onWheel}
-      >
-        <Show when={room().sides === 'full'} fallback={<SmallCard facts={props.facts} onFind={props.onFind} onError={props.onError} />}>
-          <ThreadCard facts={props.facts} onFind={props.onFind} onError={props.onError} />
         </Show>
-      </div>
-      <Show when={!panel()}>
-        <div class="absolute top-[9.5px] right-3 z-20 flex">
-          <Show when={room().sides === 'full'}>
-            <PopOut thread={props.facts.thread()!.id} />
+        <div
+          ref={right}
+          class={`${fades} absolute top-2.5`}
+          classList={{ [away]: covered().right }}
+          style={{ width: `${room().width}px`, right: `${Math.max(0, RIGHT - bar())}px` }}
+        >
+          <Show when={room().sides === 'full'} fallback={<SmallCard facts={props.facts} onFind={props.onFind} onError={props.onError} />}>
+            <ThreadCard facts={props.facts} onFind={props.onFind} onError={props.onError} class={fits} />
           </Show>
-          <PanelToggle />
         </div>
-      </Show>
-    </>
+      </div>
+    </div>
   )
 }

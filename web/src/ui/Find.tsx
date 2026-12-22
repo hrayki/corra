@@ -3,7 +3,7 @@ import Search from 'lucide-solid/icons/search'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import X from 'lucide-solid/icons/x'
-import { ensureEvent, eventsOf, findIn, foldAt, loadEarlier, loadingEarlier } from '../lib/feed'
+import { ensureEvent, eventsOf, findIn, loadEarlier, loadingEarlier } from '../lib/feed'
 import { state } from '../lib/state'
 import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
 import type { FindHit } from '../proto/FindHit'
@@ -60,12 +60,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   let input: HTMLInputElement | undefined
   let moves = 0
 
-  const atOf = (seq: number) => {
-    const at = itemAt(eventsOf(thread), seq)
-    if (at) return at
-    const fold = foldAt(thread, seq)
-    return fold ? { turn: fold.turn, item: '' } : undefined
-  }
+  const atOf = (seq: number) => itemAt(eventsOf(thread), seq)
 
   const spot = () => {
     const r = result()

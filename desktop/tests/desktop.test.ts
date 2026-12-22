@@ -471,6 +471,51 @@ test("Desktop serves the app page under the policy in web/csp.json, adding only 
   }
 });
 
+test("a theme picked once is kept on the computer and still opens without the hub", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-themes-"));
+  const webDir = path.join(home, "web");
+  fs.mkdirSync(webDir);
+  fs.writeFileSync(path.join(webDir, "scene.html"), "<canvas></canvas>");
+  const asked: string[] = [];
+  let hub: string | null = "https://hub.example.test";
+  const get = (at: string) =>
+    handleCorraAppRequest(new Request(`${CORRA_APP_ORIGIN}${at}`), {
+      webDir: () => webDir,
+      activeHubUrl: () => hub,
+      themesDir: () => path.join(home, "themes"),
+      fetchImpl: async (url) => {
+        asked.push(String(url));
+        return new Response(
+          String(url).endsWith("/themes") ? "[1]" : "scene()",
+        );
+      },
+    });
+  try {
+    const file = "/themes/harbor/a1b2/scene.js";
+    assert.equal(await (await get("/themes")).text(), "[1]");
+    assert.equal(await (await get(file)).text(), "scene()");
+    assert.deepEqual(asked, [
+      "https://hub.example.test/themes",
+      `https://hub.example.test${file}`,
+    ]);
+    hub = null;
+    assert.equal(await (await get("/themes")).text(), "[1]");
+    const kept = await get(file);
+    assert.equal(await kept.text(), "scene()");
+    assert.match(kept.headers.get("content-type") ?? "", /^text\/plain/);
+    assert.match(kept.headers.get("content-security-policy") ?? "", /sandbox/);
+    assert.equal((await get("/themes/harbor/a1b2/other.css")).status, 502);
+    assert.equal((await get("/themes/a/b/..%2f..%2fconfig.json")).status, 404);
+    const scene = await get("/scene.html");
+    assert.match(
+      scene.headers.get("content-security-policy") ?? "",
+      /^sandbox allow-scripts; default-src 'none'/,
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a photo sent on a computer without its hub lands in the runner's uploads and shows from the runner's shelf", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-local-"));
   const dirs = {

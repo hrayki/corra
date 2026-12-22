@@ -1,62 +1,75 @@
 # Themes
 
-A theme sets the colours, fonts and corners of the whole app. **Settings › General** lists every theme. On a computer
-with Omarchy, Desktop adds one more, **Omarchy**, which follows the computer's Omarchy theme and is the default there.
+A theme is a whole look: colours, fonts, pictures, any CSS you like, and a moving scene if you want one. **Settings ›
+General** lists the themes on [themes.corra.build](https://themes.corra.build). On a computer with Omarchy, Desktop adds
+one more, **Omarchy**, which follows the computer's Omarchy theme and is the default there.
 
-## Add a theme
+Ctrl+Alt+C (⌘⌥C on a Mac) goes back to Corra's own look at any time. So does opening the app with `?theme=corra`.
 
-A theme is a folder in `web/src/themes/`. The folder's name is the theme's id.
+## How a theme reaches the app
 
-| File | What it holds | When it loads |
-| --- | --- | --- |
-| `index.ts` | the theme's name, modes and swatch colours | with the app |
-| `values.css` | the theme's values, one block per mode | when the theme is picked |
-| `theme.css` (optional) | every other rule, font imports and art | when the theme is picked |
-| art (optional) | SVG or image files, referenced with a relative `url()` | when first drawn |
+The hub reads the list of themes from the shelf, a folder of static files, and fetches a theme's files when someone
+picks it. It checks each file against the SHA-256 in the list and keeps a copy in its data folder, so a theme in use
+needs the shelf only once. Desktop keeps a copy too. `CORRA_THEMES` points a hub at a shelf of your own, as an
+`https://` address or a `file://` folder.
 
-```ts
-import type { ThemeInfo } from '..'
+## Make a theme
 
-export default {
-  name: 'Harbor',
-  modes: ['light', 'dark'],
-  swatches: {
-    light: { bg: '#f7f9fb', panel: '#eef2f6', raised: '#ffffff', line: '#d5dde6',
-             ink: '#14202b', mute: '#46576a', faint: '#8494a6', accent: '#1f6feb' },
-    dark: { bg: '#0d151c', panel: '#121c25', raised: '#17232e', line: '#2a3a49',
-            ink: '#dde6ee', mute: '#a9b8c6', faint: '#7d8d9c', accent: '#58a6ff' },
-  },
-} satisfies ThemeInfo
+A theme is a folder. Its name is the theme's id, in lowercase letters, digits and hyphens.
+
+| File | What it holds |
+| --- | --- |
+| `theme.json` | its name, modes, scene and credits |
+| `theme.css` | every value and rule |
+| anything else | the pictures, fonts and scene files those two name |
+
+```json
+{
+  "name": "Harbor",
+  "modes": ["light", "dark"],
+  "scene": { "file": "scene.js", "front": true, "files": ["boat.webp"] },
+  "credits": { "dark": "Harbour at night, 1890. Public domain" }
+}
 ```
 
-The app finds every folder on its own, so nothing else changes. A theme with one mode hides the **Mode** switch
-(Auto, Light, Dark) while it's picked, and lists only that mode under `swatches`.
+Only `name` and `modes` are required. With one mode, the **Mode** switch hides while the theme is on. A mode's credit
+shows under the themes in Settings.
 
-The swatches in **Settings › General** draw each theme from the eight colours in `index.ts`, so the app never loads a
-theme it isn't showing. `web/tests/themes.test.ts` fails when they differ from `values.css`.
-
-`values.css` sets values and nothing else, one block per mode. A theme with one mode needs only the first block.
+A file can be `css`, `js`, `glsl`, `json`, `webp`, `avif`, `png`, `jpg`, `svg`, `woff2` or `bin`, up to 16 MB, and a
+theme up to 48 MB.
 
 ```css
-[data-theme-name='harbor'] {
+:root {
   --bg: #f7f9fb;
   --ink: #14202b;
   --accent: #1f6feb;
+  --art: url('./harbour.webp');
 }
 
-[data-theme-name='harbor'][data-theme='dark'] {
+:root[data-theme='dark'] {
   --bg: #0d151c;
   --ink: #dde6ee;
   --accent: #58a6ff;
 }
 ```
 
-Keep the selectors exactly this shape. Put every colour, wallpaper and dim value here, not in `theme.css`: the
-contrast test in `web/tests/themes.test.ts` reads them from `values.css`.
+## Try it
+
+```bash
+scripts/theme harbor /tmp/shelf
+```
+
+This opens the theme on real pages, in each mode, on a wide window and a phone, and compares every text with the pixels
+behind it. Text needs a contrast of 4.5:1, and hints and status colours 3:1. It also refuses a theme that hides or
+covers a request. A theme that passes is packed into the shelf at `/tmp/shelf`, with the swatches Settings shows. When
+text is hard to read, raise the veil under it or strengthen its colour.
+
+To use it, start a hub with `CORRA_THEMES=file:///tmp/shelf`. `CORRA_THEMES=file:///tmp/shelf scripts/dev-hub up --seed`
+starts a throwaway one.
 
 ## Values
 
-A value the theme leaves out keeps Corra's own for that mode, from the top of `web/src/index.css`.
+Set these on `:root`. One you leave out keeps Corra's own for that mode, from the top of `web/src/index.css`.
 
 | Value | What it colours |
 | --- | --- |
@@ -86,8 +99,8 @@ Each part of the app has values of its own. Left out, each follows the value in 
 | `--sidebar-text`, `--sidebar-mute` | text in the sidebar | `--ink`, `--mute` |
 | `--sidebar-border` | the sidebar's edge | `--line` |
 | `--sidebar-row-hover`, `--sidebar-row-selected` | a thread row under the pointer, and the open one | a tint of `--ink` |
-| `--header-bg`, `--header-border` | the bar above a thread, shown where its card has no room beside the chat | `--bg`, `--line` |
-| `--chat-bg` | behind the messages | `--bg` |
+| `--chat-bg` | behind the messages and every other page | `--bg` |
+| `--card-bg` | cards in the sidebar and on a page | `--raised` |
 | `--composer-bg`, `--composer-border` | the composer | `--raised`, `--line` |
 | `--composer-focus` | the composer's border while you type | `--faint` |
 | `--user-message-bg`, `--user-message-text` | your messages | `--panel`, `--ink` |
@@ -99,33 +112,42 @@ Each part of the app has values of its own. Left out, each follows the value in 
 The rest aren't colours:
 
 - `--round` scales every corner: `1` is Corra's, `0` is square, `2` is twice as round.
-- `--font-sans` and `--font-mono` set the fonts. The app loads nothing from other sites, so a font ships with it: a
-  package in `web/package.json`, imported from `theme.css`, or a file in the theme's folder.
-- `--sidebar-wallpaper` and `--chat-wallpaper` take a `url()` to art in the theme's folder. The art covers the area,
-  behind everything in it.
-- `--wallpaper-dim` is how much of the area's own colour is laid over the art, from `0` (art at full strength) to `1`
-  (art hidden). The contrast test assumes the art can be black or white anywhere, so text passes at about `0.8`.
+- `--font-sans` and `--font-mono` set the fonts. The app loads nothing from other sites, so put the font in the theme's
+  folder and name it in an `@font-face`.
+- `--art` takes a `url()` to a picture in the theme's folder. It covers the whole window, behind everything.
+  `--art-position` is the part that stays in view when the window crops it, like `50% 30%`.
+- Three veils lay an area's own colour over the picture, from `0` (the picture at full strength) to `1` (hidden).
+  `--text-veil` is for the column of messages or a page's text, `--edge-veil` for the left and right edges beside it,
+  and `--sidebar-veil` for the sidebar. The veil fades from the edges to the column. Without a picture, leave all three
+  out.
+- `--page-veil` takes the place of `--text-veil` on pages of small text, like Settings and Usage. It is at least `0.78`
+  unless you set it.
+- `--text-tone` is a list of filters, like `contrast(0.5) brightness(1.4)`, for the picture under the column of text. It
+  calms the picture where a heavier veil would hide it.
+- `--text-halo` is a `text-shadow` for text that sits on the picture. Bubbles, cards, menus and the composer leave it
+  out.
 - `--glass-blur` is a length. It blurs what's behind the composer and menus, and behind the sidebar on a phone. Give
   those areas a see-through colour for it to show. Dialogs and the command palette sit on a scrim that is already
-  blurred, so their own blur shows nothing: keep `--dialog-bg` solid.
-- `--motion` is `1`, and `0` when the system asks for reduced motion. Write every duration as
-  `calc(9s * var(--motion))`, so the theme holds still for people who asked for that.
+  blurred, so keep `--dialog-bg` solid.
+- `--motion` is `1`, and `0` when the system asks for reduced motion. Write every duration as `calc(9s *
+  var(--motion))`, so the theme holds still for people who asked for that.
 
-## More than values
+## Rules of your own
 
-`theme.css` can style anything else. Start every rule with `:root[data-theme-name='harbor']`, so it applies only
-while the theme is picked. A theme changes how the app looks, not how it works.
-
-Each part of the app carries a `data-ui` attribute that stays the same when the markup changes. Select on these, not
-on class names:
+`theme.css` can style anything else in the app. Each part carries a `data-ui` attribute that stays the same when the
+markup changes, so select on these, not on class names:
 
 | `data-ui` | The part |
 | --- | --- |
-| `sidebar`, `sidebar-wallpaper` | the sidebar, and the layer that holds its art |
+| `art` | the layer behind the whole window that holds the picture |
+| `scene` | the frames a scene draws in |
+| `sidebar` | the sidebar |
+| `project-card` | a project and its threads in the sidebar |
 | `thread-row` | a thread in a list; the open one also has `data-selected="true"` |
 | `project-icon` | a project's icon |
-| `header` | the bar above a thread, shown where its card has no room beside the chat |
-| `chat`, `chat-wallpaper`, `timeline` | a thread's page, the layer that holds its art, and its messages |
+| `thread-card` | the thread's name and details, floating over the chat |
+| `message-list` | your messages, listed on the left of a wide thread |
+| `chat`, `timeline` | a thread's page, and its messages |
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
 | `composer` | the box you type in |
@@ -133,37 +155,62 @@ on class names:
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |
 
-The chat's art shows only in a thread. For art behind every page, give `main` the background in `theme.css` and hide
-`chat-wallpaper`, as the Christmas, Glasshouse and Blueprint themes do. Lay the dim over it yourself, so the text
-stays as readable as the contrast test assumed:
+`thread-row`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own way.
 
-```css
-:root[data-theme-name='harbor'] main {
-  background:
-    linear-gradient(rgb(from var(--chat-bg) r g b / var(--wallpaper-dim)) 0 0),
-    var(--chat-wallpaper) center / cover no-repeat;
-}
+`url()` takes a file in the theme's folder by its name. Draw what moves on `art` with `::before` and `::after`: the
+veils cover it too, and it never blocks a click.
 
-:root[data-theme-name='harbor'] [data-ui='chat'] {
-  background-color: transparent;
-}
+## Scenes
 
-:root[data-theme-name='harbor'] [data-ui='chat-wallpaper'] {
-  display: none;
-}
+A scene is a script that draws on a canvas, in 2D or WebGL, behind the app. It calls `scene()` once with a function that
+gets the canvas and returns what it wants to hear about. Every part is optional.
+
+```js
+scene(({ canvas, files, mode, layer, still, move }) => {
+  const g = canvas.getContext('2d')
+  let cards = []
+  return {
+    frame(now, dt) {},
+    surfaces(list) { cards = list },
+  }
+})
 ```
 
-Anything else you draw behind text, such as falling snow, stays within the same limit: no stronger than
-`calc(1 - var(--wallpaper-dim))`.
+| It gets | What it is |
+| --- | --- |
+| `canvas`, `width`, `height`, `ratio` | the canvas, the window's size, and canvas pixels for each of its pixels |
+| `mode` | `light` or `dark` |
+| `layer` | `back`, or `front` for the second copy that `"front": true` starts in front of the app |
+| `files` | what `scene.files` names: pictures as `ImageBitmap`, `js`, `glsl` and `json` as text, the rest as `ArrayBuffer` |
+| `still` | `true` when the system asks for reduced motion; the scene is then drawn only when something changes |
+| `move(id, { x, y, tilt, glow })` | sets `--scene-x`, `--scene-y`, `--scene-tilt` and `--scene-glow` on a surface, for `theme.css` to use |
 
-## Try it
+| It returns | When it's called |
+| --- | --- |
+| `frame(now, dt)` | for each picture, with the time and the time since the last one, in seconds |
+| `resize({ width, height, ratio })`, `mode(mode)` | when the window or the mode changes |
+| `pointer(x, y)`, `press(x, y)` | when the pointer moves or presses |
+| `working(count)` | when the number of working threads changes |
+| `surfaces(list)` | when the app's parts move, with each one's `id`, `kind`, `box` as `[x, y, width, height]`, corner radius `round`, and `within`, the box of the scrolling area it's in |
+| `composer(box)` | the same, for the composer alone |
+| `event(name, box)` | on `typed`, `sent`, `reply`, `step`, `done`, `failed` and `waiting`, with the box of what caused it when there is one |
+| `calm()` | before each picture; return `true` to be drawn 30 times a second instead of 60 |
 
-Start a dev hub and take screenshots in the theme, as [development.md](development.md) describes:
+A surface's `kind` is its `data-ui`, or `request` for an approval. Both layers share one clock, so what `now` moves
+lines up between them. A scene is drawn 15 times a second while the window isn't in use, and at a lower resolution when
+it can't keep up.
 
-```bash
-scripts/dev-hub up --seed
-scripts/shots --theme harbor settings '#/'
-```
+## What a theme can't do
 
-`--theme` takes the folder's name. Each page comes out in light and dark; a theme with one mode shows the same mode in
-both.
+- Its CSS applies to the app but not to requests, sign-in or setup, and it loads only the theme's own files.
+- Its scene runs in a worker inside a sandboxed frame. It can't reach the page, the hub or the network, and knows only
+  what the tables above list.
+- The front layer never draws over a request.
+- When a theme hides or covers a request, Corra takes it off, at the latest when you answer.
+
+These keep a careless theme harmless. They don't make a hostile one safe, so point `CORRA_THEMES` only at a shelf you
+trust.
+
+## Add a picture
+
+Use a picture only when its licence allows it, and name its source in `credits`.

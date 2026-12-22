@@ -17,7 +17,7 @@ const usage = () =>
   --wait      how long each page settles before its screenshot, default 2000
   --full      make the window tall enough that nothing scrolls, so the shot holds every pane whole
   --no-reset  don't put the dev hub's seeded machines back before each page
-  --theme     show the pages in this theme, by its folder name in web/src/themes/
+  --theme     show the pages in this theme, by its id on the shelf CORRA_THEMES points at
   --click     click a button by its accessible name after the page loads, in order`);
 
 let app = null;

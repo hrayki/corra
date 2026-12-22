@@ -295,12 +295,7 @@ async fn start(
     if let Ok(Ok(models)) = rpc.call("model/list", json!({})).await {
         st.models = super::stream::models_of(&models);
         if st.model.is_none() {
-            st.model = models["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|m| m["isDefault"] == true)
-                .and_then(|m| m["model"].as_str().map(String::from));
+            st.model = super::listed::default_model(&models);
         }
     }
     read_limits(ctx, rpc, st).await?;
@@ -431,6 +426,7 @@ fn announce(ctx: &SessionCtx, st: &State, driver: &Driver) {
         efforts,
         modes: HarnessInfo::of(AgentKind::Codex).modes,
         harness: Some(Box::new(HarnessInfo::of(AgentKind::Codex))),
+        version: None,
     });
 }
 

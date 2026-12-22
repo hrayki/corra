@@ -33,7 +33,7 @@ import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
-import { SettingsPickers, rememberChoices } from './Pickers'
+import { SettingsPickers } from './Pickers'
 import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
@@ -577,10 +577,6 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     return m && m.status !== 'connected' ? m.name : null
   }
-  createEffect(() => {
-    const v = state.views[props.thread.id]
-    rememberChoices(props.thread.agent, v)
-  })
   const pickers = SettingsPickers({
     get settings() {
       return props.thread.settings
@@ -591,17 +587,14 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     get harness() {
       return threadHarness(props.thread.id)
     },
-    get model() {
-      return state.views[props.thread.id]?.model
+    get machine() {
+      return props.thread.machine ? state.machines[props.thread.machine] : undefined
     },
-    get models() {
-      return state.views[props.thread.id]?.models
+    get session() {
+      return state.views[props.thread.id]
     },
     get efforts() {
       return state.views[props.thread.id]?.efforts
-    },
-    get modes() {
-      return state.views[props.thread.id]?.modes
     },
     get mode() {
       return state.views[props.thread.id]?.permissionMode

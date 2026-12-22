@@ -1,10 +1,11 @@
 import '../../src/index.css'
 import { Match, Switch, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
-import { reconcile } from 'solid-js/store'
+import { produce, reconcile } from 'solid-js/store'
 import { ThreadPane } from '../../src/ui/ThreadPane'
-import { setState } from '../../src/lib/state'
-import { buildView } from '../../src/lib/timeline'
+import { takeEvents } from '../../src/lib/model'
+import { setState, state } from '../../src/lib/state'
+import { applyDelta, buildView } from '../../src/lib/timeline'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
 import type { Thread } from '../../src/proto/Thread'
@@ -17,7 +18,11 @@ declare global {
       lengthenAsk(id: string, n: number): void
       unloadBefore(id: string, turn: string): void
       sendPending(id: string, text: string): void
-      confirmPending(id: string, n: number, text: string): void
+      step(id: string, status: 'running' | 'completed'): void
+      answerEarly(id: string, text: string): void
+      startPending(id: string): void
+      steerPending(id: string): void
+      confirmPending(id: string, text: string): void
       askApproval(id: string): void
       answerApproval(id: string): void
     }
@@ -72,6 +77,10 @@ ${'const a = 1; '.repeat(40)}
 | --- | --- |
 | 1 | 2 |
 
+> | Theme | Light | Dark |
+> | --- | --- | --- |
+> | Harbor | a long line about the picture behind the light theme and its museum | a long line about the picture behind the dark theme and its museum |
+
 Text below.`
 
 const events: Record<string, StoredEvent[]> = {
@@ -116,6 +125,11 @@ const makeThread = (id: string): Thread => ({
   updated_at: 0,
   nested: false,
 })
+
+function take(id: string, ...fresh: StoredEvent[]) {
+  events[id].push(...fresh)
+  setState(produce((s) => takeEvents(s, id, fresh)))
+}
 
 function publish(id: string) {
   const list = events[id]
@@ -163,18 +177,35 @@ window.threadFixture = {
   },
   sendPending(id, text) {
     const pid = ++pendingSerial
-    setState('pending', id, (l) => [...(l ?? []), { id: pid, parts: [{ type: 'text' as const, text }], queued: false }])
+    const p = { id: pid, parts: [{ type: 'text' as const, text }], queued: false, client: `sent-${pid}`, at: Date.now() }
+    setState('pending', id, (l) => [...(l ?? []), p])
   },
-  confirmPending(id, n, text) {
-    setState('pending', id, (l) => (l ?? []).slice(1))
-    const turn = `sent-${id}-${n}`
-    const seq = next()
-    events[id].push(
-      { ...seq, kind: 'turn_started', turn, input: [{ type: 'text', text }], settings: {} },
+  step(id, status) {
+    const turn = state.views[id].turns.at(-1)!.id
+    const item = { id: 'step-1', type: 'tool_call' as const, name: 'Bash', input: { command: 'make' }, status }
+    take(id, { ...next(), kind: status === 'running' ? 'item_started' : 'item_completed', turn, item })
+  },
+  answerEarly(id, text) {
+    const turn = state.pending[id][0].client
+    setState(produce((s) => applyDelta(s.views[id], turn, 'early', undefined, { type: 'text', text })))
+  },
+  startPending(id) {
+    const { client, parts } = state.pending[id][0]
+    take(id, { ...next(), ts: Date.now(), kind: 'turn_started', turn: client, input: parts, settings: {} })
+  },
+  steerPending(id) {
+    const turn = state.views[id].turns.at(-1)!.id
+    const { client, parts } = state.pending[id][0]
+    take(id, { ...next(), kind: 'item_completed', turn, item: { id: `${client}:input`, type: 'user_message', content: parts } })
+  },
+  confirmPending(id, text) {
+    this.startPending(id)
+    const turn = state.views[id].turns.at(-1)!.id
+    take(
+      id,
       { ...next(), kind: 'item_completed', turn, item: { id: `${turn}-m`, type: 'agent_message', text: `Reply to ${text}` } },
       { ...next(), kind: 'turn_completed', turn, outcome: 'completed' },
     )
-    publish(id)
   },
   askApproval(id) {
     const turn = `asked-${id}`

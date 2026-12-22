@@ -215,21 +215,24 @@ async fn static_index_sends_etag_and_answers_304() {
 }
 
 #[tokio::test]
-async fn the_app_is_served_under_the_policy_in_web_csp_json() {
+async fn the_app_and_a_themes_scene_are_served_under_their_own_policies() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, _hub) = start_hub(dir.path()).await;
-    let page = reqwest::Client::new()
-        .get(format!("http://{addr}/"))
-        .send()
-        .await
-        .unwrap();
-    let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/csp.json"))
-        .unwrap();
-    let directives: Vec<String> = serde_json::from_str(&file).unwrap();
-    assert_eq!(
-        page.headers()["content-security-policy"],
-        directives.join("; ").as_str()
-    );
+    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/csp.json");
+    let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/csp-scene.json");
+    for (page, file) in [("", app), ("scene.html", scene)] {
+        let got = reqwest::Client::new()
+            .get(format!("http://{addr}/{page}"))
+            .send()
+            .await
+            .unwrap();
+        let file = std::fs::read_to_string(file).unwrap();
+        let directives: Vec<String> = serde_json::from_str(&file).unwrap();
+        assert_eq!(
+            got.headers()["content-security-policy"],
+            directives.join("; ").as_str()
+        );
+    }
 }
 
 async fn next_app_msg(
@@ -460,6 +463,7 @@ async fn read_sub_frames(
             | HubToApp::ChatgptAuth { .. }
             | HubToApp::Settings { .. }
             | HubToApp::Picks { .. }
+            | HubToApp::Choices { .. }
             | HubToApp::Notify { .. }
             | HubToApp::SignedOut
             | HubToApp::TermOutput { .. }

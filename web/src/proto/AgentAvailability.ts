@@ -3,4 +3,4 @@ import type { AgentKind } from "./AgentKind";
 import type { AgentUpdate } from "./AgentUpdate";
 import type { HarnessInfo } from "./HarnessInfo";
 
-export type AgentAvailability = { kind: AgentKind, version?: string, update?: AgentUpdate, harness?: HarnessInfo, };
+export type AgentAvailability = { kind: AgentKind, version?: string, update?: AgentUpdate, latest?: string, harness?: HarnessInfo, };

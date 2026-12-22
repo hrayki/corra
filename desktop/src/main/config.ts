@@ -103,6 +103,10 @@ export class ConfigStore {
     this.data = this.load();
   }
 
+  themesDir(): string {
+    return path.join(path.dirname(this.filePath), "themes");
+  }
+
   private load(): DesktopConfig {
     const raw = readJsonObject(this.filePath);
     const hubs = Array.isArray(raw.hubs) ? raw.hubs.filter(isHub) : [];

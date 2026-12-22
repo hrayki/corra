@@ -1,3 +1,4 @@
+import type { AgentChoices } from '../proto/AgentChoices'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentPick } from '../proto/AgentPick'
 import type { AgentUsage } from '../proto/AgentUsage'
@@ -47,7 +48,7 @@ export type LiveStatus = {
 
 export type DraftRestore = { parts: InputPart[][]; replace: boolean }
 
-export type Pending = { id: number; parts: InputPart[]; queued: boolean; client?: string }
+export type Pending = { id: number; parts: InputPart[]; queued: boolean; client: string; at: number }
 
 export type State = {
   hub: HubPhase
@@ -79,6 +80,7 @@ export type State = {
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   harnesses: HarnessInfo[]
+  choices: AgentChoices[]
   phone: PhoneStatus | null
   pending: Record<string, Pending[]>
   restore: Record<string, DraftRestore | undefined>
@@ -115,6 +117,7 @@ export function initialState(): State {
     picks: {},
     providers: [],
     harnesses: [],
+    choices: [],
     phone: null,
     pending: {},
     restore: {},
@@ -282,6 +285,7 @@ export function reduce(s: State, m: StateMessage) {
       s.providers = m.providers
       setPicks(s, m.picks)
       if (m.harnesses?.length) s.harnesses = m.harnesses
+      if (m.choices?.length) s.choices = m.choices
       if (m.phone !== undefined) s.phone = m.phone
       return
     }
@@ -318,6 +322,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'picks':
       setPicks(s, m.picks)
+      return
+    case 'choices':
+      s.choices = m.choices
       return
     case 'usage':
       putUsage(s, m.usage)
@@ -358,25 +365,13 @@ export function reduce(s: State, m: StateMessage) {
   }
 }
 
-export const userMessages = (events: StoredEvent[]) =>
-  new Set(events.flatMap((e) => (e.kind === 'item_completed' && e.item.type === 'user_message' ? [e.item.id] : [])))
+const confirmedBy = (e: StoredEvent) =>
+  e.kind === 'turn_started' ? e.turn : e.kind === 'item_completed' && e.item.type === 'user_message' ? e.item.id.replace(/:input$/, '') : ''
 
-export function takeEvents(s: State, thread: string, seen: Set<string>, fresh: StoredEvent[]) {
-  let arrived = 0
-  for (const e of fresh)
-    if (e.kind === 'item_completed' && e.item.type === 'user_message' && !seen.has(e.item.id)) {
-      seen.add(e.item.id)
-      arrived++
-    }
-  const pending = s.pending[thread]
-  if (arrived && pending?.length) {
-    const gone = new Set(
-      pending
-        .filter((p) => !p.queued)
-        .slice(0, arrived)
-        .map((p) => p.id),
-    )
-    s.pending[thread] = pending.filter((p) => !gone.has(p.id))
+export function takeEvents(s: State, thread: string, fresh: StoredEvent[]) {
+  if (s.pending[thread]?.length) {
+    const confirmed = new Set(fresh.map(confirmedBy))
+    s.pending[thread] = s.pending[thread].filter((p) => p.queued || !confirmed.has(p.client))
   }
   s.views[thread] ??= emptyView()
   for (const e of fresh) apply(s.views[thread], e)

@@ -215,6 +215,8 @@ pub struct HarnessInfo {
     #[serde(default)]
     pub auto_mode_per_model: bool,
     #[serde(default)]
+    pub versions_bring_models: bool,
+    #[serde(default)]
     pub titles_itself: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -344,6 +346,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         supports_images: true,
         installs_itself: false,
         auto_mode_per_model: false,
+        versions_bring_models: false,
         titles_itself: false,
         title_model: None,
         default_model: None,
@@ -377,6 +380,7 @@ impl HarnessInfo {
                 supports_usage: true,
                 supports_effort: true,
                 auto_mode_per_model: true,
+                versions_bring_models: true,
                 title_model: Some("claude-haiku-5-5".into()),
                 images: images::claude(),
                 default_model: Some("default".into()),
@@ -423,6 +427,7 @@ impl HarnessInfo {
                 vendor: "OpenAI".into(),
                 model_provider: "OpenAI".into(),
                 protocol: HarnessProtocol::CodexAppServer,
+                versions_bring_models: true,
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 images: images::codex(),
@@ -881,7 +886,23 @@ pub struct AgentAvailability {
     pub update: Option<AgentUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub latest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness: Option<HarnessInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentChoices {
+    pub agent: AgentKind,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+    pub models: Vec<Choice>,
+    pub modes: Vec<Choice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1001,6 +1022,9 @@ pub struct StartSpec {
     pub github_sign_in: bool,
     #[serde(default)]
     pub images: images::HeldImages,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

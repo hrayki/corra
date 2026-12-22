@@ -29,6 +29,8 @@ import { createPeek } from './peek'
 import { StatusMark } from './status'
 import { ThreadCost, ThreadUsage } from './ThreadUsage'
 
+export const fits = 'max-h-[calc(100cqh-1.25rem)] overflow-y-auto'
+
 const card = 'rounded-xl border border-line bg-raised text-[13px]'
 const row = 'flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
 const link = `${row} hover:bg-ink/[0.04]`
@@ -104,7 +106,7 @@ export function ThreadCard(props: {
     ]
   }
   return (
-    <section aria-label="Thread details" class={`${card} p-1.5 ${props.class ?? ''}`}>
+    <section data-ui="thread-card" aria-label="Thread details" class={`${card} p-1.5 ${props.class ?? ''}`}>
       <div class="flex min-h-7 flex-col justify-center pt-1 pb-1.5 pl-2.5" classList={{ 'pr-8': !panel(), 'pr-2.5': !!panel() }}>
         <h1 class="line-clamp-3 text-[14px] leading-5 font-semibold wrap-anywhere">{thread().title}</h1>
         <Show when={f().word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
@@ -208,7 +210,7 @@ export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onErr
     <div ref={full.root} class="relative" {...full.pointer}>
       <h1 class="sr-only">{thread().title}</h1>
       <button
-        data-ui="button"
+        data-ui="thread-card"
         type="button"
         aria-label="Thread details"
         aria-expanded={full.open()}
@@ -258,7 +260,7 @@ export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onErr
       </button>
       <Show when={full.open()}>
         <div class="absolute top-0 right-0 z-10 w-[264px]">
-          <ThreadCard {...props} onPopover={full.hold} class="shadow-[var(--shadow)]" />
+          <ThreadCard {...props} onPopover={full.hold} class={`${fits} shadow-[var(--shadow)]`} />
         </div>
       </Show>
     </div>

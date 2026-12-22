@@ -937,6 +937,39 @@ function runnerBuild() {
   }
 }
 
+function seedAgents(m) {
+  const claude = { kind: "claude", latest: "2.1.355" };
+  const codex = { kind: "codex", latest: "0.179.0" };
+  const others = [
+    { kind: "antigravity", version: "1.6.2", latest: "1.6.2" },
+    { kind: "opencode", version: "2.6.7", latest: "2.6.7" },
+  ];
+  if (m.provider === "existing")
+    return [
+      {
+        ...claude,
+        version: "2.1.341",
+        update: { state: "outdated", latest: "2.1.355" },
+      },
+      {
+        ...codex,
+        version: "0.171.0",
+        update: {
+          state: "failed",
+          to: "0.179.0",
+          error: "npm couldn't install Codex: no space left on device",
+        },
+      },
+      ...others,
+    ];
+  const old = m.status !== "connected";
+  return [
+    { ...claude, version: old ? "2.1.349" : "2.1.355" },
+    { ...codex, version: "0.179.0" },
+    ...others,
+  ];
+}
+
 function machineRow(m, now, build) {
   const project = PROJECTS.find((p) => p.machine === m.n);
   const phone = m.provider === "agent37" && m.kind === "android";
@@ -951,11 +984,7 @@ function machineRow(m, now, build) {
           runner_version: "0.1.0",
           runner_build: build,
           home: "/root",
-          agents: [
-            { kind: "claude", version: "2.1.330" },
-            { kind: "antigravity", version: "1.4.0" },
-            { kind: "opencode", version: "v2.4.5" },
-          ],
+          agents: seedAgents(m),
           disk_used_mb: 1250 + m.n * 310,
           kvm: false,
         };
@@ -1206,11 +1235,22 @@ function putCorraSpend(db, now) {
       span.run(mid, pid, m.provider, kind, size, "awake", start, null);
     }
     if (m.provider === "sprites") {
-      span.run(mid, pid, m.provider, kind, size, "asleep", now - 2 * DAY, now - 12 * HOUR);
+      span.run(
+        mid,
+        pid,
+        m.provider,
+        kind,
+        size,
+        "asleep",
+        now - 2 * DAY,
+        now - 12 * HOUR,
+      );
     }
   }
   for (const project of PROJECTS) {
-    db.prepare("DELETE FROM exa_calls WHERE project = ?").run(id("b", project.n));
+    db.prepare("DELETE FROM exa_calls WHERE project = ?").run(
+      id("b", project.n),
+    );
   }
   const exa = db.prepare(
     "INSERT INTO exa_calls (ts, tool, thread, project, usd) VALUES (?, ?, ?, ?, ?)",
@@ -1222,7 +1262,11 @@ function putCorraSpend(db, now) {
     const count = 3 + (n % 7);
     for (let i = 0; i < count; i++) {
       const ts = now - ((i * 11 + n * 3) % (6 * 24)) * HOUR - (i + 1) * MIN;
-      const tool = ["web_search_exa", "web_fetch_exa", "web_search_advanced_exa"][(i + n) % 3];
+      const tool = [
+        "web_search_exa",
+        "web_fetch_exa",
+        "web_search_advanced_exa",
+      ][(i + n) % 3];
       const usd = tool === "web_fetch_exa" ? 0.001 : 0.007;
       exa.run(ts, tool, id("c", n), id("b", t.project), usd);
     }
@@ -1300,7 +1344,9 @@ function seedUsage(t, salt) {
     ...(models.every((m) => m.cost_usd !== undefined)
       ? { cost_usd: sum("cost_usd") }
       : {}),
-    ...(agent === "claude" ? {} : { reasoning_tokens: sum("reasoning_tokens") }),
+    ...(agent === "claude"
+      ? {}
+      : { reasoning_tokens: sum("reasoning_tokens") }),
     duration_ms: between(15_000, 420_000),
     models,
   };
@@ -1379,7 +1425,12 @@ const LIMITS = {
   ],
   antigravity: [
     { key: "gemini-5h", label: "Gemini · 5-hour", used: 13, left: 4.5 * HOUR },
-    { key: "gemini-weekly", label: "Gemini · Weekly", used: 58, left: 4.8 * DAY },
+    {
+      key: "gemini-weekly",
+      label: "Gemini · Weekly",
+      used: 58,
+      left: 4.8 * DAY,
+    },
   ],
   opencode: [
     { key: "five_hour", label: "Go · 5-hour", used: 0, left: 5 * HOUR },
@@ -1442,7 +1493,9 @@ function putThread(db, t, now) {
   const w = t.under;
   const short = tid.slice(-8);
   const worktree =
-    w?.workspace === "worktree" ? `/home/corra/.corra/worktrees/${short}` : null;
+    w?.workspace === "worktree"
+      ? `/home/corra/.corra/worktrees/${short}`
+      : null;
   db.prepare("DELETE FROM events WHERE thread = ?").run(tid);
   db.prepare("DELETE FROM threads WHERE id = ?").run(tid);
   db.prepare(
@@ -1455,7 +1508,9 @@ function putThread(db, t, now) {
     p.machine && w?.workspace !== "fresh" ? id("a", p.machine) : null,
     t.agent && t.agent !== "claude" ? null : id("d", t.n),
     worktree ?? t.cwd ?? p.path ?? `~/projects/${p.name}`,
-    JSON.stringify(t.settings ?? (t.agent && t.agent !== "claude" ? {} : (p.settings ?? {}))),
+    JSON.stringify(
+      t.settings ?? (t.agent && t.agent !== "claude" ? {} : (p.settings ?? {})),
+    ),
     t.status,
     events.length,
     w ? now - DAY + t.n * 1000 : now - t.ago - DAY,

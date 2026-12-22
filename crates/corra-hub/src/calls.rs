@@ -300,6 +300,10 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         AppCall::PhoneTakeOver => to(phone_take_over(hub), |r| r.phone_take_over),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
+        AppCall::CheckAgents => to(check_agents(hub), |r| r.check_agents),
+        AppCall::UpdateAgent { machine, agent } => {
+            to(update_agent(hub, machine, agent), |r| r.update_agent)
+        }
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
         AppCall::Sessions => to(crate::auth::list_sessions(hub, None), |r| r.sessions),
         call @ AppCall::RevokeSession { .. } => to(revoke_session(hub, call), |r| r.revoke_session),
@@ -858,6 +862,24 @@ async fn update_runner(hub: &HubRef, call: AppCall) -> Result<RunnerUpdateReply>
             .await?,
         )?
     })
+}
+
+async fn check_agents(hub: &HubRef) -> Result<()> {
+    hub.check_agents().await;
+    Ok(())
+}
+
+async fn update_agent(hub: &HubRef, machine: MachineId, agent: AgentKind) -> Result<()> {
+    if !hub.runner_connected(machine) {
+        anyhow::bail!("that machine isn't connected");
+    }
+    hub.runner_request_timeout(
+        machine,
+        RunnerRequest::UpdateAgent { agent },
+        Duration::from_secs(45),
+    )
+    .await?;
+    Ok(())
 }
 
 async fn remove_machine(hub: &HubRef, call: AppCall) -> Result<()> {

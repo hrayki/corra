@@ -48,6 +48,7 @@ class Affected(unittest.TestCase):
             "web/pnpm-lock.yaml": ["rust-test", "web", "desktop"],
             "web/tests/jump.test.ts": ["web"],
             "web/csp.json": ["rust-lint", "rust-test", "web", "desktop"],
+            "web/csp-scene.json": ["rust-lint", "rust-test", "web", "desktop"],
             "desktop/src/main/index.ts": ["desktop"],
             "desktop/src/shared/bridge.ts": ["web", "desktop"],
             "helpers/modal/main.go": ["rust-lint", "modal"],

@@ -392,6 +392,7 @@ fn start(
         rules: String::new(),
         github_sign_in: false,
         images: Default::default(),
+        agent_version: None,
     };
     mutate(&mut spec);
     let ctx = crate::agents::SessionCtx {

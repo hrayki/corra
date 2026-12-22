@@ -169,6 +169,7 @@ mod all {
     mod call_order;
     mod change_log;
     mod chatgpt;
+    mod choices;
     mod computers;
     mod copy_schema;
     mod copy_sync;
@@ -220,6 +221,7 @@ mod all {
     mod started;
     mod status;
     mod strays;
+    mod themes;
     mod titles;
     mod tools_scope;
     mod update;
