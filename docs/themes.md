@@ -86,7 +86,7 @@ Each part of the app has values of its own. Left out, each follows the value in 
 | `--sidebar-text`, `--sidebar-mute` | text in the sidebar | `--ink`, `--mute` |
 | `--sidebar-border` | the sidebar's edge | `--line` |
 | `--sidebar-row-hover`, `--sidebar-row-selected` | a thread row under the pointer, and the open one | a tint of `--ink` |
-| `--header-bg`, `--header-border` | the bar above a thread | `--bg`, `--line` |
+| `--header-bg`, `--header-border` | the bar above a thread, shown where its card has no room beside the chat | `--bg`, `--line` |
 | `--chat-bg` | behind the messages | `--bg` |
 | `--composer-bg`, `--composer-border` | the composer | `--raised`, `--line` |
 | `--composer-focus` | the composer's border while you type | `--faint` |
@@ -124,7 +124,7 @@ on class names:
 | `sidebar`, `sidebar-wallpaper` | the sidebar, and the layer that holds its art |
 | `thread-row` | a thread in a list; the open one also has `data-selected="true"` |
 | `project-icon` | a project's icon |
-| `header` | the bar above a thread |
+| `header` | the bar above a thread, shown where its card has no room beside the chat |
 | `chat`, `chat-wallpaper`, `timeline` | a thread's page, the layer that holds its art, and its messages |
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
