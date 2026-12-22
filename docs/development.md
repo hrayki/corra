@@ -57,8 +57,8 @@ routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the see
 `--key-file FILE` for another hub. Since the page itself never scrolls, `--full` makes the window as tall as the longest
 pane, so one shot holds every pane whole. `--wait MS` sets how long each page settles first (default 2000), and
 `--no-reset` leaves the seeded machines as they are; otherwise they're put back before each page. `--theme ID` shows
-the pages in the theme whose folder in `web/src/themes/` is named ID. `scripts/dev-hub
-status` shows what runs, and `reset-machines` puts the seeded machines back.
+the pages in the theme with that id. `scripts/theme DIR OUT` checks a theme and packs it, as [themes.md](themes.md)
+describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded machines back.
 
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
 `relative`, so absolutely positioned children such as `sr-only` labels stay inside it.

@@ -1,44 +1,53 @@
 # Corra
 
-<img src="web/public/favicon.svg" width="56" alt="">
+![Corra with a thread open: an agent is adding tides to a harbour map](docs/corra.webp)
 
-A personalized ADE. I don't recommend you use it; it's only public in case someone has the same workflow as mine. You
-can open issues or PRs, but I don't promise anything. Report a security issue from the repo's Security tab.
+Corra is a home for coding agents. It runs Claude Code, Codex, OpenCode and Antigravity on machines in the cloud or your
+own, and they carry on when you close the laptop.
 
-Corra is an always-on hub in the cloud that runs agents on cloud sandboxes and on your own computer with the repos and
-tools they need.
+*Corra* is the Irish word for herons. See it at [corra.build](https://corra.build).
 
-You use it from the desktop app, the PWA or the browser. Pick repos from your GitHub, and the hub starts a sandbox,
-clones the repos, sets them up, starts the agent harness and wraps around it. Corra isn't a harness itself. Cloud
-sandboxes sleep when idle and wake with the next message, their whole disk as it was.
+## What it does
 
-The hub holds a GitHub key and gives agents an MCP server with access scoped to the repos they need. Pushing to the
-default branch or a tag, and merging, wait for your approval unless you allow them for the project.
+- **Keeps every thread in one place.** You host a hub that stays on. The desktop app, your phone and any browser show
+  the same threads, and a notification tells you when an agent needs you.
+- **Gives every project a machine.** The machine has the project's repos, tools and setup. It wakes when you send a
+  message and sleeps when the work is done, with its disk as you left it. Machines run on Modal, Sprites, Daytona, E2B
+  or Agent37, or on any Linux computer you pair.
+- **Runs the agents you already use.** Sign in with the plans you have, or add API keys. Each thread has its own agent,
+  model and permission mode, and an agent can start threads of its own.
+- **Asks before it touches main.** Agents reach GitHub through the hub, and only the repos you give the project. Pushing
+  to the default branch or a tag, and merging, wait for your approval. You can turn that off for a project.
+- **Works without a connection.** When the hub is out of reach, the desktop app keeps running agents on your own
+  computer and syncs once the hub is back.
+- **Wears themes.** A theme can change anything you see, down to moving scenes.
 
-## Desktop app
+## Install the desktop app
 
-Install Corra Desktop and `corra-runner` on Linux x64 without `sudo`:
+On Linux x64:
 
 ```bash
 curl -fsSL https://github.com/hrayki/corra/releases/latest/download/install-desktop.sh | bash
 ```
 
-It installs into `~/.local/share/corra/desktop` with launchers in `~/.local/bin`, verifies downloads against
-`SHA256SUMS`, and updates itself from the Update button. At launch it starts `corra-runner`, first installing its own
-release's runner if the computer has none, has one too old for it, or has an unpaired one from another release; the hub
-keeps a paired runner up to date. It pairs the computer with its hub on its own, once per hub. If you remove the
-computer in Settings › Machines, pair it again from Settings › Hub. When the hub is unreachable, local threads on
-your computer keep running through `corra-runner` and sync back when the hub returns.
+It needs no `sudo`, checks its downloads and updates from the **Update** button. You can use it without a hub, with the
+agents and logins already on your computer.
 
-Corra drives harnesses through interfaces that aren't all documented, so an update to one can break it. It was built by
-AI with close to no supervision, and so were most of these docs.
+On macOS and Windows, use Corra in the browser.
+
+## Run a hub
+
+The hub is one container. The [self-hosting guide](docs/self-hosting.md) covers its settings, storage and sign-ins. Open
+its address in any browser to use it, and add it to your phone's home screen to get it as an app.
 
 ## Docs
 
-- [Self-hosting](docs/self-hosting.md): running the hub, its settings, machines of your own and projects.
-- [Providers](docs/providers.md): the harnesses and sandboxes Corra supports, and the ones it doesn't.
-- [Architecture](docs/architecture.md): how it fits together and what it protects.
-- [Development](docs/development.md): working on Corra.
-- [Themes](docs/themes.md): how a theme plugs into the app, and how to add one.
+- [Self-hosting](docs/self-hosting.md): run the hub, pair your own computers and set up projects.
+- [Providers](docs/providers.md): the agents and sandboxes Corra supports.
+- [Themes](docs/themes.md): make a theme.
+- [Architecture](docs/architecture.md): how Corra fits together and what it protects.
+- [Development](docs/development.md): work on Corra.
+
+Issues and pull requests are welcome. Report a security problem from the repo's **Security** tab.
 
 MIT licensed.
