@@ -221,7 +221,7 @@ test('wide tables and code spread evenly beside the text and never past the chat
     const context = await browser.newContext({ viewport: { width, height: 800 } })
     const page = await context.newPage()
     try {
-      await page.goto(`${base}tests/thread-scroll/index.html#/t/w`)
+      await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
       await page.getByText('Text below.').waitFor()
       const seen = await page.evaluate(() => {
         const box = (el: Element) => {
@@ -251,5 +251,29 @@ test('wide tables and code spread evenly beside the text and never past the chat
     } finally {
       await context.close()
     }
+  }
+})
+
+test('the card beside the chat steps aside while a wide block passes, and scrolling over it scrolls the chat', async () => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 700 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
+    const card = page.getByRole('region', { name: 'Thread details' })
+    await card.waitFor()
+    const box = (await card.boundingBox())!
+    await page.mouse.move(box.x + 40, box.y + 60)
+    await page.mouse.wheel(0, -200)
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')!
+      return el.scrollHeight - el.scrollTop - el.clientHeight > 150
+    })
+    await scrollMessageTo(page, 'Text above.', 40)
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('button', { name: 'Changes, files and terminal' }).isVisible(), true)
+    await scrollMessageTo(page, 'Reply w 1', 40)
+    await card.waitFor({ state: 'visible' })
+  } finally {
+    await context.close()
   }
 })

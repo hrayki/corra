@@ -75,9 +75,11 @@ ${'const a = 1; '.repeat(40)}
 Text below.`
 
 const events: Record<string, StoredEvent[]> = {
-  w: turnEvents('w', 1).map((e) =>
-    e.kind === 'item_completed' && e.item.type === 'agent_message' ? { ...e, item: { ...e.item, text: wide } } : e,
-  ),
+  w: Array.from({ length: 9 }, (_, i) =>
+    turnEvents('w', i + 1).map((e) =>
+      i === 4 && e.kind === 'item_completed' && e.item.type === 'agent_message' ? { ...e, item: { ...e.item, text: wide } } : e,
+    ),
+  ).flat(),
   a: Array.from({ length: 12 }, (_, i) => turnEvents('a', i + 1)).flat(),
   b: Array.from({ length: 8 }, (_, i) => turnEvents('b', i + 1)).flat(),
 }
