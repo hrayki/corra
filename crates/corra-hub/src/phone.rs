@@ -843,7 +843,9 @@ async fn act_tool(
         "phone.install" => install(hub, machine, thread, &input).await,
         "phone.forward" => {
             if hub.runner_behind(caller) {
-                bail!("update the runner on this machine before it can forward the phone's ports");
+                bail!(
+                    "This machine's runner is older than the hub and updates once no thread here is in a turn. phone.forward works after that; retrying during this turn won't help."
+                );
             }
             let port = port(&input)?;
             act(hub, machine, PhoneOp::Forward { port }).await?;

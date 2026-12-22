@@ -2035,7 +2035,7 @@ async fn phone_forward_refuses_a_runner_that_cannot_read_tunnels() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(err.contains("update the runner"), "{err}");
+    assert!(err.contains("runner is older than the hub"), "{err}");
     assert!(
         !f.fake
             .calls

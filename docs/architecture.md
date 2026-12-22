@@ -660,11 +660,11 @@ records its compact command and how long its cache lasts: Claude's about an hour
 an API key, Codex's at least 30 minutes (OpenAI's default for GPT-5.6 and later). OpenCode's depends on the provider and
 Antigravity's isn't published, so neither has one. When on in Settings, the hub sends the compact command to an idle,
 unsettled thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless its agent's usage
-limit is in force, and a notice in the thread says so. The auto-compact setting reaches each agent as
-`CORRA_AUTO_COMPACT`, and the runner turns it into the agent's own: Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or
-`DISABLE_AUTO_COMPACT`, Codex's `model_auto_compact_token_limit`, and OpenCode's `compaction.auto` for Off; an agent
-with no such setting is left as it is. Settings are one typed row (`HubSettings` in `crates/corra-proto/src/app.rs`),
-cached in the hub and changed one field at a time.
+limit is in force or its machine's runner is waiting to update, and a notice in the thread says so. The auto-compact
+setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into the agent's own: Claude Code's
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `DISABLE_AUTO_COMPACT`, Codex's `model_auto_compact_token_limit`, and OpenCode's
+`compaction.auto` for Off; an agent with no such setting is left as it is. Settings are one typed row (`HubSettings` in
+`crates/corra-proto/src/app.rs`), cached in the hub and changed one field at a time.
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one

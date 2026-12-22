@@ -654,7 +654,7 @@ export function ThreadPane(props: { id: string }) {
                 <For each={(state.pending[props.id] ?? []).filter((p) => !p.queued)}>{(p) => <Sending parts={p.parts} />}</For>
                 <Show when={thread()!.status === 'starting'}>
                   <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
-                    <span class="size-2 rounded-full bg-accent pulse" />
+                    <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
                     {state.projectStatus[thread()!.project]?.stage ??
                       (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')}
                   </div>

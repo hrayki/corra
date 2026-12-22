@@ -256,6 +256,17 @@ impl Hub {
             && self.db.open_turn(t.id).await?.is_none())
     }
 
+    pub(super) async fn starts_unknown_to_runner(&self, thread: ThreadId) -> Result<bool> {
+        if self.unhanded_of(thread).is_empty() || self.db.open_turn(thread).await?.is_some() {
+            return Ok(false);
+        }
+        Ok(self
+            .db
+            .thread(thread)
+            .await?
+            .is_some_and(|t| t.status == ThreadStatus::Starting))
+    }
+
     pub async fn deliveries(&self) -> Vec<(String, Delivery)> {
         let found = self
             .db
@@ -952,7 +963,20 @@ impl Hub {
                 Ok(taken)
             })
             .await?;
+        self.taken_back.notify_waiters();
         Ok(taken)
+    }
+
+    async fn taken_back(&self, delivery: &str) -> Result<()> {
+        loop {
+            let taken = self.taken_back.notified();
+            tokio::pin!(taken);
+            taken.as_mut().enable();
+            if !self.pending_delivery(delivery).await? {
+                return Ok(());
+            }
+            taken.await;
+        }
     }
 
     pub async fn send(
@@ -1262,6 +1286,19 @@ impl Hub {
         })
     }
 
+    fn machine_for_delivery(
+        self: Arc<Self>,
+        mut t: Thread,
+        approved: Option<Approved>,
+    ) -> tokio::task::JoinHandle<Result<(Thread, MachineId)>> {
+        tokio::spawn(async move {
+            let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
+            self.github_recheck().await;
+            self.current_runner(machine, t.project).await?;
+            Ok((t, machine))
+        })
+    }
+
     async fn deliver_now(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -1274,7 +1311,7 @@ impl Hub {
             return Ok(false);
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
-        let mut t = self.reopen_to_deliver(thread).await?;
+        let t = self.reopen_to_deliver(thread).await?;
         drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1294,9 +1331,15 @@ impl Hub {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
         }
-        let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
-        self.github_recheck().await;
-        self.current_runner(machine, t.project).await?;
+        let (t, machine) = tokio::select! {
+            ready = self.clone().machine_for_delivery(t, approved) => ready??,
+            taken_back = self.taken_back(&delivery) => {
+                taken_back?;
+                let _guard = thread_lock(&self.sends, thread).await;
+                self.still_delivering(thread, &delivery).await?;
+                return Ok(false);
+            }
+        };
         self.touch_machine(machine);
         let input = self.hand_over_copies(machine, thread, input).await?;
         if let Some(log) = self.take_setup_failed(t.project).await? {
