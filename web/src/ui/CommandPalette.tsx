@@ -244,7 +244,7 @@ export function CommandPalette() {
     <Show when={paletteOpen()}>
       <Portal>
         <div
-          class="fixed inset-0 z-50 flex items-start justify-center bg-ink/25 px-4 pt-[12vh] backdrop-blur-[1px]"
+          class="fixed inset-0 z-50 flex items-start justify-center bg-scrim px-4 pt-[12vh] backdrop-blur-[1px]"
           onClick={() => setPaletteOpen(false)}
         >
           <div
@@ -294,7 +294,7 @@ export function CommandPalette() {
                         {renderIcon(item)}
                         <span class="min-w-0 flex-1 truncate font-medium">{item.label}</span>
                         <Show when={item.hint}>
-                          <span class="shrink-0 truncate text-[12px] text-faint">{item.hint}</span>
+                          <span class="shrink-0 truncate text-[12px] text-mute">{item.hint}</span>
                         </Show>
                       </button>
                     </>

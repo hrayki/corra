@@ -78,7 +78,7 @@ export function RenameDialog() {
   return (
     <Show when={renaming()}>
       <Portal>
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-ink/25 p-4 backdrop-blur-[1px]" onClick={closeRename}>
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-[1px]" onClick={closeRename}>
           <form
             role="dialog"
             aria-label="Rename thread"

@@ -17,6 +17,7 @@
 
 @theme inline {
   --color-bg: var(--bg);
+  --color-scrim: light-dark(rgb(from var(--ink) r g b / 0.25), rgb(0 0 0 / 0.5));
   --color-panel: var(--panel);
   --color-raised: var(--raised);
   --color-line: var(--line);

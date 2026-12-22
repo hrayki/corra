@@ -126,7 +126,7 @@ async function highlighter(): Promise<Highlighter> {
     const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, light, dark] = await Promise.all([
       import('shiki/core'),
       import('shiki/engine/javascript'),
-      import('@shikijs/themes/github-light'),
+      import('@shikijs/themes/github-light-default'),
       import('@shikijs/themes/github-dark-dimmed'),
     ])
     return (await createHighlighterCore({
@@ -143,7 +143,7 @@ export async function highlightCode(code: string, lang: string): Promise<string 
   if (!l || code.length > 200_000) return undefined
   const h = await highlighter()
   if (!h.getLoadedLanguages().includes(l)) await h.loadLanguage(((await LANGS[l]()) as { default: unknown }).default)
-  return h.codeToHtml(code, { lang: l, themes: { light: 'github-light', dark: 'github-dark-dimmed' }, defaultColor: false })
+  return h.codeToHtml(code, { lang: l, themes: { light: 'github-light-default', dark: 'github-dark-dimmed' }, defaultColor: false })
 }
 
 export async function highlightIn(root: HTMLElement) {
