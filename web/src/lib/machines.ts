@@ -100,6 +100,12 @@ export function folderBasename(cwd: string | undefined): string {
   return parts[parts.length - 1] || trimmed
 }
 
+export function tildePath(path: string, home: string | undefined): string {
+  const root = home?.replace(/\/+$/, '')
+  if (!root) return path
+  return path === root ? '~' : path.startsWith(`${root}/`) ? `~${path.slice(root.length)}` : path
+}
+
 export function ownFolder(t: Thread): string | undefined {
   if (t.worktree) return 'worktree'
   const p = state.projects[t.project]

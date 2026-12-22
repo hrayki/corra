@@ -151,6 +151,9 @@ export function Segmented<T extends string | boolean>(props: {
 
 export type Choice<T> = { label: string; detail?: string; value: T }
 
+export const quietMenu =
+  'inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute transition-colors duration-100 hover:bg-ink/5 hover:text-ink disabled:opacity-40 max-md:h-10'
+
 export function Pick<T>(props: {
   label: string
   shown: string
@@ -192,13 +195,7 @@ export function Pick<T>(props: {
     <Show
       when={typing() !== null}
       fallback={
-        <Menu
-          label={props.label}
-          align="end"
-          disabled={props.disabled || busy()}
-          class="-mr-2 inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute tabular-nums transition-colors duration-100 hover:bg-ink/5 hover:text-ink disabled:opacity-40 max-md:h-10"
-          items={items()}
-        >
+        <Menu label={props.label} align="end" disabled={props.disabled || busy()} class={`${quietMenu} -mr-2 tabular-nums`} items={items()}>
           {props.shown}
           <ChevronsUpDown size={13} class="text-faint" />
         </Menu>

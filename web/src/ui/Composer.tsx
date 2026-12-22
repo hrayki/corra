@@ -514,7 +514,7 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
   )
 }
 
-const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+export const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
 export type Waiting = { text: string; onShow?: () => void }
 
