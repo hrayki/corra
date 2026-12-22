@@ -6,6 +6,7 @@ import { themeFile, type Theme } from '../themes'
 
 const zero = performance.timeOrigin + performance.now()
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
+const SETTLES = 400
 
 async function sceneFile(t: Theme, name: string): Promise<string | ArrayBuffer | ImageBitmap> {
   const res = await fetch(themeFile(t, name))
@@ -134,8 +135,9 @@ function follow() {
 
   let looking = 0
   let last = ''
-  const look = () => {
-    looking = 0
+  let until = 0
+  const look = (at: number) => {
+    looking = at < until ? requestAnimationFrame(look) : 0
     for (const f of frames) if (f.dataset.layer === 'front') keepOff(f)
     const list = surfaces()
     const now = JSON.stringify(list)
@@ -147,7 +149,10 @@ function follow() {
   const soon = () => {
     looking ||= requestAnimationFrame(look)
   }
-  const changes = new MutationObserver(soon)
+  const changes = new MutationObserver(() => {
+    until = performance.now() + SETTLES
+    soon()
+  })
   changes.observe(document.body, { childList: true, subtree: true, attributeFilter: ['class', 'data-open'] })
   addEventListener('scroll', soon, { capture: true, passive: true })
   addEventListener('resize', soon)

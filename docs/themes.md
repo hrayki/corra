@@ -120,6 +120,8 @@ The rest aren't colours:
   `--text-veil` is for the column of messages or a page's text, `--edge-veil` for the left and right edges beside it,
   and `--sidebar-veil` for the sidebar. The veil fades from the edges to the column. Without a picture, leave all three
   out.
+- `--page-veil` takes the place of `--text-veil` on pages of small text, like Settings and Usage. It is at least `0.78`
+  unless you set it.
 - `--text-tone` is a list of filters, like `contrast(0.5) brightness(1.4)`, for the picture under the column of text. It
   calms the picture where a heavier veil would hide it.
 - `--text-halo` is a `text-shadow` for text that sits on the picture. Bubbles, cards, menus and the composer leave it
@@ -189,7 +191,7 @@ scene(({ canvas, files, mode, layer, still, move }) => {
 | `resize({ width, height, ratio })`, `mode(mode)` | when the window or the mode changes |
 | `pointer(x, y)`, `press(x, y)` | when the pointer moves or presses |
 | `working(count)` | when the number of working threads changes |
-| `surfaces(list)` | when the app's parts move, with each one's `id`, `kind`, `box` as `[x, y, width, height]` and corner radius `round` |
+| `surfaces(list)` | when the app's parts move, with each one's `id`, `kind`, `box` as `[x, y, width, height]`, corner radius `round`, and `within`, the box of the scrolling area it's in |
 | `composer(box)` | the same, for the composer alone |
 | `event(name, box)` | on `typed`, `sent`, `reply`, `step`, `done`, `failed` and `waiting`, with the box of what caused it when there is one |
 | `calm()` | before each picture; return `true` to be drawn 30 times a second instead of 60 |

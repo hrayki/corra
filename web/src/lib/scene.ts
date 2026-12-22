@@ -32,9 +32,21 @@ const SURFACES = [
 const REQUEST = '[data-request][data-safe]'
 const LOOK_FOR = [REQUEST, ...SURFACES.map((kind) => `[data-ui="${kind}"]`)].join()
 
-export type Surface = { id: number; kind: string; box: Box; round: number }
+export type Surface = { id: number; kind: string; box: Box; round: number; within: Box }
 
 const ids = new WeakMap<Element, number>()
+const scrollers = new WeakMap<Element, Element>()
+
+function scrollerOf(el: Element): Element {
+  const known = scrollers.get(el)
+  if (known?.contains(el)) return known
+  let up = el.parentElement
+  while (up && !/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement
+  const found = up ?? document.documentElement
+  scrollers.set(el, found)
+  return found
+}
+
 let last = 0
 let shown = new Map<number, HTMLElement>()
 
@@ -47,7 +59,13 @@ export function surfaces(): Surface[] {
     const id = ids.get(el) ?? ++last
     ids.set(el, id)
     now.set(id, el)
-    list.push({ id, kind: el.dataset.ui ?? 'request', box, round: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0 })
+    list.push({
+      id,
+      kind: el.dataset.ui ?? 'request',
+      box,
+      round: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0,
+      within: boxOf(scrollerOf(el)) ?? [0, 0, innerWidth, innerHeight],
+    })
   }
   shown = now
   return list

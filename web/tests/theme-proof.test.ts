@@ -329,15 +329,16 @@ test("a scene in front of the app never covers a request, whatever the theme's s
   })
 })
 
-test('a scene hears where the cards are, and can only nudge them a little', async () => {
+test('a scene hears where the cards are and where they scroll, and can only nudge them a little', async () => {
   shelved = [
     ...shelved,
     hostile(
       'nudge',
       "[data-ui='composer'] { translate: 0 calc(var(--scene-y) * 1px) }",
-      `scene(({ move }) => ({ surfaces(list) {
+      `scene(({ move, height }) => ({ surfaces(list) {
         const c = list.find((s) => s.kind === 'composer')
-        if (c?.box[2] > 100) move(c.id, { y: 9999, opacity: 0, tilt: 'url(x)' })
+        const [, top, , tall] = list.find((s) => s.kind === 'project-card')?.within ?? [0, 0, 0, 0]
+        if (c?.box[2] > 100 && top > 0 && tall > 100 && top + tall < height) move(c.id, { y: 9999, opacity: 0, tilt: 'url(x)' })
         move(-1, { y: 5 })
       } }))`,
     ),

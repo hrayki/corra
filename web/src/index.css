@@ -104,6 +104,7 @@
   --sidebar-veil: 1;
   --text-veil: 1;
   --edge-veil: 1;
+  --page-veil: max(var(--text-veil), 0.78);
   --text-tone: none;
   --text-halo: none;
   --glass-blur: none;
@@ -180,6 +181,10 @@ main {
 
 main.wide {
   --column: 32rem;
+}
+
+main.page:not([data-page='new'], [data-page='home']) {
+  --text-veil: var(--page-veil);
 }
 
 main.page,
