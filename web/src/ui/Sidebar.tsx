@@ -12,7 +12,7 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
-import { harnessOf, hubConfigured, hubDown, liveStatus, loaded, localActive, state } from '../lib/state'
+import { harnessOf, liveStatus, loaded, state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
@@ -20,6 +20,7 @@ import type { Machine } from '../proto/Machine'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { openContextMenu } from './menus'
+import { HubRow } from './HubNotice'
 import { UsageMeter } from './UsagePopover'
 import { LazyPane } from './controls'
 import { lazyPart } from '../lib/version'
@@ -679,7 +680,8 @@ export function Sidebar() {
       <Show when={settledShown()}>
         <SettledList />
       </Show>
-      <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-sidebar-border px-2.5">
+      <HubRow />
+      <div class="grid h-[52px] shrink-0 grid-cols-[minmax(auto,1fr)_minmax(0,auto)_minmax(auto,1fr)] items-center border-t border-sidebar-border px-2.5">
         <div class="flex">
           <button
             data-ui="button"
@@ -691,17 +693,17 @@ export function Sidebar() {
             <PanelLeftClose size={17} />
           </button>
         </div>
-        <div class="flex">
+        <div class="flex min-w-0">
           <Show when={settled().length}>
             <button
               data-ui="button"
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
+              class="flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
               classList={{ 'bg-ink/[0.07] text-sidebar-text': settledShown() }}
               aria-expanded={settledShown()}
               onClick={() => setSettledOpen(!settledOpen())}
             >
-              Settled <span class="num text-faint">{settled().length}</span>
-              <ChevronUp size={13.5} class="transition-transform duration-100" classList={{ 'rotate-180': settledOpen() }} />
+              <span class="truncate">Settled</span> <span class="num shrink-0 text-faint">{settled().length}</span>
+              <ChevronUp size={13.5} class="shrink-0 transition-transform duration-100" classList={{ 'rotate-180': settledOpen() }} />
             </button>
           </Show>
         </div>
@@ -709,7 +711,6 @@ export function Sidebar() {
           <LazyPane what="updates">
             <UpdateButton />
           </LazyPane>
-          <HubBadge />
           <a
             href={href({ kind: 'settings' })}
             aria-label="Settings"
@@ -722,36 +723,6 @@ export function Sidebar() {
         </div>
       </div>
     </aside>
-  )
-}
-
-function HubBadge() {
-  return (
-    <Show when={hubDown()}>
-      <Show
-        when={localActive()}
-        fallback={
-          <Show when={hubConfigured()}>
-            <a
-              href={href({ kind: 'settings' })}
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-sidebar-mute"
-            >
-              <span class="size-1.5 rounded-full bg-warn" />
-              Reconnecting
-            </a>
-          </Show>
-        }
-      >
-        <a
-          href={href({ kind: 'settings' })}
-          title={hubConfigured() ? 'Hub offline · local computer active' : 'Local computer active'}
-          class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-sidebar-mute hover:text-sidebar-text"
-        >
-          <span class="size-1.5 rounded-full bg-ok" />
-          Local
-        </a>
-      </Show>
-    </Show>
   )
 }
 

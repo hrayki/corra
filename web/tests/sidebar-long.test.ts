@@ -142,6 +142,26 @@ test('status markers, pinning, folded groups and Find stay live on a long sideba
     assert.equal(await rows(page).count(), 1)
   }))
 
+test('losing the hub says so and keeps every button inside the narrowest sidebar', () =>
+  withSidebar(async (page) => {
+    await page.evaluate(() => (document.getElementById('root')!.style.width = '216px'))
+    for (const [how, words] of [
+      ['alone', 'Reconnecting to the hub'],
+      ['linked', 'The hub is offline'],
+    ] as const) {
+      await fire(page, 'lose-hub', how)
+      await page.locator('aside').getByText(words).waitFor()
+      const outside = await page.locator('aside').evaluate((aside) => {
+        const { left, right } = aside.getBoundingClientRect()
+        return [...aside.querySelectorAll('a, button')].flatMap((el) => {
+          const r = el.getBoundingClientRect()
+          return r.width && (r.left < left - 1 || r.right > right + 1) ? [el.getAttribute('aria-label') ?? el.textContent] : []
+        })
+      })
+      assert.deepEqual(outside, [], `outside the sidebar with "${words}"`)
+    }
+  }))
+
 for (const [device, viewport] of [
   ['desktop', { width: 1280, height: 720 }],
   ['phone', { width: 390, height: 844 }],

@@ -7,9 +7,10 @@ import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
 import { RenameDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
+import { HubNote } from './ui/HubNotice'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
 import { paletteOpen, setPaletteOpen } from './lib/dialogs'
-import { canLeaveHubSetup, hubConfigured, hubDown, localActive, localUnsynced, screen } from './lib/state'
+import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
@@ -90,7 +91,6 @@ export default function App() {
 function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
-  const offline = () => hubConfigured() && hubDown()
   useKeys('global', (e) => {
     if (!pressed(e, 'mod+k')) return false
     setPaletteOpen((v) => !v)
@@ -177,14 +177,9 @@ function Main() {
         </div>
       </div>
       <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' && !poppedOut() }}>
-        <Show when={offline()}>
-          <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
-            <Show when={localActive()} fallback="Reconnecting to the hub…">
-              Hub offline · local computer active
-              <Show when={localUnsynced() > 0}> · {localUnsynced()} queued to sync</Show>
-            </Show>
-          </div>
-        </Show>
+        <div classList={{ 'md:hidden': !sidebarCollapsed() && !poppedOut() }}>
+          <HubNote />
+        </div>
         <Switch>
           <Match when={r().kind === 'thread' && (r() as { id: string }).id} keyed>
             {(id) => <ThreadPane id={id} />}

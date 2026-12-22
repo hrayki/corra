@@ -85,4 +85,16 @@ window.addEventListener('work-thread', (e) => {
   setState('working', id, { agents: 1, commands: 0 })
 })
 
+window.addEventListener('lose-hub', (e) => {
+  const linked = idOf(e) === 'linked'
+  setState({
+    hub: 'open',
+    hubUpdate: { version: '9.9.9', changes: 'https://example.com' },
+    connection: linked ? 'runner-linked' : 'hub',
+    conn: linked ? 'open' : 'closed',
+    connDown: !linked,
+  })
+  setState('local', { connected: linked, hubConnected: false, unsynced: 3 })
+})
+
 render(() => <Sidebar />, document.getElementById('root')!)
