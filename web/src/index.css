@@ -104,6 +104,8 @@
   --sidebar-veil: 1;
   --text-veil: 1;
   --edge-veil: 1;
+  --text-tone: none;
+  --text-halo: none;
   --glass-blur: none;
   --motion: 1;
 }
@@ -161,6 +163,9 @@ main.wide {
 
 main.page,
 [data-ui='chat'] {
+  position: relative;
+  isolation: isolate;
+  text-shadow: var(--text-halo);
   --edge: rgb(from var(--chat-bg) r g b / var(--edge-veil));
   --middle: rgb(from var(--chat-bg) r g b / var(--text-veil));
   --veiled: calc(var(--text-veil) - var(--edge-veil));
@@ -181,6 +186,47 @@ main.page,
     var(--outer) calc(100% - var(--side) * 0.25),
     var(--edge)
   );
+}
+
+main.page::before,
+[data-ui='chat']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  backdrop-filter: var(--text-tone);
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    rgb(0 0 0 / 0.16) calc(var(--side) * 0.25),
+    rgb(0 0 0 / 0.5) calc(var(--side) * 0.5),
+    rgb(0 0 0 / 0.84) calc(var(--side) * 0.75),
+    #000 var(--side),
+    #000 calc(100% - var(--side)),
+    rgb(0 0 0 / 0.84) calc(100% - var(--side) * 0.75),
+    rgb(0 0 0 / 0.5) calc(100% - var(--side) * 0.5),
+    rgb(0 0 0 / 0.16) calc(100% - var(--side) * 0.25),
+    transparent
+  );
+}
+
+main
+  :is(
+    [data-ui='user-message'],
+    [data-ui='composer'],
+    [data-ui='code-block'],
+    [data-ui='thread-card'],
+    [data-ui='message-list'],
+    [data-ui='menu'],
+    [data-ui='dialog'],
+    .bg-raised,
+    .bg-accent,
+    .bg-ink,
+    .bg-bad,
+    .bg-ok
+  ) {
+  text-shadow: none;
 }
 
 [data-ui='message-list'] {
