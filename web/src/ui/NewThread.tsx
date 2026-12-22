@@ -284,7 +284,7 @@ export function NewThread(props: { project?: string }) {
   })
   const place = 'inline-flex h-8 shrink-0 items-center gap-1.5 text-[13px] max-md:h-10'
   const chevron = () => <ChevronsUpDown size={13} class="shrink-0 text-faint @max-md:hidden" />
-  const machineName = () => (makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'No computer'))
+  const machineName = () => (makes() ? providerLabel(project()?.provider) : (machine()?.name ?? 'No computer'))
   const where = () => (
     <Show
       when={!fresh()}
@@ -292,17 +292,17 @@ export function NewThread(props: { project?: string }) {
         <>
           <Cloud size={14} class="shrink-0" />
           <span>
-            Fresh<span class="max-md:hidden"> machine</span>
+            Fresh<span class="@max-lg:hidden"> machine</span>
           </span>
         </>
       }
     >
       <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0" />
-      <span classList={{ 'max-md:hidden': !!machine() }}>{machineName()}</span>
+      <span classList={{ '@max-lg:hidden': !!machine() }}>{machineName()}</span>
       <Show when={machine()}>
         {(m) => (
           <>
-            <span class="text-faint max-md:hidden">·</span>
+            <span class="text-faint @max-lg:hidden">·</span>
             <span class={toneText[machineLook(m()).tone]}>{machineLook(m()).word}</span>
           </>
         )}
@@ -376,8 +376,31 @@ export function NewThread(props: { project?: string }) {
           </Show>
         }
       >
-        <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
-          <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
+        <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:h-full md:flex-none">
+          <div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)] md:h-[calc(50%-4rem)] md:flex-none md:pt-8">
+            <div class="space-y-6 md:mt-auto">
+              <Show when={asking().length}>
+                <section>
+                  <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
+                    Needs you
+                    <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
+                  </h2>
+                  <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                    <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
+                  </div>
+                </section>
+              </Show>
+              <Show when={recentHere().length}>
+                <section>
+                  <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {project()?.name}</h2>
+                  <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                    <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
+                  </div>
+                </section>
+              </Show>
+            </div>
+          </div>
+          <div class="shrink-0 pt-2 pb-3 md:pt-0 md:pb-12">
             <InputBox
               input={input}
               autofocus
@@ -392,10 +415,10 @@ export function NewThread(props: { project?: string }) {
               }
             />
             <div class="@container mt-1.5">
-              <div class="flex flex-wrap items-center md:flex-nowrap md:gap-x-0.5">
+              <div class="flex flex-wrap items-center md:gap-x-0.5">
                 <Menu label="Project" items={projectItems()} class={`${quietMenu} max-w-full min-w-0`}>
                   <ProjectIcon project={project()} size={16} />
-                  <span class="truncate font-medium text-ink">{project()?.name ?? 'Choose a project'}</span>
+                  <span class="truncate font-medium text-ink md:max-w-36">{project()?.name ?? 'Choose a project'}</span>
                   {chevron()}
                 </Menu>
                 <Show when={project()} fallback={<span class="min-w-0 truncate px-2 text-[13px] text-mute">{missing()}</span>}>
@@ -412,7 +435,7 @@ export function NewThread(props: { project?: string }) {
                     class={`${quietMenu} shrink-0 justify-center max-md:min-w-10 @max-[300px]:min-w-8`}
                   >
                     <Folder size={14} class="shrink-0" />
-                    <span class="max-w-40 truncate" classList={{ 'max-md:hidden': cwd() === home() }}>
+                    <span class="max-w-40 truncate" classList={{ '@max-lg:hidden': cwd() === home() }}>
                       {folderName(cwd())}
                     </span>
                     {chevron()}
@@ -458,27 +481,6 @@ export function NewThread(props: { project?: string }) {
             </Show>
             <Show when={error()}>
               <div class="mt-3 text-[12.5px] text-bad">{error()}</div>
-            </Show>
-          </div>
-          <div class="space-y-6 max-md:order-1 max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pb-4 md:mt-10">
-            <Show when={asking().length}>
-              <section>
-                <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
-                  Needs you
-                  <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
-                </h2>
-                <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
-                </div>
-              </section>
-            </Show>
-            <Show when={recentHere().length}>
-              <section>
-                <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {project()?.name}</h2>
-                <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
-                </div>
-              </section>
             </Show>
           </div>
         </div>
