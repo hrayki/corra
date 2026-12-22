@@ -364,7 +364,7 @@ async fn a_starting_runner_exports_only_a_few_sessions_at_once() {
     std::fs::write(
         &opencode,
         format!(
-            "#!/bin/sh\necho start >> {log:?}\nsleep 0.1\necho end >> {log:?}\nprintf '{{\"info\":{{\"id\":\"%s\"}},\"messages\":[]}}' \"$4\"\n"
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit\necho start >> {log:?}\nsleep 0.1\necho end >> {log:?}\nprintf '{{\"info\":{{\"id\":\"%s\"}},\"messages\":[]}}' \"$4\"\n"
         ),
     )
     .unwrap();
