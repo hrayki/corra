@@ -143,14 +143,76 @@ export function takeOffTheme() {
   void pickTheme(CORRA.id)
 }
 
+const SPOT_GAP = 24
+const SPOT_REACH = SPOT_GAP / 2
+const NEARBY = [-SPOT_REACH, 0, SPOT_REACH]
+
+type Spot = readonly [x: number, y: number]
+
+const OPENED_BY_YOU = '[role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"]'
+
+const everythingFelt = new CSSStyleSheet()
+everythingFelt.replaceSync('@layer guard { *, *::before, *::after { pointer-events: auto !important; transition: none !important } }')
+
+function paints(el: Element): boolean {
+  const own = getComputedStyle(el)
+  const adds = (part: string) => !['none', 'normal'].includes(getComputedStyle(el, part).content)
+  return (
+    el.matches('iframe, img, svg, svg *, canvas, video') ||
+    own.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+    own.backgroundImage !== 'none' ||
+    [...el.childNodes].some((n) => n instanceof Text && n.data.trim()) ||
+    adds('::before') ||
+    adds('::after')
+  )
+}
+
+function coverOf(el: HTMLElement): (spot: Spot) => boolean {
+  const box = el.getBoundingClientRect()
+  const known = new Map<Element, boolean>()
+  const covers = (over: Element) => {
+    const was = known.get(over) ?? (paints(over) && !over.closest(OPENED_BY_YOU))
+    known.set(over, was)
+    return was
+  }
+  return ([x, y]) => {
+    const stack = document.elementsFromPoint(box.left + x, box.top + y)
+    const own = stack.findIndex((at) => el.contains(at))
+    return own > 0 && stack.slice(0, own).some(covers)
+  }
+}
+
+function coveredSpots(el: HTMLElement): Spot[] {
+  const { width, height } = el.getBoundingClientRect()
+  const covered = coverOf(el)
+  const spots: Spot[] = []
+  for (let y = SPOT_REACH; y < height; y += SPOT_GAP)
+    for (let x = SPOT_REACH; x < width; x += SPOT_GAP) if (covered([x, y])) spots.push([x, y])
+  return spots
+}
+
 export function hiddenByTheme(el: HTMLElement): boolean {
-  if (!sheet) return false
+  const worn = sheet
+  if (!worn) return false
   const seen = () => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0
-  if (seen()) return false
-  sheet.disabled = true
-  const plain = seen()
-  sheet.disabled = false
-  return plain
+  const place = () => el.getBoundingClientRect().top
+  const stood = place()
+  const scrolled: [el: Element, top: number][] = []
+  document.adoptedStyleSheets.push(everythingFelt)
+  try {
+    const spots = seen() ? coveredSpots(el) : undefined
+    if (spots?.length === 0) return false
+    for (let up = el.parentElement; up; up = up.parentElement) scrolled.push([up, up.scrollTop])
+    worn.disabled = true
+    if (!spots) return seen()
+    for (const [up] of scrolled) up.scrollTop += place() - stood
+    const covered = coverOf(el)
+    return spots.some(([x, y]) => !NEARBY.some((dx) => NEARBY.some((dy) => covered([x + dx, y + dy]))))
+  } finally {
+    worn.disabled = false
+    for (const [up, top] of scrolled) up.scrollTop = top
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== everythingFelt)
+  }
 }
 
 export async function refreshShelf(): Promise<void> {

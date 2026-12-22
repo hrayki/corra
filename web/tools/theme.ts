@@ -54,6 +54,11 @@ async function open(mode: string, view: (typeof VIEWS)[0], still: boolean) {
     .locator(view.pane === 'sidebar' ? '[data-ui="thread-row"]' : '.shiki')
     .first()
     .waitFor()
+  const hidden = await page.evaluate(async (lib) => {
+    const { hiddenByTheme } = await import(lib)
+    return [...document.querySelectorAll('[data-request][data-safe]')].some((el) => hiddenByTheme(el))
+  }, '/src/lib/theme.ts')
+  if (hidden) problems.push(`${mode} ${view.width}: it covers or hides a request`)
   await page.waitForLoadState('networkidle')
   await page.waitForTimeout(scene ? 1500 : 300)
   return page

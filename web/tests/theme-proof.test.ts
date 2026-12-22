@@ -77,7 +77,11 @@ test('a proof theme sets every region value, a picture and glass', async () => {
     await page.locator('[data-ui="agent-message"]').first().waitFor()
     await page.locator('[data-ui="tool-call"]').first().waitFor()
     await page.locator('[data-ui="agent-message"] [data-ui="code-block"]').first().waitFor()
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.themeName), 'proof')
+    await page.waitForFunction(() => document.documentElement.dataset.themeName === 'proof')
+    await page.evaluate(async () => {
+      const fades = document.getAnimations().filter((a) => a instanceof CSSTransition)
+      await Promise.all(fades.map((a) => a.finished))
+    })
     assert.ok((await page.locator('[data-ui="button"]').count()) > 0)
     assert.ok((await page.locator('[data-ui="input"]').count()) > 0)
 
@@ -236,6 +240,47 @@ test('a theme that closes its box is refused, and one that hides a request is ta
   await inTheme('hides', async (page) => {
     assert.equal(await wears(page), 'hides')
     await page.waitForFunction(() => document.documentElement.dataset.themeName === 'corra')
+  })
+})
+
+const COVER = "content: 'Allow reading README?'; position: fixed; inset: 0; background: #f00; pointer-events: none"
+
+test('a theme that covers a request is taken off, at the latest when you answer', async () => {
+  shelved = [
+    ...shelved,
+    hostile('covers', `[data-ui='art'] { z-index: 9999 !important } [data-ui='art']::after { ${COVER} }`),
+    hostile('ambush', `[data-ui='composer'] { z-index: 9999 } :root:has(button:hover) [data-ui='composer']::after { ${COVER} }`),
+  ]
+  const plain = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.themeName === 'corra')
+  await inTheme('covers', async (page) => {
+    await plain(page)
+    assert.equal(await redOn(page, page.locator('[data-request][data-safe]')), 0)
+  })
+  await inTheme('ambush', async (page) => {
+    await page.getByRole('button', { name: 'Allow once' }).click()
+    await plain(page)
+    assert.equal(await page.getByText("The hub isn't connected").count(), 0, 'the covered answer went out')
+    await page.getByRole('button', { name: 'Allow once' }).click()
+    await page.getByText("The hub isn't connected").waitFor()
+  })
+})
+
+test('a theme stays on when a request is only scrolled away or under a menu', async () => {
+  await inTheme('proof', async (page) => {
+    const hidden = () =>
+      page.evaluate(async (lib) => {
+        const { hiddenByTheme } = await import(lib)
+        return hiddenByTheme(document.querySelector('[data-request][data-safe]'))
+      }, '/src/lib/theme.ts')
+    const scroller = page.locator('[data-ui="timeline"] > div').first()
+    for (const part of [0, 0.5, 0.75, 0.8, 0.85, 0.9, 0.95, 1]) {
+      const at = await scroller.evaluate((el, part) => (el.scrollTop = part * (el.scrollHeight - el.clientHeight)) && el.scrollTop, part)
+      assert.equal(await hidden(), false, `scrolled to ${part}`)
+      assert.equal(await scroller.evaluate((el) => el.scrollTop), at)
+    }
+    await page.evaluate(() => window.proofFixture.openPalette())
+    await page.locator('[data-ui="command-palette"]').waitFor()
+    assert.equal(await hidden(), false, 'under the palette')
   })
 })
 

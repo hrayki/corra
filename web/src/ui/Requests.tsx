@@ -110,8 +110,15 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   const [sending, setSending] = createSignal(false)
   let stuck: number | undefined
   onCleanup(() => clearTimeout(stuck))
+  let card: HTMLDivElement | undefined
+  const tookThemeOff = () => {
+    if (!card || !hiddenByTheme(card)) return false
+    takeOffTheme()
+    pushToast('The theme covered a request, so Corra took it off. Read it before you answer.', 'info')
+    return true
+  }
   const respond = (response: RequestResponse) => {
-    if (sending()) return
+    if (sending() || tookThemeOff()) return
     setSending(true)
     setError('')
     stuck = window.setTimeout(() => setSending(false), 15_000)
@@ -121,13 +128,8 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       setError(errorText(e))
     })
   }
-  let card: HTMLDivElement | undefined
   onMount(() => {
-    const looks = setTimeout(() => {
-      if (!pending() || !card || !hiddenByTheme(card)) return
-      takeOffTheme()
-      pushToast('The theme hid a request, so Corra took it off.', 'info')
-    }, SETTLED_MS)
+    const looks = setTimeout(() => pending() && tookThemeOff(), SETTLED_MS)
     onCleanup(() => clearTimeout(looks))
   })
   const allowEnter = () => pending() && req().type === 'tool_approval'
