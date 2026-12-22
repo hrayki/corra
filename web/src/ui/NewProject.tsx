@@ -164,7 +164,7 @@ export function NewProject() {
               <div>
                 <Show
                   when={places().length}
-                  fallback={<span class="text-[13px] text-warn">Connect a provider in Settings → Keys, or pair a computer.</span>}
+                  fallback={<span class="text-[13px] text-warn">Connect a provider in Settings → Accounts, or pair a computer.</span>}
                 >
                   <div class="flex flex-wrap items-center gap-2">
                     <PlaceAndKindPicker
@@ -307,7 +307,7 @@ export function NewProject() {
                     </Menu>
                   </Show>
                 </div>
-                <p class={help}>Saved once in Settings → Keys, then attached to the projects that use them.</p>
+                <p class={help}>Saved once in Settings → Accounts, then attached to the projects that use them.</p>
               </div>
             </div>
 
@@ -326,7 +326,7 @@ export function NewProject() {
             </Show>
             <Show when={projectName() && !place()}>
               <span class="text-[12.5px] text-mute">
-                Connect a provider in Settings → Keys, or pair a computer, so it has somewhere to run.
+                Connect a provider in Settings → Accounts, or pair a computer, so it has somewhere to run.
               </span>
             </Show>
           </div>

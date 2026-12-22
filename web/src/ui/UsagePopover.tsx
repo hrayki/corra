@@ -32,7 +32,7 @@ function emptyText(agent: AgentKind): string {
   const harness = state.harnesses.find((h) => h.kind === agent)
   if (harness?.protocol !== 'codex_app_server') return 'No live limit readings available yet.'
   if (state.chatgpt?.state === 'signed_out' || state.chatgpt?.state === 'ended') {
-    return 'Sign in with ChatGPT in Settings → Agents to see Codex limits here. An API key doesn’t report them.'
+    return 'Sign in with ChatGPT in Settings → Accounts to see Codex limits here. An API key doesn’t report them.'
   }
   return 'No live limit readings available yet.'
 }

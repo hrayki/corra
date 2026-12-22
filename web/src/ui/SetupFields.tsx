@@ -70,6 +70,8 @@ export function NamesInput(props: {
 
 const unsavedText = new Map<string, string>()
 
+export const hasUnsaved = (scope: string) => unsavedText.has(scope)
+
 export function TextBox(props: {
   value: string
   label: string

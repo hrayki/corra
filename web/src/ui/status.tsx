@@ -28,7 +28,7 @@ export function StatusMark(props: { status: Shown; class?: string }) {
 
 export function Dot(props: { tone: Tone; text: JSX.Element }) {
   return (
-    <span class="inline-flex min-w-0 items-start gap-1.5 text-[12.5px] font-normal text-mute">
+    <span class="inline-flex max-w-full min-w-0 items-start gap-1.5 text-[12.5px] font-normal text-mute">
       <span
         class="mt-[6.5px] size-1.5 shrink-0 rounded-full"
         classList={{
@@ -39,7 +39,9 @@ export function Dot(props: { tone: Tone; text: JSX.Element }) {
           'border border-faint': props.tone === 'off',
         }}
       />
-      <span classList={{ 'text-bad': props.tone === 'bad' }}>{props.text}</span>
+      <span class="min-w-0 overflow-hidden text-ellipsis" classList={{ 'text-bad': props.tone === 'bad' }}>
+        {props.text}
+      </span>
     </span>
   )
 }

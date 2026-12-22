@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js'
-import { Row } from '../kit'
+import { Setting } from '../kit'
 import { Segmented } from '../controls'
 import { choice, mode, pickTheme, setChoice, theme, themeDetail, themes, themeSwatch, type Theme, type ThemeChoice } from '../../lib/theme'
 
@@ -34,9 +34,9 @@ export function ThemePicker() {
         </div>
       </div>
       <Show when={theme().modes.length > 1}>
-        <Row title="Mode">
+        <Setting name="Mode">
           <Segmented label="Mode" value={choice()} options={MODES} onChange={setChoice} />
-        </Row>
+        </Setting>
       </Show>
     </>
   )

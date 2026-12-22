@@ -1,6 +1,7 @@
 import type { HubVersion } from '../proto/HubVersion'
 import type { UpdateState } from './bridge.ts'
 import { ago } from './format.ts'
+import type { Tone } from './status.ts'
 
 const NAMED = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{2})(\d{2})(\d{2})-([0-9a-f]{7,40})$/
 
@@ -112,28 +113,40 @@ export function versionName(
 
 export const when = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
-export function runningLine(i: HubVersion): { text: string; bad?: boolean } {
-  if (!i.managed) return { text: "Running. This hub isn't run by Corra's launcher, so it's updated by deploying it again." }
-  if (i.trial && i.previous) return { text: "Just updated. If it stops in its first minute, it's rolled back." }
-  if (i.check_error) return { text: `Running. Couldn't check for a newer version: ${i.check_error}`, bad: true }
-  return { text: 'Running' }
-}
-
 export const failedUpdate = (i: HubVersion | null) => !!i?.managed && !!i.update && i.failed?.version === i.update
 
-const APP_READY = ['available', 'downloading', 'verifying', 'restarting']
+export type Standing = { tone: Tone; text: string }
 
-export function updateSummary(hub: HubVersion | null, app: UpdateState | null, checking: boolean): string {
-  const managed = hub?.managed ? hub : null
-  const hubUpdate = !!managed?.update && !failedUpdate(managed)
-  const appUpdate = !!app && APP_READY.includes(app.status)
-  if (hubUpdate && appUpdate) return 'The hub and the app have updates'
-  if (hubUpdate) return 'The hub has an update'
-  if (appUpdate) return 'The app has an update'
-  if (checking || app?.status === 'checking') return 'Checking for updates…'
-  if (failedUpdate(managed)) return "The hub's last update failed"
-  if (managed?.check_error || app?.status === 'error') return "Couldn't check for updates"
-  if ((managed && !(managed.latest && managed.checked_at)) || app?.status === 'idle') return 'Not checked yet'
-  if (managed && app) return 'The hub and the app are up to date'
-  return managed ? 'The hub is up to date' : 'The app is up to date'
+export const named = (version: string) => versionName(version).when ?? version
+
+export function hubStanding(i: HubVersion, checking: boolean): Standing {
+  if (!i.managed) return { tone: 'ok', text: 'Updated by deploying it again' }
+  if (failedUpdate(i)) return { tone: 'warn', text: 'Its last update failed' }
+  if (i.update) return { tone: 'accent', text: `${named(i.update)} is available` }
+  if (checking) return { tone: 'off', text: 'Checking for updates…' }
+  if (i.check_error) return { tone: 'bad', text: "Couldn't check for updates" }
+  if (i.trial && i.previous) return { tone: 'ok', text: 'Just updated' }
+  if (!i.latest || !i.checked_at) return { tone: 'off', text: 'Not checked yet' }
+  return { tone: 'ok', text: 'Up to date' }
+}
+
+export function appStanding(u: UpdateState | null): Standing {
+  switch (u?.status) {
+    case 'checking':
+      return { tone: 'off', text: 'Checking for updates…' }
+    case 'available':
+      return { tone: 'accent', text: `${named(u.availableVersion ?? 'A new version')} is available` }
+    case 'downloading':
+      return { tone: 'accent', text: `Downloading the update… ${u.progressPct ?? 0}%` }
+    case 'verifying':
+      return { tone: 'accent', text: 'Checking the release signature…' }
+    case 'restarting':
+      return { tone: 'accent', text: 'Restarting Corra…' }
+    case 'error':
+      return { tone: 'bad', text: "Couldn't check for updates" }
+    case 'up_to_date':
+      return { tone: 'ok', text: 'Up to date' }
+    default:
+      return { tone: 'off', text: 'Not checked yet' }
+  }
 }

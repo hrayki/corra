@@ -2,7 +2,16 @@ export * from '../../src/lib/transport'
 
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 
-export type Call = { op: string; settings?: unknown; name?: string; version?: string }
+export type Call = {
+  op: string
+  settings?: unknown
+  name?: string
+  version?: string
+  machine?: string
+  thread?: string
+  hidden?: boolean
+  use_hub_logins?: boolean
+}
 
 declare global {
   interface Window {

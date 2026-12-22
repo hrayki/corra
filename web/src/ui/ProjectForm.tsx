@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf, sizeLabel } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -90,10 +90,6 @@ export function LimitPicker(props: {
   const sizes = () => props.limits.sizes ?? []
   const range = () => (props.onDiskChange ? diskRange(props.limits, current()) : undefined)
   const disk = () => fitDisk(props.limits, current(), props.diskGb)
-  const sizeLabel = (size: string) => {
-    const s = parseSize(size)
-    return `${cpuLabel(s.cpu)}, ${s.memory_gb} GB`
-  }
   return (
     <>
       <span class="inline-flex flex-wrap items-center gap-1.5">
@@ -142,12 +138,12 @@ export function LimitPicker(props: {
             label="Size"
             class={pill()}
             items={sizes().map((size) => ({
-              label: sizeLabel(size),
+              label: sizeLabel(size) ?? size,
               checked: size === current(),
               onSelect: () => props.onChange(size),
             }))}
           >
-            <span class="num">{sizeLabel(current())}</span>
+            <span class="num">{sizeLabel(current()) ?? current()}</span>
             <ChevronDown size={13} class="text-faint" />
           </Menu>
         </Show>

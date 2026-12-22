@@ -1,459 +1,285 @@
-import { For, Show, createMemo, createSignal } from 'solid-js'
-import ChevronDown from 'lucide-solid/icons/chevron-down'
+import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Smartphone from 'lucide-solid/icons/smartphone'
 import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
-import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
+import { paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, isAwake, isPhone, machineLook, projectMachine, seenAgo, temporaryInUse } from '../../lib/machines'
+import { createPairingCode, isAwake, isPhone, machineLook, projectMachine, seenAgo } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, AddRow, InlineConfirm, Toggle, inputClass } from '../controls'
+import { AddRow, Btn, InlineConfirm, Pick, Toggle } from '../controls'
 import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
-import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { Card, Fold, Page, Problem, Row, Setting } from '../kit'
 import { Dot } from '../status'
 import { href } from '../../lib/route'
-import { go } from '../../lib/nav'
 import { useAction } from '../../lib/action'
-import { Menu } from '../menus'
-import type { SettingChange } from '../../proto/SettingChange'
-import { FlashNote, LinkBtn, code, useFlash } from './shared'
+import type { HubSettings } from '../../proto/HubSettings'
+import { LinkBtn, code, counted, listed, panelText, wholeNumber, withCurrent } from './shared'
 
-const byState = (a: Machine, b: Machine) =>
-  Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at
+type Entry =
+  | { kind: 'project'; key: string; name: string; project: Project; machine?: Machine }
+  | { kind: 'computer'; key: string; name: string; machine: Machine; projects: Project[] }
+  | { kind: 'other'; key: string; name: string; machine: Machine }
 
-const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
-
-function machineDetails(m: Machine): string[] {
-  const parts: string[] = []
-  const expires = m.expires_at
-  if (m.ephemeral && expires) parts.push(`until ${clock(expires)}`)
-  const disk = m.info?.disk_used_mb
-  if (disk) parts.push(`${(disk / 1024).toFixed(1)} GB of disk`)
-  const seen = m.last_seen
-  if (m.status === 'offline' && seen) parts.push(seenAgo(seen))
-  return parts
+function entries(): Entry[] {
+  const live = Object.values(state.machines).filter((m) => m.status !== 'destroyed' && !isPhone(m))
+  const projects = Object.values(state.projects)
+  const listedIds = new Set<string>()
+  const out: Entry[] = []
+  for (const m of live.filter((m) => paired(m.provider))) {
+    listedIds.add(m.id)
+    out.push({ kind: 'computer', key: m.id, name: m.name, machine: m, projects: projects.filter((p) => projectMachine(p)?.id === m.id) })
+  }
+  for (const p of projects) {
+    const machine = projectMachine(p)
+    if (machine && listedIds.has(machine.id)) continue
+    if (machine) listedIds.add(machine.id)
+    out.push({ kind: 'project', key: p.id, name: p.name, project: p, machine })
+  }
+  const others = live
+    .filter((m) => !listedIds.has(m.id))
+    .map((m): Entry => {
+      const project = m.ephemeral && m.project ? state.projects[m.project]?.name : undefined
+      return { kind: 'other', key: m.id, name: project ? `${project} (temporary)` : m.name, machine: m }
+    })
+  const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name)
+  return [...out.sort(byName), ...others.sort(byName)]
 }
 
 export function MachinesPage() {
-  const machines = createMemo(() =>
-    Object.values(state.machines)
-      .filter((m) => m.status !== 'destroyed')
-      .sort(byState),
-  )
-  const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
-  const pairedList = createMemo(() => machines().filter((m) => paired(m.provider)))
-  const others = createMemo(() => {
-    const pairedIds = new Set(pairedList().map((m) => m.id))
-    const shown = new Set<string>()
-    for (const p of projects()) {
-      const m = projectMachine(p)
-      if (m) shown.add(m.id)
-    }
-    return machines().filter((m) => !pairedIds.has(m.id) && !shown.has(m.id) && !isPhone(m))
-  })
-  const awake = () => machines().filter(isAwake).length
+  const list = createMemo(entries)
+  const keys = createMemo(() => list().map((e) => e.key))
+  const machines = createMemo(() => Object.values(state.machines).filter((m) => m.status !== 'destroyed'))
+  const [error, setError] = createSignal('')
   return (
-    <Page title="Machines" subtitle={machines().length ? `${awake()} awake · ${machines().length} in all` : undefined}>
-      <IdleMachines />
-      <Phone />
-      <Projects list={projects()} />
-      <TemporaryMachines />
-      <PairedComputers list={pairedList()} />
-      <Show when={others().length}>
-        <OtherMachines list={others()} />
-      </Show>
+    <Page title="Machines" subtitle={machines().length ? `${machines().filter(isAwake).length} of ${machines().length} awake` : undefined}>
+      <section>
+        <Card>
+          <For
+            each={keys()}
+            fallback={<p class="px-4 py-3 text-[13px] text-mute">A project gets its machine when its first thread starts.</p>}
+          >
+            {(key) => <Show when={list().find((e) => e.key === key)}>{(e) => <MachineFold entry={e()} onError={setError} />}</Show>}
+          </For>
+          <Show when={hubConnected() && state.settings}>{(settings) => <Phone settings={settings()} onError={setError} />}</Show>
+          <Show when={hubConnected()}>
+            <PairComputer onError={setError} />
+          </Show>
+        </Card>
+        <Problem text={error()} />
+      </section>
+      <Show when={hubConnected() && state.settings}>{(settings) => <Running settings={settings()} />}</Show>
     </Page>
   )
 }
 
-function IdleMachines() {
-  const [error, setError] = createSignal('')
-  const flash = useFlash()
-  const act = useAction(setError)
-  const [draft, setDraft] = createSignal<string | null>(null)
-  let seq = 0
-  const saved = () => state.settings?.idle_minutes ?? 15
-  const shown = () => draft() ?? String(saved())
-  const commit = async (v: string) => {
-    const trimmed = v.trim()
-    const n = /^[0-9]+$/.test(trimmed) ? Number(trimmed) : NaN
-    if (!Number.isSafeInteger(n) || n < 1 || n > 1440) {
-      setError('A whole number of minutes from 1 to 1440 (24 hours).')
-      return
-    }
-    const mine = ++seq
-    setDraft(trimmed)
-    const ok = await act.run(async () => {
-      await updateSettings({ idle_minutes: n })
-      if (mine === seq) setDraft(null)
-    })
-    if (ok) flash.flash()
-  }
-  const typed = () => {
-    const v = draft()?.trim()
-    if (v === undefined) return
-    if (v === String(saved())) setDraft(null)
-    else void commit(v)
-  }
-  const step = (by: number) => {
-    const v = shown().trim()
-    const parsed = /^[0-9]+$/.test(v) ? Number(v) : NaN
-    const base = Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 1440 ? parsed : saved()
-    void commit(String(Math.min(1440, Math.max(1, base + by))))
-  }
-  return (
-    <Show when={hubConnected()}>
-      <Section title="Cloud machines">
-        <Card>
-          <Row
-            title="Sleep idle machines"
-            detail="With nothing running. A machine showing a thread or waiting on an answer gets an hour, and one awake only to compact gets 2 minutes. The Android phone follows this too."
-          >
-            <span class="text-mute">after</span>
-            <input
-              data-ui="input"
-              aria-label="Sleep idle machines after minutes"
-              class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
-              inputmode="numeric"
-              value={shown()}
-              onInput={(e) => setDraft(e.currentTarget.value)}
-              onBlur={typed}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') typed()
-                else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                  e.preventDefault()
-                  step(e.key === 'ArrowUp' ? 1 : -1)
-                }
-              }}
-            />
-            <span class="text-mute">minutes</span>
-            <FlashNote show={flash.on()} />
-          </Row>
-        </Card>
-        <Problem text={error()} />
-      </Section>
-    </Show>
-  )
+const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
+
+function machineFacts(m: Machine): string[] {
+  const disk = m.info?.disk_used_mb
+  return [
+    m.name,
+    disk ? `${(disk / 1024).toFixed(1)} GB of disk used` : '',
+    m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : '',
+  ].filter(Boolean)
 }
 
-const phoneSizeLabel = (size: string) => {
-  const [cpu, memory] = size.split('x')
-  return `${cpu} CPUs, ${memory} GB`
+function openThreads(p: Project): string {
+  const n = Object.values(state.threads).filter((t) => t.project === p.id && !t.hidden_at && !t.settled_at).length
+  return n ? counted(n, 'open thread') : 'no open threads'
 }
 
-function Phone() {
-  const { run, busy, error } = useAction()
-  const toggleFlash = useFlash()
-  const sizeFlash = useFlash()
-  const on = () => state.settings?.phone ?? false
-  const size = () => state.settings?.phone_size ?? '4x8'
-  const provider = () => providerOf(state.phone?.provider)
-  const missing = () => !on() && provider()?.connected === false
-  const set = async (change: SettingChange, target: ReturnType<typeof useFlash>) => {
-    const ok = await run(() => updateSettings(change))
-    if (ok) target.flash()
+function where(e: Entry): string {
+  if (e.kind === 'computer') {
+    const names = e.projects.map((p) => p.name)
+    return names.length ? `Your computer, runs ${listed(names)}` : 'Your computer'
   }
-  return (
-    <Show when={hubConnected()}>
-      <Section title="Android phone" hint="One Android 14 phone for the whole hub. Threads get the phone tools while it is on.">
-        <Card>
-          <Row
-            icon={
-              <IconBox>
-                <Smartphone size={16} />
-              </IconBox>
-            }
-            title="Android phone"
-            detail={
-              missing()
-                ? `It runs on ${provider()!.label}: add its key in Keys first.`
-                : 'Turning it off deletes the phone machine and its apps.'
-            }
-          >
-            <Toggle label="Android phone" on={on()} disabled={busy() || missing()} onChange={(v) => void set({ phone: v }, toggleFlash)} />
-            <FlashNote show={toggleFlash.on()} />
-          </Row>
-          <Show when={on()}>
-            <Row title="Size" detail="A new size applies the next time the phone wakes, and keeps its apps.">
-              <Menu
-                label="The phone's size"
-                class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint"
-                items={(state.phone?.sizes ?? []).map((s) => ({
-                  label: phoneSizeLabel(s),
-                  checked: s === size(),
-                  onSelect: () => void set({ phone_size: s }, sizeFlash),
-                }))}
-              >
-                <span>{phoneSizeLabel(size())}</span>
-                <ChevronDown size={13} class="text-faint" />
-              </Menu>
-              <FlashNote show={sizeFlash.on()} />
-            </Row>
-          </Show>
-        </Card>
-        <Problem text={error()} />
-      </Section>
-    </Show>
-  )
+  const m = e.machine
+  if (m && goneMachine(m)) return `From ${m.provider}, no longer in Corra`
+  const provider = m?.provider ?? (e.kind === 'project' ? e.project.provider : '')
+  if (paired(provider)) return 'Your computer'
+  const size = m ? sizeLabel(m.size) : e.kind === 'project' ? sizeLabel(e.project.size) : undefined
+  const until = m?.ephemeral && m.expires_at ? `until ${clock(m.expires_at)}` : ''
+  return [providerLabel(provider), size, until].filter(Boolean).join(' · ')
 }
 
-function Projects(props: { list: Project[] }) {
-  const [error, setError] = createSignal('')
-  const minutes = () => state.settings?.idle_minutes ?? 15
+function Standing(props: { machine?: Machine }) {
   return (
-    <Section
-      title="Projects"
-      hint="The sidebar shows a project once it has open threads"
-      note={`Cloud machines sleep after ${minutes()} idle ${minutes() === 1 ? 'minute' : 'minutes'} and keep their disk.`}
-    >
-      <Card>
-        <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No projects yet.</p>}>
-          {(p) => <ProjectRow p={p} onError={setError} />}
-        </For>
-        <Show when={hubConnected()}>
-          <AddRow label="New project" onClick={() => go({ kind: 'new-project' })} />
-        </Show>
-      </Card>
-      <Problem text={error()} />
-    </Section>
-  )
-}
-
-function TemporaryMachines() {
-  const [error, setError] = createSignal('')
-  const inUse = createMemo(() => Object.values(state.machines).filter(temporaryInUse))
-  const perProject = createMemo(() => {
-    const counts = new Map<string, number>()
-    for (const m of inUse()) if (m.project) counts.set(m.project, (counts.get(m.project) ?? 0) + 1)
-    const rows = Object.values(state.projects)
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => `${p.name} ${counts.get(p.id) ?? 0}`)
-    for (const [id, count] of counts) if (!state.projects[id]) rows.push(`${id} ${count}`)
-    return rows
-  })
-  return (
-    <Section title="Temporary machines" hint="Fresh threads each run on their own temporary cloud machine.">
-      <Card>
-        <Row title="Per project" detail="The most temporary machines one project can have at once.">
-          <TemporaryLimitField
-            label="Temporary machines per project"
-            saved={state.settings?.max_temporary_machines_per_project ?? 3}
-            save={(n) => updateSettings({ max_temporary_machines_per_project: n })}
-            onError={setError}
-          />
-        </Row>
-        <Row title="In total" detail="The most temporary machines the hub can have at once.">
-          <TemporaryLimitField
-            label="Temporary machines in total"
-            saved={state.settings?.max_temporary_machines_total ?? 6}
-            save={(n) => updateSettings({ max_temporary_machines_total: n })}
-            onError={setError}
-          />
-        </Row>
-        <Row title="In use" detail={perProject().length ? perProject().join(' · ') : 'No projects yet.'}>
-          <span class="tabular-nums text-mute">{inUse().length} in total</span>
-        </Row>
-      </Card>
-      <Problem text={error()} />
-    </Section>
-  )
-}
-
-function TemporaryLimitField(props: { label: string; saved: number; save: (n: number) => Promise<unknown>; onError: (e: string) => void }) {
-  const { run } = useAction(props.onError)
-  const flash = useFlash()
-  const [draft, setDraft] = createSignal<string | null>(null)
-  const shown = () => draft() ?? String(props.saved)
-  const commit = () => {
-    const raw = draft()
-    if (raw === null) return
-    const value = raw.trim()
-    const n = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN
-    if (!Number.isInteger(n) || n < 1 || n > 100) {
-      props.onError(`${props.label} must be between 1 and 100.`)
-      return
-    }
-    if (n === props.saved) {
-      setDraft(null)
-      return
-    }
-    void (async () => {
-      const ok = await run(async () => {
-        await props.save(n)
-        setDraft(null)
-      })
-      if (ok) flash.flash()
-    })()
-  }
-  return (
-    <span class="inline-flex items-center gap-2">
-      <input
-        data-ui="input"
-        aria-label={props.label}
-        class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
-        inputmode="numeric"
-        value={shown()}
-        onInput={(e) => setDraft(e.currentTarget.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') commit()
-        }}
-      />
-      <FlashNote show={flash.on()} />
-    </span>
-  )
-}
-
-function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
-  const p = () => props.p
-  const act = useAction(props.onError)
-  const m = createMemo(() => projectMachine(p()))
-  const personal = () => paired(p().provider) || (!!m() && paired(m()!.provider))
-  const makes = () => !!providerOf(p().provider)?.creates_machines
-  const open = () => Object.values(state.threads).filter((t) => t.project === p().id && !t.hidden_at && !t.settled_at).length
-  const openText = () => (open() ? `${open()} open ${open() === 1 ? 'thread' : 'threads'}` : 'No open threads')
-  const gone = () => !!m() && goneMachine(m()!)
-  const canWake = () => !personal() && makes() && (!m() || m()!.status === 'asleep' || m()!.status === 'failed')
-  const canSleep = () => !personal() && makes() && !!m() && isAwake(m()!)
-  const pending = () => !personal() && !!m() && m()!.update_pending && !gone()
-  const deletable = () => !personal() && !!m() && !gone() && m()!.status !== 'destroying'
-  const run = (f: () => Promise<unknown>) => act.run(f).then(() => undefined)
-  const updateRunner = () => run(() => call({ op: 'update_runner', machine: m()!.id }))
-  const wake = () => run(() => call({ op: 'wake_project', project: p().id }))
-  const sleep = () => run(() => call({ op: 'sleep_project', project: p().id }))
-  const destroy = () => run(() => call({ op: 'destroy_machine', machine: m()!.id }))
-  const detail = () => {
-    const mm = m()
-    if (!mm) return [personal() ? 'Personal computer' : providerLabel(p().provider), openText()]
-    if (goneMachine(mm)) return [`From ${mm.provider}, no longer in Corra`, openText()]
-    const provider = personal() ? 'Personal computer' : providerLabel(p().provider)
-    return [`${provider} · ${mm.name}`, ...machineDetails(mm), openText()]
-  }
-  return (
-    <Row
-      wide
-      icon={
-        <IconBox>
-          <Show when={p().icon} fallback={<ProviderIcon provider={p().provider} size={16} />}>
-            <ProjectIcon project={p()} size={24} />
-          </Show>
-        </IconBox>
-      }
-      title={
-        <>
-          <a href={href({ kind: 'project', id: p().id })} class="min-w-0 truncate underline-offset-2 hover:underline">
-            {p().name}
-          </a>
-          <Show when={m()} fallback={<Dot tone="off" text="No machine yet" />}>
-            {(mm) => <Dot tone={machineLook(mm()).tone} text={machineLook(mm()).word} />}
-          </Show>
-          <Show when={!personal() && m()?.update_pending}>
-            <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
-          </Show>
-        </>
-      }
-      detail={
-        <span>
-          <For each={detail()}>
-            {(part, i) => (
+    <Show when={props.machine} fallback={<Dot tone="off" text="No machine yet" />}>
+      {(m) => (
+        <Show when={m().update_pending} fallback={<Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />}>
+          <Dot
+            tone="warn"
+            text={
               <>
-                <span class="[overflow-wrap:anywhere]">
-                  {part}
-                  <Show when={i() < detail().length - 1}>{'\u00a0·'}</Show>
-                </span>{' '}
+                {machineLook(m()).word}
+                <span class="max-sm:hidden">, update waiting</span>
               </>
-            )}
-          </For>
-        </span>
-      }
-    >
-      <Show when={!personal()}>
-        <Show when={canWake()}>
-          <Btn small disabled={act.busy()} onClick={() => void wake()}>
-            Wake
-          </Btn>
-        </Show>
-        <Show when={canSleep()}>
-          <Btn small disabled={act.busy()} onClick={() => void sleep()}>
-            Sleep now
-          </Btn>
-        </Show>
-        <Show when={pending()}>
-          <Show
-            when={backgroundOn(m()!.id)}
-            fallback={
-              <Btn small disabled={act.busy()} onClick={() => void updateRunner()}>
-                {act.busy() ? 'Updating…' : 'Update runner'}
-              </Btn>
             }
-          >
-            <InlineConfirm
-              label="Update runner"
-              kind="plain"
-              confirmLabel="Stop background work and update"
-              danger
-              detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
-              onConfirm={() => updateRunner()}
-            />
-          </Show>
+          />
+        </Show>
+      )}
+    </Show>
+  )
+}
+
+function EntryIcon(props: { entry: Entry }) {
+  const project = () => (props.entry.kind === 'project' ? props.entry.project : undefined)
+  const provider = () => props.entry.machine?.provider ?? project()?.provider ?? ''
+  return (
+    <Show when={project()?.icon ? project() : undefined} fallback={<ProviderIcon provider={provider()} size={17} />}>
+      {(p) => <ProjectIcon project={p()} size={20} />}
+    </Show>
+  )
+}
+
+function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
+  const [open, setOpen] = createSignal(false)
+  const facts = () => {
+    const e = props.entry
+    const own = e.machine ? machineFacts(e.machine) : []
+    if (e.kind === 'project') own.push(openThreads(e.project))
+    const text = own.join(' · ')
+    return e.machine ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+  }
+  return (
+    <Fold
+      icon={<EntryIcon entry={props.entry} />}
+      name={props.entry.name}
+      detail={where(props.entry)}
+      value={<Standing machine={props.entry.machine} />}
+      open={open()}
+      onToggle={() => setOpen(!open())}
+    >
+      <Show when={props.entry.kind === 'computer' && hubConnected()}>
+        <ComputerSettings m={props.entry.machine!} onError={props.onError} />
+      </Show>
+      <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
+        <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
+        <Show when={props.entry.machine?.update_pending}>
+          <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
+        </Show>
+        <Actions entry={props.entry} onError={props.onError} />
+      </div>
+    </Fold>
+  )
+}
+
+function Actions(props: { entry: Entry; onError: (e: string) => void }) {
+  const act = useAction((e) => props.onError(e))
+  const m = () => props.entry.machine
+  const computer = () => props.entry.kind === 'computer'
+  const cloud = () => !computer() && (props.entry.kind !== 'project' || !paired(props.entry.project.provider))
+  const project = () => (props.entry.kind === 'project' ? props.entry.project : undefined)
+  const projects = () => (props.entry.kind === 'computer' ? props.entry.projects : project() ? [project()!] : [])
+  const gone = () => !!m() && goneMachine(m()!)
+  const makes = () => !!project() && !!providerOf(project()!.provider)?.creates_machines
+  const canWake = () => makes() && (!m() || m()!.status === 'asleep' || m()!.status === 'failed')
+  const canSleep = () => makes() && !!m() && isAwake(m()!)
+  const run = (f: () => Promise<unknown>) => act.run(f)
+  const button = (label: string, f: () => Promise<unknown>) => (
+    <Btn small class="max-md:h-10" disabled={act.busy()} onClick={() => void run(f)}>
+      {label}
+    </Btn>
+  )
+  const updateRunner = () => call({ op: 'update_runner', machine: m()!.id })
+  return (
+    <div class="mt-2.5 flex flex-wrap items-center gap-2">
+      <Show when={canWake()}>{button('Wake', () => call({ op: 'wake_project', project: project()!.id }))}</Show>
+      <Show when={canSleep()}>{button('Sleep now', () => call({ op: 'sleep_project', project: project()!.id }))}</Show>
+      <Show when={m()?.update_pending && !gone()}>
+        <Show when={backgroundOn(m()!.id)} fallback={button('Update runner', updateRunner)}>
+          <InlineConfirm
+            label="Update runner"
+            kind="plain"
+            confirmLabel="Stop background work and update"
+            danger
+            class="max-md:h-10"
+            detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
+            onConfirm={() => run(updateRunner)}
+          />
         </Show>
       </Show>
-      <LinkBtn href={href({ kind: 'project', id: p().id })}>Settings</LinkBtn>
-      <Show when={deletable()}>
+      <For each={projects()}>
+        {(p) => <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>}
+      </For>
+      <Show when={cloud() && m() && !gone() && m()!.status !== 'destroying'}>
         <InlineConfirm
           label="Delete machine"
           kind="danger-ghost"
-          confirmLabel="Delete machine"
           danger
           class="max-md:h-10"
-          detail="Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one."
-          onConfirm={() => destroy()}
+          detail={
+            m()!.ephemeral
+              ? 'Deletes this temporary cloud machine and its disk.'
+              : 'Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one.'
+          }
+          onConfirm={() => run(() => call({ op: 'destroy_machine', machine: m()!.id }))}
         />
       </Show>
-      <Show when={!personal() && gone()}>
+      <Show when={cloud() && gone()}>
         <InlineConfirm
           label="Forget"
           kind="danger-ghost"
-          confirmLabel="Forget"
           danger
           class="max-md:h-10"
           detail="Removes it from Corra. Anything it left on its provider stays there."
-          onConfirm={() => destroy()}
+          onConfirm={() => run(() => call({ op: 'destroy_machine', machine: m()!.id }))}
         />
       </Show>
-    </Row>
+      <Show when={computer()}>
+        <InlineConfirm
+          label="Remove from Corra"
+          kind="danger-ghost"
+          danger
+          class="max-md:h-10"
+          detail="Signs its runner out and removes it from Corra. Its threads keep their history."
+          onConfirm={() => run(() => call({ op: 'remove_machine', machine: m()!.id }))}
+        />
+      </Show>
+    </div>
   )
 }
 
-function PairedComputers(props: { list: Machine[] }) {
-  const [pairing, setPairing] = createSignal<PairingCode | null>(null)
-  const [error, setError] = createSignal('')
-  const start = useAction(setError)
-  const startPair = () => start.run(async () => setPairing(await createPairingCode()))
-  const done = () => {
-    setPairing(null)
-    setError('')
-  }
+function ComputerSettings(props: { m: Machine; onError: (e: string) => void }) {
+  const act = useAction((e) => props.onError(e))
+  const set = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
+    void act.run(() => call({ op: 'update_machine', machine: props.m.id, ...patch }))
+  const row = (name: string, about: string, on: () => boolean, change: (on: boolean) => void) => (
+    <Row title={name} detail={about} indent>
+      <Toggle label={name} on={on()} disabled={act.busy()} onChange={change} />
+    </Row>
+  )
   return (
-    <Section title="Paired computers" hint="Computers that run Corra's projects.">
-      <Card>
-        <Show when={pairing()}>
-          {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={() => void startPair()} onDone={done} onError={setError} />}
-        </Show>
-        <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No paired computers yet.</p>}>
-          {(m) => <PairedRow m={m} onError={setError} />}
-        </For>
-        <Show when={hubConnected() && !pairing()}>
-          <AddRow label="Pair a computer" onClick={() => void startPair()} />
-        </Show>
-      </Card>
-      <Problem text={start.error() || error()} />
-    </Section>
+    <>
+      {row(
+        "Use the hub's agent logins",
+        "Off uses this computer's own logins.",
+        () => props.m.use_hub_logins,
+        (v) => set({ use_hub_logins: v }),
+      )}
+      {row(
+        "Apply Corra's setup on this computer",
+        "Projects' tools, packages and setup scripts, and the shared skills. Off, Corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs.",
+        () => props.m.apply_setup,
+        (v) => set({ apply_setup: v }),
+      )}
+    </>
+  )
+}
+
+function PairComputer(props: { onError: (e: string) => void }) {
+  const [pairing, setPairing] = createSignal<PairingCode | null>(null)
+  const start = useAction((e) => props.onError(e))
+  const startPair = () => void start.run(async () => setPairing(await createPairingCode()))
+  return (
+    <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
+      {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={startPair} onDone={() => setPairing(null)} onError={props.onError} />}
+    </Show>
   )
 }
 
@@ -470,248 +296,170 @@ function PairingPanel(props: { code: PairingCode; busy: boolean; onNew: () => vo
     }
   }
   return (
-    <>
+    <div class="bg-panel">
       <Row
         title={<span class="font-mono text-[17px] font-semibold tracking-[0.14em]">{shown()}</span>}
         detail="Run this on a computer that has corra-runner installed. The code works once, within 10 minutes."
       >
-        <Btn small kind="ghost" disabled={props.busy} onClick={props.onNew}>
+        <Btn small kind="ghost" class="max-md:h-10" disabled={props.busy} onClick={props.onNew}>
           New code
         </Btn>
-        <Btn small onClick={props.onDone}>
+        <Btn small class="max-md:h-10" onClick={props.onDone}>
           Done
         </Btn>
       </Row>
-      <div class="flex items-center gap-2 bg-panel px-4 py-3">
+      <div class="flex items-center gap-2 px-4 pb-3">
         <code class={`min-w-0 flex-1 overflow-x-auto ${code}`}>{props.code.command}</code>
-        <Btn small kind="ghost" onClick={() => void copy()}>
+        <Btn small kind="ghost" class="max-md:h-10" onClick={() => void copy()}>
           <Show when={copied()} fallback={<Copy size={13} />}>
             <Check size={13} class="text-ok" />
           </Show>
           {copied() ? 'Copied' : 'Copy'}
         </Btn>
       </div>
-    </>
+    </div>
   )
 }
 
-function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
-  const [options, setOptions] = createSignal(false)
-  const act = useAction(props.onError)
-  const m = () => props.m
-  const run = (f: () => Promise<unknown>) => act.run(f).then(() => undefined)
-  const updateRunner = () => run(() => call({ op: 'update_runner', machine: m().id }))
-  const remove = () => run(() => call({ op: 'remove_machine', machine: m().id }))
-  const setPref = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
-    act.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
-  const detail = () => ['Personal computer', ...machineDetails(m())]
-  return (
-    <>
-      <Row
-        wide
-        icon={
-          <IconBox>
-            <ProviderIcon provider={m().provider} size={16} />
-          </IconBox>
-        }
-        title={
-          <>
-            <span class="min-w-0 truncate">{m().name}</span>
-            <Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />
-            <Show when={m().update_pending}>
-              <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
-            </Show>
-          </>
-        }
-        detail={
-          <span>
-            <For each={detail()}>
-              {(part, i) => (
-                <>
-                  <span class="[overflow-wrap:anywhere]">
-                    {part}
-                    <Show when={i() < detail().length - 1}>{'\u00a0·'}</Show>
-                  </span>{' '}
-                </>
-              )}
-            </For>
-          </span>
-        }
-      >
-        <Show when={m().update_pending}>
-          <Show
-            when={backgroundOn(m().id)}
-            fallback={
-              <Btn small disabled={act.busy()} onClick={() => void updateRunner()}>
-                {act.busy() ? 'Updating…' : 'Update runner'}
-              </Btn>
-            }
-          >
-            <InlineConfirm
-              label="Update runner"
-              kind="plain"
-              confirmLabel="Stop background work and update"
-              danger
-              detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
-              onConfirm={() => updateRunner()}
-            />
-          </Show>
-        </Show>
-        <Show when={hubConnected()}>
-          <Btn small kind="ghost" class={options() ? 'bg-ink/5 text-ink' : ''} onClick={() => setOptions(!options())}>
-            Options
-            <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': options() }} />
-          </Btn>
-        </Show>
-        <InlineConfirm
-          label="Remove"
-          kind="danger-ghost"
-          confirmLabel="Remove from Corra"
-          danger
-          class="max-md:h-10"
-          detail="Signs its runner out and removes it from Corra. Its threads keep their history."
-          onConfirm={() => remove()}
-        />
-      </Row>
-      <Show when={options() && hubConnected()}>
-        <Row inset indent title="Use the hub's agent logins" detail="Off uses this computer's own logins.">
-          <Toggle
-            label="Use the hub's agent logins"
-            on={m().use_hub_logins}
-            disabled={act.busy()}
-            onChange={(v) => void setPref({ use_hub_logins: v })}
-          />
-        </Row>
-        <Row
-          inset
-          indent
-          title="Apply Corra's setup on this computer"
-          detail="Projects' tools, packages and setup scripts, and the shared skills. Off, Corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs."
-        >
-          <Toggle
-            label="Apply Corra's setup on this computer"
-            on={m().apply_setup}
-            disabled={act.busy()}
-            onChange={(v) => void setPref({ apply_setup: v })}
-          />
-        </Row>
-      </Show>
-    </>
-  )
-}
+const minutesText = (n: number) => (n % 60 === 0 ? counted(n / 60, 'hour') : counted(n, 'minute'))
 
-function OtherMachines(props: { list: Machine[] }) {
+function Running(props: { settings: HubSettings }) {
   const [error, setError] = createSignal('')
+  const limit = (label: string, saved: () => number, usual: number[], text: (n: number) => string, unit: string, key: LimitKey) => (
+    <Pick<number>
+      label={label}
+      shown={text(saved())}
+      choices={withCurrent(usual, saved()).map((n) => ({ label: text(n), value: n }))}
+      other={{
+        unit,
+        start: String(saved()),
+        read: (raw) => wholeNumber(raw, 1, 100),
+        wrong: `${label} must be between 1 and 100.`,
+      }}
+      save={(n) => updateSettings(key === 'total' ? { max_temporary_machines_total: n } : { max_temporary_machines_per_project: n })}
+      onError={setError}
+    />
+  )
   return (
-    <Section title="Other machines" hint="Temporary machines and cloud machines without a project.">
+    <section>
       <Card>
-        <For each={props.list}>{(m) => <MachineRow m={m} onError={setError} />}</For>
+        <Setting
+          name="Sleep when idle"
+          about="A cloud machine with nothing running sleeps after this long and keeps its disk. One showing a thread or waiting on an answer gets an hour, and one awake only to compact gets 2 minutes. The Android phone follows this too."
+        >
+          <Pick<number>
+            label="Sleep when idle"
+            shown={minutesText(props.settings.idle_minutes)}
+            choices={withCurrent([5, 15, 30, 60, 120], props.settings.idle_minutes).map((n) => ({ label: minutesText(n), value: n }))}
+            other={{
+              unit: 'minutes',
+              start: String(props.settings.idle_minutes),
+              read: (raw) => wholeNumber(raw, 1, 1440),
+              wrong: 'A whole number of minutes from 1 to 1440 (24 hours).',
+            }}
+            save={(n) => updateSettings({ idle_minutes: n })}
+            onError={setError}
+          />
+        </Setting>
+        <Setting
+          name="Temporary machines"
+          about="Each fresh thread runs on its own temporary cloud machine. These are the most that can run at once, for one project and for the whole hub."
+        >
+          {limit(
+            'Temporary machines per project',
+            () => props.settings.max_temporary_machines_per_project,
+            [1, 2, 3, 5, 10],
+            (n) => `${n} a project`,
+            'a project',
+            'project',
+          )}
+          {limit(
+            'Temporary machines in total',
+            () => props.settings.max_temporary_machines_total,
+            [3, 6, 10, 20],
+            (n) => `${n} in all`,
+            'in all',
+            'total',
+          )}
+        </Setting>
       </Card>
       <Problem text={error()} />
-    </Section>
+    </section>
   )
 }
 
-function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
-  const act = useAction(props.onError)
-  const m = () => props.m
-  const gone = () => goneMachine(m())
-  const project = () => {
-    const id = m().project
-    return id ? state.projects[id] : undefined
+type LimitKey = 'project' | 'total'
+
+function Phone(props: { settings: HubSettings; onError: (e: string) => void }) {
+  const { run, busy } = useAction((e) => props.onError(e))
+  const [open, setOpen] = createSignal(false)
+  const on = () => props.settings.phone
+  const size = () => props.settings.phone_size
+  const provider = () => providerOf(state.phone?.provider)
+  const missing = () => !on() && provider()?.connected === false
+  const machine = () => Object.values(state.machines).find((m) => isPhone(m) && m.status !== 'destroyed')
+  const sizeText = (s: string) => sizeLabel(s) ?? s
+  const standing = (): JSX.Element => {
+    if (!on()) return <Dot tone="off" text="Off" />
+    const m = machine()
+    return m ? <Dot tone={machineLook(m).tone} text={machineLook(m).word} /> : <Dot tone="off" text="On" />
   }
-  const details = () => machineDetails(m())
-  const run = (f: () => Promise<unknown>) => act.run(f).then(() => undefined)
-  const updateRunner = () => run(() => call({ op: 'update_runner', machine: m().id }))
-  const destroy = () => run(() => call({ op: 'destroy_machine', machine: m().id }))
   return (
-    <Row
-      wide
-      icon={
-        <IconBox>
-          <ProviderIcon provider={m().provider} size={16} />
-        </IconBox>
-      }
-      title={
-        <>
-          <span class="min-w-0 truncate">{m().name}</span>
-          <Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />
-          <Show when={m().ephemeral}>
-            <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
-          </Show>
-          <Show when={m().update_pending}>
-            <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
-          </Show>
-        </>
-      }
-      detail={
-        <span class="block">
-          <Show when={!gone()} fallback={`From ${m().provider}, no longer in Corra`}>
-            {providerLabel(m().provider)}
-            <Show when={project()}>
-              {(p) => (
-                <>
-                  {' · '}
-                  <a
-                    href={href({ kind: 'project', id: p().id })}
-                    class="inline-flex items-center gap-1 underline-offset-2 hover:text-ink hover:underline"
-                  >
-                    <ProjectIcon project={p()} size={13} />
-                    {p().name}
-                  </a>
-                </>
-              )}
-            </Show>
-            <For each={details()}>{(part) => <> · {part}</>}</For>
-          </Show>
-        </span>
-      }
+    <Fold
+      icon={<Smartphone size={16} />}
+      name="Android phone"
+      detail={on() ? [provider()?.label, sizeText(size())].filter(Boolean).join(' · ') : undefined}
+      value={standing()}
+      open={open()}
+      onToggle={() => setOpen(!open())}
     >
-      <Show when={m().update_pending}>
-        <Show
-          when={backgroundOn(m().id)}
-          fallback={
-            <Btn small disabled={act.busy()} onClick={() => void updateRunner()}>
-              {act.busy() ? 'Updating…' : 'Update runner'}
+      <p class={panelText}>One Android 14 phone for the whole hub. Threads get the phone tools while it's on.</p>
+      <Show
+        when={on()}
+        fallback={
+          <div class="flex flex-wrap items-center gap-3 px-4 py-3 sm:pl-[var(--indent,1rem)]">
+            <Btn
+              small
+              kind="primary"
+              class="max-md:h-10"
+              disabled={busy() || missing()}
+              onClick={() => void run(() => updateSettings({ phone: true }))}
+            >
+              Turn on
             </Btn>
-          }
-        >
-          <InlineConfirm
-            label="Update runner"
-            kind="plain"
-            confirmLabel="Stop background work and update"
-            danger
-            title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
-            onConfirm={() => updateRunner()}
+            <Show when={missing()}>
+              <span class="text-[12.5px] text-mute">
+                It runs on {provider()?.label}: add its key in{' '}
+                <a href={href({ kind: 'settings', page: 'accounts' })} class="text-ink underline decoration-line underline-offset-2">
+                  Accounts
+                </a>{' '}
+                first.
+              </span>
+            </Show>
+          </div>
+        }
+      >
+        <Setting name="Size" about="A new size applies the next time the phone wakes, and keeps its apps.">
+          <Pick<string>
+            label="The phone's size"
+            shown={sizeText(size())}
+            choices={(state.phone?.sizes ?? []).map((s) => ({ label: sizeText(s), value: s }))}
+            save={(s) => updateSettings({ phone_size: s })}
+            onError={props.onError}
           />
-        </Show>
+        </Setting>
+        <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
+          <InlineConfirm
+            label="Turn off"
+            confirmLabel="Turn off and delete it"
+            danger
+            kind="danger-ghost"
+            class="-ml-2.5 max-md:h-10"
+            detail="Deletes the phone machine and its apps."
+            onConfirm={() => run(() => updateSettings({ phone: false }))}
+          />
+        </div>
       </Show>
-      <Show when={!gone() && m().status !== 'destroying'}>
-        <InlineConfirm
-          label="Delete"
-          kind="danger-ghost"
-          confirmLabel="Delete machine"
-          danger
-          class="max-md:h-10"
-          detail={
-            m().ephemeral
-              ? 'Deletes this temporary cloud machine and its disk.'
-              : 'Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one.'
-          }
-          onConfirm={() => destroy()}
-        />
-      </Show>
-      <Show when={gone()}>
-        <InlineConfirm
-          label="Forget"
-          kind="danger-ghost"
-          confirmLabel="Forget"
-          danger
-          class="max-md:h-10"
-          detail="Removes it from Corra. Anything it left on its provider stays there."
-          onConfirm={() => destroy()}
-        />
-      </Show>
-    </Row>
+    </Fold>
   )
 }

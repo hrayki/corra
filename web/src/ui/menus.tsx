@@ -34,6 +34,7 @@ export function Menu(props: {
   align?: 'start' | 'end'
   side?: 'top' | 'bottom'
   label: string
+  disabled?: boolean
   class?: string
   children: JSX.Element
 }) {
@@ -147,6 +148,7 @@ export function Menu(props: {
         title={props.label}
         aria-haspopup="menu"
         aria-expanded={open()}
+        disabled={props.disabled}
         class={props.class}
         onClick={toggle}
         onKeyDown={onMenuKey}

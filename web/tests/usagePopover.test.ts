@@ -63,7 +63,7 @@ test('the usage popover prompts for ChatGPT sign-in only once it knows Codex is 
     const dialog = page.getByRole('dialog', { name: 'Usage limits' })
     await dialog.waitFor()
     const text = await dialog.innerText()
-    assert.match(text, /Sign in with ChatGPT in Settings → Agents to see Codex limits here/)
+    assert.match(text, /Sign in with ChatGPT in Settings → Accounts to see Codex limits here/)
   } finally {
     await context.close()
   }
