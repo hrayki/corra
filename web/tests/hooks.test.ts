@@ -19,6 +19,7 @@ const EXPECTED = [
   'input',
   'menu',
   'message-list',
+  'project-card',
   'project-icon',
   'scene',
   'side-panel',

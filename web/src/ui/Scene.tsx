@@ -1,9 +1,10 @@
 import { Show, createEffect, createSignal, on, onCleanup } from 'solid-js'
 import { mode, theme } from '../lib/theme'
 import { state, liveStatus } from '../lib/state'
-import { boxOf, frames, happened, tell } from '../lib/scene'
+import { boxOf, frames, happened, keepOff, moveSurface, surfaces, tell } from '../lib/scene'
 import { themeFile, type Theme } from '../themes'
 
+const zero = performance.timeOrigin + performance.now()
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
 async function sceneFile(t: Theme, name: string): Promise<string | ArrayBuffer | ImageBitmap> {
@@ -45,18 +46,21 @@ function Frame(props: { theme: Theme; layer: 'back' | 'front' }) {
         mode: mode(),
         layer: props.layer,
         still: calm.matches,
+        zero,
       },
       '*',
       files.filter((f) => typeof f !== 'string'),
     )
     tell({ type: 'working', count: working() })
     tell({ type: 'composer', box: boxOf(document.querySelector('[data-ui="composer"]')) })
+    tell({ type: 'surfaces', list: surfaces() })
   }
 
   const heard = (e: MessageEvent) => {
     if (e.source !== el.contentWindow) return
     if (e.data?.type === 'ready') void start().catch(fail)
     if (e.data?.type === 'failed') fail(e.data.message)
+    if (e.data?.type === 'move') moveSurface(e.data.id, e.data.by)
   }
   const fail = (e: unknown) => {
     console.warn(`the ${props.theme.name} theme's scene stopped`, e)
@@ -79,6 +83,7 @@ function Frame(props: { theme: Theme; layer: 'back' | 'front' }) {
         }}
         data-ui="scene"
         data-layer={props.layer}
+        data-safe={props.layer === 'front' ? '' : undefined}
         src="/scene.html"
         sandbox="allow-scripts"
         aria-hidden="true"
@@ -120,34 +125,44 @@ function follow() {
   addEventListener('focus', focus)
   addEventListener('blur', focus)
 
-  let composer: Element | null = null
+  const press = (e: PointerEvent) => tell({ type: 'press', x: e.clientX, y: e.clientY })
+  addEventListener('pointerdown', press, { passive: true })
+  const typing = (e: Event) => {
+    if (e.target instanceof Element && e.target.closest('[data-ui="composer"]')) happened('typed')
+  }
+  addEventListener('input', typing, { passive: true })
+
+  let looking = 0
   let last = ''
-  const place = () => {
-    const box = boxOf(composer)
-    const now = String(box)
+  const look = () => {
+    looking = 0
+    for (const f of frames) if (f.dataset.layer === 'front') keepOff(f)
+    const list = surfaces()
+    const now = JSON.stringify(list)
     if (now === last) return
     last = now
-    tell({ type: 'composer', box })
+    tell({ type: 'surfaces', list })
+    tell({ type: 'composer', box: list.find((s) => s.kind === 'composer')?.box })
   }
-  const sizes = new ResizeObserver(place)
-  const find = () => {
-    const now = document.querySelector('[data-ui="composer"]')
-    if (now !== composer) {
-      if (composer) sizes.unobserve(composer)
-      composer = now
-      if (now) sizes.observe(now)
-    }
-    place()
+  const soon = () => {
+    looking ||= requestAnimationFrame(look)
   }
-  find()
-  const looking = setInterval(find, 1000)
-  addEventListener('resize', find)
+  const changes = new MutationObserver(soon)
+  changes.observe(document.body, { childList: true, subtree: true, attributeFilter: ['class', 'data-open'] })
+  addEventListener('scroll', soon, { capture: true, passive: true })
+  addEventListener('resize', soon)
+  const checks = setInterval(soon, 1000)
+  soon()
   onCleanup(() => {
     removeEventListener('pointermove', move)
     removeEventListener('focus', focus)
     removeEventListener('blur', focus)
-    removeEventListener('resize', find)
-    clearInterval(looking)
-    sizes.disconnect()
+    removeEventListener('pointerdown', press)
+    removeEventListener('input', typing)
+    removeEventListener('scroll', soon, { capture: true })
+    removeEventListener('resize', soon)
+    clearInterval(checks)
+    cancelAnimationFrame(looking)
+    changes.disconnect()
   })
 }

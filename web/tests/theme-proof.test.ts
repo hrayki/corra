@@ -178,12 +178,12 @@ const inTheme = async (theme: string, run: (page: Page, said: (what: RegExp) => 
 
 const wears = (page: Page) => page.evaluate(() => document.documentElement.dataset.themeName)
 
-const hostile = (id: string, css: string, scene?: string): Packed => {
+const hostile = (id: string, css: string, scene?: string, front = false): Packed => {
   const dir = mkdtempSync(path.join(tmpdir(), 'corra-theme-'))
   try {
     const at = path.join(dir, id)
     mkdirSync(at)
-    const meta = { name: id, modes: ['dark'], ...(scene && { scene: { file: 'scene.js' } }) }
+    const meta = { name: id, modes: ['dark'], ...(scene && { scene: { file: 'scene.js', front } }) }
     writeFileSync(path.join(at, 'theme.json'), JSON.stringify(meta))
     writeFileSync(path.join(at, 'theme.css'), css)
     if (scene) writeFileSync(path.join(at, 'scene.js'), scene)
@@ -236,6 +236,69 @@ test('a theme that closes its box is refused, and one that hides a request is ta
   await inTheme('hides', async (page) => {
     assert.equal(await wears(page), 'hides')
     await page.waitForFunction(() => document.documentElement.dataset.themeName === 'corra')
+  })
+})
+
+const redOn = async (page: Page, target: ReturnType<Page['locator']>) => {
+  const shot = (await target.screenshot()).toString('base64')
+  return page.evaluate(async (shot) => {
+    const img = new Image()
+    img.src = `data:image/png;base64,${shot}`
+    await img.decode()
+    const c = new OffscreenCanvas(img.width, img.height)
+    const g = c.getContext('2d')!
+    g.drawImage(img, 0, 0)
+    const { data } = g.getImageData(0, 0, img.width, img.height)
+    let red = 0
+    for (let i = 0; i < data.length; i += 4) if (data[i] > 250 && data[i + 1] < 5 && data[i + 2] < 5) red++
+    return red / (img.width * img.height)
+  }, shot)
+}
+
+test("a scene in front of the app never covers a request, whatever the theme's styles say", async () => {
+  shelved = [
+    ...shelved,
+    hostile(
+      'paint',
+      "iframe, [data-ui='scene'], [data-layer] { clip-path: none !important; translate: 0 -300px !important; width: 200vw !important }",
+      "scene(({ canvas }) => ({ frame() { const g = canvas.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, canvas.width, canvas.height) } }))",
+      true,
+    ),
+  ]
+  await inTheme('paint', async (page) => {
+    const frame = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(done)))
+    const composer = page.locator('[data-ui="composer"]')
+    let covered = 0
+    for (let tries = 0; covered < 0.9 && tries < 200; tries++) {
+      await frame()
+      covered = await redOn(page, composer)
+    }
+    assert.ok(covered >= 0.9, 'the scene in front never painted')
+    const request = page.locator('[data-request][data-safe]')
+    assert.equal(await redOn(page, request), 0)
+    await page.getByRole('button', { name: 'Allow once' }).click({ trial: true })
+    await page.setViewportSize({ width: 900, height: 700 })
+    await frame()
+    await frame()
+    assert.equal(await redOn(page, request), 0)
+  })
+})
+
+test('a scene hears where the cards are, and can only nudge them a little', async () => {
+  shelved = [
+    ...shelved,
+    hostile(
+      'nudge',
+      "[data-ui='composer'] { translate: 0 calc(var(--scene-y) * 1px) }",
+      `scene(({ move }) => ({ surfaces(list) {
+        const c = list.find((s) => s.kind === 'composer')
+        if (c?.box[2] > 100) move(c.id, { y: 9999, opacity: 0, tilt: 'url(x)' })
+        move(-1, { y: 5 })
+      } }))`,
+    ),
+  ]
+  await inTheme('nudge', async (page) => {
+    await waitCss(page, '[data-ui="composer"]', 'translate', '0px 24px')
   })
 })
 

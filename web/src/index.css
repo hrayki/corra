@@ -110,8 +110,29 @@
   --motion: 1;
 }
 
+@property --scene-x {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-y {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-tilt {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --scene-glow {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
 @layer guard {
-  [data-safe] {
+  [data-safe]:not(iframe) {
     visibility: visible !important;
     pointer-events: auto !important;
   }

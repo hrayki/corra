@@ -98,10 +98,10 @@ async function look(mode: string) {
   await page.context().close()
 }
 
-await Promise.all([
-  ...modes.map(look),
+const checks = [
+  ...modes.map((mode) => () => look(mode)),
   ...modes.flatMap((mode) =>
-    VIEWS.slice(1).map(async (view) => {
+    VIEWS.slice(1).map((view) => async () => {
       const page = await open(mode, view, true)
       await readable(page, `${mode} phone ${view.pane}`)
       await page.context().close()
@@ -109,7 +109,7 @@ await Promise.all([
   ),
   ...modes
     .filter(() => scene)
-    .map(async (mode) => {
+    .map((mode) => async () => {
       const page = await open(mode, VIEWS[0], false)
       for (const at of ['', ' later']) {
         await readable(page, `${mode} moving${at}`)
@@ -117,7 +117,13 @@ await Promise.all([
       }
       await page.context().close()
     }),
-])
+]
+const AT_ONCE = scene ? 1 : checks.length
+await Promise.all(
+  Array.from({ length: AT_ONCE }, async () => {
+    for (let check = checks.shift(); check; check = checks.shift()) await check()
+  }),
+)
 await browser.close()
 await server.close()
 

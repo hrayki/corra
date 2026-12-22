@@ -491,7 +491,7 @@ export function Sidebar() {
       )
     }
     return (
-      <section class={`${block} absolute inset-x-0`} style={{ top: `${b().top}px`, height: `${b().height}px` }}>
+      <section data-ui="project-card" class={`${block} absolute inset-x-0`} style={{ top: `${b().top}px`, height: `${b().height}px` }}>
         <div data-vkey={b().headerKey}>
           {b().kind === 'pinned' ? <BlockHeader title="Pinned" side={<Pin size={13} class="text-faint" />} /> : <GroupHeader />}
         </div>
