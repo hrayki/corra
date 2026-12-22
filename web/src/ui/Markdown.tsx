@@ -157,6 +157,7 @@ function markImages(root: HTMLElement) {
     img.dataset.bound = '1'
     img.role = 'button'
     img.tabIndex = 0
+    img.dataset.picture = img.src
     const path = img.dataset.mediaPath!
     const fallback = () => {
       const chip = document.createElement('button')
@@ -182,7 +183,7 @@ function clickFile(e: MouseEvent | KeyboardEvent) {
   const img = target.closest<HTMLImageElement>('img[data-media-path]')
   if (img) {
     e.preventDefault()
-    viewPicture(img.src)
+    viewPicture(img.src, img)
     return
   }
   const t = target.closest<HTMLElement>('[data-file]')

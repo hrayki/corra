@@ -8,7 +8,7 @@ import { deviceToken } from '../lib/auth'
 import { blobSrc } from '../lib/upload'
 const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
 
-const [viewing, setViewing] = createSignal<string | null>(null)
+const [viewing, setViewing] = createSignal<{ pictures: string[]; start: number } | null>(null)
 
 let returnTo: HTMLElement | null = null
 
@@ -45,15 +45,23 @@ export async function pictureFile(p: Pictured): Promise<File> {
   return new File([await r.blob()], `${stem}.${ext}`, { type: p.media_type })
 }
 
-export function viewPicture(src: string) {
+const PLACES = '[data-ui="timeline"], [data-ui="composer"], [data-ui="side-panel"]'
+
+export function viewPicture(src: string, from: Element) {
   returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  setViewing(src)
+  const all = [...(from.closest(PLACES)?.querySelectorAll<HTMLImageElement>('img[data-picture]') ?? [])]
+  const start = all.findIndex((el) => el === from)
+  setViewing(start < 0 ? { pictures: [src], start: 0 } : { pictures: all.map((el) => el.dataset.picture!), start })
 }
 
 export function Picture(props: { src: string; full?: string; class?: string; alt?: string }) {
-  const open = () => viewPicture(props.full ?? props.src)
+  let img!: HTMLImageElement
+  const full = () => props.full ?? props.src
+  const open = () => viewPicture(full(), img)
   return (
     <img
+      ref={img}
+      data-picture={full()}
       class={`cursor-zoom-in ${props.class ?? ''}`}
       src={props.src}
       alt={props.alt ?? ''}
@@ -109,9 +117,9 @@ export function PictureViewer() {
   escapeCloses(viewing, close, 'dialog')
   return (
     <Show when={viewing()} keyed>
-      {(src) => (
+      {(v) => (
         <Suspense>
-          <Viewer src={src} onClose={close} />
+          <Viewer pictures={v.pictures} start={v.start} onClose={close} />
         </Suspense>
       )}
     </Show>

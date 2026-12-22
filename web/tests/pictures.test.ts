@@ -172,3 +172,83 @@ test('tab stays inside the viewer', async () => {
     await context.close()
   }
 })
+
+const shown = (page: Page) => page.locator('[role="dialog"] img').evaluate((el) => /fill%3D'(\w+)'/.exec((el as HTMLImageElement).src)?.[1])
+
+test('the pictures around one open from it with buttons and arrow keys, and a lone picture has no buttons', async () => {
+  const context = await browser.newContext({ viewport: { width: 800, height: 600 } })
+  const page = await context.newPage()
+  try {
+    const dialog = await openViewer(page)
+    assert.equal(await page.getByRole('button', { name: 'Next picture' }).count(), 0)
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: 'View green' }).click()
+    await dialog.getByText('2 of 3').waitFor()
+    assert.equal(await shown(page), 'green')
+    await page.getByRole('button', { name: 'Zoom in' }).click()
+    await page.getByRole('button', { name: 'Next picture' }).click()
+    assert.equal(await shown(page), 'blue')
+    await waitScale(page, { want: 1 })
+    assert.equal(await page.getByRole('button', { name: 'Next picture' }).isDisabled(), true)
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await shown(page), 'blue')
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    assert.equal(await shown(page), 'red')
+    assert.equal(await page.getByRole('button', { name: 'Previous picture' }).isDisabled(), true)
+  } finally {
+    await context.close()
+  }
+})
+
+test('two fingers zoom around the spot between them, one finger pans or swipes to the next picture', async () => {
+  const context = await browser.newContext({ viewport: { width: 400, height: 700 }, hasTouch: true, isMobile: true })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/pictures/index.html`)
+    await page.getByRole('button', { name: 'View green' }).tap()
+    const dialog = page.getByRole('dialog', { name: 'Image' })
+    await dialog.waitFor()
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('[role="dialog"] img')?.offsetWidth === 368)
+    const cdp = await context.newCDPSession(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...points: [number, number][]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) })
+    const under = (x: number, y: number) =>
+      dialog.locator('img').evaluate(
+        (el, [x, y]) => {
+          const r = el.getBoundingClientRect()
+          return [(x! - r.left) / r.width, (y! - r.top) / r.height]
+        },
+        [x, y],
+      )
+    const before = await under(150, 300)
+    await touch('touchStart', [130, 300], [170, 300])
+    await touch('touchMove', [90, 300], [210, 300])
+    await waitScale(page, { want: 3 })
+    const after = await under(150, 300)
+    for (const i of [0, 1]) assert.ok(Math.abs(before[i]! - after[i]!) < 0.02, `the picture slid from ${before} to ${after}`)
+    await touch('touchEnd')
+    await touch('touchStart', [200, 300])
+    await touch('touchMove', [260, 300])
+    await touch('touchEnd')
+    assert.equal(await shown(page), 'green')
+    assert.equal(await dialog.count(), 1)
+    await touch('touchStart', [100, 300], [300, 300])
+    await touch('touchMove', [190, 300], [210, 300])
+    await touch('touchEnd')
+    await waitScale(page, { want: 1 })
+    await touch('touchStart', [300, 300])
+    await touch('touchMove', [150, 300])
+    await touch('touchEnd')
+    await dialog.getByText('3 of 3').waitFor()
+    assert.equal(await shown(page), 'blue')
+    await touch('touchStart', [300, 300])
+    await touch('touchMove', [100, 300])
+    await touch('touchEnd')
+    assert.equal(await shown(page), 'blue')
+    await waitScale(page, { want: 1 })
+  } finally {
+    await context.close()
+  }
+})
