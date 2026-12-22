@@ -28,6 +28,24 @@ struct Fake {
     require_wake: Mutex<bool>,
     wake_calls: std::sync::atomic::AtomicUsize,
     create_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    waking: tokio::sync::Notify,
+    awake: tokio::sync::Notify,
+}
+
+impl Fake {
+    async fn asked_to_wake(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.waking.notified())
+            .await
+            .expect("the hub never asked for a wake");
+    }
+
+    async fn wakes(&self) -> String {
+        self.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), self.awake.notified())
+            .await
+            .expect("the machine never woke");
+        self.token.lock().unwrap().clone().unwrap()
+    }
 }
 
 fn machine_token(req: CreateRequest) -> Option<String> {
@@ -74,11 +92,13 @@ impl Provider for Fake {
         self.calls.lock().unwrap().push(format!("wake {sleep_ref}"));
         self.wake_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.waking.notify_one();
         if *self.fail_wake.lock().unwrap() {
             anyhow::bail!("wake refused");
         }
         self.release.notified().await;
         *self.token.lock().unwrap() = machine_token(req);
+        self.awake.notify_one();
         if self.sleep_keeps_machine() {
             Ok(sleep_ref.into())
         } else {
@@ -160,6 +180,8 @@ async fn build(
         require_wake: Mutex::new(false),
         wake_calls: Default::default(),
         create_gate: Mutex::new(None),
+        waking: tokio::sync::Notify::new(),
+        awake: tokio::sync::Notify::new(),
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
@@ -476,6 +498,10 @@ async fn message_for(ws: &mut Ws, thread: ThreadId) -> Vec<InputPart> {
     }
 }
 
+fn is_prompt(m: &str) -> bool {
+    matches!(serde_json::from_str(m).unwrap(), HubMsg::Prompt { .. })
+}
+
 async fn machines(hub: &HubRef) -> usize {
     hub.db().machines().await.unwrap().len()
 }
@@ -543,17 +569,10 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
             _ => {}
         }
     };
-    let early = tokio::time::timeout(Duration::from_millis(500), async {
-        loop {
-            if let HubMsg::Prompt { .. } = heard(&mut ws).await {
-                return;
-            }
-        }
-    })
-    .await;
+    let early = crate::heard_once_quiet(&mut ws).await;
     assert!(
-        early.is_err(),
-        "the message reached the machine while its setup ran"
+        !early.iter().any(|m| is_prompt(m)),
+        "the message reached the machine while its setup ran: {early:?}"
     );
     set_up(&mut ws, setup).await;
     assert_eq!(message_for(&mut ws, t).await, text("hello"));
@@ -715,22 +734,54 @@ async fn a_message_for_a_machine_that_died_before_it_ever_slept_gets_a_new_one()
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
 }
 
-fn answering(
-    mut ws: Ws,
-    thread: ThreadId,
-) -> (
-    tokio::task::JoinHandle<()>,
-    Arc<std::sync::atomic::AtomicBool>,
-) {
-    let prompted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = prompted.clone();
+struct Answering {
+    task: tokio::task::JoinHandle<()>,
+    pings: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<bool>>,
+}
+
+impl Answering {
+    async fn prompted_until_pong(&self) -> bool {
+        let (ponged, pong) = tokio::sync::oneshot::channel();
+        self.pings.send(ponged).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), pong)
+            .await
+            .expect("the hub never answered a ping")
+            .unwrap()
+    }
+
+    async fn prompted_once_quiet(&self) -> bool {
+        self.prompted_until_pong().await;
+        crate::all_quiet().await;
+        self.prompted_until_pong().await
+    }
+}
+
+fn answering(mut ws: Ws, thread: ThreadId) -> Answering {
+    let (pings, mut asked) =
+        tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<bool>>();
     let task = tokio::spawn(async move {
-        while let Some(Ok(m)) = ws.next().await {
-            let Message::Text(t) = m else { continue };
-            match serde_json::from_str::<HubMsg>(&t).unwrap() {
-                HubMsg::Prompt { spec, .. } if spec.thread == thread => {
-                    seen.store(true, std::sync::atomic::Ordering::SeqCst)
+        let mut prompted = false;
+        let mut waiting = std::collections::VecDeque::new();
+        loop {
+            let m = tokio::select! {
+                Some(ponged) = asked.recv() => {
+                    ws.send(Message::Ping("so far".into())).await.unwrap();
+                    waiting.push_back(ponged);
+                    continue;
                 }
+                m = ws.next() => m,
+            };
+            let t = match m {
+                Some(Ok(Message::Text(t))) => t,
+                Some(Ok(Message::Pong(_))) => {
+                    waiting.pop_front().unwrap().send(prompted).unwrap();
+                    continue;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => return,
+            };
+            match serde_json::from_str::<HubMsg>(&t).unwrap() {
+                HubMsg::Prompt { spec, .. } if spec.thread == thread => prompted = true,
                 HubMsg::Request { id, .. } => {
                     say(
                         &mut ws,
@@ -746,7 +797,7 @@ fn answering(
             }
         }
     });
-    (task, prompted)
+    Answering { task, pings }
 }
 
 #[tokio::test]
@@ -759,9 +810,8 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
     let t = thread(&hub, &p, m).await;
     let dying = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let (dying, prompted) = answering(dying, t);
+    let dying = answering(dying, t);
+    assert!(!dying.prompted_once_quiet().await);
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweep = {
         let hub = hub.clone();
@@ -782,12 +832,11 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
         thread_status(&hub, t).await == ThreadStatus::Starting
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(
-        !prompted.load(std::sync::atomic::Ordering::SeqCst),
+        !dying.prompted_once_quiet().await,
         "the message went to a machine on its way to sleep"
     );
-    dying.abort();
+    dying.task.abort();
     until("the runner gone", async || !hub.runner_connected(m)).await;
     fake.release.notify_one();
     fake.nap.notify_one();
@@ -820,8 +869,8 @@ async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
     let t = thread(&hub, &p, m).await;
     let dying = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
-    let (dying, _prompted) = answering(dying, t);
+    let dying = answering(dying, t);
+    assert!(!dying.prompted_once_quiet().await);
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweep = {
         let hub = hub.clone();
@@ -849,7 +898,7 @@ async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
     )
     .await
     .unwrap();
-    dying.abort();
+    dying.task.abort();
     until("the runner gone", async || !hub.runner_connected(m)).await;
     fake.release.notify_one();
     fake.nap.notify_one();
@@ -1518,8 +1567,8 @@ async fn waking_a_machine_that_is_going_to_sleep_waits_and_then_wakes_it() {
     *fake.naps.lock().unwrap() = true;
     let token = new_token("cm");
     let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
-    let _ws = fresh_runner(&url, &token).await;
-    until("the runner", async || hub.runner_connected(m)).await;
+    let mut ws = fresh_runner(&url, &token).await;
+    crate::heard_once_quiet(&mut ws).await;
     fake.release.notify_one();
     hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
     let sweeping = {
@@ -1603,10 +1652,7 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
         .unwrap();
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Starting);
 
     let unsent = hub.interrupt(t).await.unwrap();
@@ -1615,20 +1661,106 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
         [text("oops")]
     );
 
-    fake.release.notify_one();
-    until("the woken machine's token", async || {
-        fake.token.lock().unwrap().is_some()
-    })
-    .await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = fake.wakes().await;
     let ws = fresh_runner(&url, &token).await;
-    let (_runner, prompted) = answering(ws, t);
+    let runner = answering(ws, t);
     until("the delivery ending", async || !hub.delivering(t).await).await;
     assert!(
-        !prompted.load(std::sync::atomic::Ordering::SeqCst),
+        !runner.prompted_once_quiet().await,
         "the stopped message reached the machine"
     );
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    hub.send(t, text("oops"), None, false).await.unwrap();
+    fake.asked_to_wake().await;
+    hub.interrupt(t).await.unwrap();
+    hub.send(t, text("this instead"), None, false)
+        .await
+        .unwrap();
+    let token = fake.wakes().await;
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("this instead"));
+    assert!(hub.queued(t).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    let mode = |mode: &str| AgentSettings {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    };
+    hub.send(t, text("go"), Some(mode("bypassPermissions")), false)
+        .await
+        .unwrap();
+    fake.asked_to_wake().await;
+    let token = fake.wakes().await;
+    let mut ws = fresh_runner(&url, &token).await;
+    let given = loop {
+        let msg = heard(&mut ws).await;
+        if let HubMsg::Prompt { spec, .. } = msg {
+            break spec.settings.permission_mode;
+        } else if let HubMsg::Request { id, .. } = msg {
+            let change = corra_hub::hub::ThreadChange {
+                settings: Some(mode("plan")),
+                ..Default::default()
+            };
+            hub.change_thread(t, change).await.unwrap();
+            set_up(&mut ws, id).await;
+        }
+    };
+    assert_eq!(given.as_deref(), Some("plan"));
+}
+
+#[tokio::test]
+async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let worker = thread(&hub, &p, m).await;
+    let manager = thread(&hub, &p, m).await;
+    let follower = thread(&hub, &p, m).await;
+    hub.wait_on(manager, vec![worker]).await.unwrap();
+    hub.set_follower(worker, Some(follower)).await;
+    for t in [manager, follower] {
+        hub.set_thread_status(t, ThreadStatus::Starting)
+            .await
+            .unwrap();
+    }
+    hub.send(worker, text("go"), None, false).await.unwrap();
+    fake.asked_to_wake().await;
+    hub.interrupt(worker).await.unwrap();
+    for t in [manager, follower] {
+        crate::until(&hub, "word of the stop", || async {
+            hub.queued(t)
+                .await
+                .iter()
+                .any(|q| corra_hub::hub::input_text(&q.input).contains("stopped"))
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -1649,10 +1781,7 @@ async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
     };
     hub.append(t, None, now_ms(), started).await.unwrap();
     hub.send(t, text("keep me"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     hub.interrupt(t).await.unwrap_err();
     let kept: Vec<_> = hub
         .deliveries()
@@ -1674,15 +1803,13 @@ async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later(
         .unwrap();
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
-    until("the wake", async || {
-        fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
-    })
-    .await;
+    fake.asked_to_wake().await;
     let unsent = hub.interrupt(t).await.unwrap();
     assert_eq!(unsent.len(), 1);
     *fake.status.lock().unwrap() = ProviderStatus::Gone;
     fake.release.notify_one();
     until("the delivery ending", async || !hub.delivering(t).await).await;
+    crate::all_quiet().await;
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
 }

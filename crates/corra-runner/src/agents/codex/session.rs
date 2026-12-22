@@ -5,13 +5,16 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::child::with_output;
-use super::super::{SessionCmd, SessionCtx, mcp};
-use super::auth::Auth;
+use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
-use super::stream::{Ask, AskKind, State, on_item_completed, tool_view};
-use super::{config_for, is_compact, mode_policy, sandbox_policy, thread_params, user_input};
+use super::stream::{Ask, AskKind, State, on_item_completed, tool_view, windows_of};
+use super::{
+    config_for, is_compact, mode_policy, refused_mode, sandbox_policy, thread_params, user_input,
+};
+
+const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug)]
 struct EndedTurn(String);
@@ -50,6 +53,7 @@ struct Driver {
     thread_id: String,
     native: Native,
     ended: VecDeque<String>,
+    kept: bool,
     stop_asked: bool,
     stopping: bool,
     early: Vec<Msg>,
@@ -63,10 +67,11 @@ struct Driver {
 }
 
 impl Driver {
-    fn msg(&mut self, input: Vec<InputPart>) -> Msg {
+    fn msg(&mut self, msg: Message) -> Msg {
+        let Message { id, input } = msg;
         self.seq += 1;
         Msg {
-            id: uuid::Uuid::now_v7().to_string(),
+            id,
             seq: self.seq,
             input,
             shown: false,
@@ -90,6 +95,10 @@ impl Driver {
 
     fn has_ended(&self, turn: &str) -> bool {
         self.ended.iter().any(|t| t == turn)
+    }
+
+    fn ran(&self, turn: &str) -> bool {
+        self.has_ended(turn) || matches!(&self.native, Native::Active(a) if a == turn)
     }
 
     fn end(&mut self, turn: &str) {
@@ -144,7 +153,6 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
                 mcp::Looks {
                     out: ctx.out.clone(),
                     agent: ctx.spec.agent,
-                    model: ctx.spec.settings.model.clone(),
                     shelf: crate::images::Shelf::here(),
                     parks_images: true,
                 },
@@ -165,7 +173,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     });
     let telemetry_off = super::telemetry_off(&ctx.spec.agent_env, ctx.spec.shared.as_ref());
     let auth = super::auth::auth_for(&ctx.spec.agent_env, ctx.tokens.clone())?;
-    let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, telemetry_off);
+    let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, &auth, telemetry_off);
     crate::agents::session_env_with_thread(&mut cmd, ctx, Some(ctx.spec.thread));
     let rec = crate::agents::record::Recorder::open(
         ctx.spec.thread,
@@ -185,33 +193,6 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     }
 }
 
-fn account_of(ctx: &SessionCtx, rpc: &Rpc) -> Option<String> {
-    if let Some(id) = &rpc.account_id {
-        return corra_proto::usage_account(&[("chatgpt_account_id".into(), id.clone())]);
-    }
-    if let Auth::AccessToken {
-        account_id: Some(id),
-        ..
-    } = &rpc.auth
-    {
-        return corra_proto::usage_account(&[("chatgpt_account_id".into(), id.clone())]);
-    }
-    for group in AgentKind::Codex.logins() {
-        for key in group.iter().filter(|key| !key.on_hub) {
-            if let Some((_, value)) = ctx
-                .spec
-                .agent_env
-                .iter()
-                .rev()
-                .find(|(name, value)| name == key.var && !value.trim().is_empty())
-            {
-                return corra_proto::usage_account(&[(key.var.to_string(), value.clone())]);
-            }
-        }
-    }
-    None
-}
-
 async fn talk(
     ctx: &mut SessionCtx,
     rpc: &mut Rpc,
@@ -223,6 +204,7 @@ async fn talk(
         thread_id: String::new(),
         native: Native::None,
         ended: VecDeque::new(),
+        kept: false,
         stop_asked: false,
         stopping: false,
         early: vec![],
@@ -234,8 +216,8 @@ async fn talk(
         kids: Kids::default(),
         current: current.clone(),
     };
-    if let Some(input) = ctx.initial.take() {
-        driver.reserved = Some(driver.msg(input));
+    if let Some(msg) = ctx.initial.take() {
+        driver.reserved = Some(driver.msg(msg));
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
@@ -272,13 +254,7 @@ async fn start(
         mcp_servers,
     );
     let instructions = crate::agents::runtime_context(ctx);
-    let params = thread_params(
-        &ctx.spec.settings,
-        &ctx.cwd,
-        &instructions,
-        config,
-        &ctx.out,
-    );
+    let params = thread_params(&ctx.spec.settings, &ctx.cwd, &instructions, config)?;
     let label = "Codex";
     let opened: Result<Value> = if let Some(id) = &ctx.spec.resume_session {
         let mut p = params.clone();
@@ -286,9 +262,7 @@ async fn start(
         p["excludeTurns"] = json!(true);
         match rpc.call("thread/resume", p).await? {
             Ok(r) => Ok(r),
-            Err((_, m)) => bail!(
-                "{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     } else if let Some(fork) = &ctx.spec.fork_of {
         let mut p = params.clone();
@@ -299,9 +273,7 @@ async fn start(
         }
         match rpc.call("thread/fork", p).await? {
             Ok(r) => Ok(r),
-            Err((_, m)) => bail!(
-                "{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again."
-            ),
+            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     } else {
         match rpc.call("thread/start", params).await? {
@@ -331,13 +303,24 @@ async fn start(
                 .and_then(|m| m["model"].as_str().map(String::from));
         }
     }
-    if let Ok(Ok(limits)) = rpc.call("account/rateLimits/read", json!({})).await
-        && let Some(usage) = super::stream::windows_of(&limits, account_of(ctx, rpc))
-    {
+    read_limits(ctx, rpc, st).await?;
+    driver.kept = ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some();
+    announce(ctx, st, driver);
+    Ok(())
+}
+
+async fn read_limits(ctx: &SessionCtx, rpc: &mut Rpc, st: &mut State) -> Result<()> {
+    if let Ok(limits) = rpc.call("account/rateLimits/read", json!({})).await? {
+        show_limits(ctx, st, &limits, true);
+    }
+    Ok(())
+}
+
+fn show_limits(ctx: &SessionCtx, st: &mut State, snapshot: &Value, complete: bool) {
+    if let Some(usage) = windows_of(snapshot, complete) {
+        st.limits.read(&usage.windows, complete);
         ctx.out.usage(usage);
     }
-    announce(ctx, rpc, st, driver);
-    Ok(())
 }
 
 async fn start_failed(
@@ -350,11 +333,13 @@ async fn start_failed(
     if reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
+    let lost = e.is::<SessionLost>();
     let text = format!("{e:#}");
     if let Some(msg) = reserved {
         start_turn(ctx, st, msg.id, msg.input);
     }
     give_back_all(ctx, st, driver);
+    st.turns.session_lost = lost;
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     ctx.out.status(ThreadStatus::Error);
     Err(EndedTurn(text).into())
@@ -417,7 +402,10 @@ fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
     }
 }
 
-fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
+fn announce(ctx: &SessionCtx, st: &State, driver: &Driver) {
+    if !driver.kept {
+        return;
+    }
     let current_model = st
         .model
         .clone()
@@ -432,7 +420,6 @@ fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
                 .and_then(|c| c.efforts.clone())
         })
         .unwrap_or_default();
-    let _ = rpc;
     ctx.out.event(Event::Session {
         session_id: driver.thread_id.clone(),
         model: current_model,
@@ -449,7 +436,7 @@ fn announce(ctx: &SessionCtx, rpc: &Rpc, st: &State, driver: &Driver) {
 
 fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
     st.failed = None;
-    st.last_usage = None;
+    st.limited = false;
     st.began = Some(std::time::Instant::now());
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }
@@ -486,20 +473,33 @@ async fn prompt(
         driver.pending.insert(id, RpcKind::Compact);
         return Ok(());
     }
-    let (approval, sandbox, _) = mode_policy(st.settings.permission_mode.as_deref());
+    let policy = mode_policy(st.settings.permission_mode.as_deref()).ok_or_else(|| {
+        anyhow!(
+            "{}",
+            refused_mode(st.settings.permission_mode.as_deref()).unwrap_or_default()
+        )
+    })?;
     let mut params = json!({
         "threadId": driver.thread_id,
-        "input": user_input(input),
-        "approvalPolicy": approval,
-        "sandboxPolicy": sandbox_policy(sandbox, &ctx.cwd),
+        "input": user_input(input, &crate::images::Shelf::here()),
+        "approvalPolicy": policy.approval,
+        "approvalsReviewer": policy.reviewer,
+        "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd, &ctx.extra_dirs),
     });
-    if let Some(m) = &st.settings.model {
-        params["model"] = json!(m);
-    } else if let Some(m) = &st.model {
+    let model = st.settings.model.clone().or_else(|| st.model.clone());
+    if let Some(m) = &model {
         params["model"] = json!(m);
     }
     if let Some(e) = &st.settings.effort {
-        params["effort"] = json!(e);
+        let offered: Vec<String> = model
+            .as_ref()
+            .and_then(|m| st.models.iter().find(|c| &c.id == m))
+            .and_then(|c| c.efforts.as_ref())
+            .map(|list| list.iter().map(|c| c.id.clone()).collect())
+            .unwrap_or_default();
+        let effort =
+            corra_proto::settings::nearest_effort(e, &offered).unwrap_or_else(|| e.clone());
+        params["effort"] = json!(effort);
     }
     let id = rpc.request("turn/start", params).await?;
     driver.pending.insert(id, RpcKind::TurnStart);
@@ -522,7 +522,7 @@ async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -
             "turn/steer",
             json!({
                 "threadId": driver.thread_id,
-                "input": user_input(&msg.input),
+                "input": user_input(&msg.input, &crate::images::Shelf::here()),
                 "expectedTurnId": expected,
                 "clientUserMessageId": msg.id,
             }),
@@ -556,9 +556,9 @@ async fn on_send(
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
-    input: Vec<InputPart>,
+    msg: Message,
 ) -> Result<()> {
-    let msg = driver.msg(input);
+    let msg = driver.msg(msg);
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
             return begin(ctx, rpc, st, driver, msg).await;
@@ -637,11 +637,23 @@ async fn on_command(
     cmd: SessionCmd,
 ) -> Result<bool> {
     match cmd {
-        SessionCmd::Send { input, settings } => {
+        SessionCmd::Send {
+            id,
+            input,
+            settings,
+        } => {
+            let msg = Message { id, input };
+            if let Some(text) = settings
+                .as_ref()
+                .and_then(|s| refused_mode(s.permission_mode.as_deref()))
+            {
+                refuse(ctx, st, driver, msg, text);
+                return Ok(true);
+            }
             if let Some(s) = settings {
                 apply_settings(ctx, rpc, st, driver, s).await;
             }
-            on_send(ctx, rpc, st, driver, input).await?;
+            on_send(ctx, rpc, st, driver, msg).await?;
         }
         SessionCmd::Interrupt => on_interrupt(ctx, rpc, st, driver).await?,
         SessionCmd::Respond { request, response } => {
@@ -649,6 +661,10 @@ async fn on_command(
             asks_moved(ctx, rpc, st, driver).await?;
         }
         SessionCmd::Settings(s) => {
+            if let Some(text) = refused_mode(s.permission_mode.as_deref()) {
+                ctx.out.notice(NoticeLevel::Error, text);
+                return Ok(true);
+            }
             apply_settings(ctx, rpc, st, driver, s).await;
             asks_moved(ctx, rpc, st, driver).await?;
         }
@@ -661,6 +677,18 @@ async fn on_command(
         SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
+}
+
+fn refuse(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, msg: Message, text: String) {
+    let msg = driver.msg(msg);
+    if st.turns.is_open() {
+        ctx.out.notice(NoticeLevel::Error, text);
+        give_back(ctx, st, msg);
+        return;
+    }
+    start_turn(ctx, st, msg.id, msg.input);
+    finish_turn(ctx, st, TurnOutcome::Failed, Some(text));
+    ctx.out.status(ThreadStatus::Error);
 }
 
 async fn asks_moved(
@@ -726,7 +754,7 @@ async fn apply_settings(
     st.settings.merge(&s);
     if changed != AgentSettings::default() {
         ctx.out.event(Event::SettingsChanged { settings: changed });
-        announce(ctx, rpc, st, driver);
+        announce(ctx, st, driver);
     }
     if st.settings.permission_mode.as_deref() == Some("bypassPermissions") {
         let ids: Vec<String> = st
@@ -786,12 +814,24 @@ async fn answer(
 }
 
 fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
+    finish_turn_at(ctx, st, outcome, error, None, None);
+}
+
+fn finish_turn_at(
+    ctx: &SessionCtx,
+    st: &mut State,
+    outcome: TurnOutcome,
+    error: Option<String>,
+    anchor: Option<String>,
+    resets_at: Option<i64>,
+) {
     st.close_text(ctx);
+    st.retries = 0;
     let failed = outcome == TurnOutcome::Failed;
     st.complete_open_tools(ctx, failed);
     let usage = st.usage();
     st.turns
-        .end(&ctx.out, outcome, Some(usage), error, None, None);
+        .end(&ctx.out, outcome, Some(usage), error, anchor, resets_at);
 }
 
 async fn settle(
@@ -824,9 +864,6 @@ async fn on_message(
     match (method.as_deref(), id) {
         (Some("account/chatgptAuthTokens/refresh"), Some(id)) => match rpc.auth.refresh().await {
             Ok(creds) => {
-                if creds.account_id.is_some() {
-                    rpc.account_id = creds.account_id.clone();
-                }
                 rpc.reply(&id, super::auth::refresh_result(&creds)).await?;
             }
             Err(e) => rpc.reply_error(&id, -32000, &e).await?,
@@ -968,7 +1005,7 @@ async fn on_reply(
                 && st.turns.is_open()
             {
                 driver.end(&turn);
-                ended_turn(ctx, st, driver, TurnOutcome::Interrupted, None);
+                ended_turn(ctx, st, driver, TurnOutcome::Interrupted, None, None);
             } else {
                 ctx.out.notice(
                     NoticeLevel::Warning,
@@ -985,7 +1022,7 @@ async fn on_reply(
             }
             if st.turns.is_open() {
                 let failed = st.failed.clone();
-                ended_turn(ctx, st, driver, TurnOutcome::Failed, failed);
+                ended_turn(ctx, st, driver, TurnOutcome::Failed, failed, None);
             } else {
                 driver.native = Native::None;
             }
@@ -1000,8 +1037,12 @@ fn ended_turn(
     driver: &mut Driver,
     outcome: TurnOutcome,
     error: Option<String>,
+    resets_at: Option<i64>,
 ) {
-    driver.native = Native::None;
+    let anchor = match std::mem::replace(&mut driver.native, Native::None) {
+        Native::Active(turn) => Some(turn),
+        Native::Awaiting | Native::None => None,
+    };
     driver.stop_asked = false;
     driver.stopping = false;
     let early = std::mem::take(&mut driver.early);
@@ -1009,7 +1050,7 @@ fn ended_turn(
         driver.hold(m);
     }
     let failed = error.is_some();
-    finish_turn(ctx, st, outcome, error);
+    finish_turn_at(ctx, st, outcome, error, anchor, resets_at);
     driver.after = Some(if failed {
         ThreadStatus::Error
     } else {
@@ -1050,6 +1091,10 @@ async fn turn_started(
     let Some(turn) = params["turn"]["id"].as_str() else {
         return Ok(());
     };
+    if !driver.kept {
+        driver.kept = true;
+        announce(ctx, st, driver);
+    }
     if driver.has_ended(turn) {
         return Ok(());
     }
@@ -1057,7 +1102,7 @@ async fn turn_started(
         Native::Awaiting => known(rpc, st, driver, turn).await?,
         Native::None if !st.turns.is_open() => {
             st.failed = None;
-            st.last_usage = None;
+            st.limited = false;
             st.began = Some(std::time::Instant::now());
             driver.after = None;
             driver.kids.resume();
@@ -1070,16 +1115,35 @@ async fn turn_started(
     Ok(())
 }
 
-fn turn_completed(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, params: &Value) {
+fn hit_limit(error: &Value) -> bool {
+    error["codexErrorInfo"] == "usageLimitExceeded"
+}
+
+async fn limit_reset(ctx: &SessionCtx, rpc: &mut Rpc, st: &mut State) -> Result<Option<i64>> {
+    if st.limits.reset().is_none()
+        && let Ok(read) = tokio::time::timeout(LIMITS_WAIT, read_limits(ctx, rpc, st)).await
+    {
+        read?;
+    }
+    Ok(st.limits.reset())
+}
+
+async fn turn_completed(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    params: &Value,
+) -> Result<()> {
     let turn = &params["turn"];
     if turn["status"] == "inProgress" {
-        return;
+        return Ok(());
     }
     let Some(id) = turn["id"].as_str() else {
-        return;
+        return Ok(());
     };
     if driver.has_ended(id) {
-        return;
+        return Ok(());
     }
     let ours = match &driver.native {
         Native::Active(a) => a == id,
@@ -1087,9 +1151,10 @@ fn turn_completed(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, params:
         Native::None => false,
     };
     if !ours || !st.turns.is_open() {
-        return;
+        return Ok(());
     }
     driver.end(id);
+    let limited = st.limited || hit_limit(&turn["error"]);
     let error = turn["error"]["message"]
         .as_str()
         .map(String::from)
@@ -1102,7 +1167,31 @@ fn turn_completed(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, params:
         Some("interrupted") => (TurnOutcome::Interrupted, None),
         _ => (TurnOutcome::Completed, None),
     };
-    ended_turn(ctx, st, driver, outcome, error);
+    let resets_at = if limited && outcome == TurnOutcome::Failed {
+        limit_reset(ctx, rpc, st).await?
+    } else {
+        None
+    };
+    ended_turn(ctx, st, driver, outcome, error, resets_at);
+    Ok(())
+}
+
+fn count_tokens(ctx: &SessionCtx, st: &mut State, driver: &Driver, params: &Value) {
+    let usage = &params["tokenUsage"];
+    let turn = params["turnId"].as_str().unwrap_or_default();
+    if let Some(child) = driver.child_of(params) {
+        let model = driver.kids.model(child).unwrap_or_else(|| st.model_now());
+        let running = driver.kids.runs(child, turn);
+        st.meter.read(child, usage, &model, running);
+        return;
+    }
+    let model = st.model_now();
+    st.meter
+        .read(&driver.thread_id, usage, &model, driver.ran(turn));
+    if let Some(now) = usage["last"]["totalTokens"].as_u64().filter(|n| *n > 0) {
+        st.context = Some(now);
+        ctx.out.context(now, usage["modelContextWindow"].as_u64());
+    }
 }
 
 async fn on_notification(
@@ -1133,9 +1222,17 @@ async fn on_notification(
         return Ok(());
     }
     if method == "account/rateLimits/updated" {
-        if let Some(usage) = super::stream::windows_of(params, account_of(ctx, rpc)) {
-            ctx.out.usage(usage);
-        }
+        show_limits(ctx, st, params, false);
+        return Ok(());
+    }
+    if method == "account/login/completed" && params["success"] == false {
+        let why = params["error"].as_str().unwrap_or("no reason given");
+        ctx.out
+            .notice(NoticeLevel::Error, rpc.auth.login_refused(why));
+        return Ok(());
+    }
+    if method == "thread/tokenUsage/updated" {
+        count_tokens(ctx, st, driver, params);
         return Ok(());
     }
     if let Some(child) = driver.child_of(params) {
@@ -1151,24 +1248,13 @@ async fn on_notification(
     match method {
         "turn/started" => return turn_started(ctx, rpc, st, driver, params).await,
         "turn/completed" => {
-            turn_completed(ctx, st, driver, params);
+            turn_completed(ctx, rpc, st, driver, params).await?;
             return settle(ctx, rpc, st, driver).await;
         }
         "thread/name/updated" => {
             if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
                 ctx.out.title(name.trim());
             }
-            return Ok(());
-        }
-        "thread/tokenUsage/updated" => {
-            let usage = &params["tokenUsage"];
-            if st.turns.is_open() && driver.owns(params) {
-                st.last_usage = Some(usage["last"].clone());
-            }
-            ctx.out.context(
-                usage["total"]["totalTokens"].as_u64().unwrap_or(0),
-                usage["modelContextWindow"].as_u64(),
-            );
             return Ok(());
         }
         "warning" | "configWarning" => {
@@ -1194,6 +1280,7 @@ async fn on_notification(
             if let Some(turn) = st.turns.open().cloned() {
                 driver.kids.adopt(ctx, &turn, &params["item"]);
             }
+            st.retries = 0;
             on_item_completed(ctx, st, &params["item"]);
         }
         "item/agentMessage/delta" | "item/plan/delta" => {
@@ -1215,9 +1302,21 @@ async fn on_notification(
                 .unwrap_or("Codex reported an error")
                 .to_string();
             if params["willRetry"] == true {
-                ctx.out.notice(NoticeLevel::Warning, message);
+                st.retries += 1;
+                if st.retries == 2 {
+                    let why = params["error"]["additionalDetails"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("\n\n{s}"))
+                        .unwrap_or_default();
+                    ctx.out.notice(
+                        NoticeLevel::Warning,
+                        format!("Codex lost its connection to OpenAI and keeps retrying.{why}"),
+                    );
+                }
             } else {
                 st.failed = Some(message);
+                st.limited = hit_limit(&params["error"]);
             }
         }
         _ => {}
@@ -1237,7 +1336,8 @@ fn on_item_started(ctx: &SessionCtx, st: &mut State, item: &Value) {
         "reasoning" => {
             st.reasoning.entry(id).or_default();
         }
-        "userMessage" | "hookPrompt" | "contextCompaction" | "subAgentActivity" => {}
+        "contextCompaction" => st.compacted_from = st.context,
+        "userMessage" | "hookPrompt" | "subAgentActivity" => {}
         _ => {
             if let Some(view) = tool_view(item) {
                 let turn = st.current_turn(ctx);

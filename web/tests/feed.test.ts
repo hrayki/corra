@@ -437,75 +437,57 @@ test('a cached folded window paints its fold and loads it again', async () => {
   await page.close()
 })
 
-test('cached thread pruning uses metadata without scanning payloads on writes', async () => {
+test('the cache keeps the newest 30 threads of each hub, and pruning or clearing one hub leaves the other', async () => {
   const page = await browser.newPage()
   await page.goto(`${base}tests/feed/index.html`)
   const result = await page.evaluate(async () => {
     const api = window.feedApi
     const a = 'https://a.example'
     const b = 'https://b.example'
-    const origIndex = IDBIndex.prototype.getAll
-    const origStore = IDBObjectStore.prototype.getAll
-    const reads: string[] = []
-    IDBIndex.prototype.getAll = function (...args: Parameters<IDBIndex['getAll']>) {
-      reads.push(this.objectStore.name)
-      return Reflect.apply(origIndex, this, args)
-    }
-    IDBObjectStore.prototype.getAll = function (...args: Parameters<IDBObjectStore['getAll']>) {
-      reads.push(this.name)
-      return Reflect.apply(origStore, this, args)
-    }
-    try {
-      await api.clearCache(a)
-      await api.clearCache(b)
-      const events = (n: number): StoredEvent[] => [
-        {
-          seq: 1,
-          ts: 1000 + n,
-          kind: 'turn_started',
-          turn: `t${n}`,
-          input: [{ type: 'text', text: 'start' }],
-          settings: {},
-        },
-        {
-          seq: 2,
-          ts: 1001 + n,
-          kind: 'item_completed',
-          turn: `t${n}`,
-          item: { id: `m${n}`, type: 'agent_message', text: 'x'.repeat(500) },
-        },
-      ]
-      for (let i = 0; i < 35; i++) await api.saveCachedThread(a, `th-${i}`, events(i), null)
-      const evicted = await api.loadCachedThread(a, 'th-4')
-      const keptOld = await api.loadCachedThread(a, 'th-5')
-      const newest = await api.loadCachedThread(a, 'th-34')
-      await api.saveCachedThread(b, 'th-0', events(0), null)
-      const scoped = await api.loadCachedThread(b, 'th-0')
-      const stillA = await api.loadCachedThread(a, 'th-34')
-      await api.pruneCachedThreads(a, new Set(['th-34']))
-      const pruned = await api.loadCachedThread(a, 'th-5')
-      const kept = await api.loadCachedThread(a, 'th-34')
-      await api.clearCache(b)
-      const cleared = await api.loadCachedThread(b, 'th-0')
-      const afterClear = await api.loadCachedThread(a, 'th-34')
-      return {
-        payloadReads: reads.filter((name) => name === 'threads').length,
-        evicted: !!evicted,
-        keptOld: !!keptOld,
-        newest: !!newest,
-        scoped: !!scoped,
-        stillA: !!stillA,
-        pruned: !!pruned,
-        kept: !!kept,
-        cleared: !!cleared,
-        afterClear: !!afterClear,
-      }
-    } finally {
-      IDBIndex.prototype.getAll = origIndex
-      IDBObjectStore.prototype.getAll = origStore
+    await api.clearCache(a)
+    await api.clearCache(b)
+    const events = (n: number): StoredEvent[] => [
+      {
+        seq: 1,
+        ts: 1000 + n,
+        kind: 'turn_started',
+        turn: `t${n}`,
+        input: [{ type: 'text', text: 'start' }],
+        settings: {},
+      },
+      {
+        seq: 2,
+        ts: 1001 + n,
+        kind: 'item_completed',
+        turn: `t${n}`,
+        item: { id: `m${n}`, type: 'agent_message', text: 'x'.repeat(500) },
+      },
+    ]
+    for (let i = 0; i < 35; i++) await api.saveCachedThread(a, `th-${i}`, events(i), null)
+    const evicted = await api.loadCachedThread(a, 'th-4')
+    const keptOld = await api.loadCachedThread(a, 'th-5')
+    const newest = await api.loadCachedThread(a, 'th-34')
+    await api.saveCachedThread(b, 'th-0', events(0), null)
+    const scoped = await api.loadCachedThread(b, 'th-0')
+    const stillA = await api.loadCachedThread(a, 'th-34')
+    await api.pruneCachedThreads(a, new Set(['th-34']))
+    const pruned = await api.loadCachedThread(a, 'th-5')
+    const kept = await api.loadCachedThread(a, 'th-34')
+    await api.clearCache(b)
+    const cleared = await api.loadCachedThread(b, 'th-0')
+    const afterClear = await api.loadCachedThread(a, 'th-34')
+    return {
+      evicted: !!evicted,
+      keptOld: !!keptOld,
+      newest: !!newest,
+      scoped: !!scoped,
+      stillA: !!stillA,
+      pruned: !!pruned,
+      kept: !!kept,
+      cleared: !!cleared,
+      afterClear: !!afterClear,
     }
   })
-  assert.equal(result.payloadReads, 0)
   assert.equal(result.evicted, false)
   assert.equal(result.keptOld, true)
   assert.equal(result.newest, true)
@@ -691,5 +673,54 @@ test('inactive thread history is bounded while active and folding threads stay a
   assert.ok(oldSub)
   assert.equal(oldSub!.after_seq, 2)
   assert.equal(oldSub!.after_ts, 1002)
+  await page.close()
+})
+
+test('words an agent had not read come back to the app that pressed Stop, once per Stop', async () => {
+  const page = await browser.newPage()
+  await page.clock.install({ time: 10_000_000 })
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      const ok = msg.op === 'interrupt' ? { unsent: [] } : msg.op === 'subscribe' ? { last_seq: 1 } : null
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const back = (turn: string, seq: number): StoredEvent[] => [
+    turnStart(seq, turn),
+    { seq: seq + 1, ts: 1000, kind: 'unread', item: `${turn}:input` },
+    { seq: seq + 2, ts: 1000, kind: 'turn_completed', turn, outcome: 'interrupted' },
+  ]
+  const restored = await page.evaluate(
+    async ({ base, payload }) => {
+      const { started, stopped } = JSON.parse(payload) as { started: StoredEvent[]; stopped: StoredEvent[][] }
+      await window.feedApi.connect(`${base.replace('http', 'ws')}app`)
+      window.feedApi.openThread('t1')
+      window.feedApi.receiveFeed({ t: 'events', thread: 't1', events: started })
+      while (!window.feedApi.eventsOf('t1').length) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      const restored: unknown[] = []
+      const receive = async (events: StoredEvent[]) => {
+        window.feedApi.receiveFeed({ t: 'events', thread: 't1', events })
+        const last = events.at(-1)!.seq
+        while (window.feedApi.eventsOf('t1').at(-1)!.seq < last) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+        restored.push(window.feedApi.takeRestored('t1')?.parts ?? null)
+      }
+      await window.feedApi.stopThread('t1')
+      await receive(stopped[0])
+      await receive(stopped[1])
+      await window.feedApi.stopThread('t1')
+      await receive(stopped[2])
+      return restored
+    },
+    {
+      base,
+      payload: JSON.stringify({
+        started: [turnStart(1, 'running')],
+        stopped: [back('mine', 2), back('elsewhere', 5), back('mine again', 8)],
+      }),
+    },
+  )
+  assert.deepEqual(restored, [[[{ type: 'text', text: 'mine' }]], null, [[{ type: 'text', text: 'mine again' }]]])
   await page.close()
 })

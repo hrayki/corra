@@ -81,6 +81,54 @@ def child_command(rid, child, child_turn):
 def big_usage():
     b={"totalTokens":9000000,"inputTokens":8999000,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":1000,"reasoningOutputTokens":0}
     return {"total":b,"last":b,"modelContextWindow":272000}
+def tokens(tid, turn, total, last, estimate=0):
+    def b(t):
+        i, c, o, r = t
+        return {"totalTokens":i+o,"inputTokens":i,"cachedInputTokens":c,"cacheWriteInputTokens":0,"outputTokens":o,"reasoningOutputTokens":r}
+    last = b(last)
+    if estimate: last["totalTokens"] = estimate
+    notif("thread/tokenUsage/updated",{"threadId":tid,"turnId":turn,"tokenUsage":{"total":b(total),"last":last,"modelContextWindow":272000}})
+def spend_turn():
+    tokens("thread-1","turn-old",(100000,60000,2000,1000),(30000,20000,500,200))
+    began("thread-1","turn-1")
+    tokens("thread-1","turn-1",(110000,64000,3000,1400),(10000,4000,1000,400))
+    tokens("thread-1","turn-1",(110000,64000,3000,1400),(10000,4000,1000,400))
+    spawn("turn-1","col-1","child-1","child-turn-1")
+    tokens("child-1","child-turn-1",(5000,1000,300,100),(5000,1000,300,100))
+    tokens("child-1","child-turn-1",(12000,5000,700,200),(7000,4000,400,100))
+    ended("child-1","child-turn-1")
+    tokens("thread-1","turn-1",(122000,74000,3500,1500),(12000,10000,500,100))
+    item("thread-1","turn-1","completed",msg_item("msg-1","all done"))
+    ended("thread-1","turn-1")
+def spend_compact():
+    began("thread-1","turn-2")
+    item("thread-1","turn-2","started",{"type":"contextCompaction","id":"compact-1"})
+    tokens("thread-1","turn-2",(122000,74000,3500,1500),(12000,10000,500,100))
+    tokens("thread-1","turn-2",(135000,80000,4500,1500),(13000,6000,1000,0))
+    tokens("thread-1","turn-2",(135000,80000,4500,1500),(0,0,0,0),6963)
+    item("thread-1","turn-2","completed",{"type":"contextCompaction","id":"compact-1"})
+    ended("thread-1","turn-2")
+def limited():
+    began("thread-1","turn-1")
+    hit = snapshot()
+    hit["primary"]["usedPercent"] = 100
+    hit["secondary"] = None
+    hit["rateLimitReachedType"] = "rate_limit_reached"
+    notif("account/rateLimits/updated",{"rateLimits":hit})
+    e = {"message":"You've hit your usage limit.","codexErrorInfo":"usageLimitExceeded","additionalDetails":None}
+    notif("error",{"threadId":"thread-1","turnId":"turn-1","willRetry":False,"error":e})
+    ended("thread-1","turn-1","failed",e)
+def drop_connection(times):
+    for n in range(times):
+        e = {"message":"Reconnecting... %d/5"%(n+1),"codexErrorInfo":"other","additionalDetails":"stream disconnected before completion"}
+        notif("error",{"threadId":"thread-1","turnId":"turn-1","willRetry":True,"error":e})
+def reconnecting():
+    began("thread-1","turn-1")
+    drop_connection(1)
+    item("thread-1","turn-1","completed",msg_item("msg-1","back"))
+    drop_connection(4)
+    item("thread-1","turn-1","completed",msg_item("msg-2","back again"))
+    ended("thread-1","turn-1")
 def children():
     began("thread-1","turn-1")
     spawn("turn-1","col-1","child-1","child-turn-1")
@@ -139,6 +187,7 @@ def wake_spawn():
     ended("child-5","child-turn-5")
     item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
     ended("thread-1","turn-wake")
+log({"argv": sys.argv[1:]})
 state = {"awaiting": None, "n": 0, "active": None}
 for line in sys.stdin:
     line = line.strip()
@@ -161,6 +210,8 @@ for line in sys.stdin:
             child_command(9401,"child-9","child-turn-9b")
         elif rid == 9401:
             said("child-9","child-turn-9b","msg-2","heard back")
+        elif rid == 9301:
+            notif("thread/name/updated",{"threadId":"thread-1","threadName":"late request answered"})
         continue
     m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
     def result(r, mid=mid):
@@ -172,7 +223,7 @@ for line in sys.stdin:
     elif m == "account/login/start":
         result({"type": p.get("type")})
     elif m == "account/read":
-        acct = None if scenario == "local_none" else {"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":None}
+        acct = None if scenario in ("local_none", "local_provider") else {"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":None}
         result({"account":acct,"userId":"u1","requiresOpenaiAuth":scenario=="local_none"})
     elif m == "thread/resume":
         if scenario == "resume_fail": error(-32000, "no such thread")
@@ -187,6 +238,13 @@ for line in sys.stdin:
         result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
     elif m == "account/rateLimits/read":
         result({"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None})
+    elif m == "turn/start" and scenario == "numbered":
+        state["n"] += 1
+        turn = "turn-%d" % state["n"]
+        result({"turn":turn_of(turn,"inProgress")}, mid)
+        began("thread-1", turn)
+        said("thread-1", turn, "msg-" + turn, "done " + turn)
+        ended("thread-1", turn)
     elif m == "turn/start" and scenario in ("late_start", "steer_race", "compact_hold"):
         state["n"] += 1
         turn = "turn-%d" % state["n"]
@@ -228,6 +286,15 @@ for line in sys.stdin:
             basic_items()
             notif("item/completed",{"threadId":"thread-1","turnId":"turn-1","completedAtMs":13,"item":{"type":"contextCompaction","id":"compact-auto"}})
             complete_turn()
+        elif scenario == "login_fails_late":
+            notif("account/login/completed",{"loginId":None,"success":False,"error":"workspace routing discovery unauthorized (401)","onboardingEntrypoint":None})
+            basic_items(); complete_turn()
+        elif scenario == "spend":
+            spend_turn()
+        elif scenario == "limited":
+            limited()
+        elif scenario == "reconnecting":
+            reconnecting()
         elif scenario == "children":
             children()
         elif scenario == "child_ask":
@@ -321,6 +388,9 @@ for line in sys.stdin:
             error(-32000, "compact boom")
             continue
         result({})
+        if scenario == "spend":
+            spend_compact()
+            continue
         began("thread-1","turn-compact")
         notif("item/started",{"threadId":"thread-1","turnId":"turn-compact","startedAtMs":1,"item":{"type":"contextCompaction","id":"compact-1"}})
         notif("item/completed",{"threadId":"thread-1","turnId":"turn-compact","completedAtMs":2,"item":{"type":"contextCompaction","id":"compact-1"}})

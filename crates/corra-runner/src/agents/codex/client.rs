@@ -15,12 +15,20 @@ pub struct Rpc {
     next: u64,
     pub early: VecDeque<Value>,
     pub auth: Auth,
-    pub account_id: Option<String>,
 }
 
-pub fn command(bin: &Path, cwd: &Path, env: &[(String, String)], telemetry_off: bool) -> Command {
+pub fn command(
+    bin: &Path,
+    cwd: &Path,
+    env: &[(String, String)],
+    auth: &Auth,
+    telemetry_off: bool,
+) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("app-server");
+    if !matches!(auth, Auth::Local) {
+        cmd.args(["-c", "cli_auth_credentials_store=\"ephemeral\""]);
+    }
     if telemetry_off {
         cmd.args([
             "-c",
@@ -52,7 +60,6 @@ impl Rpc {
             next: 0,
             early: VecDeque::new(),
             auth,
-            account_id: None,
         })
     }
 
@@ -128,12 +135,7 @@ impl Rpc {
     async fn answer_refresh(&mut self, msg: &Value) -> Result<()> {
         let id = msg["id"].clone();
         match self.auth.refresh().await {
-            Ok(creds) => {
-                if creds.account_id.is_some() {
-                    self.account_id = creds.account_id.clone();
-                }
-                self.reply(&id, super::auth::refresh_result(&creds)).await
-            }
+            Ok(creds) => self.reply(&id, super::auth::refresh_result(&creds)).await,
             Err(e) => self.reply_error(&id, -32000, &e).await,
         }
     }
@@ -179,14 +181,13 @@ pub async fn authenticate(rpc: &mut Rpc) -> Result<()> {
             .call("account/read", json!({ "refreshToken": false }))
             .await?
             .map_err(|(_, m)| anyhow!("{m}"))?;
-        if account["account"].is_null() {
+        if account["account"].is_null() && account["requiresOpenaiAuth"] != false {
             return Err(SignedOut(super::SIGN_IN.into()).into());
         }
         return Ok(());
     }
     let auth = rpc.auth.clone();
-    let (params, account_id) = auth.login_params().await?;
-    rpc.account_id = account_id;
+    let params = auth.login_params().await?;
     match rpc.call("account/login/start", params).await? {
         Ok(_) => Ok(()),
         Err((_, m)) => bail!("{}", auth.login_refused(&m)),
@@ -201,7 +202,8 @@ pub async fn open(
 ) -> Result<Rpc> {
     let bin = installed().ok_or_else(|| anyhow!("Codex isn't on this machine"))?;
     let auth = super::auth::auth_for(env, tokens)?;
-    let mut rpc = Rpc::spawn(command(&bin, cwd, env, telemetry_off), auth, None)?;
+    let cmd = command(&bin, cwd, env, &auth, telemetry_off);
+    let mut rpc = Rpc::spawn(cmd, auth, None)?;
     let opened = async {
         initialize(&mut rpc).await?;
         authenticate(&mut rpc).await

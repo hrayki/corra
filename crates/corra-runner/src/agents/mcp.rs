@@ -27,7 +27,6 @@ pub struct Tools {
 pub struct Looks {
     pub out: super::session::Out,
     pub agent: AgentKind,
-    pub model: Option<String>,
     pub shelf: crate::images::Shelf,
     pub parks_images: bool,
 }
@@ -42,7 +41,7 @@ impl Looks {
         use base64::Engine;
         let limits = HarnessInfo::of(self.agent)
             .images
-            .of(self.model.as_deref())
+            .of(self.out.model().as_deref())
             .clone();
         let share = crate::images::share(&limits, &self.out.held(), 1)
             .ok_or_else(|| anyhow!("the conversation already holds as many images as it takes"))?;
@@ -316,7 +315,6 @@ mod tests {
             Looks {
                 out: super::super::session::Out::new(out),
                 agent: AgentKind::Claude,
-                model: None,
                 shelf: crate::images::Shelf::at(dir.path().join("shelf")),
                 parks_images: false,
             },
@@ -390,7 +388,6 @@ mod tests {
         let looks = Looks {
             out: super::super::session::Out::new(out),
             agent: AgentKind::Claude,
-            model: None,
             shelf: crate::images::Shelf::at(dir.path().join("shelf")),
             parks_images: true,
         };

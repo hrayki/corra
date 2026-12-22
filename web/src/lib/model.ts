@@ -343,7 +343,7 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'queue':
       s.queues[m.thread] = m.items
-      s.pending[m.thread] = (s.pending[m.thread] ?? []).filter((p) => !p.queued)
+      s.pending[m.thread] = (s.pending[m.thread] ?? []).filter((p) => !p.queued || !m.items.some((q) => q.id === p.client))
       return
     case 'not_sent': {
       const p = s.pending[m.thread]?.find((x) => x.client === m.client_id)

@@ -7,7 +7,7 @@ import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo, temporaryInUse } from '../../lib/machines'
+import { createPairingCode, isAwake, isPhone, machineLook, projectMachine, seenAgo, temporaryInUse } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
@@ -54,7 +54,7 @@ export function MachinesPage() {
       const m = projectMachine(p)
       if (m) shown.add(m.id)
     }
-    return machines().filter((m) => !pairedIds.has(m.id) && !shown.has(m.id))
+    return machines().filter((m) => !pairedIds.has(m.id) && !shown.has(m.id) && !isPhone(m))
   })
   const awake = () => machines().filter(isAwake).length
   return (
@@ -141,7 +141,6 @@ function IdleMachines() {
   )
 }
 
-const PHONE_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64']
 const phoneSizeLabel = (size: string) => {
   const [cpu, memory] = size.split('x')
   return `${cpu} CPUs, ${memory} GB`
@@ -153,6 +152,8 @@ function Phone() {
   const sizeFlash = useFlash()
   const on = () => state.settings?.phone ?? false
   const size = () => state.settings?.phone_size ?? '4x8'
+  const provider = () => providerOf(state.phone?.provider)
+  const missing = () => !on() && provider()?.connected === false
   const set = async (change: SettingChange, target: ReturnType<typeof useFlash>) => {
     const ok = await run(() => updateSettings(change))
     if (ok) target.flash()
@@ -168,17 +169,21 @@ function Phone() {
               </IconBox>
             }
             title="Android phone"
-            detail="Turning it off deletes the phone machine and its apps."
+            detail={
+              missing()
+                ? `It runs on ${provider()!.label}: add its key in Keys first.`
+                : 'Turning it off deletes the phone machine and its apps.'
+            }
           >
-            <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v }, toggleFlash)} />
+            <Toggle label="Android phone" on={on()} disabled={busy() || missing()} onChange={(v) => void set({ phone: v }, toggleFlash)} />
             <FlashNote show={toggleFlash.on()} />
           </Row>
           <Show when={on()}>
-            <Row title="Size" detail="An Android emulator needs at least 8 GB of memory. 4 CPUs and 8 GB is the default.">
+            <Row title="Size" detail="A new size applies the next time the phone wakes, and keeps its apps.">
               <Menu
                 label="The phone's size"
                 class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint"
-                items={PHONE_SIZES.map((s) => ({
+                items={(state.phone?.sizes ?? []).map((s) => ({
                   label: phoneSizeLabel(s),
                   checked: s === size(),
                   onSelect: () => void set({ phone_size: s }, sizeFlash),

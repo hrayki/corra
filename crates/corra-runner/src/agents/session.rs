@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use anyhow::Result;
 use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ pub struct Out {
     held: Arc<Mutex<HeldImages>>,
     limits: Arc<ImageLimits>,
     parked: Arc<Mutex<Vec<Parked>>>,
+    model: Arc<Mutex<Option<String>>>,
 }
 
 struct Parked {
@@ -37,6 +39,17 @@ impl Out {
             held: Arc::new(Mutex::new(held)),
             limits: Arc::new(limits),
             parked: Arc::default(),
+            model: Arc::default(),
+        }
+    }
+
+    pub fn model(&self) -> Option<String> {
+        self.model.lock().unwrap().clone()
+    }
+
+    pub fn uses_model(&self, model: Option<&String>) {
+        if let Some(m) = model {
+            *self.model.lock().unwrap() = Some(m.clone());
         }
     }
 
@@ -73,6 +86,9 @@ impl Out {
     }
 
     pub fn event(&self, e: Event) {
+        if let Event::Session { model, .. } = &e {
+            self.uses_model(model.as_ref());
+        }
         e.hold_images(&mut self.held.lock().unwrap(), &self.limits);
         self.send(AgentOut::Event(e));
     }
@@ -151,7 +167,6 @@ impl Out {
                 used_tokens: used,
                 window_tokens: window,
             }),
-            rate_limit: None,
             background: None,
             agents: None,
             working: None,
@@ -163,30 +178,11 @@ impl Out {
     pub fn work(&self, work: Vec<BackgroundWork>) {
         self.event(Event::work(work));
     }
-
-    pub fn turn_completed(
-        &self,
-        turn: String,
-        outcome: TurnOutcome,
-        usage: Option<Usage>,
-        error: Option<String>,
-        anchor: Option<String>,
-        resets_at: Option<i64>,
-    ) {
-        self.event(Event::TurnCompleted {
-            turn,
-            outcome,
-            usage,
-            error,
-            anchor,
-            resets_at,
-            summary: None,
-        });
-    }
 }
 
 #[derive(Default)]
 pub struct Turns {
+    pub session_lost: bool,
     open: Option<String>,
     last: Option<String>,
     woken: u64,
@@ -253,7 +249,16 @@ impl Turns {
         resets_at: Option<i64>,
     ) {
         if let Some(turn) = self.open.take() {
-            out.turn_completed(turn, outcome, usage, error, anchor, resets_at);
+            out.event(Event::TurnCompleted {
+                turn,
+                outcome,
+                usage,
+                error,
+                anchor,
+                resets_at,
+                summary: None,
+                session_lost: std::mem::take(&mut self.session_lost),
+            });
         }
     }
 }
@@ -359,15 +364,19 @@ impl Work {
     }
 }
 
+pub fn image_data(i: &ImageRef, shelf: &crate::images::Shelf) -> Result<String> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(shelf.read(&i.sha256)?))
+}
+
 fn image_blocks(
     i: &ImageRef,
     shelf: &crate::images::Shelf,
-    image: &impl Fn(&str, &str) -> Value,
+    image: &impl Fn(&ImageRef, &crate::images::Shelf) -> Result<Value>,
 ) -> Vec<Value> {
-    use base64::Engine;
     let said = |text: String| json!({ "type": "text", "text": text });
-    let bytes = match shelf.read(&i.sha256) {
-        Ok(b) => b,
+    let shown = match image(i, shelf) {
+        Ok(shown) => shown,
         Err(e) => {
             tracing::warn!("couldn't read an image for the agent: {e:#}");
             let name = i.name.as_deref().unwrap_or("An image");
@@ -376,21 +385,20 @@ fn image_blocks(
             ))];
         }
     };
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     let mut out = vec![];
     if let (Some(name), Some(path)) = (&i.name, &i.path) {
         out.push(said(format!(
             "Attached image {name}, its original at {path}:"
         )));
     }
-    out.push(image(&i.media_type, &data));
+    out.push(shown);
     out
 }
 
 pub fn content(
     input: &[InputPart],
     shelf: &crate::images::Shelf,
-    image: impl Fn(&str, &str) -> Value,
+    image: impl Fn(&ImageRef, &crate::images::Shelf) -> Result<Value>,
 ) -> Vec<Value> {
     input
         .iter()

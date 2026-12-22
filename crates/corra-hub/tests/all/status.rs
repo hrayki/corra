@@ -68,6 +68,7 @@ async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutc
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -106,7 +107,7 @@ async fn open(hub: &HubRef, thread: ThreadId, n: usize) -> Vec<String> {
             .collect()
     }
     crate::until(hub, "the requests opening", move || async move {
-        ids(hub, thread).await.len() >= n
+        ids(hub, thread).await.len() >= n && status(hub, thread).await == ThreadStatus::Waiting
     })
     .await;
     ids(hub, thread).await
@@ -128,29 +129,6 @@ async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
         .count()
 }
 
-async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
-    let mut last = sent_notices(hub, thread).await;
-    let mut stable = 0usize;
-    for _ in 0..10_000 {
-        tokio::task::yield_now().await;
-        let now = sent_notices(hub, thread).await;
-        if now != last {
-            last = now;
-            stable = 0;
-            continue;
-        }
-        if hub.delivering(thread).await {
-            stable = 0;
-            continue;
-        }
-        stable += 1;
-        if stable >= 50 {
-            return now;
-        }
-    }
-    last
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_waited() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,11 +144,8 @@ async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_
 
     hub.respond(thread, id, allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
-    assert_eq!(
-        tried_to_send(&hub, thread).await,
-        1,
-        "the queue didn't move"
-    );
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(sent_notices(&hub, thread).await, 1, "the queue didn't move");
     assert!(hub.queued(thread).await.is_empty());
 }
 
@@ -186,7 +161,8 @@ async fn a_yes_after_a_failed_turn_shows_the_error_and_keeps_the_queue() {
     hub.send(thread, text("next"), None, true).await.unwrap();
     hub.respond(thread, id, allow()).await.unwrap();
     assert_eq!(status(&hub, thread).await, ThreadStatus::Error);
-    assert_eq!(tried_to_send(&hub, thread).await, 0);
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(sent_notices(&hub, thread).await, 0);
     assert_eq!(hub.queued(thread).await.len(), 1);
 }
 

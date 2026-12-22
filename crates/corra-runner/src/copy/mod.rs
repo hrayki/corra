@@ -1,3 +1,4 @@
+pub(crate) mod hubs;
 mod schema;
 pub mod store;
 pub mod sync;

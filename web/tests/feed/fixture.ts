@@ -1,5 +1,17 @@
 import { cacheScope, clearCache, loadCachedThread, pruneCachedThreads, saveCachedThread } from '../../src/lib/cache'
-import { addPending, closeThread, dropPending, ensureEvent, eventsOf, foldAt, loadFold, openThread, receiveFeed } from '../../src/lib/feed'
+import {
+  addPending,
+  closeThread,
+  dropPending,
+  ensureEvent,
+  eventsOf,
+  foldAt,
+  loadFold,
+  openThread,
+  receiveFeed,
+  stopThread,
+  takeRestored,
+} from '../../src/lib/feed'
 import { setState, state } from '../../src/lib/state'
 import { call, useConn } from '../../src/lib/transport'
 import { Conn } from '../../src/lib/conn'
@@ -24,6 +36,8 @@ declare global {
       entriesOf: (id: string) => Array<[string, number | string]>
       hasView: (id: string) => boolean
       receiveFeed: typeof receiveFeed
+      stopThread: typeof stopThread
+      takeRestored: typeof takeRestored
       addPending: typeof addPending
       dropPending: typeof dropPending
       call: typeof call
@@ -55,6 +69,8 @@ window.feedApi = {
     ),
   hasView: (id: string) => typeof state.views[id] !== 'undefined',
   receiveFeed,
+  stopThread,
+  takeRestored,
   addPending,
   dropPending,
   call,

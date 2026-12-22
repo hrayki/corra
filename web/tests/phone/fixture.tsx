@@ -56,7 +56,7 @@ setState({
   settings: initialSettings(),
   machines: { [machine.id]: machine },
   threads: { [thread.id]: thread },
-  phone: { enabled: true, user: false, machine: machine.id, holder: thread.id },
+  phone: { enabled: true, user: false, machine: machine.id, holder: thread.id, provider: 'agent37', sizes: ['4x8'] },
 })
 
 const polls = new Set<number>()

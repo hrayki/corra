@@ -978,6 +978,7 @@ async fn a_settled_thread_mid_turn_keeps_the_github_sign_in_away() {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await

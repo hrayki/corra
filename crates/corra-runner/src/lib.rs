@@ -24,6 +24,8 @@ mod skills;
 pub mod sprite;
 pub mod sync;
 pub mod term;
+#[cfg(test)]
+mod testing;
 pub mod tls;
 pub mod tunnel;
 mod update;
@@ -32,4 +34,4 @@ pub mod zipstream;
 
 mod runner;
 
-pub use runner::{Options, run};
+pub use runner::{FIRST_RETRY, Options, run};

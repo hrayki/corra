@@ -26,7 +26,8 @@ struct Fake {
     made: Mutex<u64>,
     senders: Arc<Mutex<HashMap<MachineId, mpsc::UnboundedSender<HubMsg>>>>,
     uploads: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    create_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    create_gate: Mutex<Option<Gate>>,
+    wake_gate: Mutex<Option<Gate>>,
     boot_gate: Arc<Mutex<Option<Gate>>>,
     fail_boot: Arc<AtomicBool>,
     fail_sleep: Arc<AtomicBool>,
@@ -206,7 +207,15 @@ impl Provider for Fake {
     }
 
     async fn wake(&self, _hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
-        self.calls.lock().unwrap().push(format!("wake {sleep_ref}"));
+        let gate = self.wake_gate.lock().unwrap().take();
+        if let Some((started, release)) = gate {
+            started.notify_one();
+            release.notified().await;
+        }
+        self.calls.lock().unwrap().push(format!(
+            "wake {sleep_ref} {} {}",
+            req.size.cpu, req.size.memory_gb
+        ));
         if self.fail_wake.load(Ordering::Relaxed) {
             anyhow::bail!("Agent37 couldn't start the instance");
         }
@@ -310,6 +319,7 @@ pub(super) async fn end_turn(hub: &HubRef, thread: ThreadId) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -559,13 +569,25 @@ async fn the_phone_sleeps_when_idle_wakes_for_the_panel_and_is_deleted_when_off(
         .change_setting(SettingChange::PhoneSize("4x16".into()))
         .await
         .unwrap();
-    assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
-    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Destroyed);
-    assert!(!f.hub.runner_attached(phone_id));
-    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    assert_eq!(
+        start_as(&f, f.machine_a, f.thread_a).await,
+        phone_id,
+        "a new size replaced the phone and its apps"
+    );
+    end_turn(&f.hub, f.thread_a).await;
+    corra_hub::phone::down(&f.hub).await.unwrap();
+    assert_eq!(start_as(&f, f.machine_a, f.thread_a).await, phone_id);
     assert_eq!(
         f.hub.db().machine(phone_id).await.unwrap().unwrap().size,
         "4x16"
+    );
+    assert!(
+        f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "wake agent37-1 4 16")
     );
     end_turn(&f.hub, f.thread_a).await;
     let taken = corra_hub::calls::exec_call(&f.hub, AppCall::PhoneTakeOver)
@@ -843,6 +865,24 @@ async fn a_held_phone_never_sleeps_and_its_turn_end_starts_the_idle_clock() {
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
     assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
+}
+
+#[tokio::test]
+async fn a_sweep_that_sees_the_turn_end_first_starts_the_idle_clock() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
+    f.hub
+        .set_thread_status(f.thread_a, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
+    assert_eq!(corra_hub::phone::status(&f.hub).await.holder, None);
+    assert_eq!(
+        machine_status(&f, phone_id).await,
+        MachineStatus::Connected,
+        "the phone slept the moment its holder's turn ended"
+    );
 }
 
 #[tokio::test]
@@ -1648,6 +1688,32 @@ async fn stopping_the_phone_waits_for_an_in_progress_start_and_cancels_its_boot(
             .iter()
             .any(|m| m.kind.as_deref() == Some("android") && m.status != MachineStatus::Destroyed)
     );
+}
+
+#[tokio::test]
+async fn stopping_the_phone_while_it_wakes_keeps_its_apps() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    end_turn(&f.hub, f.thread_a).await;
+    corra_hub::phone::down(&f.hub).await.unwrap();
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *f.fake.wake_gate.lock().unwrap() = Some((started.clone(), release.clone()));
+    corra_hub::phone::panel_open(&f.hub).await;
+    started.notified().await;
+    let hub = f.hub.clone();
+    let stopping = tokio::spawn(async move { corra_hub::phone::down(&hub).await });
+    for _ in 0..1000 {
+        if stopping.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!stopping.is_finished(), "the stop ran during the wake");
+    release.notify_one();
+    stopping.await.unwrap().unwrap();
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::runner::RunnerRequest;
+use corra_proto::settings;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -36,13 +37,36 @@ async fn named(hub: &HubRef, name: &str) -> Result<MachineId> {
     Ok(m.id)
 }
 
-fn settings_for(caller: &Thread, one: &args::One, agent: AgentKind) -> AgentSettings {
-    let base = crate::tools::child_settings(caller, agent);
-    AgentSettings {
-        model: one.model.clone().or(base.model),
-        effort: one.effort.clone().or(base.effort),
-        ..base
-    }
+async fn settings_for(
+    hub: &HubRef,
+    caller: &Thread,
+    one: &args::One,
+    agent: AgentKind,
+) -> Result<(AgentSettings, Vec<settings::Change>)> {
+    let (base, carried) = if agent == caller.agent {
+        (caller.settings.clone(), vec![])
+    } else {
+        let f = hub
+            .fit_settings(agent, &caller.settings, caller.agent, None)
+            .await?;
+        (f.settings, f.changes)
+    };
+    let carried = carried
+        .into_iter()
+        .filter(|c| match c {
+            settings::Change::Model { .. } => one.model.is_none(),
+            settings::Change::Effort { .. } => one.effort.is_none(),
+            settings::Change::Mode { .. } => true,
+        })
+        .collect();
+    Ok((
+        AgentSettings {
+            model: one.model.clone().or(base.model),
+            effort: one.effort.clone().or(base.effort),
+            ..base
+        },
+        carried,
+    ))
 }
 
 struct Placed {
@@ -173,8 +197,8 @@ async fn start_many(
     let mut ready = vec![];
     for one in &batch.req.threads {
         match start_one(hub, caller, batch, one).await {
-            Ok((t, input)) => {
-                out.push(json!({
+            Ok((t, input, adjusted)) => {
+                let mut started = json!({
                     "thread": t.id,
                     "title": t.title,
                     "agent": t.agent,
@@ -182,7 +206,12 @@ async fn start_many(
                     "folder": t.cwd,
                     "branch": t.worktree.as_ref().map(|w| &w.branch),
                     "fresh": batch.req.workspace == Workspace::Fresh,
-                }));
+                    "permission_mode": t.settings.permission_mode,
+                });
+                if !adjusted.is_empty() {
+                    started["adjusted"] = json!(adjusted);
+                }
+                out.push(started);
                 ready.push((t, input));
             }
             Err(e) => out.push(json!({ "prompt": brief(&one.prompt), "error": format!("{e:#}") })),
@@ -204,10 +233,12 @@ async fn start_one(
     caller: &Thread,
     batch: &StartBatch<'_>,
     one: &args::One,
-) -> Result<(Thread, Vec<InputPart>)> {
+) -> Result<(Thread, Vec<InputPart>, Vec<String>)> {
     let agent = one.agent.unwrap_or(caller.agent);
+    let (settings, carried) = settings_for(hub, caller, one, agent).await?;
     let mut n = NewThread {
-        settings: settings_for(caller, one, agent),
+        settings,
+        carried,
         started_by: Some(caller.id),
         nested: batch.req.under_me,
         ..NewThread::new(batch.project.id, agent)
@@ -253,8 +284,15 @@ async fn start_one(
         text: one.prompt.clone(),
     }];
     let made = n.worktree.clone().zip(n.machine);
+    let unlisted = match &one.model {
+        Some(model) => hub.unlisted_model(agent, model).await,
+        None => None,
+    };
     match hub.add_thread_with(n, &input, batch.locked).await {
-        Ok(t) => Ok((t, input)),
+        Ok((t, mut adjusted)) => {
+            adjusted.extend(unlisted);
+            Ok((t, input, adjusted))
+        }
         Err(e) => {
             if let Some((w, m)) = made
                 && let Err(gone) = hub.remove_worktree(m, &caller.cwd, &w, true).await

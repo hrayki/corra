@@ -16,6 +16,7 @@ use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, opt_uuid, uuid};
 
+mod fitting;
 mod landing;
 mod messages;
 mod titles;
@@ -28,7 +29,6 @@ pub use messages::Delivery;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
-const TAKEN_HOLD: Duration = Duration::from_secs(10);
 
 pub enum Cwd {
     Project,
@@ -51,6 +51,7 @@ pub struct NewThread {
     pub started_by: Option<ThreadId>,
     pub nested: bool,
     pub worktree: Option<Worktree>,
+    pub carried: Vec<corra_proto::settings::Change>,
 }
 
 impl NewThread {
@@ -66,6 +67,7 @@ impl NewThread {
             started_by: None,
             nested: false,
             worktree: None,
+            carried: vec![],
         }
     }
 }
@@ -183,6 +185,19 @@ impl Hub {
         }
     }
 
+    async fn tell_never_started(&self, thread: ThreadId) {
+        if let Some((waiter, text)) = self.stopped_unstarted(thread).await {
+            self.say_to(thread, waiter, text).await;
+        }
+        if self.quiet_stops.lock().unwrap().remove(&thread).is_some() {
+            return;
+        }
+        if let Some((follower, t, project)) = self.followed(thread).await {
+            let text = crate::follow::line(&t, &project, "was stopped before it started");
+            self.say_to(thread, follower, text).await;
+        }
+    }
+
     pub(crate) async fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
         match self.db.thread(follower).await {
             Ok(Some(f)) if f.hidden_at.is_none() => {}
@@ -221,22 +236,6 @@ impl Hub {
                 tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
                 true
             })
-            || self.taken_unshown(thread)
-    }
-
-    fn taken_unshown(&self, thread: ThreadId) -> bool {
-        let mut taken = self.taken.lock().unwrap();
-        let held = taken
-            .get(&thread)
-            .is_some_and(|until| tokio::time::Instant::now() < *until);
-        if !held {
-            taken.remove(&thread);
-        }
-        held
-    }
-
-    pub(crate) fn status_moved(&self, thread: ThreadId) {
-        self.taken.lock().unwrap().remove(&thread);
     }
 
     pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
@@ -261,28 +260,22 @@ impl Hub {
         let found = self
             .db
             .read(move |c| {
-                c.prepare(
-                    "SELECT id, thread, input, settings, at, approved FROM deliveries ORDER BY at",
-                )?
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        Delivery {
-                            thread: uuid(r.get(1)?),
-                            input: from_json(2, r.get(2)?)?,
-                            settings: r
-                                .get::<_, Option<String>>(3)?
-                                .map(|s| from_json(3, s))
-                                .transpose()?,
-                            at: r.get(4)?,
-                            approved: r
-                                .get::<_, Option<String>>(5)?
-                                .map(|s| from_json(5, s))
-                                .transpose()?,
-                        },
-                    ))
-                })?
-                .readable("the messages on their way")
+                c.prepare("SELECT id, thread, input, at, approved FROM deliveries ORDER BY at")?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            Delivery {
+                                thread: uuid(r.get(1)?),
+                                input: from_json(2, r.get(2)?)?,
+                                at: r.get(3)?,
+                                approved: r
+                                    .get::<_, Option<String>>(4)?
+                                    .map(|s| from_json(4, s))
+                                    .transpose()?,
+                            },
+                        ))
+                    })?
+                    .readable("the messages on their way")
             })
             .await;
         found.unwrap_or_else(|e| {
@@ -293,24 +286,6 @@ impl Hub {
 
     pub async fn took(&self, delivery: &str) {
         let id = delivery.to_string();
-        let found = id.clone();
-        let thread = self
-            .db
-            .read(move |c| {
-                c.query_row(
-                    "SELECT thread FROM deliveries WHERE id = ?1",
-                    [found],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-            })
-            .await;
-        if let Ok(Some(thread)) = &thread {
-            let now = tokio::time::Instant::now();
-            let mut holds = self.taken.lock().unwrap();
-            holds.retain(|_, until| now < *until);
-            holds.insert(uuid(thread.clone()), now + TAKEN_HOLD);
-        }
         let taken = self
             .db
             .write(move |tx| -> rusqlite::Result<()> {
@@ -461,7 +436,6 @@ impl Hub {
             if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
                 self.clear_stopping(thread);
             }
-            self.status_moved(thread);
             self.publish_thread(&t);
         }
         Ok(())
@@ -483,7 +457,6 @@ impl Hub {
             if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
                 self.clear_stopping(thread);
             }
-            self.status_moved(thread);
             self.publish_thread(&t);
         }
         Ok(())
@@ -516,14 +489,7 @@ impl Hub {
         let Some(cid) = client_id else {
             return self.create_thread(n, input).await;
         };
-        let tid: ThreadId = cid
-            .parse()
-            .map_err(|_| anyhow!("client_id must be a v7 UUID"))?;
-        if tid.get_version() != Some(uuid::Version::SortRand)
-            || tid.get_variant() != uuid::Variant::RFC4122
-        {
-            bail!("client_id must be a v7 UUID");
-        }
+        let tid = client_thread(&cid).map_err(anyhow::Error::msg)?;
         if let Some(existing) = self.db.thread(tid).await? {
             return Ok(existing);
         }
@@ -567,19 +533,20 @@ impl Hub {
         key: Option<String>,
     ) -> Result<Thread> {
         let fresh = n.fresh;
-        let t = self.new_thread_row(n, &input).await?;
+        let (t, notices) = self.new_thread_row(n, &input).await?;
         let initial = Delivery {
             thread: t.id,
             input,
-            settings: None,
             approved: None,
             at: t.created_at,
         };
-        self.admit_with(t, fresh, Some(initial), key, false).await
+        let t = self.admit_with(t, fresh, Some(initial), key, false).await?;
+        self.tell_fitted(t.id, &notices).await;
+        Ok(t)
     }
 
     pub async fn add_thread(self: &Arc<Self>, n: NewThread, input: &[InputPart]) -> Result<Thread> {
-        self.add_thread_with(n, input, false).await
+        Ok(self.add_thread_with(n, input, false).await?.0)
     }
 
     pub(crate) async fn add_thread_with(
@@ -587,13 +554,19 @@ impl Hub {
         n: NewThread,
         input: &[InputPart],
         locked: bool,
-    ) -> Result<Thread> {
+    ) -> Result<(Thread, Vec<String>)> {
         let fresh = n.fresh;
-        self.admit_thread_with(self.new_thread_row(n, input).await?, fresh, locked)
-            .await
+        let (t, notices) = self.new_thread_row(n, input).await?;
+        let t = self.admit_thread_with(t, fresh, locked).await?;
+        self.tell_fitted(t.id, &notices).await;
+        Ok((t, notices))
     }
 
-    async fn new_thread_row(&self, n: NewThread, input: &[InputPart]) -> Result<Thread> {
+    async fn new_thread_row(
+        &self,
+        n: NewThread,
+        input: &[InputPart],
+    ) -> Result<(Thread, Vec<String>)> {
         let p = self
             .db
             .project(n.project)
@@ -611,6 +584,9 @@ impl Hub {
             None => Self::project_defaults(&p, n.agent),
         };
         settings.merge(&n.settings);
+        let fitted = self.fit_after(n.agent, settings, n.carried, None).await?;
+        let notices = fitted.notices();
+        let settings = fitted.settings;
         let now = now_ms();
         let t = Thread {
             id: n.id,
@@ -634,7 +610,7 @@ impl Hub {
             nested: n.nested,
             worktree: n.worktree,
         };
-        Ok(t)
+        Ok((t, notices))
     }
 
     pub(crate) async fn admit_thread(
@@ -728,7 +704,10 @@ impl Hub {
                 }
                 initial
                     .filter(|d| !d.input.is_empty())
-                    .map(|d| d.accept(tx, None, waits_for.is_some(), waits_for))
+                    .map(|d| {
+                        let id = d.thread.to_string();
+                        d.accept(tx, Some(id), waits_for.is_some(), waits_for)
+                    })
                     .transpose()
             })
             .await;
@@ -751,8 +730,12 @@ impl Hub {
             }
         };
         self.publish_thread(&t);
-        if let Some(saved) = saved {
-            self.accepted(t.id, saved);
+        match saved {
+            Some(Accepted::Now(id, d, _)) => self.dispatch(id, d, None),
+            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued(_))) => {
+                self.accepted(t.id, saved);
+            }
+            None => {}
         }
         self.github_recheck().await;
         Ok(t)
@@ -770,7 +753,6 @@ impl Hub {
         let d = Delivery {
             thread,
             input,
-            settings: None,
             approved,
             at: now_ms(),
         };
@@ -870,16 +852,7 @@ impl Hub {
         {
             return Ok(());
         }
-        let delivery = new_id().to_string();
-        if let Some((next, approved)) = self.take_queued(thread, id, Some(delivery.clone())).await?
-        {
-            let d = Delivery {
-                thread,
-                input: next.input,
-                settings: None,
-                at: now_ms(),
-                approved,
-            };
+        if let Some((next, (delivery, d))) = self.next_delivery(thread, id).await? {
             self.dispatch(delivery, d, Some(next.id));
         }
         Ok(())
@@ -890,10 +863,7 @@ impl Hub {
     }
 
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
-        Ok(self
-            .take_queued(thread, Some(id), None)
-            .await?
-            .map(|(q, _)| q))
+        self.take_queued(thread, Some(id)).await
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
@@ -932,6 +902,9 @@ impl Hub {
             }
         }
         let mut unsent = self.take_unhanded(unhanded).await?;
+        if !unsent.is_empty() && !open {
+            self.tell_never_started(thread).await;
+        }
         if reached.is_err() && !self.delivering(thread).await {
             self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
                 .await?;
@@ -1039,6 +1012,9 @@ impl Hub {
                     m.name
                 );
             }
+            if let Some(s) = settings {
+                self.save_settings(thread, &s, None).await?;
+            }
             let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
             let status = self
                 .db
@@ -1047,15 +1023,15 @@ impl Hub {
                 .ok_or_else(|| anyhow!("no such thread"))?
                 .status;
             let active = matches!(status, ThreadStatus::Running | ThreadStatus::Waiting);
+            let delivering = self.delivering(thread).await;
             let hold = waits_for.is_some()
                 || self.is_stopping(thread)
                 || status == ThreadStatus::Starting
-                || (queue && (active || self.delivering(thread).await))
-                || (!active && self.taken_unshown(thread));
+                || (queue && active)
+                || (delivering && (queue || !active));
             let d = Delivery {
                 thread,
                 input,
-                settings,
                 at: now_ms(),
                 approved,
             };
@@ -1089,7 +1065,7 @@ impl Hub {
         tokio::spawn(async move {
             let unhanded = Unhanded {
                 hub: &hub,
-                id: Some(id.clone()),
+                id: id.clone(),
             };
             let input = d.input.clone();
             let first = hub
@@ -1159,19 +1135,15 @@ impl Hub {
     async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<bool> {
         let thread = d.thread;
         let r = self
-            .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
+            .deliver_now(thread, d.input, id.clone(), d.approved)
             .await;
-        if r.is_err()
-            && !self
-                .pending_delivery(Some(id.clone()))
-                .await
-                .unwrap_or(true)
-        {
+        if r.is_err() && !self.pending_delivery(&id).await.unwrap_or(true) {
             self.release_delivery(thread);
             if !self.delivering(thread).await {
                 self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
                     .await?;
             }
+            self.send_next_queued(thread).await;
             return Ok(false);
         }
         if r.is_err()
@@ -1183,10 +1155,14 @@ impl Hub {
             tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
         self.release_delivery(thread);
+        if matches!(r, Ok(false)) {
+            self.send_next_queued(thread).await;
+        }
         r
     }
 
-    async fn pending_delivery(&self, id: Option<String>) -> Result<bool> {
+    async fn pending_delivery(&self, id: &str) -> Result<bool> {
+        let id = id.to_string();
         self.db
             .read(move |c| {
                 c.query_row(
@@ -1198,11 +1174,7 @@ impl Hub {
             .await
     }
 
-    async fn reopen_to_deliver(
-        &self,
-        thread: ThreadId,
-        settings: Option<AgentSettings>,
-    ) -> Result<Thread> {
+    async fn reopen_to_deliver(&self, thread: ThreadId) -> Result<Thread> {
         let before = self
             .db
             .thread(thread)
@@ -1213,13 +1185,7 @@ impl Hub {
         }
         let changed = self
             .db
-            .modify_thread(thread, move |t| {
-                let unsettled = t.settled_at.take().is_some();
-                if let Some(s) = &settings {
-                    t.settings.merge(s);
-                }
-                unsettled || settings.is_some()
-            })
+            .modify_thread(thread, |t| t.settled_at.take().is_some())
             .await?;
         match changed {
             Some(t) => {
@@ -1234,8 +1200,8 @@ impl Hub {
         }
     }
 
-    async fn still_delivering(&self, thread: ThreadId, delivery: &Option<String>) -> Result<bool> {
-        if self.pending_delivery(delivery.clone()).await? {
+    async fn still_delivering(&self, thread: ThreadId, delivery: &str) -> Result<bool> {
+        if self.pending_delivery(delivery).await? {
             return Ok(true);
         }
         let sole = self
@@ -1269,6 +1235,9 @@ impl Hub {
         let context = self.runtime_context(&p, &given);
         let mut agent_env = self.agent_env_for_machine(t.agent, machine).await?;
         agent_env.extend(given);
+        let account = self
+            .session_account(t.agent, Some(machine), &agent_env)
+            .await;
         let notes = self.launch_notes(thread).await?;
         Ok(StartSpec {
             thread,
@@ -1282,6 +1251,7 @@ impl Hub {
             tools,
             repos: p.repos.clone(),
             agent_env,
+            account: Some(account),
             fork_of: notes.fork_of,
             resume_at: notes.resume_at,
             context: Some(context),
@@ -1296,16 +1266,15 @@ impl Hub {
         self: &Arc<Self>,
         thread: ThreadId,
         input: Vec<InputPart>,
-        settings: Option<AgentSettings>,
-        delivery: Option<String>,
+        delivery: String,
         approved: Option<Approved>,
     ) -> Result<bool> {
         let guard = thread_lock(&self.sends, thread).await;
-        if !self.pending_delivery(delivery.clone()).await? {
+        if !self.pending_delivery(&delivery).await? {
             return Ok(false);
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
-        let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
+        let mut t = self.reopen_to_deliver(thread).await?;
         drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1337,10 +1306,13 @@ impl Hub {
                 format!("The machine's setup failed, so it may be missing tools. The end of its log:\n\n```\n{log}\n```"),
             ).await;
         }
-        let spec = self.build_start_spec(thread, machine, &t).await?;
+        let mut spec = self.build_start_spec(thread, machine, &t).await?;
         let _guard = thread_lock(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await? {
             return Ok(false);
+        }
+        if let Some(now) = self.db.thread(thread).await? {
+            spec.settings = now.settings;
         }
         drop(unhanded);
         self.send_runner(
@@ -1348,7 +1320,6 @@ impl Hub {
             HubMsg::Prompt {
                 spec: Box::new(spec),
                 input,
-                settings,
                 delivery,
             },
         )?;
@@ -1463,6 +1434,17 @@ impl Hub {
         settings: AgentSettings,
         at: Option<Hlc>,
     ) -> Result<()> {
+        let _guard = thread_lock(&self.sends, thread).await;
+        self.save_settings(thread, &settings, at).await
+    }
+
+    async fn save_settings(
+        &self,
+        thread: ThreadId,
+        settings: &AgentSettings,
+        at: Option<Hlc>,
+    ) -> Result<()> {
+        let (settings, notices) = self.fit_change(thread, settings).await?;
         let change = super::ThreadChange {
             settings: Some(settings.clone()),
             ..Default::default()
@@ -1474,6 +1456,7 @@ impl Hub {
             Applied::Gone | Applied::Missing => bail!("no such thread"),
         };
         self.publish_thread(&t);
+        self.tell_fitted(thread, &notices).await;
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
         {
@@ -1728,6 +1711,10 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
+        let h = self.reported_harness(&t).await?;
+        if !h.supports_fork {
+            bail!("{} can't fork a thread", h.name);
+        }
         let session = t
             .session_id
             .clone()
@@ -1735,6 +1722,18 @@ impl Hub {
         let marks = self.db.turn_marks(thread).await?;
         let (seq, anchor) = turn_end(&marks, turn.as_deref())
             .ok_or_else(|| anyhow!("that turn hasn't finished"))?;
+        let last = turn_end(&marks, None).map(|(s, _)| s);
+        if last != Some(seq) {
+            if !h.supports_fork_at_turn {
+                bail!("{} can fork only from the last turn", h.name);
+            }
+            if anchor.is_none() {
+                bail!(
+                    "{} has no point to fork from at that turn; fork from the last turn instead",
+                    h.name
+                );
+            }
+        }
         let now = now_ms();
         let n = Thread {
             id: new_id(),
@@ -1806,6 +1805,10 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
+        let h = self.reported_harness(&t).await?;
+        if !h.supports_rewind {
+            bail!("{} can't rewind a thread", h.name);
+        }
         if matches!(
             t.status,
             ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
@@ -1930,22 +1933,18 @@ impl Hub {
 
 struct Unhanded<'a> {
     hub: &'a Hub,
-    id: Option<String>,
+    id: String,
 }
 
 impl<'a> Unhanded<'a> {
-    fn new(hub: &'a Hub, id: Option<String>, thread: ThreadId) -> Unhanded<'a> {
-        if let Some(id) = &id {
-            hub.unhanded.lock().unwrap().insert(id.clone(), thread);
-        }
+    fn new(hub: &'a Hub, id: String, thread: ThreadId) -> Unhanded<'a> {
+        hub.unhanded.lock().unwrap().insert(id.clone(), thread);
         Unhanded { hub, id }
     }
 }
 
 impl Drop for Unhanded<'_> {
     fn drop(&mut self) {
-        if let Some(id) = &self.id {
-            self.hub.unhanded.lock().unwrap().remove(id);
-        }
+        self.hub.unhanded.lock().unwrap().remove(&self.id);
     }
 }

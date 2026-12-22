@@ -45,6 +45,7 @@ pub(super) fn models_of(reply: &Value) -> Vec<Choice> {
                 efforts: (!efforts.is_empty()).then_some(efforts),
                 resolved_model: m["resolvedModel"].as_str().map(String::from),
                 supports_auto_mode: m["supportsAutoMode"].as_bool(),
+                ..Default::default()
             })
         })
         .collect()
@@ -138,11 +139,11 @@ fn on_compact_boundary(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 fn on_api_retry(ctx: &SessionCtx, msg: &Value) {
     let attempt = msg["attempt"].as_u64().unwrap_or(0);
     let max = msg["max_retries"].as_u64().unwrap_or(0);
-    if attempt >= 2 {
-        ctx.out.event(Event::Notice {
-            level: NoticeLevel::Warning,
-            text: format!("Anthropic's API failed; retry {attempt} of {max}."),
-        });
+    if attempt == 2 {
+        ctx.out.notice(
+            NoticeLevel::Warning,
+            format!("Anthropic's API keeps failing. Claude Code retries up to {max} times."),
+        );
     }
 }
 
@@ -462,7 +463,6 @@ pub(super) fn running_agents(ctx: &SessionCtx, st: &State) {
         .collect();
     ctx.out.event(Event::Status {
         context: None,
-        rate_limit: None,
         background: None,
         agents: Some(tools),
         working: Some(st.working),

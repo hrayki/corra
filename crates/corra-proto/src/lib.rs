@@ -6,6 +6,7 @@ pub mod inline;
 pub mod launcher;
 pub mod reply;
 pub mod runner;
+pub mod settings;
 pub mod turn_error;
 
 pub use event::*;
@@ -20,7 +21,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 4;
+pub const RUNNER_API: u32 = 5;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -33,6 +34,24 @@ pub fn now_ms() -> i64 {
 
 pub fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
+}
+
+pub fn client_thread(client_id: &str) -> Result<ThreadId, &'static str> {
+    client_id
+        .parse::<ThreadId>()
+        .ok()
+        .filter(|id| {
+            id.get_version() == Some(uuid::Version::SortRand)
+                && id.get_variant() == uuid::Variant::RFC4122
+        })
+        .ok_or("client_id must be a v7 UUID")
+}
+
+pub fn message_id(client_id: Option<&str>) -> String {
+    client_id
+        .and_then(|id| id.parse::<uuid::Uuid>().ok())
+        .unwrap_or_else(new_id)
+        .to_string()
 }
 
 pub fn valid_session_id(id: &str) -> bool {
@@ -102,9 +121,6 @@ impl AgentKind {
     pub fn harness(&self) -> HarnessInfo {
         HarnessInfo::of(*self)
     }
-    pub fn reasoning_outside_output(&self) -> bool {
-        matches!(self, AgentKind::Opencode)
-    }
     pub fn logins(&self) -> &'static [&'static [LoginKey]] {
         const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
         const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
@@ -158,6 +174,12 @@ pub enum HarnessProtocol {
     CodexAppServer,
 }
 
+impl HarnessProtocol {
+    pub fn negotiated(&self) -> bool {
+        matches!(self, HarnessProtocol::Acp)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -205,6 +227,12 @@ pub struct HarnessInfo {
     #[serde(default)]
     pub modes: Vec<Choice>,
     #[serde(default)]
+    pub default_mode: String,
+    #[serde(default)]
+    pub custom_modes: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
     pub shared: SharedReach,
     #[serde(default)]
     pub compaction: Compaction,
@@ -229,6 +257,9 @@ pub struct Compaction {
     pub auto_off: bool,
     #[serde(default)]
     pub auto_window: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auto_window_max: Option<u64>,
 }
 
 pub const AUTO_COMPACT_VAR: &str = "CORRA_AUTO_COMPACT";
@@ -247,6 +278,7 @@ impl Compaction {
             key_cache_minutes,
             auto_off,
             auto_window,
+            auto_window_max: None,
         }
     }
 }
@@ -284,10 +316,11 @@ impl SharedReach {
     }
 }
 
-fn mode(id: &str, name: &str) -> Choice {
+fn mode(id: &str, name: &str, access: settings::Access) -> Choice {
     Choice {
         id: id.into(),
         name: name.into(),
+        access: Some(access),
         ..Default::default()
     }
 }
@@ -316,6 +349,9 @@ fn base(kind: AgentKind) -> HarnessInfo {
         default_model: None,
         models: vec![],
         modes: vec![],
+        default_mode: String::new(),
+        custom_modes: false,
+        efforts: vec![],
         shared: SharedReach::default(),
         compaction: Compaction::default(),
         images: images::AgentImages::default(),
@@ -325,6 +361,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
 impl HarnessInfo {
     pub fn of(kind: AgentKind) -> Self {
         use Reach::{Account, Files, Missing, Session};
+        use settings::Access::{Edits, Full, Read, Reviewed, Unchecked, Workspace};
         let base = base(kind);
         match kind {
             AgentKind::Claude => HarnessInfo {
@@ -345,12 +382,19 @@ impl HarnessInfo {
                 default_model: Some("default".into()),
                 compaction: Compaction::of("/compact", Some(60), Some(5), true, true),
                 modes: vec![
-                    mode("default", "Manual"),
-                    mode("acceptEdits", "Accept edits"),
-                    mode("plan", "Plan"),
-                    mode("auto", "Auto"),
-                    mode("bypassPermissions", "Bypass permissions"),
+                    mode("default", "Manual", Read),
+                    mode("acceptEdits", "Accept edits", Edits),
+                    mode("plan", "Plan", Read),
+                    Choice {
+                        auto_mode: Some(true),
+                        ..mode("auto", "Auto", Reviewed)
+                    },
+                    mode("bypassPermissions", "Bypass permissions", Full),
                 ],
+                default_mode: "default".into(),
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .map(String::from)
+                    .to_vec(),
                 ..base
             },
             AgentKind::Antigravity => HarnessInfo {
@@ -367,11 +411,12 @@ impl HarnessInfo {
                 installs_itself: true,
                 shared: SharedReach::new(Files, Missing, Missing, Session),
                 modes: vec![
-                    mode("default", "Default"),
-                    mode("acceptEdits", "Accept edits"),
-                    mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass permissions"),
+                    mode("default", "Default", Read),
+                    mode("acceptEdits", "Accept edits", Edits),
+                    mode("plan", "Plan", Read),
+                    mode("bypassPermissions", "Bypass permissions", Full),
                 ],
+                default_mode: "default".into(),
                 ..base
             },
             AgentKind::Codex => HarnessInfo {
@@ -384,16 +429,22 @@ impl HarnessInfo {
                 supports_effort: true,
                 supports_usage: true,
                 supports_subagents: true,
-                compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
+                supports_fork: true,
+                supports_fork_at_turn: true,
+                compaction: Compaction {
+                    auto_window_max: Some(784_800),
+                    ..Compaction::of("/compact", Some(30), Some(30), false, true)
+                },
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
                 modes: vec![
-                    mode("agent", "Auto review"),
-                    mode("read-only", "Read-only"),
-                    mode("workspace-write", "Workspace access"),
-                    mode("plan", "Plan"),
-                    mode("bypassPermissions", "Full access"),
+                    mode("agent", "Auto review", Reviewed),
+                    mode("read-only", "Read-only", Read),
+                    mode("workspace-write", "Workspace access", Workspace),
+                    mode("plan", "Plan", Read),
+                    mode("bypassPermissions", "Full access", Full),
                 ],
+                default_mode: "agent".into(),
                 ..base
             },
             AgentKind::Opencode => HarnessInfo {
@@ -408,10 +459,12 @@ impl HarnessInfo {
                 installs_itself: true,
                 shared: SharedReach::new(Files, Missing, Missing, Missing),
                 modes: vec![
-                    mode("build", "Build"),
-                    mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass permissions"),
+                    mode("build", "Build", Unchecked),
+                    mode("plan", "Plan", Unchecked),
+                    mode("bypassPermissions", "Bypass permissions", Full),
                 ],
+                default_mode: "build".into(),
+                custom_modes: true,
                 ..base
             },
         }
@@ -419,6 +472,21 @@ impl HarnessInfo {
 
     pub fn all() -> Vec<HarnessInfo> {
         AgentKind::ALL.into_iter().map(HarnessInfo::of).collect()
+    }
+
+    pub fn with_session(self, reported: Option<&HarnessInfo>) -> Self {
+        match reported {
+            Some(r) if r.kind == self.kind && r.protocol.negotiated() => HarnessInfo {
+                supports_fork: r.supports_fork,
+                supports_images: r.supports_images,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    pub fn mode(&self, id: &str) -> Option<&Choice> {
+        self.modes.iter().find(|m| m.id == id)
     }
 
     pub fn with_acp_capabilities(mut self, init: &serde_json::Value) -> Self {
@@ -485,6 +553,12 @@ pub struct Choice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub supports_auto_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub access: Option<settings::Access>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auto_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -715,24 +789,6 @@ pub struct AgentUsage {
     pub account: Option<String>,
 }
 
-pub fn usage_account(parts: &[(String, String)]) -> Option<String> {
-    if parts.is_empty() {
-        return None;
-    }
-    let mut parts: Vec<&(String, String)> = parts.iter().collect();
-    parts.sort();
-    let mut joined = String::new();
-    for (name, value) in parts {
-        joined.push_str(name);
-        joined.push('=');
-        joined.push_str(value);
-        joined.push('\n');
-    }
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(joined.as_bytes());
-    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -926,6 +982,9 @@ pub struct StartSpec {
     pub repos: Vec<Repo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1209,6 +1268,10 @@ pub struct PhoneStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub holder: Option<ThreadId>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub sizes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1225,7 +1288,8 @@ pub struct ProviderInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub keys_url: Option<String>,
-    pub sleep_keeps_machine: bool,
+    pub billed: String,
+    pub changes: String,
 }
 
 pub const EXISTING_PROVIDER: &str = "existing";
@@ -1244,7 +1308,8 @@ impl ProviderInfo {
             kinds: vec![],
             connected: true,
             keys_url: None,
-            sleep_keeps_machine: false,
+            billed: String::new(),
+            changes: String::new(),
         }
     }
 }

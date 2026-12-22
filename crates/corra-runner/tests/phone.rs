@@ -119,6 +119,12 @@ async fn wait_for_lines(log: &Path, line: &str, count: usize) {
     .expect("the phone never checked the screen");
 }
 
+async fn two_more_checks(log: &Path) {
+    let line = "-e shell dumpsys window";
+    let so_far = logs(log).iter().filter(|l| l.as_str() == line).count();
+    wait_for_lines(log, line, so_far + 2).await;
+}
+
 fn path_with(bin: &Path) -> std::ffi::OsString {
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let mut new_path = bin.as_os_str().to_os_string();
@@ -130,7 +136,8 @@ fn path_with(bin: &Path) -> std::ffi::OsString {
 fn phone_for_test_parts() -> (Phone, Tunnels, mpsc::UnboundedReceiver<RunnerMsg>) {
     let (tx, rx) = mpsc::unbounded_channel::<RunnerMsg>();
     let tunnels = Tunnels::new(tx.clone());
-    (Phone::new(tx, tunnels.clone()), tunnels, rx)
+    let poll = std::time::Duration::from_millis(1);
+    (Phone::new(tx, tunnels.clone(), poll), tunnels, rx)
 }
 
 fn phone_for_test() -> Phone {
@@ -206,9 +213,12 @@ async fn boot_waits_until_android_draws_a_focused_window() {
         async move { phone.handle(PhoneOp::Boot).await }
     });
     wait_for_lines(&log, "-e shell dumpsys window", 1).await;
+    std::fs::write(&window, "").unwrap();
+    two_more_checks(&log).await;
     assert!(!boot.is_finished(), "boot finished before bootanim stopped");
+    std::fs::remove_file(&window).unwrap();
     std::fs::write(&anim, "").unwrap();
-    wait_for_lines(&log, "-e shell dumpsys window", 2).await;
+    two_more_checks(&log).await;
     assert!(
         !boot.is_finished(),
         "boot finished without a focused window"

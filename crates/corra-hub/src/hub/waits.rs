@@ -2,8 +2,8 @@ use anyhow::Result;
 use corra_proto::*;
 
 use super::Hub;
-use crate::batch::wake::{Change, Outcome};
-use crate::batch::{Named, change_of, message, step_in};
+use crate::batch::wake::{Change, Outcome, WakeUp};
+use crate::batch::{Named, Stepped, change_of, message, step_in};
 
 impl Hub {
     pub async fn wait_on(&self, waiter: ThreadId, threads: Vec<ThreadId>) -> Result<()> {
@@ -90,20 +90,21 @@ impl Hub {
         .await
     }
 
-    pub async fn stopped_by(&self, thread: ThreadId, caller: ThreadId) -> bool {
+    pub(super) async fn stopped_unstarted(&self, thread: ThreadId) -> Option<(ThreadId, String)> {
+        let stopped = Change::Finished(Outcome::Stopped);
+        self.step_wait(thread, stopped, None, None, true).await
+    }
+
+    pub async fn stopped_by(&self, thread: ThreadId, caller: ThreadId) -> Option<Option<String>> {
         if self.waiter(thread).await != Some(caller) {
-            return false;
+            return None;
         }
-        let marked = self
-            .db
-            .write(move |c| {
-                step_in(c, thread, Change::Finished(Outcome::Stopped), None, None)
-                    .map(|s| s.is_some())
-            })
-            .await;
-        marked.unwrap_or_else(|e| {
-            tracing::warn!(%thread, "couldn't note that the thread was stopped: {e:#}");
-            false
+        let stopped = Change::Finished(Outcome::Stopped);
+        let stepped = self.step(thread, stopped, None, None).await?;
+        let others = stepped.batch.len() > 1;
+        Some(match stepped.step.wake.filter(|_| others) {
+            Some(wake) => self.wake_text(wake, thread, &stepped).await,
+            None => None,
         })
     }
 
@@ -117,6 +118,23 @@ impl Hub {
         self.step_wait(thread, deleted, None, None, true).await
     }
 
+    async fn step(
+        &self,
+        thread: ThreadId,
+        change: Change,
+        error: Option<String>,
+        summary: Option<String>,
+    ) -> Option<Stepped> {
+        let stepped = self
+            .db
+            .write(move |c| step_in(c, thread, change, error.as_deref(), summary.as_deref()))
+            .await;
+        stepped.unwrap_or_else(|e| {
+            tracing::warn!(%thread, "couldn't note the thread's turn for the thread waiting on it: {e:#}");
+            None
+        })
+    }
+
     async fn step_wait(
         &self,
         thread: ThreadId,
@@ -125,18 +143,13 @@ impl Hub {
         summary: Option<String>,
         tell: bool,
     ) -> Option<(ThreadId, String)> {
-        let stepped = self
-            .db
-            .write(move |c| step_in(c, thread, change, error.as_deref(), summary.as_deref()))
-            .await;
-        let s = match stepped {
-            Ok(s) => s?,
-            Err(e) => {
-                tracing::warn!(%thread, "couldn't note the thread's turn for the thread waiting on it: {e:#}");
-                return None;
-            }
-        };
+        let s = self.step(thread, change, error, summary).await?;
         let wake = s.step.wake.filter(|_| tell)?;
+        let text = self.wake_text(wake, thread, &s).await?;
+        Some((s.waiter, text))
+    }
+
+    async fn wake_text(&self, wake: WakeUp, thread: ThreadId, s: &Stepped) -> Option<String> {
         let threads = self.db.threads().await.unwrap_or_default();
         let projects = self.db.projects().await.unwrap_or_default();
         let waiter_project = threads.iter().find(|t| t.id == s.waiter).map(|t| t.project);
@@ -151,6 +164,6 @@ impl Hub {
                 same_project: t.is_some_and(|t| Some(t.project) == waiter_project),
             }
         };
-        message(wake, thread, &s.batch, name).map(|text| (s.waiter, text))
+        message(wake, thread, &s.batch, name)
     }
 }

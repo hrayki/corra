@@ -110,6 +110,7 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     ] {
         hub.append(parent, None, now, event).await.unwrap();

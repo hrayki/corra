@@ -8,7 +8,7 @@ import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
 import { call } from '../lib/transport'
-import { harnessOf, loaded, state } from '../lib/state'
+import { loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
 import {
@@ -25,8 +25,6 @@ import {
   uploadOf,
   useInput,
 } from './Composer'
-import { rememberedChoices } from './Pickers'
-import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
@@ -40,6 +38,7 @@ import type { InputPart } from '../proto/InputPart'
 import type { Project } from '../proto/Project'
 import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
+import { holdSending } from '../lib/drafts'
 import { href } from '../lib/route'
 import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
@@ -55,14 +54,15 @@ export function NewThread(props: { project?: string }) {
     const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
     return t ? state.projects[t.project] : undefined
   }
+  const wantedProject = (list: Project[]) => {
+    const found = list.find((p) => p.name === wantedName())
+    return found ?? (props.project ? undefined : (recentProject() ?? list[0]))
+  }
   createEffect(() => {
     if (pinned() || !loaded()) return
-    const list = projects()
-    if (!list.length) return
-    const wanted = wantedName()
-    const target = (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
-    if (!target) return
-    setSelectedId(target.id)
+    const found = wantedProject(projects())
+    if (!found) return
+    setSelectedId(found.id)
     setPinned(true)
   })
   createEffect(
@@ -72,16 +72,8 @@ export function NewThread(props: { project?: string }) {
         if (!projectName) return
         setWantedName(projectName)
         const found = projects().find((p) => p.name === projectName)
-        if (found) {
-          setSelectedId(found.id)
-          setPinned(true)
-        } else if (loaded()) {
-          setSelectedId(undefined)
-          setPinned(true)
-        } else {
-          setSelectedId(undefined)
-          setPinned(false)
-        }
+        setSelectedId(found?.id)
+        setPinned(!!found)
       },
       { defer: true },
     ),
@@ -92,9 +84,9 @@ export function NewThread(props: { project?: string }) {
       const id = selectedId()
       return id ? list.find((p) => p.id === id) : undefined
     }
-    const wanted = wantedName()
-    return (wanted ? list.find((p) => p.name === wanted) : undefined) ?? recentProject() ?? list[0]
+    return wantedProject(list)
   })
+  const missing = () => (props.project && loaded() ? `No project is called ${props.project}` : '')
   const machine = () => (project() ? projectMachine(project()!) : undefined)
   const makes = () => !!providerOf(project()?.provider)?.creates_machines
   const home = () => (project() ? projectFolder(project()!) : '~')
@@ -154,7 +146,7 @@ export function NewThread(props: { project?: string }) {
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {
     const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
-    return fitPick({ harness: offered()?.harness ?? harnessOf(agent()), settings: { ...last, ...picked() }, ...rememberedChoices(agent()) })
+    return { ...last, ...picked() }
   })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)
@@ -174,6 +166,7 @@ export function NewThread(props: { project?: string }) {
     if (!input.hasContent() || !p || busy()) return
     setError('')
     setStarting(true)
+    let release = () => {}
     try {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
@@ -193,6 +186,7 @@ export function NewThread(props: { project?: string }) {
         client_id: createId,
       })
       const sent = input.freeze()
+      release = holdSending('new', sent.text)
       input.clear(sent)
       if (sent.files.length || sent.images.length) {
         const thread = await call(createOpts([])).catch((e: unknown) => {
@@ -246,6 +240,7 @@ export function NewThread(props: { project?: string }) {
     } catch (e) {
       if (!(e instanceof UploadCancelled)) setError(errorText(e))
     } finally {
+      release()
       setStarting(false)
     }
   }
@@ -285,6 +280,9 @@ export function NewThread(props: { project?: string }) {
     },
     get agent() {
       return agent()
+    },
+    get harness() {
+      return offered()?.harness
     },
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
@@ -341,28 +339,47 @@ export function NewThread(props: { project?: string }) {
       >
         <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
           <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
-            <div class="mb-3 flex items-center gap-2">
+            <div class="mb-3 flex flex-wrap items-center gap-2">
               <Menu label="Project" items={projectItems()} class={pill}>
                 <span class="text-mute max-md:hidden">Project</span>
                 <ProjectIcon project={project()} size={16} />
-                <span class="max-w-40 truncate font-medium">{project()?.name ?? ''}</span>
+                <span class="max-w-40 truncate font-medium">{project()?.name ?? 'Choose a project'}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
-              <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
-                <span class="text-mute max-md:hidden">on</span>
-                <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0 text-mute" />
-                <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
-                  {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
+              <Show when={project()} fallback={<span class="min-w-0 truncate text-[13px] text-mute">{missing()}</span>}>
+                <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
+                  <span class="text-mute max-md:hidden">on</span>
+                  <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0 text-mute" />
+                  <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
+                    {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
+                  </span>
+                  <Show when={!fresh() && machine()}>
+                    {(m) => (
+                      <>
+                        <span class="text-faint max-md:hidden">·</span>
+                        <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
+                      </>
+                    )}
+                  </Show>
                 </span>
-                <Show when={machine()}>
-                  {(m) => (
-                    <>
-                      <span class="text-faint max-md:hidden">·</span>
-                      <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
-                    </>
-                  )}
-                </Show>
-              </span>
+              </Show>
+              <Show when={makes()}>
+                <button
+                  data-ui="button"
+                  type="button"
+                  aria-pressed={fresh()}
+                  title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"
+                  onClick={() => setFresh(!fresh())}
+                  class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] whitespace-nowrap max-md:h-10"
+                  classList={{
+                    'border-accent/40 bg-accent/10 font-medium text-accent': fresh(),
+                    'border-line text-mute hover:border-faint hover:text-ink': !fresh(),
+                  }}
+                >
+                  <Cloud size={13} class="shrink-0" />
+                  Fresh machine
+                </button>
+              </Show>
               <Menu
                 label="Agent"
                 align="end"
@@ -518,28 +535,7 @@ export function NewThread(props: { project?: string }) {
               autofocus
               placeholder="What should the agent do?"
               onSubmit={() => void start()}
-              left={
-                <>
-                  {pickers.mode}
-                  <Show when={makes()}>
-                    <button
-                      data-ui="button"
-                      type="button"
-                      aria-pressed={fresh()}
-                      title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"
-                      onClick={() => setFresh(!fresh())}
-                      class="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
-                      classList={{
-                        'border-accent/40 bg-accent/10 font-medium text-accent': fresh(),
-                        'border-line text-mute hover:border-faint hover:text-ink': !fresh(),
-                      }}
-                    >
-                      <Cloud size={12} class="shrink-0" />
-                      Fresh machine
-                    </button>
-                  </Show>
-                </>
-              }
+              left={pickers.mode}
               right={
                 <>
                   {pickers.model}

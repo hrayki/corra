@@ -2,6 +2,7 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, now_ms};
 use futures_util::future::BoxFuture;
 
+use super::accounts::of_machine;
 use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
 use crate::hub::{Hub, HubRef};
 
@@ -60,7 +61,7 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
                 .and_then(|v| serde_json::from_value::<AgentUsage>(v).map_err(anyhow::Error::from))
             {
                 Ok(u) => {
-                    ingest_usage(&hub, u).await;
+                    ingest_usage(&hub, of_machine(Some(machine)), u).await;
                 }
                 Err(e) => tracing::debug!("checking Antigravity's usage failed: {e:#}"),
             }

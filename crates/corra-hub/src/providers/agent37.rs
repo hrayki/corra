@@ -131,7 +131,6 @@ const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
 const ANDROID_RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; mkdir -p \"$b\"; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null &";
 const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null &";
-pub const ANDROID_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
@@ -404,16 +403,6 @@ fn instance_disk_gb(kind: &str, memory_gb: u32, chosen: Option<u32>) -> u32 {
     }
 }
 
-pub fn android_size_ok(size: &str) -> bool {
-    let Some((cpu, memory)) = size.split_once('x') else {
-        return false;
-    };
-    match (cpu.trim().parse::<u32>(), memory.trim().parse::<u32>()) {
-        (Ok(c), Ok(m)) => ANDROID_SIZES.contains(&(c, m)),
-        _ => false,
-    }
-}
-
 fn dockerfile() -> String {
     let cmd = serde_json::to_string(&boot_command()).unwrap_or_default();
     format!("{}\nCMD {cmd}\n", BASE_DOCKERFILE.trim_end())
@@ -541,6 +530,10 @@ impl Provider for Agent37 {
 
     fn creates_machines(&self) -> bool {
         true
+    }
+
+    fn billed(&self) -> String {
+        "Made at this size and disk, and billed on them while awake; while stopped only its disk is billed. A bigger disk grows at its next wake; a smaller one applies to its next machine.".into()
     }
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
@@ -914,13 +907,12 @@ mod tests {
             );
         }
         assert_eq!(crate::providers::fit_limits(&vm, "8x8"), "8x32");
-        for &(cpu, memory) in ANDROID_SIZES {
-            assert!(android_size_ok(&format!("{cpu}x{memory}")));
+        for size in corra_proto::app::phone_sizes() {
+            assert!(
+                crate::providers::check_limits(&vm, &size).is_ok(),
+                "a phone of {size} isn't a vm Agent37 makes"
+            );
         }
-        assert_eq!(ANDROID_DISK_GB, 20);
-        assert!(!android_size_ok("2x8"));
-        assert!(!android_size_ok("2x4"));
-        assert!(!android_size_ok("lots"));
     }
 
     #[test]

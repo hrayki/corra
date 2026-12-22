@@ -327,6 +327,7 @@ async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() 
         "a stale tool update started a turn: {stray:#?}"
     );
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "again".into(),
         }],
@@ -395,6 +396,7 @@ async fn spend_like_opencode_go(
 
 fn again(cmd: &mpsc::UnboundedSender<SessionCmd>) {
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "again".into(),
         }],
@@ -428,7 +430,7 @@ async fn opencode_go_turns_are_left_for_the_hub_to_price_from_their_tokens() {
             first.cache_write_tokens,
             first.reasoning_tokens
         ),
-        (4616, 3, 2560, 0, Some(11))
+        (4616, 14, 2560, 0, Some(11))
     );
     again(&cmd);
     let second = spend_like_opencode_go(
@@ -1179,6 +1181,7 @@ fn second_shared_ctx(project: ProjectId) -> SessionCtx {
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,

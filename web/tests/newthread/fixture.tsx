@@ -32,7 +32,8 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>):
   credentials: [],
   kinds: [],
   connected: true,
-  sleep_keeps_machine: !p.creates_machines,
+  billed: '',
+  changes: '',
 })
 
 const project = (p: ShortProject): Project => ({
@@ -123,7 +124,12 @@ window.newThreadFixture = {
   },
   setMachineAgents(projectId, agents) {
     setState({
-      harnesses: AGENT_KINDS.map((kind) => ({ ...blankHarness(kind), name: AGENT_NAMES[kind] })),
+      harnesses: AGENT_KINDS.map((kind) => ({
+        ...blankHarness(kind),
+        name: AGENT_NAMES[kind],
+        modes: [{ id: 'default', name: 'Default' }],
+        default_mode: 'default',
+      })),
       machines: { 'm-test': machine(projectId, agents) },
     })
   },

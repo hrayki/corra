@@ -1,5 +1,6 @@
 use super::auth::jwt_claims;
-use super::stream::{model_usage, models_of, tool_view, usage_of, windows_of};
+use super::spend::Meter;
+use super::stream::{models_of, tool_view, windows_of};
 use super::*;
 use serde_json::json;
 
@@ -102,21 +103,33 @@ fn mcp_servers_join_the_config() {
 }
 
 #[test]
-fn mode_policy_maps_corra_modes_onto_codex_ones() {
+fn every_codex_mode_names_its_reviewer_and_no_mode_means_auto_review() {
+    let of = |m: Option<&str>| mode_policy(m).map(|p| (p.approval, p.sandbox, p.reviewer));
     assert_eq!(
-        mode_policy(Some("bypassPermissions")),
-        ("never", "danger-full-access", None)
+        of(Some("bypassPermissions")),
+        Some(("never", "danger-full-access", "user"))
     );
     assert_eq!(
-        mode_policy(Some("agent")),
-        ("on-request", "workspace-write", Some("auto_review"))
+        of(Some("agent")),
+        Some(("on-request", "workspace-write", "auto_review"))
     );
     assert_eq!(
-        mode_policy(Some("read-only")),
-        ("on-request", "read-only", None)
+        of(Some("workspace-write")),
+        Some(("on-request", "workspace-write", "user"))
     );
-    assert_eq!(mode_policy(Some("plan")), ("on-request", "read-only", None));
-    assert_eq!(mode_policy(None), ("on-request", "workspace-write", None));
+    assert_eq!(
+        of(Some("read-only")),
+        Some(("on-request", "read-only", "user"))
+    );
+    assert_eq!(of(Some("plan")), Some(("on-request", "read-only", "user")));
+    assert_eq!(of(None), of(Some("agent")));
+    for foreign in ["acceptEdits", "default", "auto", "build", "docs"] {
+        assert!(of(Some(foreign)).is_none(), "{foreign}");
+        assert!(refused_mode(Some(foreign)).is_some(), "{foreign}");
+    }
+    for h in corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex).modes {
+        assert!(of(Some(&h.id)).is_some(), "{}", h.id);
+    }
 }
 
 fn jwt(payload: &str) -> String {
@@ -139,7 +152,7 @@ fn jwt_claims_read_the_openai_auth_object_without_verifying() {
 }
 
 #[test]
-fn token_usage_does_not_double_count_reasoning_or_cached_input() {
+fn output_tokens_include_reasoning_and_input_tokens_leave_out_the_cache() {
     let b = json!({
         "totalTokens": 1000,
         "inputTokens": 800,
@@ -148,14 +161,13 @@ fn token_usage_does_not_double_count_reasoning_or_cached_input() {
         "outputTokens": 200,
         "reasoningOutputTokens": 50,
     });
-    let m = model_usage(&b, "gpt-6".into());
+    let mut meter = Meter::default();
+    meter.read("thread-1", &json!({ "total": b, "last": b }), "gpt-6", true);
+    let m = meter.take().models.remove(0);
     assert_eq!(m.input_tokens, 600);
     assert_eq!(m.cache_read_tokens, 200);
-    assert_eq!(m.output_tokens, 150);
+    assert_eq!(m.output_tokens, 200);
     assert_eq!(m.reasoning_tokens, Some(50));
-    let u = usage_of(&b, "gpt-6", Some(12));
-    assert_eq!(u.models.len(), 1);
-    assert_eq!(u.duration_ms, Some(12));
 }
 
 #[test]
@@ -186,9 +198,8 @@ fn rate_limit_snapshots_become_usage_windows() {
         "primary": { "usedPercent": 42.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
         "secondary": { "usedPercent": 100.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 },
     }});
-    let usage = windows_of(&snapshot, Some("acct-fp".into())).unwrap();
+    let usage = windows_of(&snapshot, true).unwrap();
     assert_eq!(usage.agent, corra_proto::AgentKind::Codex);
-    assert_eq!(usage.account.as_deref(), Some("acct-fp"));
     assert_eq!(usage.windows.len(), 2);
     assert_eq!(usage.windows[0].key, "codex.primary");
     assert_eq!(usage.windows[0].label, "5-hour");
@@ -198,7 +209,7 @@ fn rate_limit_snapshots_become_usage_windows() {
     assert_eq!(usage.windows[1].key, "codex.secondary");
     assert_eq!(usage.windows[1].label, "Weekly");
     assert!(usage.windows[1].blocked);
-    assert!(windows_of(&json!({ "rateLimits": null }), None).is_none());
+    assert!(windows_of(&json!({ "rateLimits": null }), true).is_none());
     let by_id = json!({ "rateLimitsByLimitId": {
         "codex": { "limitId": "codex", "limitName": null, "rateLimitReachedType": null,
             "primary": { "usedPercent": 1.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
@@ -207,7 +218,7 @@ fn rate_limit_snapshots_become_usage_windows() {
             "primary": { "usedPercent": 3.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
             "secondary": { "usedPercent": 4.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
     }});
-    let usage = windows_of(&by_id, None).unwrap();
+    let usage = windows_of(&by_id, true).unwrap();
     let keys: Vec<&str> = usage.windows.iter().map(|w| w.key.as_str()).collect();
     assert_eq!(
         keys,
@@ -271,7 +282,7 @@ fn compact_is_only_a_lone_slash_compact() {
     assert!(!is_compact(&[]));
 }
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use corra_proto::{
     AgentKind, AgentSettings, Event, InputPart, ItemBody, RequestResponse, StartSpec, ThreadStatus,
@@ -285,21 +296,13 @@ use tokio::sync::mpsc;
 use crate::agent_token::{AgentCredentials, Ask, Client};
 use crate::agents::SessionCmd;
 
-const FAKE: &str = include_str!("fake_codex.txt");
-
-fn fake_codex() -> std::path::PathBuf {
-    static PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("corra-fake-codex-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("codex");
-        std::fs::write(&bin, FAKE).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        unsafe { std::env::set_var("CORRA_CODEX_BIN", &bin) };
-        bin
-    })
-    .clone()
+fn fake_codex() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    let bin = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/agents/codex/fake_codex.txt"
+    );
+    SET.call_once(|| unsafe { std::env::set_var("CORRA_CODEX_BIN", bin) });
 }
 
 fn hub_tokens() -> (
@@ -338,6 +341,8 @@ struct Rig {
     hub_calls: Arc<Mutex<Vec<bool>>>,
     answered: Vec<String>,
     auto_answer: bool,
+    out: crate::agents::session::Out,
+    _dir: tempfile::TempDir,
 }
 
 fn start(
@@ -349,10 +354,12 @@ fn start(
     fake_codex();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("fake-codex.jsonl");
-    std::mem::forget(dir);
     let mut env = vec![
         ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
         ("FAKE_CODEX_SCENARIO".into(), scenario.into()),
+        ("CORRA_CHATGPT_AUTH".into(), String::new()),
+        ("CODEX_ACCESS_TOKEN".into(), String::new()),
+        ("OPENAI_API_KEY".into(), String::new()),
     ];
     env.extend(auth_env);
     let (tokens, hub_calls, _hub) = hub_tokens();
@@ -360,6 +367,7 @@ fn start(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
+    let out = crate::agents::session::Out::new(out_tx);
     let mut spec = StartSpec {
         thread: corra_proto::new_id(),
         project: None,
@@ -376,6 +384,7 @@ fn start(
         tools: vec![],
         repos: vec![],
         agent_env: env,
+        account: None,
         resume_at: None,
         fork_of: None,
         context: None,
@@ -396,9 +405,12 @@ fn start(
         spec,
         cwd: std::path::PathBuf::from("/tmp"),
         extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
+        out: out.clone(),
         cmds: cmd_rx,
-        initial: Some(initial),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: initial,
+        }),
     };
     let handle = tokio::spawn(super::session::run(ctx));
     Rig {
@@ -410,6 +422,8 @@ fn start(
         hub_calls,
         answered: vec![],
         auto_answer: false,
+        out,
+        _dir: dir,
     }
 }
 
@@ -578,7 +592,7 @@ async fn chatgpt_tokens_login_and_the_mid_turn_refresh_round_trip_through_the_hu
     let usage = usage.expect("turn usage");
     assert_eq!(usage.input_tokens, 600);
     assert_eq!(usage.cache_read_tokens, 200);
-    assert_eq!(usage.output_tokens, 150);
+    assert_eq!(usage.output_tokens, 200);
     assert_eq!(usage.reasoning_tokens, Some(50));
 }
 
@@ -670,6 +684,7 @@ async fn a_failed_resume_never_falls_back_to_a_new_thread() {
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
     let all = format!("{events:?}");
     assert!(all.contains("saved conversation was kept"), "{all}");
+    assert!(all.contains("session_lost: true"), "{all}");
 }
 
 #[tokio::test]
@@ -695,7 +710,7 @@ async fn a_failed_fork_never_falls_back_to_a_new_thread() {
         true
     );
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
-    assert!(format!("{events:?}").contains("saved conversation was kept"));
+    assert!(format!("{events:?}").contains("session_lost: true"));
 }
 
 #[tokio::test]
@@ -747,6 +762,7 @@ async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
         .await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("second"),
             settings: None,
         })
@@ -775,6 +791,37 @@ async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
     assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
     assert_eq!(logged(&log, "turn/start").len(), 1);
     assert_eq!(logged(&log, "turn/interrupt").len(), 1);
+}
+
+#[tokio::test]
+async fn an_image_a_corra_tool_returned_shows_on_its_call() {
+    let mut rig = start(
+        "basic",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("hi"),
+    );
+    let image: corra_proto::images::ImageRef = serde_json::from_value(json!({
+        "sha256": "a".repeat(64), "media_type": "image/png", "size": 8,
+    }))
+    .unwrap();
+    rig.out
+        .park_tool_image("corra.threads_list".into(), json!({}), image.clone());
+    rig.until(turn_completed).await;
+    let (events, _, _) = rig.finish().await;
+    let shown = events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
+            && item.id == "mcp-1"
+            && let ItemBody::ToolCall {
+                output: Some(output),
+                ..
+            } = &item.body
+        {
+            return Some(output.images.clone());
+        }
+        None
+    });
+    assert_eq!(shown, Some(vec![InputPart::StoredImage(image)]));
 }
 
 #[tokio::test]
@@ -855,6 +902,7 @@ async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
         .await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("/compact"),
             settings: None,
         })
@@ -880,6 +928,7 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
     rig.until(turn_completed).await;
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say("hello again"),
             settings: None,
         })
@@ -904,7 +953,8 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
         }
     });
     assert_eq!(
-        trigger, None,
+        trigger.as_deref(),
+        Some("auto"),
         "a later auto compaction isn't manual: {events:?}"
     );
 }
@@ -969,4 +1019,85 @@ async fn titles_come_from_an_ephemeral_thread() {
     let _ = ThreadStatus::Idle;
 }
 
+mod login;
+mod modes;
+mod spend;
 mod turns;
+
+#[test]
+fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = crate::images::Shelf::at(dir.path().to_path_buf());
+    let sha256 = shelf.put(b"picture").unwrap();
+    let image = |sha256: String| {
+        corra_proto::InputPart::StoredImage(corra_proto::images::ImageRef {
+            sha256,
+            media_type: "image/png".into(),
+            name: Some("shot.png".into()),
+            path: Some("/uploads/t/shot.png".into()),
+            width: None,
+            height: None,
+            size: 7,
+            thumb: None,
+        })
+    };
+    let blob = shelf.path(&sha256).unwrap();
+    assert_eq!(
+        user_input(&[image(sha256)], &shelf),
+        [
+            json!({
+                "type": "text",
+                "text": "Attached image shot.png, its original at /uploads/t/shot.png:",
+                "text_elements": []
+            }),
+            json!({ "type": "localImage", "path": blob }),
+        ]
+    );
+    let gone = user_input(&[image("0".repeat(64))], &shelf);
+    assert_eq!(gone.len(), 1);
+    assert!(
+        gone[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't have it"),
+        "{gone:?}"
+    );
+}
+
+#[test]
+fn codex_may_write_to_its_threads_other_folders() {
+    let policy = sandbox_policy(
+        "workspace-write",
+        Path::new("/work"),
+        &[PathBuf::from("/uploads/t")],
+    );
+    assert_eq!(policy["writableRoots"], json!(["/work", "/uploads/t"]));
+}
+
+#[test]
+fn a_codex_sessions_files_include_its_subagents_and_theirs_but_no_other_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = dir.path().join("2026/12/21");
+    std::fs::create_dir_all(&day).unwrap();
+    let id = |n: u8| format!("01a298e2-800f-70d1-9298-8c78e1e0a9{n:02}");
+    let rollout = |n: u8, parent: Option<u8>| {
+        let mut meta = json!({ "id": id(n), "cwd": "/work", "originator": "corra" });
+        if let Some(p) = parent {
+            meta["parent_thread_id"] = json!(id(p));
+        }
+        let name = format!("rollout-2026-12-21T13-55-{n:02}-{}.jsonl", id(n));
+        let line = json!({ "type": "session_meta", "payload": meta }).to_string();
+        std::fs::write(day.join(&name), line).unwrap();
+        name
+    };
+    let mut ours = [rollout(1, None), rollout(3, Some(1)), rollout(4, Some(3))];
+    rollout(2, None);
+    rollout(5, Some(2));
+    let mut found: Vec<String> = session_files_in(dir.path(), &id(1))
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    ours.sort();
+    assert_eq!(found, ours);
+}

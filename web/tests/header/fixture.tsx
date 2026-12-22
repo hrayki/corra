@@ -9,6 +9,7 @@ import { CommandPalette } from '../../src/ui/CommandPalette'
 import { setState } from '../../src/lib/state'
 import { setPaletteOpen } from '../../src/lib/dialogs'
 import { buildView } from '../../src/lib/timeline'
+import { blankHarness } from '../../src/lib/harness'
 import { poppedOut, sidebarCollapsed } from '../../src/lib/layout'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
@@ -42,6 +43,7 @@ const thread: Thread = {
   project: 'p',
   title: 'Thread a',
   agent: 'claude',
+  session_id: 'session-a',
   cwd: '~',
   settings: {},
   status: 'idle',
@@ -52,6 +54,8 @@ const thread: Thread = {
   updated_at: 0,
   nested: false,
 }
+
+const other: Thread = { ...thread, id: 'b', title: 'Thread b', agent: 'opencode', session_id: 'session-b' }
 
 const events: StoredEvent[] = [
   { seq: 1, ts: 1_700_000_001_000, kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'Ask a' }], settings: {} },
@@ -69,10 +73,16 @@ setState({
   hubLoaded: true,
   conn: 'none',
   projects: { p: project },
-  threads: { a: thread },
-  views: { a: buildView(events, false) },
-  earlier: { a: null },
+  threads: { a: thread, b: other },
+  views: { a: buildView(events, false), b: buildView(events, false) },
+  earlier: { a: null, b: null },
+  harnesses: [
+    { ...blankHarness('claude'), name: 'Claude Code', supports_fork: true, supports_fork_at_turn: true, supports_rewind: true },
+    { ...blankHarness('opencode'), name: 'OpenCode' },
+  ],
 })
+
+const shown = location.hash.split('/t/')[1] ?? 'a'
 
 function Fixture() {
   return (
@@ -83,7 +93,7 @@ function Fixture() {
         </div>
       </Show>
       <main class="flex min-w-0 flex-1 flex-col">
-        <ThreadPane id="a" />
+        <ThreadPane id={shown} />
       </main>
       <RenameDialog />
       <ContextMenuHost />

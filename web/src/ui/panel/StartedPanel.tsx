@@ -13,7 +13,7 @@ import { StatusMark } from '../status'
 import { VirtualList } from '../VirtualList'
 import { href } from '../../lib/route'
 
-const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false)
+const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false, !!t.settled_at)
 const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord(s))
 
 export function StartedPanel(props: { parent: string; threads: Thread[] }) {

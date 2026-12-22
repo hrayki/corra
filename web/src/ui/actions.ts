@@ -1,6 +1,7 @@
 import { call } from '../lib/transport'
 import type { Thread } from '../proto/Thread'
 import { markUnread, unread } from '../lib/seen'
+import { threadCaps } from '../lib/state'
 import type { MenuItem } from './menus'
 import { openRename } from '../lib/dialogs'
 import { go, route } from '../lib/nav'
@@ -26,11 +27,14 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
       disabled: t.status !== 'idle' || !t.last_reply_seq || unread(t),
       onSelect: () => run(markUnread(t)),
     },
-    {
-      label: 'Fork',
-      onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
-    },
   ]
+  if (threadCaps(t.id).supports_fork)
+    items.push({
+      label: 'Fork',
+      hint: t.session_id ? '' : 'after the first reply',
+      disabled: !t.session_id,
+      onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
+    })
   items.push('sep', {
     label: 'Move to trash',
     danger: true,

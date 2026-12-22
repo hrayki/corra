@@ -1,34 +1,31 @@
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
 
-use super::{HeldPrompt, OutTx, Runner, tell};
+use super::{Ending, HeldPrompt, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 
 pub(super) struct Send {
     pub(super) thread: ThreadId,
+    pub(super) id: String,
     pub(super) spec: Option<StartSpec>,
     pub(super) input: Vec<InputPart>,
     pub(super) settings: Option<AgentSettings>,
-    pub(super) delivery: Option<String>,
 }
 
 impl Runner {
     pub(super) fn send(&mut self, m: Send, out: Option<&OutTx>) -> bool {
         let Send {
             thread,
+            id,
             spec,
             input,
             settings,
-            delivery,
         } = m;
         self.upgrade.hold_off();
-        if self.seen(&delivery, out) {
+        if self.has_message(thread, &id, out) {
             return true;
         }
         let parked = self.parked.remove(&thread);
-        if self.held_contains(thread, &delivery) {
-            return true;
-        }
         let Some(s) = self.sessions.get_mut(&thread) else {
             let spec = match spec {
                 Some(spec) => {
@@ -37,59 +34,54 @@ impl Runner {
                 }
                 None => parked
                     .map(|mut p| {
-                        if let Some(s) = &settings {
-                            p.settings = s.clone();
+                        if let Some(s) = settings.clone().or_else(|| self.copied_settings(thread)) {
+                            p.settings = s;
                         }
                         p
                     })
-                    .or_else(|| self.stored_spec(thread, settings)),
+                    .or_else(|| self.stored_spec(thread, settings.clone())),
             };
             let Some(spec) = spec else {
                 return false;
             };
-            self.start(spec, Some(input), out);
-            self.took(delivery, out);
+            let first = HeldPrompt {
+                id,
+                spec: Some(spec.clone()),
+                input,
+                settings,
+            };
+            self.start(spec, Some(first), out);
             return true;
         };
         let changed = spec.as_ref().is_some_and(|next| {
             matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) && s.spec_changed(next)
         });
         let starting = s.status == ThreadStatus::Starting;
-        if s.parking || s.stopping {
-            if s.held.is_empty() && spec.is_some() {
-                s.restart = spec.clone();
+        let prompt = HeldPrompt {
+            id,
+            spec,
+            input,
+            settings,
+        };
+        if s.ending.is_some() {
+            if s.held.is_empty() && prompt.spec.is_some() {
+                s.restart.clone_from(&prompt.spec);
             }
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.held.push(prompt);
         } else if s.interrupting
             || starting
             || !s.pending.is_empty()
             || !s.held.is_empty()
             || s.cmds.is_closed()
         {
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.held.push(prompt);
         } else if changed {
-            s.stopping = true;
-            s.parking = false;
-            s.restart = spec.clone();
-            s.held.push(HeldPrompt {
-                spec,
-                input,
-                settings,
-                delivery,
-            });
+            s.ending = Some(Ending::Restarting);
+            s.restart.clone_from(&prompt.spec);
+            s.held.push(prompt);
             tell(&s.cmds, SessionCmd::Stop);
         } else {
-            self.send_to_session(thread, spec, input, settings, delivery, out);
+            self.send_to_session(thread, prompt);
         }
         true
     }
@@ -134,7 +126,7 @@ impl Runner {
         let turn = s.turn.clone();
         let returning = std::mem::take(&mut s.returning);
         for held in returning {
-            let id = uuid::Uuid::now_v7().to_string();
+            let id = held.id;
             let item = format!("{id}:input");
             let mut events = vec![];
             let own = turn.clone().unwrap_or_else(|| {
@@ -166,13 +158,36 @@ impl Runner {
                     anchor: None,
                     resets_at: None,
                     summary: None,
+                    session_lost: false,
                 });
             }
             for event in events {
                 self.on_agent(thread, crate::agents::AgentOut::Event(event), out);
             }
-            self.took(held.delivery, out);
         }
+    }
+
+    fn copied_settings(&self, thread: ThreadId) -> Option<AgentSettings> {
+        let copied = self.copy.as_ref()?.thread(thread);
+        copied.ok().flatten().map(|t| t.settings)
+    }
+
+    pub(super) fn change_settings(&mut self, thread: ThreadId, settings: AgentSettings) {
+        if let Some(parked) = self.parked.get_mut(&thread) {
+            parked.settings.merge(&settings);
+        }
+        if let Some(s) = self.sessions.get_mut(&thread) {
+            s.spec.settings.merge(&settings);
+            let held = s.held.iter_mut().flat_map(|h| {
+                let spec = h.spec.as_mut().map(|spec| &mut spec.settings);
+                spec.into_iter().chain(h.settings.as_mut())
+            });
+            let next = s.restart.as_mut().map(|spec| &mut spec.settings);
+            for waiting in held.chain(next) {
+                waiting.merge(&settings);
+            }
+        }
+        self.cmd(thread, SessionCmd::Settings(settings));
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {
@@ -195,56 +210,82 @@ impl Runner {
             .and_then(|own| own.session_id)
             .or(t.session_id);
         Some(StartSpec {
-            thread,
-            agent: t.agent,
-            cwd: t.cwd,
-            extra_dirs: vec![],
             resume_session: session_id,
-            settings: settings.unwrap_or(t.settings),
             next_seq: t.last_seq + 1,
+            resume_at,
+            ..self.offline_spec(
+                thread,
+                t.project,
+                t.agent,
+                t.cwd,
+                settings.unwrap_or(t.settings),
+            )
+        })
+    }
+
+    pub(super) fn offline_spec(
+        &self,
+        thread: ThreadId,
+        project: ProjectId,
+        agent: AgentKind,
+        cwd: String,
+        settings: AgentSettings,
+    ) -> StartSpec {
+        let projects = self.copy.as_ref().map(|copy| copy.projects());
+        let rules = match projects {
+            Some(Ok(all)) => all.into_iter().find(|p| p.id == project).map(|p| p.rules),
+            Some(Err(e)) => {
+                tracing::warn!(%thread, "couldn't read the project's rules from the copy: {e:#}");
+                None
+            }
+            None => None,
+        };
+        StartSpec {
+            thread,
+            agent,
+            cwd,
+            extra_dirs: vec![],
+            resume_session: None,
+            settings,
+            next_seq: 1,
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
-            resume_at,
+            account: None,
+            resume_at: None,
             context: None,
-            shared: None,
-            rules: String::new(),
+            shared: self.log.shared(),
+            rules: rules.unwrap_or_default(),
             github_sign_in: false,
             images: Default::default(),
             project: None,
-        })
+        }
     }
 
     pub(super) fn stop(&mut self, thread: ThreadId) {
         if let Some(s) = self.sessions.get_mut(&thread) {
-            s.stopping = true;
-            s.parking = false;
+            s.ending = Some(Ending::Asked);
         }
         self.cmd(thread, SessionCmd::Stop);
     }
 
-    fn held_contains(&self, thread: ThreadId, delivery: &Option<String>) -> bool {
-        let Some(d) = delivery else {
-            return false;
-        };
-        self.sessions
-            .get(&thread)
-            .is_some_and(|s| s.held.iter().any(|h| h.delivery.as_deref() == Some(d)))
-    }
-
-    fn seen(&self, delivery: &Option<String>, out: Option<&OutTx>) -> bool {
-        let Some(d) = delivery else {
-            return false;
-        };
-        if !self.took.contains(d) {
-            return false;
+    pub(super) fn has_message(&self, thread: ThreadId, id: &str, out: Option<&OutTx>) -> bool {
+        let here = self.sessions.get(&thread).is_some_and(|s| {
+            [&s.held, &s.handed, &s.returning]
+                .into_iter()
+                .flatten()
+                .any(|m| m.id == id)
+        });
+        if here {
+            return true;
         }
-        if let Some(out) = out {
+        let saved = self.log.has_message(id);
+        if saved && let Some(out) = out {
             out.send(RunnerMsg::Took {
-                delivery: d.clone(),
+                delivery: id.to_string(),
             });
         }
-        true
+        saved
     }
 }

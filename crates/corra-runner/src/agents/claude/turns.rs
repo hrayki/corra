@@ -3,8 +3,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::{Proc, State, ToolInfo};
-use crate::agents::SessionCtx;
 use crate::agents::session::{self};
+use crate::agents::{Message, SessionCtx};
 
 pub(super) async fn apply_settings(
     ctx: &SessionCtx,
@@ -41,15 +41,16 @@ pub(super) async fn send_user(
     ctx: &SessionCtx,
     st: &mut State,
     proc: &mut Proc,
-    input: Vec<InputPart>,
+    msg: Message,
 ) -> Result<()> {
-    let content = session::content(&input, &crate::images::Shelf::here(), |media_type, data| {
-        json!({
+    let Message { id: turn, input } = msg;
+    let content = session::content(&input, &crate::images::Shelf::here(), |i, shelf| {
+        let data = session::image_data(i, shelf)?;
+        Ok(json!({
             "type": "image",
-            "source": { "type": "base64", "media_type": media_type, "data": data }
-        })
+            "source": { "type": "base64", "media_type": i.media_type, "data": data }
+        }))
     });
-    let turn = uuid::Uuid::now_v7().to_string();
     proc.write(&json!({
         "type": "user",
         "uuid": turn,
@@ -178,7 +179,6 @@ pub(super) fn turn_for(ctx: &SessionCtx, st: &mut State, parent: &Option<String>
 pub(super) fn background(ctx: &SessionCtx, at: i64) {
     ctx.out.event(Event::Status {
         context: None,
-        rate_limit: None,
         background: Some(at),
         agents: None,
         working: None,
@@ -299,6 +299,14 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             .or_else(|| api_error.map(|(k, _)| k))
             .unwrap_or_default();
         resets_at = limit_reset(st, &kind);
+        st.turns.session_lost = msg["startup_failure_reason"] == "resume_target_not_found";
+        let text = if st.turns.session_lost {
+            format!(
+                "Claude Code couldn't open this thread's saved conversation ({text}). Try again, or start a fresh thread to go on without it."
+            )
+        } else {
+            text
+        };
         (TurnOutcome::Failed, Some(text))
     };
     st.turns.end(

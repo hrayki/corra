@@ -1,4 +1,5 @@
 import type { HubVersion } from '../proto/HubVersion'
+import type { UpdateState } from './bridge.ts'
 import { ago } from './format.ts'
 
 const NAMED = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{2})(\d{2})(\d{2})-([0-9a-f]{7,40})$/
@@ -115,7 +116,24 @@ export function runningLine(i: HubVersion): { text: string; bad?: boolean } {
   if (!i.managed) return { text: "Running. This hub isn't run by Corra's launcher, so it's updated by deploying it again." }
   if (i.trial && i.previous) return { text: "Just updated. If it stops in its first minute, it's rolled back." }
   if (i.check_error) return { text: `Running. Couldn't check for a newer version: ${i.check_error}`, bad: true }
-  if (i.update) return { text: 'Running' }
-  if (i.latest && i.checked_at) return { text: `Running · up to date, checked ${when(i.checked_at)}` }
-  return { text: "Running · hasn't checked for a newer version yet" }
+  return { text: 'Running' }
+}
+
+export const failedUpdate = (i: HubVersion | null) => !!i?.managed && !!i.update && i.failed?.version === i.update
+
+const APP_READY = ['available', 'downloading', 'verifying', 'restarting']
+
+export function updateSummary(hub: HubVersion | null, app: UpdateState | null, checking: boolean): string {
+  const managed = hub?.managed ? hub : null
+  const hubUpdate = !!managed?.update && !failedUpdate(managed)
+  const appUpdate = !!app && APP_READY.includes(app.status)
+  if (hubUpdate && appUpdate) return 'The hub and the app have updates'
+  if (hubUpdate) return 'The hub has an update'
+  if (appUpdate) return 'The app has an update'
+  if (checking || app?.status === 'checking') return 'Checking for updates…'
+  if (failedUpdate(managed)) return "The hub's last update failed"
+  if (managed?.check_error || app?.status === 'error') return "Couldn't check for updates"
+  if ((managed && !(managed.latest && managed.checked_at)) || app?.status === 'idle') return 'Not checked yet'
+  if (managed && app) return 'The hub and the app are up to date'
+  return managed ? 'The hub is up to date' : 'The app is up to date'
 }

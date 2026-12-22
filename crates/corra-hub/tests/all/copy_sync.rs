@@ -451,6 +451,7 @@ async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -649,6 +650,8 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
     let p = project(&hub, "p").await;
     let t = add_thread(&hub, p.id, Some(laptop.id), "own").await;
     let mut ws = connect(&base, &token, false).await;
+    let (_, copying) = machine(&hub, "desk", EXISTING_PROVIDER).await;
+    let mut copying = connect(&base, &copying, true).await;
     send(&mut ws, &RunnerMsg::Pull { after: 7 }).await;
     let pulled = loop {
         let msg = recv(&mut ws).await;
@@ -669,11 +672,11 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
     )
     .await
     .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), ws.next())
-            .await
-            .is_err()
-    );
+    wait_for(&mut copying, |m| {
+        matches!(m, HubMsg::Changed { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(crate::heard_once_quiet(&mut ws).await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -684,6 +687,7 @@ async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
     let now = now_ms();
     let forged = corra_hub::hub::LocalThreadSync {
         thread: new_id(),
+        project: None,
         title: "Forged".into(),
         agent: AgentKind::Claude,
         cwd: "~".into(),
@@ -895,4 +899,25 @@ async fn a_stale_copy_does_not_replace_settings_changed_by_a_turn() {
             .as_deref(),
         Some("opus")
     );
+}
+
+#[tokio::test]
+async fn a_copy_runner_hears_the_shared_agent_settings_and_each_change_to_them() {
+    let (_dir, hub, base) = serve().await;
+    let (_, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let rules = |m: &HubMsg| {
+        if let HubMsg::Shared { shared } = m {
+            Some(shared.rules.clone())
+        } else {
+            None
+        }
+    };
+    let mut ws = connect(&base, &token, true).await;
+    assert_eq!(wait_for(&mut ws, rules).await, "");
+    hub.change_setting(corra_proto::app::SettingChange::AgentRules(
+        "Keep it short.".into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(wait_for(&mut ws, rules).await, "Keep it short.");
 }

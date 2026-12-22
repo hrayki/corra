@@ -31,7 +31,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: rust-lint
+          shared-key: rust-lint-${{ hashFiles('Cargo.toml') }}
       - run: scripts/ci-tools shellcheck actionlint
       - run: scripts/check rust-lint scripts
 
@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 10
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -50,7 +51,7 @@ jobs:
           tool: cargo-nextest, mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: rust-test
+          shared-key: rust-test-${{ hashFiles('Cargo.toml') }}
       - id: tools
         run: scripts/ci-tools pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -159,7 +160,7 @@ jobs:
           tool: cargo-zigbuild
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: release-hub
+          shared-key: release-hub-${{ hashFiles('Cargo.toml') }}
       - run: scripts/release build dist hub
         env:
           CORRA_VERSION: ${{ inputs.version }}
@@ -194,7 +195,7 @@ jobs:
           tool: cargo-zigbuild
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: release-runner
+          shared-key: release-runner-${{ hashFiles('Cargo.toml') }}
       - run: scripts/release build dist runner signer
         env:
           CORRA_VERSION: ${{ inputs.version }}

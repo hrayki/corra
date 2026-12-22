@@ -57,11 +57,16 @@ fn size_line(providers: &[ProviderInfo]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut out = "Cores x GB of memory, like 4x8.".to_string();
+    let mut out = "Cores x GB of memory, like 4x8. A new size applies at the next wake, on daytona to the next machine.".to_string();
     for p in providers {
         if let Some(l) = p.kinds.iter().find_map(|k| k.limits.as_ref()) {
+            let paid = if crate::pricing::bills_use(&p.name) {
+                "a ceiling, billed by use"
+            } else {
+                "the exact size, billed whole while awake"
+            };
             out.push_str(&format!(
-                " On {}, a ceiling: CPUs {}; GB {}.",
+                " On {}, {paid}: CPUs {}; GB {}.",
                 p.name,
                 list(&l.cpus),
                 list(&l.memory_gb)
@@ -454,10 +459,18 @@ async fn send_thread(
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
     let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
-    let quiet = hub.follower(t.id).await == Some(caller.id)
-        && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
-    let marked = matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting)
-        && hub.stopped_by(t.id, caller.id).await;
+    let busy = matches!(
+        t.status,
+        ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+    );
+    let quiet = busy && hub.follower(t.id).await == Some(caller.id);
+    let marked = if t.status == ThreadStatus::Starting {
+        None
+    } else if busy {
+        hub.stopped_by(t.id, caller.id).await
+    } else {
+        None
+    };
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }
@@ -465,12 +478,15 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
         Ok(unsent) => unsent,
         Err(e) => {
             hub.mark_quiet_stop(t.id, false);
-            if marked {
+            if marked.is_some() {
                 hub.stop_failed(t.id).await;
             }
             return Err(e);
         }
     };
+    if let Some(Some(news)) = marked {
+        hub.say_to(t.id, caller.id, news).await;
+    }
     let texts: Vec<String> = unsent
         .iter()
         .map(|q| crate::hub::input_text(&q.input))

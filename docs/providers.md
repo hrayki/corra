@@ -34,15 +34,44 @@ work in the machine's terminal.
 Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
 own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`. Claude
 Code (`agents/claude/`) and Codex (`agents/codex/`) each have their own native driver. Each harness describes what it
-can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission modes, the images each of
-its models takes, and how it takes each shared agent setting), and the app shows only what the thread's harness
-supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity and OpenCode have
-no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes telemetry off as `-c
-analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed directly to `codex
-app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its features need. Forking
-a thread from Antigravity, Codex or OpenCode forks their whole session, so it's offered on the last turn only.
+can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission modes and the access each
+allows, the images each of its models takes, and how it takes each shared agent setting), and the app shows only what
+the thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account,
+Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes
+telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed
+directly to `codex app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its
+features need. Claude Code forks from any turn and rewinds. Codex forks from the last turn, and from an earlier one it
+ran through Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`; it can't rewind. Antigravity and
+OpenCode fork their whole session, so they fork from the last turn only, when the session says it can, and can't rewind.
 Subagents, background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools
 are named `corra.<tool>` in the timeline whatever name the harness gave them.
+
+## Permission modes
+
+Each permission mode has an access level: what it lets the agent do without asking. From least to most:
+
+- **Read**: asks before it edits a file or runs anything that could change one.
+- **Edits**: edits files in the workspace; asks before other commands.
+- **Workspace**: edits files and runs commands in a sandbox that can write only the workspace; asks to go outside it.
+- **Reviewed**: a model approves or refuses what would otherwise ask.
+- **Unchecked**: runs commands without asking and without a sandbox.
+- **Full**: never asks.
+
+| Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full               |
+| ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------ |
+| Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions |
+| Antigravity | **Default**, Plan | Accept edits |                  |                 |                 | Bypass permissions |
+| Codex       | Read-only, Plan   |              | Workspace access | **Auto review** |                 | Full access        |
+| OpenCode    |                   |              |                  |                 | **Build**, Plan | Bypass permissions |
+
+The mode in bold is the default. OpenCode's Plan can't edit files but runs shell commands without asking, so it ranks
+with Build. A thread whose caller allows less than Unchecked can't start on OpenCode, and the start says why. Any other
+OpenCode agent name is kept as a mode of its own. Claude Code's Plan runs read-only tools, and when Auto is available a
+classifier approves its shell commands. Antigravity's Plan is placed with Default from its description. Codex's
+Read-only runs commands that only read inside its sandbox without asking.
+
+Codex keeps the approvals reviewer it was last given, so the runner sends `approvalsReviewer` on every thread start,
+resume and fork and on every turn: `auto_review` in Auto review and `user` in every other mode.
 
 ## Sandboxes
 
@@ -54,20 +83,22 @@ are named `corra.<tool>` in the timeline whatever name the harness gave them.
 - **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so Corra
   offers no sizes. The runner runs as a sprite service and, through the sprite's API socket, holds a task that keeps it
   awake, since a sprite otherwise pauses about 30 seconds after its last command and an outgoing WebSocket doesn't
-  count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk; waking
-  starts the service again.
+  count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk;
+  waking starts the service again.
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
-  base image there once, as a named image, and makes persistent sandboxes from it that boot at the project's CPU, memory
-  and disk limits (a Daytona core is two CPUs; disk is 1 to 10 GB, default 3, and only grows, at the next wake). It waits up to 20 minutes for the base image and 3 minutes for a sandbox
-  to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still
-  awake is put to sleep before then.
+  base image there once, as a named image, and makes persistent sandboxes from it that boot with the project's CPUs and
+  memory (a Daytona core is two CPUs). Its API can't resize a sandbox or set its disk, so a new size applies to the next
+  machine and there's no disk choice. It waits up to 20 minutes for the base image and 3 minutes for a sandbox to start
+  or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still awake is
+  put to sleep before then.
 - **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B. The API is at
   `api.<domain>`, and sandboxes at `sandbox.<domain>` on E2B's own domains or `49983-<id>.<domain>` on any other. A
   sandbox starts from the `base` template, or the one in `e2b.template`, with that template's CPUs and memory (base has
   2 CPUs and 512 MB), so Corra offers no sizes. The runner runs as root, started through the sandbox's process API.
   Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one whose memory can't be
   restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
-  team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs out.
+  team's plan allows less, as Hobby's hour does, it asks for that. One still awake is put to sleep before its time runs
+  out.
 - **Agent37**: supported, on `api.agent37.com`. Corra builds its base image there once, as a template, and makes a
   persistent VM, a performance VM or a lighter container from it, picked per project. A performance VM holds its cores
   for it alone, for builds and other sustained CPU, and costs 4 times a container while awake. Agent37 takes whole sizes
@@ -79,9 +110,9 @@ are named `corra.<tool>` in the timeline whatever name the harness gave them.
   wakes; one whose memory can't be restored boots from its disk and Corra starts its runner again. Only the disk is
   billed while it sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
-  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder at
-  `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
-  token.
+  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder
+  at `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and
+  removing it in Settings revokes its token.
 
 ## Not supported
 

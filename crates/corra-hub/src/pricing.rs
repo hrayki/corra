@@ -1,3 +1,5 @@
+use corra_proto::MachineInfo;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Source {
     pub url: &'static str,
@@ -59,16 +61,16 @@ pub const SPRITES_COLD_STORAGE: Rate = Rate {
 pub const SPRITES_DISK_GB: f64 = 100.0;
 
 const DAYTONA_PRICE: Source = Source {
-    url: "https://www.daytona.io/pricing",
-    date: "2026-12-18",
+    url: "https://www.daytona.com/pricing",
+    date: "2026-12-21",
 };
 pub const DAYTONA_CPU: Rate = Rate {
-    usd: 0.0504,
-    unit: "vcpu-hour",
+    usd: 0.0706,
+    unit: "core-hour",
     source: DAYTONA_PRICE,
 };
 pub const DAYTONA_MEMORY: Rate = Rate {
-    usd: 0.0162,
+    usd: 0.0113,
     unit: "gib-hour",
     source: DAYTONA_PRICE,
 };
@@ -144,10 +146,28 @@ fn parse_size(s: &str) -> (f64, f64) {
         .unwrap_or((4.0, 8.0))
 }
 
-pub const SPRITES_CPUS: f64 = 8.0;
-pub const SPRITES_MEMORY_GB: f64 = 8.0;
-pub const E2B_CPUS: f64 = 2.0;
-pub const E2B_MEMORY_GB: f64 = 0.5;
+pub fn shape(provider: &str, size: &str, info: Option<&MachineInfo>) -> String {
+    let usual = match provider {
+        "sprites" => "8x8",
+        "e2b" => "2x0.5",
+        _ => return size.to_string(),
+    };
+    match info.filter(|i| i.cpus > 0 && i.memory_mb > 0) {
+        Some(i) => {
+            let memory_gb = (i.memory_mb as f64 / 512.0).round().max(1.0) / 2.0;
+            format!("{}x{memory_gb}", i.cpus)
+        }
+        None => usual.to_string(),
+    }
+}
+
+pub fn bills_use(provider: &str) -> bool {
+    matches!(provider, "modal" | "sprites" | "daytona")
+}
+
+pub fn daytona_cores(cpu: f64) -> f64 {
+    (cpu.max(1.0) / 2.0).max(0.5)
+}
 
 pub fn label(provider: &str) -> Option<&'static str> {
     match provider {
@@ -207,19 +227,20 @@ pub fn machine_cost(
             hours(duration_ms) * SPRITES_DISK_GB * SPRITES_COLD_STORAGE.usd
         } else {
             hours(duration_ms)
-                * (SPRITES_CPUS * SPRITES_CPU.usd
-                    + SPRITES_MEMORY_GB * SPRITES_MEMORY.usd
+                * (cpu * SPRITES_CPU.usd
+                    + memory * SPRITES_MEMORY.usd
                     + SPRITES_DISK_GB * SPRITES_HOT_STORAGE.usd)
         }),
         "daytona" => Some(if asleep {
             0.0
         } else {
-            hours(duration_ms) * (cpu * DAYTONA_CPU.usd + memory * DAYTONA_MEMORY.usd)
+            hours(duration_ms)
+                * (daytona_cores(cpu) * DAYTONA_CPU.usd + memory * DAYTONA_MEMORY.usd)
         }),
         "e2b" => Some(if asleep {
             0.0
         } else {
-            seconds(duration_ms) * (E2B_CPUS * E2B_CPU.usd + E2B_MEMORY_GB * E2B_MEMORY.usd)
+            seconds(duration_ms) * (cpu * E2B_CPU.usd + memory * E2B_MEMORY.usd)
         }),
         "agent37" => {
             let memory_u32 = memory as u32;

@@ -124,6 +124,7 @@ async fn two_model_turn(db: &Db, b: ThreadId, now: i64) {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -831,6 +832,7 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
                 anchor: None,
                 resets_at: None,
                 summary: None,
+                session_lost: false,
             },
         )
         .await
@@ -955,4 +957,14 @@ async fn a_recount_read_before_a_rewind_counts_what_the_rewind_left() {
     let tx = conn.transaction().unwrap();
     recount_held_images(&tx, thread, read).unwrap();
     assert_eq!(held_images_of(&tx, thread).unwrap().all.count, 1);
+}
+
+#[tokio::test]
+async fn a_read_after_the_database_is_gone_fails_and_makes_no_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(db.projects().await.is_err());
+    assert!(!path.exists(), "a read made an empty database");
 }

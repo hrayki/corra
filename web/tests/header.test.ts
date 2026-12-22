@@ -106,3 +106,24 @@ test('the command palette offers every action for the open thread when the sideb
       )
   })
 })
+
+test('fork shows in the thread menu and on the timeline for the same threads', async () => {
+  for (const [id, title, forks] of [
+    ['a', 'Thread a', true],
+    ['b', 'Thread b', false],
+  ] as const) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+    const page = await context.newPage()
+    try {
+      await page.goto(`${base}tests/header/index.html#/t/${id}`)
+      await page.getByRole('heading', { name: title }).waitFor()
+      await page.getByText('Reply a').waitFor()
+      const onTimeline = await page.locator('main').getByRole('button', { name: 'Fork' }).count()
+      await page.locator(`a[href="#/t/${id}"]`).click({ button: 'right' })
+      const inMenu = (await menuLabels(page)).some((l) => l.startsWith('Fork'))
+      assert.deepEqual([inMenu, onTimeline > 0], [forks, forks], title)
+    } finally {
+      await context.close()
+    }
+  }
+})

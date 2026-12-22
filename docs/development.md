@@ -1,11 +1,13 @@
 # Working on Corra
 
-`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, Go, Node, pnpm, shellcheck and
-actionlint, at the versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the
-git hooks once per clone with `git config core.hooksPath .githooks`. pre-commit checks what's staged without changing
-files: Rust and Go formatting; for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard;
-and `scripts/check scripts` when `scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push runs
-`scripts/check`.
+`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, Go, Node, pnpm, shellcheck and actionlint, at the
+versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the git hooks once per clone with
+`git config core.hooksPath .githooks`. pre-commit checks what's staged without changing files: Rust and Go formatting;
+for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard; and `scripts/check scripts` when
+`scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push checks exactly the commits being pushed, with the
+parts of `scripts/check` their files can change (`scripts/affected` lists them), and everything for `main` or a tag.
+When the folder holds anything else it checks a copy in `~/.cache/corra/push`, so you can keep editing meanwhile, but it
+refuses a branch that got a new commit during the checks.
 
     scripts/build                                       # the hub, runner and Modal helper as static binaries
     scripts/release all DIR [desktop]                   # a release's files, built and sealed as CI does it
@@ -14,10 +16,10 @@ and `scripts/check scripts` when `scripts/`, `.githooks/`, `.github/` or `mise.t
     cargo nextest run --workspace                       # the Rust tests, as scripts/check runs them
     rm -rf web/src/proto && cargo test -p corra-proto --features ts   # the app's types, after changing the protocol
 
-Before pushing, format and run what CI runs (the pre-push hook runs the second line):
+Format before committing. The pre-push hook runs the checks; these run them by hand:
 
     cargo fmt --all && (cd web && pnpm format) && (cd desktop && pnpm format)
-    scripts/check                                       # everything CI checks
+    scripts/check                                       # everything CI checks, its parts side by side
     scripts/check web desktop                           # some of it: rust-lint, rust-test, modal, web, desktop, scripts
 
 The app's tests drive Chromium through Playwright; install it once with `cd web && pnpm exec playwright install chromium`.
@@ -70,9 +72,13 @@ runner.
 `scripts/check rust-lint` runs `cargo fmt --check` and `scripts/guard rust`. The guard fails on any compiler or Clippy
 warning and holds old debt to per-file counts in `scripts/ratchets.json`: four Clippy lints, code comments, `"existing"`
 literals outside `providers/`, checks of which agent a thread runs outside that agent's own files, `~/.corra` path
-literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, and one
-dependency at two incompatible versions. It holds the Modal helper's Go to the same count for comments. A count can only
-go down; when yours does, the guard prints a notice so you can lower it with `scripts/check tighten`.
+literals outside a `src/paths.rs`, real waits (a sleep, a polling tick, a short timeout, or a helper that does one) and
+`elapsed()` in tests, `#[cfg(test)]` on anything but a module, doc attributes, and one dependency at two incompatible
+versions. It holds the Modal helper's Go to the same count for comments. A count can only go down; when yours does, the
+guard fails until you lower it with `scripts/check tighten`.
+
+`scripts/check rust-test` runs the Rust tests and fails when `web/src/proto` doesn't match the protocol. Dependencies
+are built with `opt-level = 1` even in dev builds, because the tests spend much of their time in them.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
@@ -83,12 +89,17 @@ outside `web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, 
 and import cycles. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
 of them, Rust and TypeScript, at once.
 
-`scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, and
-actionlint over `.github/workflows/`.
-CI installs the tools `mise.toml` pins with `scripts/ci-tools`, so a version bump there needs the new release's sha256
-in that script.
+`scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, actionlint
+over `.github/workflows/`, and the tests of the guard, the pre-push hook and `scripts/affected` in `scripts/tests/`. A
+new top-level folder reaches every check until `scripts/affected` says otherwise. CI installs the tools `mise.toml` pins
+with `scripts/ci-tools`, so a version bump there needs the new release's sha256 in that script.
 
 Under nextest, a test that runs past 10 seconds fails (`.config/nextest.toml`).
+
+Stop the clock (`start_paused = true`) only when everything the test waits for stays inside the process. With a real
+socket or child process, the clock runs ahead of data still on its way. To show that a message never came over a socket,
+use `heard_once_quiet` in `crates/corra-hub/tests/all.rs`. Runner unit tests that start an agent or a runner call
+`testing::no_home()`, so they never touch the real `~/.corra`.
 
 A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/src/schema.rs`), and each later version
 is a function in `MIGRATIONS` there that moves the stored data forward and stays. Write a migration with SQL and code of
@@ -120,6 +131,8 @@ sides together.
 | Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart | `scripts/guard` (agent-check) |
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
+| No doc attributes, so no doc test that never runs | `scripts/guard` (doc-attribute) |
+| A push is checked as the commit it sends | `.githooks/pre-push`, `scripts/tests/pre_push_test.py` |
 | One version of each dependency | `scripts/guard` (dependency-split) |
 | The hub never sleeps on a tokio thread | `crates/corra-hub/clippy.toml` |
 | The runner makes HTTP clients only in `tls.rs` | `crates/corra-runner/clippy.toml` |

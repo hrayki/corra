@@ -2,13 +2,16 @@ use std::process::Command;
 
 const NAME: &str = "all::reaper::an_orphan_of_the_runners_processes_is_adopted_and_collected";
 const SCRIPT: &str = r#"
-(sleep 0.3 & echo $! > "$ORPHAN")
-sleep 0.1
+mkfifo "$ORPHAN.go"
+(read -r _ < "$ORPHAN.go" & echo $! > "$ORPHAN")
 o=$(cat "$ORPHAN")
 [ "$(awk '{print $4}' /proc/$o/stat)" = "$PPID" ] || exit 4
-sleep 0.7
-[ -e /proc/$o ] && exit 3
-exit 0
+echo > "$ORPHAN.go"
+for _ in $(seq 500); do
+  [ -e /proc/$o ] || exit 0
+  sleep 0.01
+done
+exit 3
 "#;
 
 #[test]

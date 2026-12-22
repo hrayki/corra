@@ -2,7 +2,7 @@ import { createStore } from 'solid-js/store'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
 import { hubOrigin } from './auth'
-import { pickHarness } from './harness'
+import { blankHarness, pickHarness, withSession } from './harness'
 import { computerLink, initialState, type State } from './model'
 import { canLeaveSetup, screenOf, type ScreenInputs } from './screen'
 import type { Live } from './status'
@@ -52,6 +52,12 @@ export const thisComputerName = (): string | undefined => (state.local.machine ?
 
 export function harnessOf(agent: AgentKind, machine?: string) {
   return pickHarness(agent, state.harnesses, { machine: machine ? state.machines[machine] : undefined })
+}
+
+export function threadCaps(thread: string) {
+  const t = state.threads[thread]
+  const kind = t?.agent ?? state.harnesses[0]?.kind ?? 'claude'
+  return withSession(state.harnesses.find((h) => h.kind === kind) ?? blankHarness(kind), state.views[thread]?.harness)
 }
 
 export function threadHarness(thread: string) {

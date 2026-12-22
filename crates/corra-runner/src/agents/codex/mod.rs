@@ -4,12 +4,13 @@ pub mod client;
 mod found;
 mod install;
 mod session;
+mod spend;
 mod stream;
 mod titled;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use corra_proto::{AgentKind, valid_session_id};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -54,6 +55,10 @@ impl Harness for Codex {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(session::run(ctx))
+    }
+
+    fn drop_written_login(&self, given: &Env) {
+        auth::drop_written_key(&store_dir(), given);
     }
 
     fn sessions(
@@ -119,26 +124,61 @@ fn store_dir() -> PathBuf {
 }
 
 fn session_files(session: &str) -> Vec<PathBuf> {
+    session_files_in(&store_dir().join("sessions"), session)
+}
+
+fn session_files_in(sessions: &Path, session: &str) -> Vec<PathBuf> {
     if !valid_session_id(session) {
         return vec![];
     }
     let mut out = vec![];
-    let mut stack = vec![store_dir().join("sessions")];
+    let mut later = vec![];
+    let mut stack = vec![sessions.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(session))
-            {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.contains(session) {
                 out.push(p);
+            } else if let Some(id) = rollout_id(&name).filter(|id| id.as_str() > session)
+                && let Some(parent) = parent_of(&p)
+            {
+                later.push((id, parent, p));
             }
         }
     }
+    later.sort();
+    let mut family = std::collections::HashSet::from([session.to_string()]);
+    for (id, parent, path) in later {
+        if family.contains(&parent) {
+            family.insert(id);
+            out.push(path);
+        }
+    }
     out
+}
+
+fn rollout_id(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".jsonl")?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    valid_session_id(id).then(|| id.to_string())
+}
+
+fn parent_of(rollout: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = vec![];
+    std::fs::File::open(rollout)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    let head = String::from_utf8_lossy(&head);
+    let (_, rest) = head.split_once("\"parent_thread_id\":\"")?;
+    rest.split('"').next().map(String::from)
 }
 
 #[derive(Default)]
@@ -163,7 +203,8 @@ fn with_config(existing: Option<&str>, made: &Made) -> (Value, bool) {
         if n > 244_800 && config.get("model_context_window").is_none() {
             let window = n.saturating_mul(10).div_ceil(9).min(872_000);
             config["model_context_window"] = window.into();
-            config["model_auto_compact_token_limit"] = n.min(784_800).into();
+            let most = AgentKind::Codex.harness().compaction.auto_window_max;
+            config["model_auto_compact_token_limit"] = n.min(most.unwrap_or(n)).into();
         } else {
             config["model_auto_compact_token_limit"] = n.into();
         }
@@ -218,25 +259,46 @@ fn telemetry_off(env: &[(String, String)], shared: Option<&corra_proto::SharedSe
     shared.is_some_and(|s| !s.telemetry) || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
 }
 
-fn mode_policy(
-    permission_mode: Option<&str>,
-) -> (&'static str, &'static str, Option<&'static str>) {
-    match permission_mode {
-        Some("bypassPermissions") => ("never", "danger-full-access", None),
-        Some("agent" | "auto") => ("on-request", "workspace-write", Some("auto_review")),
-        Some("read-only") => ("on-request", "read-only", None),
-        Some("plan") => ("on-request", "read-only", None),
-        _ => ("on-request", "workspace-write", None),
-    }
+pub(super) struct Policy {
+    pub approval: &'static str,
+    pub sandbox: &'static str,
+    pub reviewer: &'static str,
 }
 
-fn sandbox_policy(sandbox: &str, cwd: &Path) -> Value {
+fn mode_policy(permission_mode: Option<&str>) -> Option<Policy> {
+    let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
+    let (approval, sandbox, reviewer) = match permission_mode.unwrap_or(&codex.default_mode) {
+        "bypassPermissions" => ("never", "danger-full-access", "user"),
+        "agent" => ("on-request", "workspace-write", "auto_review"),
+        "workspace-write" => ("on-request", "workspace-write", "user"),
+        "read-only" | "plan" => ("on-request", "read-only", "user"),
+        _ => return None,
+    };
+    Some(Policy {
+        approval,
+        sandbox,
+        reviewer,
+    })
+}
+
+fn refused_mode(permission_mode: Option<&str>) -> Option<String> {
+    let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
+    let mode = permission_mode?;
+    let offered: Vec<String> = codex.modes.iter().map(|m| m.id.clone()).collect();
+    corra_proto::settings::refusal(&codex, mode, &offered)
+}
+
+fn sandbox_policy(sandbox: &str, cwd: &Path, extra_dirs: &[PathBuf]) -> Value {
+    let writable: Vec<_> = std::iter::once(cwd)
+        .chain(extra_dirs.iter().map(PathBuf::as_path))
+        .map(Path::to_string_lossy)
+        .collect();
     match sandbox {
         "danger-full-access" => json!({ "type": "dangerFullAccess" }),
         "read-only" => json!({ "type": "readOnly", "networkAccess": false }),
         _ => json!({
             "type": "workspaceWrite",
-            "writableRoots": [cwd.to_string_lossy()],
+            "writableRoots": writable,
             "networkAccess": true,
             "excludeTmpdirEnvVar": false,
             "excludeSlashTmp": false,
@@ -249,70 +311,40 @@ fn thread_params(
     cwd: &Path,
     instructions: &str,
     config: Value,
-    out: &crate::agents::session::Out,
-) -> Value {
-    let (approval, sandbox, reviewer) = mode_policy(ctx_settings.permission_mode.as_deref());
+) -> Result<Value> {
+    let policy = mode_policy(ctx_settings.permission_mode.as_deref()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            refused_mode(ctx_settings.permission_mode.as_deref()).unwrap_or_default()
+        )
+    })?;
     let mut params = json!({
         "cwd": cwd.to_string_lossy(),
         "developerInstructions": instructions,
         "config": config,
-        "approvalPolicy": approval,
-        "sandbox": sandbox,
+        "approvalPolicy": policy.approval,
+        "sandbox": policy.sandbox,
+        "approvalsReviewer": policy.reviewer,
     });
     if let Some(m) = &ctx_settings.model {
         params["model"] = json!(m);
     }
-    if let Some(r) = reviewer {
-        params["approvalsReviewer"] = json!(r);
-    }
-    let _ = out;
-    params
+    Ok(params)
 }
 
-fn user_input(input: &[corra_proto::InputPart]) -> Vec<Value> {
-    use base64::Engine;
-    use corra_proto::InputPart;
-    let shelf = crate::images::Shelf::here();
-    let mut out = vec![];
-    for part in input {
-        match part {
-            InputPart::Text { text } => {
-                out.push(json!({ "type": "text", "text": text, "text_elements": [] }));
-            }
-            InputPart::StoredImage(image) => {
-                if let Some(path) = shelf.path(&image.sha256) {
-                    out.push(json!({
-                        "type": "localImage",
-                        "path": path.to_string_lossy(),
-                    }));
-                } else if let Ok(bytes) = shelf.read(&image.sha256) {
-                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    out.push(json!({
-                        "type": "image",
-                        "url": format!("data:{};base64,{data}", image.media_type),
-                    }));
-                } else {
-                    let name = image.name.as_deref().unwrap_or("An image");
-                    out.push(json!({
-                        "type": "text",
-                        "text": format!("Attached image {name} was left out: this machine doesn't have it."),
-                        "text_elements": [],
-                    }));
-                }
-            }
-            InputPart::File {
-                name, path, size, ..
-            } => {
-                out.push(json!({
-                    "type": "text",
-                    "text": format!("Attached file {name} ({size} bytes): {path}"),
-                    "text_elements": [],
-                }));
-            }
-        }
-    }
+fn user_input(input: &[corra_proto::InputPart], shelf: &crate::images::Shelf) -> Vec<Value> {
+    let mut out = super::session::content(input, shelf, |i, shelf| {
+        let path = shelf
+            .path(&i.sha256)
+            .filter(|p| p.is_file())
+            .with_context(|| format!("no image {}", i.sha256))?;
+        Ok(json!({ "type": "localImage", "path": path.to_string_lossy() }))
+    });
     if out.is_empty() {
-        out.push(json!({ "type": "text", "text": "", "text_elements": [] }));
+        out.push(json!({ "type": "text", "text": "" }));
+    }
+    for block in out.iter_mut().filter(|b| b["type"] == "text") {
+        block["text_elements"] = json!([]);
     }
     out
 }

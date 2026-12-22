@@ -90,7 +90,7 @@
     "crates/corra-runner/src/agents/antigravity.rs": 4,
     "crates/corra-runner/src/agents/claude/import.rs": 2,
     "crates/corra-runner/src/agents/mod.rs": 2,
-    "crates/corra-runner/src/agents/replay.rs": 21,
+    "crates/corra-runner/src/agents/replay.rs": 20,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 1
   },
@@ -123,7 +123,6 @@
     "crates/corra-hub/tests/all/exa.rs": 3,
     "crates/corra-hub/tests/all/follow.rs": 4,
     "crates/corra-hub/tests/all/github_tools.rs": 1,
-    "crates/corra-hub/tests/all/local_sync.rs": 2,
     "crates/corra-hub/tests/all/media.rs": 3,
     "crates/corra-hub/tests/all/merge.rs": 1,
     "crates/corra-hub/tests/all/projects.rs": 2,
@@ -142,9 +141,6 @@
   "landmines/no-cold-start-in-test": {
     "desktop/tests/desktop.test.ts": 8
   },
-  "landmines/no-fixed-sleep": {
-    "desktop/tests/desktop.test.ts": 2
-  },
   "landmines/no-silent-catch": {
     "web/src/lib/desktop.ts": 3,
     "web/src/lib/notify.ts": 2,
@@ -156,16 +152,26 @@
     "web/tests/conn.test.ts": 1
   },
   "test-sleep": {
-    "crates/corra-hub/tests/all/lease.rs": 1,
-    "crates/corra-hub/tests/all/locking.rs": 1,
-    "crates/corra-hub/tests/all/queue.rs": 3,
-    "crates/corra-hub/tests/all/restart.rs": 3,
-    "crates/corra-hub/tests/all/wake.rs": 4,
+    "crates/corra-hub/src/update.rs": 1,
+    "crates/corra-hub/tests/all/chatgpt.rs": 2,
+    "crates/corra-hub/tests/all/locking.rs": 3,
+    "crates/corra-hub/tests/all/restart.rs": 4,
+    "crates/corra-hub/tests/all/shared_agents.rs": 1,
+    "crates/corra-hub/tests/all/started.rs": 1,
+    "crates/corra-hub/tests/all/wake.rs": 36,
     "crates/corra-launcher/src/main.rs": 1,
-    "crates/corra-runner/src/agents/replay.rs": 2,
-    "crates/corra-runner/src/agents/updates.rs": 2,
+    "crates/corra-runner/src/agents/acp/tests.rs": 3,
+    "crates/corra-runner/src/agents/mod.rs": 1,
+    "crates/corra-runner/src/agents/replay.rs": 5,
+    "crates/corra-runner/tests/all/copy.rs": 21,
     "crates/corra-runner/tests/all/deliveries.rs": 1,
-    "crates/corra-runner/tests/all/local_daemon.rs": 1
+    "crates/corra-runner/tests/all/hub_silence.rs": 3,
+    "crates/corra-runner/tests/all/linked.rs": 24,
+    "crates/corra-runner/tests/all/local_daemon.rs": 8,
+    "crates/corra-runner/tests/all/rewind.rs": 4,
+    "crates/corra-runner/tests/all/session_sync.rs": 1,
+    "crates/corra-runner/tests/all/upgrade.rs": 7,
+    "desktop/tests/desktop.test.ts": 1
   },
   "unsafe-cast": {
     "web/src/lib/markdown.ts": 1,

@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::commands::Send;
 use super::machine::machine_info_with_cache;
-use super::{Inbox, OutTx, Runner, tell};
+use super::{Ending, Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 use crate::{agents, files};
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
@@ -78,13 +78,13 @@ impl Runner {
     pub(super) async fn keep_connected(&mut self, inbox: &mut Inbox) -> Result<()> {
         let url = runner_url(&self.hub_url);
         let token = self.hub_token.clone();
-        let mut backoff = Duration::from_millis(500);
+        let mut backoff = self.first_retry;
         loop {
             let connected = self
                 .offline(connect(&url, &token), inbox, UNREACHABLE)
                 .await;
             if self.session_with(connected, &url, inbox).await {
-                backoff = Duration::from_millis(500);
+                backoff = self.first_retry;
             }
             self.offline(tokio::time::sleep(backoff), inbox, UNREACHABLE)
                 .await;
@@ -265,7 +265,7 @@ impl Runner {
                 });
             }
         }
-        self.park_idle();
+        self.park_idle(out);
         self.update();
         if out.is_some() {
             self.keep_agents_current();
@@ -396,6 +396,7 @@ impl Runner {
     pub(super) fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
         match msg {
             HubMsg::Welcome { .. } => {}
+            HubMsg::Shared { shared } => self.log.keep_shared(&shared),
             HubMsg::Ack {
                 thread,
                 seq,
@@ -416,16 +417,15 @@ impl Runner {
             HubMsg::Prompt {
                 spec,
                 input,
-                settings,
                 delivery,
             } => {
                 self.send(
                     Send {
                         thread: spec.thread,
+                        id: delivery,
+                        settings: Some(spec.settings.clone()),
                         spec: Some(*spec),
                         input,
-                        settings,
-                        delivery,
                     },
                     Some(out),
                 );
@@ -443,7 +443,7 @@ impl Runner {
                 response,
             } => self.cmd(thread, SessionCmd::Respond { request, response }),
             HubMsg::Settings { thread, settings } => {
-                self.cmd(thread, SessionCmd::Settings(settings))
+                self.change_settings(thread, settings);
             }
             HubMsg::Stop { thread } => self.stop(thread),
             HubMsg::CleanupUploads { thread } => {
@@ -663,8 +663,7 @@ impl Runner {
             reply(out, id, Ok(serde_json::json!({})));
             return;
         };
-        s.stopping = true;
-        s.parking = false;
+        s.ending = Some(Ending::Asked);
         tell(&s.cmds, SessionCmd::Stop);
         let (tx, rx) = oneshot::channel();
         self.stop_waiters.entry(thread).or_default().push(tx);

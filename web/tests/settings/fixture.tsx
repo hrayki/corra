@@ -1,3 +1,4 @@
+import { initDesktopBridge } from '../../src/lib/desktop'
 import '../../src/index.css'
 import { lazy } from 'solid-js'
 import { render } from 'solid-js/web'
@@ -15,13 +16,16 @@ import type { HarnessInfo } from '../../src/proto/HarnessInfo'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
+const params = new URLSearchParams(location.search)
+
 const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>): ProviderInfo => ({
   ...p,
   about: '',
   credentials: [],
   kinds: [],
   connected: true,
-  sleep_keeps_machine: !p.creates_machines,
+  billed: '',
+  changes: '',
 })
 
 const machine = (m: Partial<Machine> & Pick<Machine, 'id' | 'name' | 'provider' | 'status'>): Machine => ({
@@ -74,13 +78,21 @@ const harness = (kind: AgentKind, name: string, compaction: Compaction): Harness
 
 const harnesses = [
   harness('claude', 'Claude Code', { command: '/compact', cache_minutes: 60, key_cache_minutes: 5, auto_off: true, auto_window: true }),
-  harness('codex', 'Codex', { command: '/compact', cache_minutes: 30, key_cache_minutes: 30, auto_off: false, auto_window: true }),
+  harness('codex', 'Codex', {
+    command: '/compact',
+    cache_minutes: 30,
+    key_cache_minutes: 30,
+    auto_off: false,
+    auto_window: true,
+    auto_window_max: 784_800,
+  }),
   harness('opencode', 'OpenCode', { command: '/compact', auto_off: true, auto_window: false }),
   harness('antigravity', 'Antigravity', { auto_off: false, auto_window: false }),
 ]
 
 const providers = [
   provider({ name: 'modal', label: 'Modal', creates_machines: true }),
+  { ...provider({ name: 'agent37', label: 'Agent37', creates_machines: true }), connected: !params.has('phone-key-missing') },
   provider({ name: 'existing', label: 'Paired machine', creates_machines: false }),
 ]
 
@@ -159,15 +171,17 @@ const machines = [
     ephemeral: true,
     expires_at: Date.now() + 3600_000,
   }),
+  machine({ id: 'm-phone', name: 'corra-phone-1', provider: 'agent37', kind: 'android', status: 'asleep', created_at: 0 }),
 ]
 
 declare global {
   interface Window {
-    settingsFixture: { setConn: (open: boolean) => void }
+    settingsFixture: { setConn: (open: boolean) => void; setRules: (rules: string) => void }
   }
 }
 
-const offline = new URLSearchParams(location.search).has('offline')
+const offline = params.has('offline')
+initDesktopBridge()
 
 setState({
   hubLoaded: !offline,
@@ -175,6 +189,7 @@ setState({
   offline,
   conn: offline ? 'closed' : 'open',
   settings: initialSettings(),
+  phone: { enabled: false, user: false, provider: 'agent37', sizes: ['4x8', '4x16'] },
   local: {
     connected: offline,
     hubConnected: !offline,
@@ -194,6 +209,9 @@ setState({
 window.settingsFixture = {
   setConn(open) {
     setState('conn', open ? 'open' : 'closed')
+  },
+  setRules(rules) {
+    setState('settings', 'agents', 'rules', rules)
   },
 }
 

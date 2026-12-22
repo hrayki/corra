@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use corra_proto::*;
 use flate2::{Compression, write::ZlibEncoder};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::auth::AppState;
 use crate::calls::reply;
@@ -310,7 +310,7 @@ fn spawn_writer(
 fn spawn_forwarder(
     hub: HubRef,
     client: Arc<Client>,
-    subs: Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: Arc<std::sync::Mutex<Watched>>,
     tx: AppTx,
     mut sub: broadcast::Receiver<Arc<Outbound>>,
 ) -> tokio::task::JoinHandle<bool> {
@@ -335,7 +335,7 @@ fn spawn_forwarder(
                             m
                         }
                         Outbound::Thread(t, m) => {
-                            if !subs.lock().unwrap().contains(t) {
+                            if !subs.lock().unwrap().threads.contains(t) {
                                 continue;
                             }
                             m
@@ -405,7 +405,7 @@ async fn app_loop(
     };
     let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
     let sub = hub.subscribe();
-    let subs: Arc<std::sync::Mutex<HashSet<ThreadId>>> = Default::default();
+    let subs: Arc<std::sync::Mutex<Watched>> = Default::default();
     let mut writer = spawn_writer(sink, ctrl_rx, data_rx, close_rx);
     let mut forwarder = spawn_forwarder(hub.clone(), client.clone(), subs.clone(), tx.clone(), sub);
 
@@ -423,6 +423,7 @@ async fn app_loop(
             crate::auth::touch_session(&hub, &client.session);
         }
         send_initial(&hub, &tx).await?;
+        let mut lines = Lines::default();
 
         loop {
             if *shutdown.borrow() {
@@ -491,7 +492,11 @@ async fn app_loop(
             let tx2 = tx.clone();
             let subs = subs.clone();
             let client = client.clone();
+            let mut place = lines.join(&req.body);
             tokio::spawn(async move {
+                if let Some(before) = place.as_mut().and_then(|p| p.before.take()) {
+                    drop(before.await);
+                }
                 let reply = match handle_app_call(&hub, &tx2, &subs, &client, req.body).await {
                     Ok(v) => HubToApp::Reply {
                         id,
@@ -532,7 +537,7 @@ async fn app_loop(
         }
     }
     writer.abort();
-    for t in subs.lock().unwrap().drain() {
+    for t in subs.lock().unwrap().close() {
         hub.watch(t, false);
     }
     crate::phone::panel_client_gone(&hub, client.id).await;
@@ -540,16 +545,33 @@ async fn app_loop(
     result
 }
 
+#[derive(Default)]
+struct Watched {
+    threads: HashSet<ThreadId>,
+    closed: bool,
+}
+
+impl Watched {
+    fn add(&mut self, thread: ThreadId) -> bool {
+        !self.closed && self.threads.insert(thread)
+    }
+
+    fn close(&mut self) -> HashSet<ThreadId> {
+        self.closed = true;
+        std::mem::take(&mut self.threads)
+    }
+}
+
 async fn handle_subscribe(
     hub: &HubRef,
     tx: &AppTx,
-    subs: &Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: &Arc<std::sync::Mutex<Watched>>,
     thread: ThreadId,
     after_seq: i64,
     tail: Option<u32>,
     after_ts: Option<i64>,
 ) -> Result<Value> {
-    if subs.lock().unwrap().insert(thread) {
+    if subs.lock().unwrap().add(thread) {
         hub.watch(thread, true);
     }
     hub.thread_ready(thread).await?;
@@ -613,10 +635,59 @@ async fn handle_subscribe(
     reply(Subscribed { last_seq: after }, |r| r.subscribe)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Line {
+    Acts(ThreadId),
+    Shows(ThreadId),
+}
+
+impl Line {
+    fn of(call: &AppCall) -> Option<Line> {
+        if let AppCall::Send { thread, .. }
+        | AppCall::Interrupt { thread }
+        | AppCall::Unqueue { thread, .. }
+        | AppCall::UpdateThread { thread, .. } = call
+        {
+            Some(Line::Acts(*thread))
+        } else if let AppCall::Subscribe { thread, .. } | AppCall::Unsubscribe { thread } = call {
+            Some(Line::Shows(*thread))
+        } else if let AppCall::CreateThread {
+            client_id: Some(id),
+            ..
+        } = call
+        {
+            id.parse().ok().map(Line::Acts)
+        } else {
+            None
+        }
+    }
+}
+
+struct Place {
+    before: Option<oneshot::Receiver<()>>,
+    _until_done: oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct Lines(HashMap<Line, oneshot::Receiver<()>>);
+
+impl Lines {
+    fn join(&mut self, call: &AppCall) -> Option<Place> {
+        let line = Line::of(call)?;
+        self.0
+            .retain(|_, last| last.try_recv() == Err(oneshot::error::TryRecvError::Empty));
+        let (done, last) = oneshot::channel();
+        Some(Place {
+            before: self.0.insert(line, last),
+            _until_done: done,
+        })
+    }
+}
+
 async fn handle_app_call(
     hub: &HubRef,
     tx: &AppTx,
-    subs: &Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+    subs: &Arc<std::sync::Mutex<Watched>>,
     client: &Client,
     call: AppCall,
 ) -> Result<Value> {
@@ -677,7 +748,7 @@ async fn handle_app_call(
             after_ts,
         } => handle_subscribe(hub, tx, subs, thread, after_seq, tail, after_ts).await?,
         AppCall::Unsubscribe { thread } => {
-            if subs.lock().unwrap().remove(&thread) {
+            if subs.lock().unwrap().threads.remove(&thread) {
                 hub.watch(thread, false);
             }
             reply((), |r| r.unsubscribe)?
@@ -689,7 +760,7 @@ async fn handle_app_call(
                 if asked {
                     hub.note_sent(id).await;
                 }
-                if subs.lock().unwrap().insert(id) {
+                if subs.lock().unwrap().add(id) {
                     hub.watch(id, true);
                 }
             }

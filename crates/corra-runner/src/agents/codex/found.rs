@@ -195,6 +195,7 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
             tools: vec![],
             repos: vec![],
             agent_env: env.to_vec(),
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,

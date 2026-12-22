@@ -170,10 +170,10 @@ export function Sidebar() {
     if (!t || t.status !== 'idle' || !isLooking() || !t.last_reply_seq) return
     untrack(() => markSeen(t))
   })
-  const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
+  const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current(), !!t.settled_at)
   const nest = createMemo(() => nestUnder(threads()))
   const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
-  const nestShown = (t: Thread) => !!nestOpen()[t.id] || childrenOf(t).some((w) => w.id === current())
+  const listedKids = (t: Thread) => (nestOpen()[t.id] ? childrenOf(t) : childrenOf(t).filter((w) => w.id === current()))
   const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
@@ -259,23 +259,21 @@ export function Sidebar() {
       })
       offset += height
       first = false
-      if (kids.length > 0 && nestShown(t)) {
-        for (const w of kids) {
-          const nestedHeight = rb + 1
-          items.push({
-            key: `${prefix}row:${w.id}`,
-            kind: 'row',
-            offset,
-            top: offset,
-            height: nestedHeight,
-            thread: w,
-            nested: true,
-            aside: false,
-            separator: true,
-            place: 'branch',
-          })
-          offset += nestedHeight
-        }
+      for (const w of listedKids(t)) {
+        const nestedHeight = rb + 1
+        items.push({
+          key: `${prefix}row:${w.id}`,
+          kind: 'row',
+          offset,
+          top: offset,
+          height: nestedHeight,
+          thread: w,
+          nested: true,
+          aside: false,
+          separator: true,
+          place: 'branch',
+        })
+        offset += nestedHeight
       }
     }
     return { items, height: offset }
@@ -543,7 +541,7 @@ export function Sidebar() {
           separator={!!item().separator}
         />
         <Show when={kids().length > 0}>
-          <NestToggle nested={kids()} shown={shown} open={nestShown(t())} onToggle={() => toggleNest(t().id)} />
+          <NestToggle nested={kids()} shown={shown} open={!!nestOpen()[t().id]} onToggle={() => toggleNest(t().id)} />
         </Show>
       </div>
     )
@@ -902,7 +900,7 @@ function Row(props: {
   nested?: boolean
   separator?: boolean
 }) {
-  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
+  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active, !!props.t.settled_at)
   const word = () =>
     statusWord(shown(), {
       limited: shown() === 'error' && limitedNow(state.usage[props.t.agent]),

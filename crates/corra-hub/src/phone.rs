@@ -65,6 +65,7 @@ async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
     if live {
         return (Some(thread), false);
     }
+    start_idle_clock(hub).await;
     match hub.db().release_stale_phone(thread).await {
         Ok(true) => hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread)),
         Ok(false) => {}
@@ -90,6 +91,8 @@ pub async fn status(hub: &Hub) -> PhoneStatus {
         user,
         machine,
         holder,
+        provider: PROVIDER.into(),
+        sizes: corra_proto::app::phone_sizes(),
     }
 }
 
@@ -98,13 +101,16 @@ async fn publish_status(hub: &Hub) {
     hub.publish(Outbound::All(HubToApp::PhoneStatus { status }));
 }
 
-async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
+async fn start_idle_clock(hub: &Hub) {
+    if let Ok(Some(m)) = hub.db().phone_machine().await {
+        hub.touch_machine(m.id);
+    }
+}
+
+async fn release_holder(hub: &Hub, thread: ThreadId) {
     match hub.db().release_phone(thread).await {
         Ok(true) => {
             hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
-            if touch && let Ok(Some(m)) = hub.db().phone_machine().await {
-                hub.touch_machine(m.id);
-            }
             publish_status(hub).await;
         }
         Ok(false) => {}
@@ -113,7 +119,10 @@ async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
 }
 
 pub async fn turn_ended(hub: &Hub, thread: ThreadId) {
-    release_holder(hub, thread, true).await;
+    if matches!(hub.db().phone_holder().await, Ok((Some(holder), _)) if holder == thread) {
+        start_idle_clock(hub).await;
+        release_holder(hub, thread).await;
+    }
 }
 
 fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
@@ -170,14 +179,18 @@ async fn cleanup_phone_machine(hub: &HubRef, id: MachineId) {
     }
 }
 
-async fn create_phone_machine(hub: &HubRef, generation: u64) -> Result<MachineId> {
-    still_starting(hub, generation)?;
+fn wanted_size(hub: &Hub) -> String {
     let wanted = hub.settings().phone_size;
-    let size = if corra_proto::app::phone_size_ok(&wanted) {
+    if corra_proto::app::phone_size_ok(&wanted) {
         wanted
     } else {
         "4x8".into()
-    };
+    }
+}
+
+async fn create_phone_machine(hub: &HubRef, generation: u64) -> Result<MachineId> {
+    still_starting(hub, generation)?;
+    let size = wanted_size(hub);
     let m = hub
         .db()
         .insert_machine(NewMachine {
@@ -227,6 +240,15 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
     {
         return Ok(Some(m.id));
     }
+    let size = wanted_size(hub);
+    let m = if m.status == MachineStatus::Asleep && m.size != size {
+        hub.db()
+            .set_machine_kind_size(m.id, KIND, &size, m.disk_gb)
+            .await?;
+        &Machine { size, ..m.clone() }
+    } else {
+        m
+    };
     match hub.providers().start_machine(hub, m).await {
         Ok(id) => Ok(Some(id)),
         Err(e) => {
@@ -247,23 +269,27 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
     }
 }
 
-async fn boot_phone(hub: &HubRef, id: MachineId, generation: u64) -> Result<MachineId> {
-    if let Err(e) = still_starting(hub, generation) {
+async fn boot_phone(
+    hub: &HubRef,
+    id: MachineId,
+    generation: u64,
+    fresh: bool,
+) -> Result<MachineId> {
+    let booted = match still_starting(hub, generation) {
+        Ok(()) => boot(hub, id, generation).await,
+        Err(e) => Err(e),
+    };
+    let stopped = still_starting(hub, generation).is_err();
+    let keep = if stopped {
+        !fresh && enabled(hub).is_ok()
+    } else {
+        hub.runner_behind(id)
+    };
+    if booted.is_err() && !keep {
         cleanup_phone_machine(hub, id).await;
-        publish_status(hub).await;
-        return Err(e);
-    }
-    if let Err(e) = boot(hub, id, generation).await {
-        if still_starting(hub, generation).is_ok() && hub.runner_behind(id) {
-            publish_status(hub).await;
-            return Err(e);
-        }
-        cleanup_phone_machine(hub, id).await;
-        publish_status(hub).await;
-        return Err(e);
     }
     publish_status(hub).await;
-    Ok(id)
+    booted.map(|()| id)
 }
 
 pub async fn up(hub: &HubRef) -> Result<MachineId> {
@@ -278,11 +304,11 @@ pub(crate) async fn up_at(hub: &HubRef, generation: u64) -> Result<MachineId> {
     if let Some(m) = hub.db().phone_machine().await?
         && let Some(id) = start_existing_phone(hub, &m).await?
     {
-        return boot_phone(hub, id, generation).await;
+        return boot_phone(hub, id, generation, false).await;
     }
     still_starting(hub, generation)?;
     let id = create_phone_machine(hub, generation).await?;
-    boot_phone(hub, id, generation).await
+    boot_phone(hub, id, generation, true).await
 }
 
 async fn boot(hub: &Hub, machine: MachineId, generation: u64) -> Result<()> {
@@ -361,18 +387,15 @@ pub async fn settings_changed(
     before: &HubSettings,
     after: &HubSettings,
 ) -> Result<()> {
-    let turned_off = before.phone && !after.phone;
-    let resized = before.phone && after.phone && before.phone_size != after.phone_size;
-    if !turned_off && !resized {
-        if before.phone != after.phone {
-            publish_status(hub).await;
-        }
+    if before.phone == after.phone {
+        return Ok(());
+    }
+    if after.phone {
+        publish_status(hub).await;
         return Ok(());
     }
     hub.bump_phone_generation();
-    if turned_off {
-        hub.clear_phone_panels();
-    }
+    hub.clear_phone_panels();
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
@@ -662,7 +685,7 @@ pub fn defs(hub: &Hub) -> Vec<ToolDef> {
         ),
         tool(
             "phone.forward",
-            "Make the phone's localhost:PORT reach this thread's machine's localhost:PORT, so an app on the phone can use a dev server running here. It lasts until the phone is stopped or put to sleep; forwarding the port again points it at the machine that asked last.",
+            "Make the phone's localhost:PORT reach this thread's machine's localhost:PORT, so an app on the phone can use a dev server running here. It lasts until this turn ends or the phone is stopped; forwarding the port again points it at the machine that asked last.",
             json!({ "port": { "type": "integer", "description": "The port, same on both sides." } }),
             &["port"],
         ),
@@ -851,7 +874,7 @@ pub async fn run(
         Ok(m) => m,
         Err(e) => {
             if action == "phone.start" {
-                release_holder(hub, thread, false).await;
+                release_holder(hub, thread).await;
             }
             return Err(e);
         }

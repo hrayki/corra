@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fitPick, modelLabel, pickerState } from '../src/lib/choices.ts'
+import { modelLabel, pickerState } from '../src/lib/choices.ts'
 import type { Choice } from '../src/proto/Choice.ts'
-import type { AgentSettings } from '../src/proto/AgentSettings.ts'
 import type { HarnessInfo } from '../src/proto/HarnessInfo.ts'
 import { blankHarness } from '../src/lib/harness.ts'
 
@@ -12,23 +11,25 @@ const CLAUDE: HarnessInfo = {
   supports_effort: true,
   auto_mode_per_model: true,
   default_model: 'default',
+  default_mode: 'default',
   modes: [
-    { id: 'default', name: 'Manual' },
-    { id: 'acceptEdits', name: 'Accept edits' },
-    { id: 'plan', name: 'Plan' },
-    { id: 'auto', name: 'Auto' },
-    { id: 'bypassPermissions', name: 'Bypass Permissions' },
+    { id: 'default', name: 'Manual', access: 'read' },
+    { id: 'acceptEdits', name: 'Accept edits', access: 'edits' },
+    { id: 'plan', name: 'Plan', access: 'read' },
+    { id: 'auto', name: 'Auto', access: 'reviewed', auto_mode: true },
+    { id: 'bypassPermissions', name: 'Bypass Permissions', access: 'full' },
   ],
 }
 const AGY: HarnessInfo = {
   ...blankHarness('antigravity'),
   name: 'Antigravity',
   supports_effort: true,
+  default_mode: 'default',
   modes: [
-    { id: 'default', name: 'Default' },
-    { id: 'acceptEdits', name: 'Accept edits' },
-    { id: 'plan', name: 'Plan' },
-    { id: 'bypassPermissions', name: 'Bypass Permissions' },
+    { id: 'default', name: 'Default', access: 'read' },
+    { id: 'acceptEdits', name: 'Accept edits', access: 'edits' },
+    { id: 'plan', name: 'Plan', access: 'read' },
+    { id: 'bypassPermissions', name: 'Bypass Permissions', access: 'full' },
   ],
 }
 
@@ -83,19 +84,29 @@ test('a thread on Claude Code’s default shows the model the default runs', () 
   assert.equal(pickerState({ harness: CLAUDE, settings: { model: 'default' }, models: claude }).modelName, 'Sonnet')
 })
 
-test('auto is offered only with a model that supports it, and a thread in auto still says so', () => {
+test('auto is offered only with a model that supports it, and settings a model lacks show as what the hub will use', () => {
   const ids = (model: string) => pickerState({ harness: CLAUDE, settings: { model }, models: claude }).modes.map((m) => m.id)
   assert.deepEqual(ids('opus'), ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'])
   assert.deepEqual(ids('haiku'), ['default', 'acceptEdits', 'plan', 'bypassPermissions'])
-  const s = pickerState({ harness: CLAUDE, settings: { model: 'haiku', permission_mode: 'auto' }, models: claude })
-  assert.equal(s.mode.name, 'Auto')
+  const shown = (model: string) => {
+    const s = pickerState({ harness: CLAUDE, settings: { model, permission_mode: 'auto', effort: 'max' }, models: claude })
+    return [s.mode.name, s.effortName]
+  }
+  assert.deepEqual(shown('opus'), ['Auto', 'Max'])
+  assert.deepEqual(shown('haiku'), ['Accept edits', 'High'])
 })
 
-test('an Antigravity thread normalizes accept-edits, offers bypassPermissions, and falls back for unsupported modes', () => {
+test('a hub that names no default mode still gets a mode to show', () => {
+  const older = { ...CLAUDE, default_mode: undefined as unknown as string }
+  assert.equal(pickerState({ harness: older, settings: {}, models: [] }).mode.name, 'Manual')
+})
+
+test('an Antigravity thread normalizes accept-edits and shows the mode the hub stored, offered or not', () => {
   const modes: Choice[] = [
     { id: 'default', name: 'Default' },
     { id: 'accept-edits', name: 'Accept edits' },
     { id: 'plan', name: 'Plan' },
+    { id: 'bypassPermissions', name: 'Bypass permissions' },
   ]
   const accept = pickerState({ harness: AGY, settings: { permission_mode: 'accept-edits' }, models: [], modes, mode: 'plan' })
   assert.equal(accept.mode.id, 'acceptEdits')
@@ -103,12 +114,12 @@ test('an Antigravity thread normalizes accept-edits, offers bypassPermissions, a
     accept.modes.map((m) => m.id),
     ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
   )
-
-  const bypass = pickerState({ harness: AGY, settings: { permission_mode: 'bypassPermissions' }, models: [], modes, mode: 'plan' })
-  assert.equal(bypass.mode.id, 'bypassPermissions')
-
-  const unsupported = pickerState({ harness: AGY, settings: { permission_mode: 'auto' }, models: [], modes, mode: 'plan' })
-  assert.equal(unsupported.mode.id, 'plan')
+  const live = pickerState({ harness: AGY, settings: {}, models: [], modes, mode: 'plan' })
+  assert.equal(live.mode.id, 'plan')
+  const unset = pickerState({ harness: AGY, settings: {}, models: [] })
+  assert.equal(unset.mode.name, 'Default')
+  const custom = pickerState({ harness: AGY, settings: { permission_mode: 'docs' }, models: [], modes })
+  assert.deepEqual(custom.mode, { id: 'docs', name: 'docs' })
 })
 
 test("an agent's model id reads as its family and version", () => {
@@ -118,49 +129,21 @@ test("an agent's model id reads as its family and version", () => {
   assert.equal(modelLabel(undefined), undefined)
 })
 
-test('a pick fits what the agent offers where the thread starts', () => {
-  const cases: { name: string; settings: AgentSettings; models: Choice[]; want: AgentSettings }[] = [
-    {
-      name: 'a model and mode on offer stay',
-      settings: { model: 'opus', effort: 'max', permission_mode: 'auto' },
-      models: claude,
-      want: { model: 'opus', effort: 'max', permission_mode: 'auto' },
-    },
-    {
-      name: "a model that isn't offered falls back to the agent's default",
-      settings: { model: 'claude-opus-4-1', effort: 'high', permission_mode: 'plan' },
-      models: claude,
-      want: { effort: 'high', permission_mode: 'plan' },
-    },
-    {
-      name: "Auto on a model without it falls back to the agent's default mode, and the effort to the nearest below",
-      settings: { model: 'haiku', effort: 'max', permission_mode: 'auto' },
-      models: claude,
-      want: { model: 'haiku', effort: 'high' },
-    },
-    {
-      name: 'with nothing known about the agent yet the pick stays as it is',
-      settings: { model: 'opus', effort: 'max', permission_mode: 'auto' },
-      models: [],
-      want: { model: 'opus', effort: 'max', permission_mode: 'auto' },
-    },
-    {
-      name: 'the old name of Accept edits still counts as on offer',
-      settings: { permission_mode: 'accept-edits' },
-      models: claude,
-      want: { permission_mode: 'accept-edits' },
-    },
-  ]
-  for (const c of cases) assert.deepEqual(fitPick({ harness: CLAUDE, settings: c.settings, models: c.models }), c.want, c.name)
+test('a thread with no effort set shows none instead of guessing one', () => {
+  const s = pickerState({ harness: CLAUDE, settings: { model: 'opus' }, models: claude })
+  assert.equal(s.effort, undefined)
+  assert.equal(s.effortName, '')
 })
 
 test('a harness without effort levels shows no effort, and its own modes come first', () => {
   const opencode: HarnessInfo = {
     ...blankHarness('opencode'),
     name: 'OpenCode',
+    default_mode: 'build',
     modes: [
-      { id: 'build', name: 'Build' },
-      { id: 'plan', name: 'Plan' },
+      { id: 'build', name: 'Build', access: 'unchecked' },
+      { id: 'plan', name: 'Plan', access: 'unchecked' },
+      { id: 'bypassPermissions', name: 'Bypass permissions', access: 'full' },
     ],
   }
   const s = pickerState({ harness: opencode, settings: {}, models: [], model: 'opencode/big-pickle' })

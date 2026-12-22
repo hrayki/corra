@@ -3,15 +3,14 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
-use crate::agents::SessionCtx;
 use crate::agents::session;
+use crate::agents::{Message, SessionCtx};
 
 pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
-    session::content(
-        input,
-        &crate::images::Shelf::here(),
-        |media_type, data| json!({ "type": "image", "mimeType": media_type, "data": data }),
-    )
+    session::content(input, &crate::images::Shelf::here(), |i, shelf| {
+        let data = session::image_data(i, shelf)?;
+        Ok(json!({ "type": "image", "mimeType": i.media_type, "data": data }))
+    })
 }
 
 pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<u64> {
@@ -196,21 +195,13 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
         .filter(|m| !m.is_empty())
         .or_else(|| st.settings.model.clone());
     if let Some(model) = model {
-        usage.models = vec![ModelUsage {
-            model,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            cost_usd: usage.cost_usd,
-            reasoning_tokens: usage.reasoning_tokens,
-        }];
+        usage.models = vec![usage.of_model(model)];
     }
     usage
 }
 
-pub(super) fn hold(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>) {
-    let id = uuid::Uuid::now_v7().to_string();
+pub(super) fn hold(ctx: &SessionCtx, st: &mut State, msg: Message) {
+    let Message { id, input } = msg;
     if let Some(turn) = st.turns.open().cloned() {
         close_text(ctx, st);
         ctx.out.user_message(&turn, &id, input.clone());

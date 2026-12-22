@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use corra_proto::app::HubToApp;
-use corra_proto::{AgentKind, AgentUsage, ThreadId, UsageWindow, now_ms};
-use rusqlite::OptionalExtension;
-use serde_json::Value;
+use corra_proto::{AgentKind, AgentUsage, Thread, UsageWindow, now_ms};
+use rusqlite::{OptionalExtension, params};
 
+pub mod accounts;
 pub mod antigravity;
 pub use crate::timestamps::parse_rfc3339_ms;
 pub mod codex;
@@ -15,6 +15,7 @@ use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
 use crate::limit_history::Why;
 
+const KEPT_FOR_MS: i64 = 40 * 24 * 60 * 60 * 1000;
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 pub(crate) const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
 pub(crate) const ON_OPEN_MS: i64 = 60 * 1000;
@@ -55,105 +56,119 @@ impl UsageTracker {
     }
 }
 
-fn other_account(stored: &Option<String>, current: &Option<String>) -> bool {
-    match (stored, current) {
-        (Some(a), Some(b)) => a != b,
-        (None, None) => false,
-        _ => true,
-    }
-}
-
-fn different_known_account(stored: &Option<String>, current: &Option<String>) -> bool {
-    matches!((stored, current), (Some(a), Some(b)) if a != b)
-}
-
-async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
-    let raw: String = hub
-        .db()
-        .read(move |c| {
-            c.query_row(
-                "SELECT reading FROM usage_readings WHERE agent = ?1",
-                [agent.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
+async fn stored(db: &Db, agent: AgentKind, account: Option<String>) -> Option<AgentUsage> {
+    let raw: String = db
+        .read(move |c| match account {
+            Some(account) => c
+                .query_row(
+                    "SELECT reading FROM usage_readings WHERE agent = ?1 AND account = ?2",
+                    [agent.as_str(), &account],
+                    |r| r.get(0),
+                )
+                .optional(),
+            None => c
+                .query_row(
+                    "SELECT reading FROM usage_readings WHERE agent = ?1 AND account >= 'machine:' AND account < 'machine;' ORDER BY at DESC LIMIT 1",
+                    [agent.as_str()],
+                    |r| r.get(0),
+                )
+                .optional(),
         })
         .await
         .ok()
         .flatten()?;
-    let mut u = serde_json::from_str::<AgentUsage>(&raw).ok()?;
-    u.error = None;
+    serde_json::from_str(&raw).ok()
+}
+
+fn at_now(mut u: AgentUsage, now: i64) -> Option<AgentUsage> {
+    prune_expired(&mut u.windows, now);
     u.refreshable = false;
-    Some(u)
+    u.error = None;
+    (!u.windows.is_empty()).then_some(u)
 }
 
 async fn change_stored(
-    db: &Db,
+    hub: &Hub,
     agent: AgentKind,
+    account: String,
     why: Why,
     change: impl FnOnce(&mut AgentUsage) -> bool + Send + 'static,
 ) -> Option<AgentUsage> {
-    let changed = db
+    let shown = match hub.hub_account(agent).await {
+        Some(current) => current == account,
+        None => accounts::on_a_machine(&account),
+    };
+    let changed = hub
+        .db()
         .write(move |c| {
             let now = now_ms();
             let mut u = c
                 .query_row(
-                    "SELECT reading FROM usage_readings WHERE agent = ?1",
-                    [agent.as_str()],
+                    "SELECT reading FROM usage_readings WHERE agent = ?1 AND account = ?2",
+                    [agent.as_str(), &account],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?
                 .and_then(|raw| serde_json::from_str::<AgentUsage>(&raw).ok())
-                .unwrap_or(AgentUsage {
-                    source: None,
-                    account: None,
-                    agent,
-                    updated_at: now,
-                    windows: vec![],
-                    error: None,
-                    refreshable: false,
-                    complete: false,
-                });
+                .unwrap_or_else(|| nothing_read(agent, now));
             u.error = None;
             u.refreshable = false;
-            let before = u.windows.clone();
+            u.account = Some(account.clone());
             if !change(&mut u) {
                 return anyhow::Ok(None);
             }
-            crate::limit_history::keep(c, agent, why, &before, &u.windows, now_ms())?;
+            if shown {
+                crate::limit_history::keep(c, agent, why, &u.windows, now)?;
+            }
             c.execute(
-                "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
-                [agent.as_str(), &serde_json::to_string(&u)?],
+                "INSERT INTO usage_readings (agent, account, at, reading) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(agent, account) DO UPDATE SET at = excluded.at, reading = excluded.reading",
+                params![agent.as_str(), account, now, serde_json::to_string(&u)?],
+            )?;
+            c.execute(
+                "DELETE FROM usage_readings WHERE at < ?1",
+                [now - KEPT_FOR_MS],
             )?;
             Ok(Some(u))
         })
-        .await;
-    changed.unwrap_or_else(|e| {
-        tracing::warn!("couldn't save the usage reading: {e:#}");
-        None
-    })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("couldn't save the usage reading: {e:#}");
+            None
+        })?;
+    if shown {
+        hub.publish(Outbound::All(HubToApp::Usage {
+            usage: changed.clone(),
+        }));
+    }
+    Some(changed)
+}
+
+fn nothing_read(agent: AgentKind, at: i64) -> AgentUsage {
+    AgentUsage {
+        source: None,
+        account: None,
+        agent,
+        updated_at: at,
+        windows: vec![],
+        error: None,
+        refreshable: false,
+        complete: false,
+    }
 }
 
 pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
-    let mut u = load_stored(hub, agent).await?;
-    let current = hub
-        .secrets()
-        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
-        .await;
-    if different_known_account(&u.account, &current) || (u.account.is_none() && current.is_some()) {
-        return None;
-    }
-    prune_expired(&mut u.windows, now);
-    u.refreshable = false;
-    u.error = None;
-    if u.windows.is_empty() {
-        return None;
-    }
-    Some(u)
+    let account = hub.hub_account(agent).await;
+    at_now(stored(hub.db(), agent, account).await?, now)
 }
 
-pub async fn blocked(hub: &Hub, agent: AgentKind, now: i64) -> bool {
-    load(hub, agent, now)
+pub async fn load_for(hub: &Hub, t: &Thread, agent: AgentKind, now: i64) -> Option<AgentUsage> {
+    let account = hub.thread_account(t, agent).await;
+    at_now(stored(hub.db(), agent, Some(account)).await?, now)
+}
+
+pub async fn blocked(hub: &Hub, t: &Thread, now: i64) -> bool {
+    load_for(hub, t, t.agent, now)
         .await
         .is_some_and(|u| u.windows.iter().any(|w| w.blocked))
 }
@@ -169,52 +184,26 @@ pub async fn all_messages(hub: &Hub) -> Vec<HubToApp> {
     out
 }
 
-pub async fn publish_current(hub: &Hub, agent: AgentKind) {
+pub async fn login_changed(hub: &Hub, agent: AgentKind) {
+    hub.reset_usage_check(agent);
     let now = now_ms();
-    let usage = load(hub, agent, now).await.unwrap_or(AgentUsage {
-        source: None,
-        account: None,
-        agent,
-        updated_at: 0,
-        windows: vec![],
-        error: None,
-        refreshable: false,
-        complete: false,
-    });
+    let usage = load(hub, agent, now)
+        .await
+        .unwrap_or_else(|| nothing_read(agent, 0));
+    let windows = usage.windows.clone();
+    let kept = hub
+        .db()
+        .write(move |c| crate::limit_history::keep(c, agent, Why::Reading, &windows, now))
+        .await;
+    if let Err(e) = kept {
+        tracing::warn!("couldn't note the limits of the new login: {e:#}");
+    }
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
-pub async fn clear(db: &Db, agent: AgentKind) {
-    change_stored(db, agent, Why::Reading, |current| {
-        if current.windows.is_empty() && current.account.is_none() {
-            return false;
-        }
-        current.windows.clear();
-        current.account = None;
-        current.updated_at = now_ms();
-        true
-    })
-    .await;
-}
-
-pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
-    let agent = incoming.agent;
+pub async fn ingest_usage(hub: &Hub, account: String, incoming: AgentUsage) -> AgentUsage {
     let fallback = incoming.clone();
-    let account = match incoming.account.clone() {
-        Some(a) => Some(a),
-        None => {
-            hub.secrets()
-                .usage_fingerprint(hub.chatgpt().account_part().await, agent)
-                .await
-        }
-    };
-    let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
-        if other_account(&current.account, &account) {
-            current.windows.clear();
-        }
-        if account.is_some() {
-            current.account = account.clone();
-        }
+    change_stored(hub, incoming.agent, account, Why::Reading, move |current| {
         let now = now_ms();
         let source = incoming.source.as_deref().unwrap_or("reading");
         let reading = if incoming.complete {
@@ -230,86 +219,17 @@ pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
         };
         true
     })
-    .await;
-    if let Some(usage) = &changed {
-        hub.publish(Outbound::All(HubToApp::Usage {
-            usage: usage.clone(),
-        }));
-    }
-    changed.unwrap_or(fallback)
+    .await
+    .unwrap_or(fallback)
 }
 
-pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
-    let claude_shaped = [
-        "rate_limit_info",
-        "unifiedWindows",
-        "rateLimitType",
-        "utilization",
-        "resetsAt",
-        "status",
-    ]
-    .iter()
-    .any(|k| raw.get(k).is_some());
-    let incoming = if claude_shaped {
-        parse_claude_rate_limit_event(raw)
-    } else {
-        parse_generic_rate_limit(raw)
-    };
-    if incoming.is_empty() {
-        return None;
-    }
-    let account = hub
-        .secrets()
-        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
-        .await;
-    let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
-        if other_account(&current.account, &account) {
-            current.windows.clear();
-        }
-        if account.is_some() {
-            current.account = account.clone();
-        }
-        let now = now_ms();
-        merge_windows(
-            &mut current.windows,
-            incoming,
-            Reading::Partial("rate-limit"),
-            now,
-        );
-        current.updated_at = now;
-        true
-    })
-    .await;
-    if let Some(usage) = &changed {
-        hub.publish(Outbound::All(HubToApp::Usage {
-            usage: usage.clone(),
-        }));
-    }
-    changed
-}
-
-pub async fn record_limit_hit(
-    hub: &Hub,
-    agent: AgentKind,
-    thread: ThreadId,
-    resets_at: Option<i64>,
-    error: Option<&str>,
-) {
+pub async fn record_limit_hit(hub: &Hub, t: &Thread, resets_at: Option<i64>, error: Option<&str>) {
     let detail = error
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, 140));
-    let account = hub
-        .secrets()
-        .usage_fingerprint(hub.chatgpt().account_part().await, agent)
-        .await;
-    let changed = change_stored(hub.db(), agent, Why::Hit(thread), move |current| {
-        if different_known_account(&current.account, &account) {
-            return false;
-        }
-        if account.is_some() {
-            current.account = account.clone();
-        }
+    let account = hub.thread_account(t, t.agent).await;
+    change_stored(hub, t.agent, account, Why::Hit(t.id), move |current| {
         let now = now_ms();
         let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
         prune_expired(&mut current.windows, now);
@@ -324,9 +244,14 @@ pub async fn record_limit_hit(
         } else {
             "limit".to_string()
         };
+        let label = current
+            .windows
+            .iter()
+            .find(|w| w.key == key)
+            .map_or_else(|| "Limit".to_string(), |w| w.label.clone());
         let incoming = vec![UsageWindow {
             source: None,
-            label: window_label(&key),
+            label,
             key,
             used_pct: Some(100.0),
             resets_at,
@@ -338,15 +263,11 @@ pub async fn record_limit_hit(
         true
     })
     .await;
-    if let Some(usage) = &changed {
-        hub.publish(Outbound::All(HubToApp::Usage {
-            usage: usage.clone(),
-        }));
-    }
 }
 
-pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
-    let changed = change_stored(hub.db(), agent, Why::Reading, |current| {
+pub async fn note_turn_completed(hub: &Hub, t: &Thread) {
+    let account = hub.thread_account(t, t.agent).await;
+    change_stored(hub, t.agent, account, Why::Reading, |current| {
         let stuck = |w: &UsageWindow| w.blocked && w.resets_at.is_none();
         if !current.windows.iter().any(stuck) {
             return false;
@@ -362,147 +283,25 @@ pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
         true
     })
     .await;
-    if let Some(usage) = &changed {
-        hub.publish(Outbound::All(HubToApp::Usage {
-            usage: usage.clone(),
-        }));
-    }
 }
 
-pub async fn refresh_for(
-    hub: &HubRef,
-    agent: Option<AgentKind>,
-) -> anyhow::Result<Vec<AgentUsage>> {
+pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> Vec<AgentUsage> {
     poll(hub, agent, false).await;
     let now = now_ms();
-    match agent {
-        Some(a) => Ok(vec![refresh(hub, a, true).await?]),
-        None => {
-            let mut out = Vec::new();
-            for a in AgentKind::ALL {
-                if let Some(u) = load(hub, a, now).await {
-                    out.push(u);
-                }
-            }
-            Ok(out)
-        }
-    }
-}
-
-pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::Result<AgentUsage> {
-    let now = now_ms();
-    Ok(load(hub, agent, now).await.unwrap_or(AgentUsage {
-        source: None,
-        account: None,
-        agent,
-        updated_at: 0,
-        windows: vec![],
-        error: None,
-        refreshable: false,
-        complete: false,
-    }))
-}
-
-pub fn parse_claude_rate_limit_event(raw: &Value) -> Vec<UsageWindow> {
-    let info = raw.get("rate_limit_info").unwrap_or(raw);
-    let Some(obj) = info.as_object() else {
-        return vec![];
-    };
     let mut out = Vec::new();
-    if let Some(many) = obj.get("unifiedWindows").and_then(Value::as_object)
-        && !many.is_empty()
-    {
-        for (k, v) in many {
-            if let Some(w) = parse_claude_event_window(k, v) {
-                out.push(w);
+    match agent {
+        Some(a) => out.push(
+            load(hub, a, now)
+                .await
+                .unwrap_or_else(|| nothing_read(a, 0)),
+        ),
+        None => {
+            for a in AgentKind::ALL {
+                out.extend(load(hub, a, now).await);
             }
         }
-    } else if obj.contains_key("status")
-        || obj.contains_key("resetsAt")
-        || obj.contains_key("resets_at")
-        || obj.contains_key("utilization")
-    {
-        let key = obj
-            .get("rateLimitType")
-            .or_else(|| obj.get("rate_limit_type"))
-            .and_then(Value::as_str)
-            .unwrap_or("limit");
-        if let Some(w) = parse_claude_event_window(key, info) {
-            out.push(w);
-        }
     }
-    sort_windows(&mut out);
     out
-}
-
-fn parse_claude_event_window(key: &str, v: &Value) -> Option<UsageWindow> {
-    let obj = v.as_object()?;
-    let blocked = obj.get("status").and_then(Value::as_str) == Some("rejected");
-    let mut used_pct = obj
-        .get("utilization")
-        .and_then(Value::as_f64)
-        .filter(|u| u.is_finite())
-        .map(|u| (if u <= 1.0 { u * 100.0 } else { u }).clamp(0.0, 100.0));
-    if blocked && used_pct.is_none_or(|p| p == 0.0) {
-        used_pct = Some(100.0);
-    }
-    let resets_at = obj
-        .get("resetsAt")
-        .or_else(|| obj.get("resets_at"))
-        .and_then(parse_timestamp_value);
-    if used_pct.is_none() && resets_at.is_none() && !blocked {
-        return None;
-    }
-    Some(UsageWindow {
-        source: None,
-        key: key.to_string(),
-        label: window_label(key),
-        used_pct,
-        resets_at,
-        blocked,
-        detail: None,
-    })
-}
-
-fn parse_generic_rate_limit(raw: &Value) -> Vec<UsageWindow> {
-    let Some(obj) = raw.as_object() else {
-        return vec![];
-    };
-    let key = obj
-        .get("key")
-        .and_then(Value::as_str)
-        .unwrap_or("quota")
-        .to_string();
-    let label = obj
-        .get("label")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .unwrap_or_else(|| window_label(&key));
-    let used_pct = obj
-        .get("used_pct")
-        .and_then(Value::as_f64)
-        .filter(|u| u.is_finite())
-        .map(|u| u.clamp(0.0, 100.0));
-    let resets_at = obj.get("resets_at").and_then(parse_timestamp_value);
-    let blocked = obj.get("blocked").and_then(Value::as_bool).unwrap_or(false);
-    let detail = obj
-        .get("detail")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| truncate_chars(s, 140));
-    if used_pct.is_none() && resets_at.is_none() && !blocked {
-        return vec![];
-    }
-    vec![UsageWindow {
-        source: None,
-        key,
-        label,
-        used_pct,
-        resets_at,
-        blocked,
-        detail,
-    }]
 }
 
 fn per_model(key: &str) -> bool {
@@ -642,61 +441,6 @@ fn window_order(key: &str) -> (u8, &str) {
     (rank, key)
 }
 
-fn title_case(s: &str) -> String {
-    s.split(['_', '-'])
-        .filter(|p| !p.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-pub fn window_label(key: &str) -> String {
-    match key {
-        "five_hour" => "5-hour".into(),
-        "seven_day" => "Weekly".into(),
-        "seven_day_sonnet" => "Weekly (Sonnet)".into(),
-        "seven_day_opus" => "Weekly (Opus)".into(),
-        "seven_day_overage_included" => "Weekly (Fable)".into(),
-        "seven_day_oauth_apps" => "OAuth apps".into(),
-        "extra_usage" => "Extra usage".into(),
-        "gemini-5h" => "Gemini · 5-hour".into(),
-        "gemini-weekly" => "Gemini · Weekly".into(),
-        "3p-5h" => "Claude/GPT · 5-hour".into(),
-        "3p-weekly" => "Claude/GPT · Weekly".into(),
-        "quota" => "Quota".into(),
-        "limit" => "Limit".into(),
-        other => {
-            if let Some(rest) = other.strip_prefix("seven_day_") {
-                format!("Weekly ({})", title_case(rest))
-            } else if let Some(rest) = other.strip_prefix("five_hour_") {
-                format!("5-hour ({})", title_case(rest))
-            } else {
-                let t = title_case(other);
-                if t.is_empty() { "Limit".into() } else { t }
-            }
-        }
-    }
-}
-
-fn parse_timestamp_value(v: &Value) -> Option<i64> {
-    if let Some(n) = v.as_i64() {
-        return Some(normalize_epoch_ms(n));
-    }
-    if let Some(f) = v.as_f64()
-        && f.is_finite()
-        && f > 0.0
-    {
-        return Some(normalize_epoch_ms(f as i64));
-    }
-    v.as_str().and_then(parse_rfc3339_ms)
-}
-
 fn normalize_epoch_ms(ts: i64) -> i64 {
     if ts < 1_000_000_000_000 {
         ts.saturating_mul(1000)
@@ -716,7 +460,6 @@ fn truncate_chars(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn rfc3339_timestamps_parse_to_epoch_ms() {
@@ -734,89 +477,6 @@ mod tests {
             Some(1_775_890_800_000)
         );
         assert_eq!(parse_rfc3339_ms("not-a-timestamp"), None);
-    }
-
-    #[test]
-    fn passive_zero_utilization_preserves_existing_percentage_in_same_window() {
-        let now = 1_775_880_000_000;
-        let reset_5h = 1_775_890_800_000;
-        let reset_7d = 1_776_400_000_000;
-        let mut windows = vec![
-            UsageWindow {
-                source: None,
-                key: "five_hour".into(),
-                label: "5-hour".into(),
-                used_pct: Some(42.0),
-                resets_at: Some(reset_5h),
-                blocked: false,
-                detail: None,
-            },
-            UsageWindow {
-                source: None,
-                key: "seven_day".into(),
-                label: "Weekly".into(),
-                used_pct: Some(19.0),
-                resets_at: Some(reset_7d),
-                blocked: false,
-                detail: None,
-            },
-        ];
-        let event = json!({
-            "rate_limit_info": {
-                "rateLimitType": "five_hour",
-                "resetsAt": reset_5h / 1000,
-                "status": "allowed",
-                "unifiedWindows": {
-                    "five_hour": { "resetsAt": reset_5h / 1000, "status": "allowed", "utilization": 0 }
-                }
-            }
-        });
-        let incoming = parse_claude_rate_limit_event(&event);
-        merge_windows(&mut windows, incoming, Reading::Partial("rate-limit"), now);
-        assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0].key, "five_hour");
-        assert_eq!(windows[0].used_pct, Some(42.0));
-        assert_eq!(windows[1].key, "seven_day");
-        assert_eq!(windows[1].used_pct, Some(19.0));
-    }
-
-    #[test]
-    fn passive_rejected_event_marks_blocked_and_100_pct() {
-        let now: i64 = 1_775_880_000_000;
-        let reset_5h: i64 = 1_775_890_800_000;
-        let mut windows = vec![];
-        let event = json!({
-            "rate_limit_info": {
-                "rateLimitType": "five_hour",
-                "resetsAt": reset_5h / 1000,
-                "status": "rejected",
-                "unifiedWindows": {
-                    "five_hour": { "resetsAt": reset_5h / 1000, "status": "rejected", "utilization": 0 },
-                    "seven_day": { "resetsAt": (reset_5h / 1000) + 345_600, "status": "allowed", "utilization": 0.25 }
-                }
-            }
-        });
-        let incoming = parse_claude_rate_limit_event(&event);
-        merge_windows(&mut windows, incoming, Reading::Partial("rate-limit"), now);
-        assert_eq!(windows[0].key, "five_hour");
-        assert!(windows[0].blocked);
-        assert_eq!(windows[0].used_pct, Some(100.0));
-        assert_eq!(windows[1].key, "seven_day");
-        assert!(!windows[1].blocked);
-        assert_eq!(windows[1].used_pct, Some(25.0));
-    }
-
-    #[test]
-    fn an_unknown_account_is_a_different_account_from_a_known_one() {
-        let known = Some("acct-1".to_string());
-        let other = Some("acct-2".to_string());
-        assert!(other_account(&known, &None));
-        assert!(other_account(&None, &known));
-        assert!(other_account(&known, &other));
-        assert!(!other_account(&None, &None));
-        assert!(!other_account(&known, &known));
-        assert!(!different_known_account(&known, &None));
-        assert!(different_known_account(&known, &other));
     }
 
     #[test]

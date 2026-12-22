@@ -15,6 +15,11 @@ test('a live status wins over unread', () => {
   assert.equal(shownStatus('starting', false, true), 'starting')
 })
 
+test('a failed thread stops calling for attention once it is settled', () => {
+  assert.equal(shownStatus('error', false, false, true), 'idle')
+  assert.equal(shownStatus('waiting', false, false, true), 'waiting')
+})
+
 test('a collapsed project flags its most urgent thread', () => {
   assert.equal(mostUrgent(['idle', 'done', 'running', 'error']), 'error')
   assert.equal(mostUrgent(['done', 'waiting', 'error']), 'waiting')

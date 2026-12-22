@@ -8,7 +8,7 @@ use corra_core::{json, opt_uuid, parse, uuid};
 use corra_host::Host;
 use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
 use corra_proto::*;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::held_images::{count_held_images, held_images_of, hold_images, recount_held_images};
 pub use crate::schema::{NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of};
@@ -213,8 +213,14 @@ struct Pool {
     readers: Mutex<Vec<Connection>>,
 }
 
-fn connect(path: &Path, checkpoints: Checkpoints, host: Host) -> Result<Connection> {
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+fn connect(
+    path: &Path,
+    flags: OpenFlags,
+    checkpoints: Checkpoints,
+    host: Host,
+) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(WAIT)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "cache_size", -((host.page_cache() >> 10) as i64))?;
@@ -257,7 +263,8 @@ impl Pool {
         let conn = match idle {
             Some(c) => c,
             None => {
-                let c = connect(&self.path, self.checkpoints, self.host)?;
+                let existing = OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE;
+                let c = connect(&self.path, existing, self.checkpoints, self.host)?;
                 c.pragma_update(None, "query_only", true)?;
                 c
             }
@@ -294,7 +301,7 @@ fn bring_forward(conn: &mut Connection, mut stepped: impl FnMut()) -> Result<()>
 impl Db {
     pub fn open(path: &Path, checkpoints: Checkpoints, stepped: impl FnMut()) -> Result<Self> {
         let host = Host::read();
-        let mut conn = connect(path, checkpoints, host)?;
+        let mut conn = connect(path, OpenFlags::default(), checkpoints, host)?;
         bring_forward(&mut conn, stepped)?;
         let settings = read_settings(&conn)?;
         Ok(Db {
@@ -1349,6 +1356,14 @@ impl Db {
 
     pub async fn threads_on_machine(&self, machine: MachineId) -> Result<Vec<Thread>> {
         self.read(move |c| corra_core::threads::threads_on_machine(c, machine))
+            .await
+    }
+
+    pub(crate) async fn sessions_saved_since_their_turn(
+        &self,
+        machine: MachineId,
+    ) -> Result<std::collections::HashSet<ThreadId>> {
+        self.read(move |c| crate::session_files::saved_since_their_turn(c, machine))
             .await
     }
 

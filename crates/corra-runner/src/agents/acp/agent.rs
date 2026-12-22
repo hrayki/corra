@@ -42,6 +42,10 @@ pub trait AcpAgent: Harness {
         false
     }
 
+    fn output_leaves_out_thinking(&self) -> bool {
+        false
+    }
+
     fn trusts_session_cost(&self) -> bool {
         true
     }

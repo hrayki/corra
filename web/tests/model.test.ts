@@ -263,7 +263,9 @@ test('a message the hub could not deliver comes back to the draft', () => {
     [2],
   )
   assert.deepEqual(s.restore['t'], { parts: [[{ type: 'text', text: 'first' }]], replace: false })
-  reduce(s, { t: 'queue', thread: 't', items: [] })
+  reduce(s, { t: 'queue', thread: 't', items: [{ id: 'other', input: [], at: 1 }] })
+  assert.equal(s.pending['t'].length, 1, 'a message still on its way left the tray')
+  reduce(s, { t: 'queue', thread: 't', items: [{ id: 'b', input: [{ type: 'text', text: 'second' }], at: 1 }] })
   assert.deepEqual(s.pending['t'], [])
 })
 

@@ -23,7 +23,7 @@ const SMALLEST: u32 = 64;
 
 static HOST: LazyLock<corra_host::Host> = LazyLock::new(corra_host::Host::read);
 static DECODING: LazyLock<tokio::sync::Semaphore> =
-    LazyLock::new(|| tokio::sync::Semaphore::new(HOST.decoders(decode::WHOLE_BYTES)));
+    LazyLock::new(|| tokio::sync::Semaphore::new(HOST.jobs(decode::WHOLE_BYTES)));
 
 #[derive(Clone, Copy, Debug)]
 pub struct Share {

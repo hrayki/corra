@@ -24,6 +24,9 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     titles_itself: false,
     models: [],
     modes: [],
+    default_mode: '',
+    custom_modes: false,
+    efforts: [],
     shared: { skills: 'session', memory: 'session', attribution: 'session', telemetry: 'session' },
     compaction: { auto_off: false, auto_window: false },
     images: {
@@ -33,15 +36,31 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
   }
 }
 
-export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { session?: HarnessInfo; machine?: Machine } = {}): HarnessInfo {
-  if (opts.session) return opts.session
-  const onMachine = opts.machine?.info?.agents?.find((a) => a.kind === kind)?.harness
-  return onMachine ?? known.find((h) => h.kind === kind) ?? blankHarness(kind)
+export function withSession(h: HarnessInfo, session?: HarnessInfo): HarnessInfo {
+  if (!session || session.kind !== h.kind || session.protocol !== 'acp') return h
+  return { ...h, supports_fork: session.supports_fork, supports_images: session.supports_images }
 }
 
-export function availableOn(machine: Machine | undefined, kind: AgentKind): boolean {
+export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { session?: HarnessInfo; machine?: Machine } = {}): HarnessInfo {
+  const onMachine = opts.machine?.info?.agents?.find((a) => a.kind === kind)?.harness
+  return withSession(known.find((h) => h.kind === kind) ?? onMachine ?? blankHarness(kind), opts.session)
+}
+
+export function byHarnessOrder(harnesses: HarnessInfo[]) {
+  const rank = new Map(harnesses.map((h, i) => [h.kind, i]))
+  return (a: AgentKind, b: AgentKind) => (rank.get(a) ?? harnesses.length) - (rank.get(b) ?? harnesses.length)
+}
+
+export type Offer = { harness: HarnessInfo; installed: boolean; ready: boolean; note?: string }
+
+export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {
   const listed = machine?.info?.agents
-  return !listed || listed.some((a) => a.kind === kind)
+  return known.map((h) => {
+    if (!listed) return { harness: h, installed: true, ready: true }
+    const here = listed.find((a) => a.kind === h.kind)
+    if (here || h.installs_itself) return { harness: h, installed: !!here, ready: true }
+    return { harness: h, installed: false, ready: false, note: 'Not installed on this machine' }
+  })
 }
 
 export function defaultAgent(
@@ -51,29 +70,12 @@ export function defaultAgent(
   machine?: Machine,
 ): AgentKind {
   if (chosen) return chosen
-  const remembered = lastAgent ? harnesses.find((h) => h.kind === lastAgent) : undefined
-  if (remembered && availableOn(machine, remembered.kind)) return remembered.kind
-  const first = harnesses.find((h) => availableOn(machine, h.kind)) ?? harnesses[0]
-  return first?.kind ?? 'claude'
+  const all = offers(harnesses, machine)
+  const pick =
+    all.find((o) => o.ready && o.harness.kind === lastAgent) ?? all.find((o) => o.installed) ?? all.find((o) => o.ready) ?? all[0]
+  return pick?.harness.kind ?? 'claude'
 }
 
-export function byHarnessOrder(harnesses: HarnessInfo[]) {
-  const rank = new Map(harnesses.map((h, i) => [h.kind, i]))
-  return (a: AgentKind, b: AgentKind) => (rank.get(a) ?? harnesses.length) - (rank.get(b) ?? harnesses.length)
-}
-
-export type Offer = { harness: HarnessInfo; ready: boolean; note?: string }
-
-export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {
-  const listed = machine?.info?.agents
-  return known.map((h) => {
-    if (!listed) return { harness: h, ready: true }
-    const here = listed.find((a) => a.kind === h.kind)
-    if (here || h.installs_itself) return { harness: here?.harness ?? h, ready: true }
-    return { harness: h, ready: false, note: 'Not installed on this machine' }
-  })
-}
-
-export function canFork(h: HarnessInfo, lastTurn: boolean): boolean {
-  return h.supports_fork && (h.supports_fork_at_turn || lastTurn)
+export function canFork(h: HarnessInfo, lastTurn: boolean, anchored: boolean): boolean {
+  return h.supports_fork && (lastTurn || (h.supports_fork_at_turn && anchored))
 }

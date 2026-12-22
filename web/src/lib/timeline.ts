@@ -5,7 +5,6 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentRequest } from '../proto/AgentRequest'
 import type { RequestResponse } from '../proto/RequestResponse'
 import type { TurnOutcome } from '../proto/TurnOutcome'
-import type { Usage } from '../proto/Usage'
 import type { Delta } from '../proto/Delta'
 import type { NoticeLevel } from '../proto/NoticeLevel'
 import type { RepoCheckpoint } from '../proto/RepoCheckpoint'
@@ -57,11 +56,12 @@ export type TurnView = {
   entries: Entry[]
   after: Entry[]
   outcome?: TurnOutcome
-  usage?: Usage
   error?: string
   summary?: string
+  sessionLost?: boolean
   resetsAt?: number
   ended?: number
+  anchored?: boolean
   checkpoint?: RepoCheckpoint[]
   unread?: boolean
 }
@@ -111,6 +111,15 @@ export function openRequest(v?: ThreadView): RequestView | undefined {
     if (e?.type === 'request') return e.request
   }
   return undefined
+}
+
+export function askedBy(v: ThreadView | undefined, request: AgentRequest): string | undefined {
+  if (request.type !== 'tool_approval' || !request.tool_call) return undefined
+  const items = (v?.turns ?? []).flatMap((t) => [...t.entries, ...t.after]).flatMap((e) => (e.type === 'item' ? [e.item] : []))
+  const parent = items.find((i) => i.id === request.tool_call)?.parent
+  const agent = parent && items.find((i) => i.id === parent)
+  if (!agent || agent.body.type !== 'tool_call') return undefined
+  return agent.body.subagent?.description || 'unnamed'
 }
 
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
@@ -288,11 +297,12 @@ export function apply(v: ThreadView, e: StoredEvent) {
       const t = turnOf(v, e.turn, e.ts)
       if (!t) break
       t.outcome = e.outcome
-      t.usage = e.usage
       t.error = e.error
       t.summary = e.summary
+      t.sessionLost = e.session_lost
       t.resetsAt = e.resets_at
       t.ended = e.ts
+      t.anchored = !!e.anchor
       for (const x of t.entries)
         if (x.type === 'item') {
           x.item.live = undefined

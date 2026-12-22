@@ -318,14 +318,10 @@ export function ProjectPage(props: { id: string }) {
                     </For>
                   </p>
                 </Show>
-                <Show when={makes() && (kind()?.about || kinds().length > 1 || kind()?.limits)}>
+                <Show when={makes() && (kind()?.about || providerOf(p()?.provider)?.changes)}>
                   <p class="mt-0.5 text-[12px] text-faint sm:col-span-2">
                     {kind()?.about}
-                    {!(kinds().length > 1 || kind()?.limits)
-                      ? ''
-                      : providerOf(p()?.provider)?.sleep_keeps_machine
-                        ? ' A change to its kind or limit applies once its machine is deleted and made again.'
-                        : ' A change to its kind or limit applies at its next wake.'}
+                    <Show when={providerOf(p()?.provider)?.changes}>{(changes) => ` ${changes()}`}</Show>
                     <Show when={diskLimits()}> A bigger disk grows at its next wake; a smaller one applies to its next machine.</Show>
                   </p>
                 </Show>

@@ -262,6 +262,7 @@ async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
         anchor: None,
         resets_at: None,
         summary: None,
+        session_lost: false,
     };
     let note = corra_hub::follow::note(&t, &p.name, &done, Some(&report)).unwrap();
     assert!(note.contains("line 0199"), "{note}");

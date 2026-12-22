@@ -631,7 +631,7 @@ async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> 
     let now = now_ms();
     let mut out = vec![];
     for agent in agents {
-        let Some(u) = crate::usage::load(hub, agent, now).await else {
+        let Some(u) = crate::usage::load_for(hub, t, agent, now).await else {
             out.push(json!({ "agent": agent, "windows": [], "note": "Corra has no reading of its limits" }));
             continue;
         };
@@ -658,16 +658,4 @@ async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> 
         out.push(json!({ "agent": agent, "read": crate::manage::when(u.updated_at), "windows": windows }));
     }
     Ok(json!(out))
-}
-
-pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
-    if agent == parent.agent {
-        parent.settings.clone()
-    } else {
-        AgentSettings {
-            model: None,
-            effort: parent.settings.effort.clone(),
-            permission_mode: parent.settings.permission_mode.clone(),
-        }
-    }
 }

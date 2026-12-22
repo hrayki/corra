@@ -288,8 +288,9 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
     assert_eq!(next.settings.model.as_deref(), Some("sonnet"));
     assert_eq!(next.settings.effort.as_deref(), Some("max"));
     assert_eq!(
-        next.settings.permission_mode, None,
-        "a thread started without a permission mode took the pick's"
+        next.settings.permission_mode.as_deref(),
+        Some("default"),
+        "a thread started without a permission mode took the pick's instead of Claude Code's default"
     );
 
     let agy = hub

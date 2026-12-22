@@ -42,16 +42,42 @@ fn put(
     Ok(())
 }
 
+const LATEST: &str = "WITH RECURSIVE w(window) AS (
+         SELECT MIN(window) FROM limit_readings WHERE agent = ?1 AND window > ''
+         UNION ALL
+         SELECT (SELECT MIN(window) FROM limit_readings WHERE agent = ?1 AND window > w.window)
+           FROM w WHERE w.window IS NOT NULL
+     )
+     SELECT l.window, l.label, l.used_pct, l.resets_at, l.blocked FROM w JOIN limit_readings l ON l.id = (
+         SELECT id FROM limit_readings WHERE agent = ?1 AND window = w.window ORDER BY at DESC, id DESC LIMIT 1
+     )";
+
+fn latest(c: &Connection, agent: AgentKind) -> rusqlite::Result<Vec<UsageWindow>> {
+    c.prepare_cached(LATEST)?
+        .query_map([agent.as_str()], |r| {
+            Ok(UsageWindow {
+                key: r.get(0)?,
+                label: r.get(1)?,
+                used_pct: r.get(2)?,
+                resets_at: r.get(3)?,
+                blocked: r.get(4)?,
+                detail: None,
+                source: None,
+            })
+        })?
+        .collect()
+}
+
 pub fn keep(
     c: &Connection,
     agent: AgentKind,
     why: Why,
-    before: &[UsageWindow],
-    after: &[UsageWindow],
+    now_shown: &[UsageWindow],
     at: i64,
 ) -> rusqlite::Result<()> {
     let cause = cause_of(why);
-    for w in after {
+    let before = latest(c, agent)?;
+    for w in now_shown {
         let same = before.iter().any(|b| {
             b.key == w.key
                 && b.used_pct == w.used_pct
@@ -62,17 +88,15 @@ pub fn keep(
             put(c, agent, &cause, w, at)?;
         }
     }
-    for gone in before
-        .iter()
-        .filter(|b| after.iter().all(|w| w.key != b.key))
-    {
+    for gone in before.into_iter().filter(|b| {
+        (b.used_pct.is_some() || b.resets_at.is_some() || b.blocked)
+            && now_shown.iter().all(|w| w.key != b.key)
+    }) {
         let cleared = UsageWindow {
-            source: None,
             used_pct: None,
             resets_at: None,
             blocked: false,
-            detail: None,
-            ..gone.clone()
+            ..gone
         };
         put(c, agent, &cause, &cleared, at)?;
     }

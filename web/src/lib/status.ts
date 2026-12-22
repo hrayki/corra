@@ -6,7 +6,8 @@ export type Shown = Live | 'done'
 
 const URGENCY: Shown[] = ['waiting', 'error', 'done']
 
-export function shownStatus(status: Live, unread: boolean, active: boolean): Shown {
+export function shownStatus(status: Live, unread: boolean, active: boolean, settled = false): Shown {
+  if (status === 'error' && settled) return 'idle'
   return status === 'idle' && unread && !active ? 'done' : status
 }
 

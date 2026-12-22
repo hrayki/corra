@@ -3,7 +3,7 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
-import { fitEffort, pickerState } from '../lib/choices'
+import { pickerState } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
 import { prefs } from '../lib/prefs'
 import type { HarnessInfo } from '../proto/HarnessInfo'
@@ -24,11 +24,6 @@ export function rememberChoices(agent: AgentKind, v?: { model?: string; models?:
     modes: v.modes?.length ? v.modes : was.modes,
     model: v.model || was.model,
   })
-}
-
-export function rememberedChoices(agent: AgentKind) {
-  const saved = prefs.choices(agent).get()
-  return { models: saved.models ?? [], modes: saved.modes, model: saved.model }
 }
 
 export function SettingsPickers(props: {
@@ -57,11 +52,7 @@ export function SettingsPickers(props: {
       mode: props.mode,
     }),
   )
-  const pickModel = (id: string) => {
-    const list = models().find((c) => c.id === id)?.efforts ?? []
-    const e = fitEffort(st().effort, list)
-    props.onChange(e && e !== st().effort ? { model: id, effort: e } : { model: id })
-  }
+  const pickModel = (id: string) => props.onChange({ model: id })
   return {
     mode: (
       <Menu

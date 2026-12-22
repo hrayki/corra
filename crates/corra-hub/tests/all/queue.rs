@@ -68,6 +68,7 @@ async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutc
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -316,6 +317,7 @@ async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
             anchor: None,
             resets_at: Some(resets_at),
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -344,6 +346,7 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
             anchor: None,
             resets_at: Some(reset),
             summary: None,
+            session_lost: false,
         },
     )
     .await
@@ -471,6 +474,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
 
     limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
     limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 2);
@@ -528,6 +532,15 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         1,
         "compacted other than once"
     );
+    let told = hub
+        .db()
+        .events_after(thread, 0, 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(&e.event, Event::Notice { text, .. } if text.contains("holds 150k tokens, over the 100k")))
+        .count();
+    assert_eq!(told, 1, "the thread doesn't say who compacted it and why");
     assert_eq!(
         tried_to_send(&hub, small).await,
         0,
@@ -576,6 +589,60 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         .await
         .unwrap();
     assert!(!hub.awake_only_to_compact(offline_machine));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_was_just_compacted_isnt_compacted_again_until_its_used() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    for change in [
+        corra_proto::app::SettingChange::CompactIdle(true),
+        corra_proto::app::SettingChange::CompactOver(100_000),
+    ] {
+        hub.change_setting(change).await.unwrap();
+    }
+    let run = |id: &'static str, said: &'static str, context: Option<u64>| {
+        let hub = hub.clone();
+        async move {
+            let started = Event::TurnStarted {
+                turn: id.into(),
+                input: text(said),
+                settings: AgentSettings::default(),
+                cause: None,
+            };
+            hub.append(thread, None, now_ms(), started).await.unwrap();
+            if let Some(used) = context {
+                hub.set_live_status(
+                    thread,
+                    serde_json::json!({ "context": { "used_tokens": used } }),
+                )
+                .await;
+            }
+            turn(&hub, thread, id, Some(TurnOutcome::Completed)).await;
+            hub.set_thread_status(thread, ThreadStatus::Idle)
+                .await
+                .unwrap();
+        }
+    };
+    let soon = || now_ms() + 52 * 60 * 1000;
+
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
+    run("a", "/compact", None).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 0, "no size was reported");
+
+    run("b", "/compact", Some(140_000)).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "the size reported was the compaction's own request"
+    );
+
+    run("c", "carry on", Some(140_000)).await;
+    compact_idle(&hub, soon()).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -690,8 +757,7 @@ async fn no_thread_compacts_while_claude_is_limited() {
 
     record_limit_hit(
         &hub,
-        AgentKind::Claude,
-        thread,
+        &hub.db().thread(thread).await.unwrap().unwrap(),
         Some(minutes(90)),
         Some("You've hit your limit"),
     )
@@ -713,7 +779,13 @@ async fn no_thread_compacts_while_claude_is_limited() {
         .await
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms()).await;
-    record_limit_hit(&hub, AgentKind::Claude, thread, Some(minutes(53)), None).await;
+    record_limit_hit(
+        &hub,
+        &hub.db().thread(thread).await.unwrap().unwrap(),
+        Some(minutes(53)),
+        None,
+    )
+    .await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -913,6 +985,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
                 anchor: None,
                 resets_at: Some(reset),
                 summary: None,
+                session_lost: false,
             },
         )
         .await
@@ -1005,6 +1078,7 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
 
     turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
     assert_eq!(waiting(&hub, thread).await, ["second"]);
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());

@@ -1,9 +1,11 @@
+use std::cmp::Ordering::Equal;
+
 use anyhow::{Context, Result, bail};
 use corra_proto::{AgentKind, AgentUsage, ThreadStatus, UsageWindow, now_ms};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
+use super::{DURING_TURNS_MS, ON_OPEN_MS, accounts, ingest_usage};
 use crate::chatgpt::ChatgptCredentials;
 use crate::hub::HubRef;
 
@@ -26,9 +28,10 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
         let hub = hub.clone();
         tokio::spawn(async move {
             match load(&hub).await {
-                Ok(windows) => {
+                Ok((account, windows)) => {
                     ingest_usage(
                         &hub,
+                        account,
                         AgentUsage {
                             source: Some("chatgpt-usage".into()),
                             account: None,
@@ -58,7 +61,12 @@ async fn working(hub: &HubRef) -> bool {
     })
 }
 
-async fn load(hub: &HubRef) -> Result<Vec<UsageWindow>> {
+fn account_of(credentials: &ChatgptCredentials) -> Result<String> {
+    accounts::of_sign_in(AgentKind::Codex, credentials.account_id.as_deref())
+        .context("the ChatGPT sign-in names no account")
+}
+
+async fn load(hub: &HubRef) -> Result<(String, Vec<UsageWindow>)> {
     let chatgpt = hub.chatgpt();
     let first = chatgpt.credentials(false).await?;
     let backend = chatgpt.backend();
@@ -68,9 +76,11 @@ async fn load(hub: &HubRef) -> Result<Vec<UsageWindow>> {
             .credentials_stale(true, Some(&first.access_token))
             .await?;
         let (status, body) = fetch_once(hub.http(), &backend, &refreshed).await?;
-        return windows_of_response(status, &body, &backend);
+        let windows = windows_of_response(status, &body, &backend)?;
+        return Ok((account_of(&refreshed)?, windows));
     }
-    windows_of_response(status, &body, &backend)
+    let windows = windows_of_response(status, &body, &backend)?;
+    Ok((account_of(&first)?, windows))
 }
 
 fn windows_of_response(
@@ -120,22 +130,13 @@ pub async fn fetch_once(
 pub fn windows_of(body: &Value) -> Vec<UsageWindow> {
     let mut out = Vec::new();
     let rate_limit = &body["rate_limit"];
-    if let Some(w) = window_of(
-        &rate_limit["primary_window"],
-        rate_limit,
-        "codex.primary",
-        "5-hour",
-    ) {
+    if let Some(w) = window_of(&rate_limit["primary_window"], "codex.primary", "5-hour") {
         out.push(w);
     }
-    if let Some(w) = window_of(
-        &rate_limit["secondary_window"],
-        rate_limit,
-        "codex.secondary",
-        "Weekly",
-    ) {
+    if let Some(w) = window_of(&rate_limit["secondary_window"], "codex.secondary", "Weekly") {
         out.push(w);
     }
+    block_the_fullest(&mut out, rate_limit);
     if let Some(many) = body["additional_rate_limits"].as_array() {
         for extra in many {
             let name = extra["limit_name"]
@@ -148,20 +149,31 @@ pub fn windows_of(body: &Value) -> Vec<UsageWindow> {
                 .get("primary_window")
                 .filter(|w| !w.is_null())
                 .unwrap_or(extra);
-            if let Some(w) = window_of(window, limit, &key, "5-hour") {
-                out.push(w);
-            }
+            let mut one: Vec<_> = window_of(window, &key, "5-hour").into_iter().collect();
+            block_the_fullest(&mut one, limit);
+            out.append(&mut one);
         }
     }
     out
 }
 
-fn window_of(
-    window: &Value,
-    parent: &Value,
-    key: &str,
-    fallback_label: &str,
-) -> Option<UsageWindow> {
+fn refused(limit: &Value) -> bool {
+    limit["limit_reached"] == true || limit["allowed"] == false
+}
+
+fn block_the_fullest(windows: &mut [UsageWindow], limit: &Value) {
+    if !refused(limit) || windows.iter().any(|w| w.blocked) {
+        return;
+    }
+    let fullest = windows
+        .iter_mut()
+        .max_by(|a, b| a.used_pct.partial_cmp(&b.used_pct).unwrap_or(Equal));
+    if let Some(w) = fullest {
+        w.blocked = true;
+    }
+}
+
+fn window_of(window: &Value, key: &str, fallback_label: &str) -> Option<UsageWindow> {
     if window.is_null() || window.as_object().is_none() {
         return None;
     }
@@ -177,17 +189,13 @@ fn window_of(
             n.saturating_mul(1000)
         }
     });
-    let limit_reached = parent["limit_reached"].as_bool().unwrap_or(false)
-        || window["limit_reached"].as_bool().unwrap_or(false);
-    let allowed =
-        parent["allowed"].as_bool().unwrap_or(true) && window["allowed"].as_bool().unwrap_or(true);
     Some(UsageWindow {
         source: None,
         key: key.into(),
         label: label_for_window(secs, fallback_label),
         used_pct: Some(used.clamp(0.0, 100.0)),
         resets_at,
-        blocked: limit_reached || !allowed || used >= 100.0,
+        blocked: refused(window) || used >= 100.0,
         detail: None,
     })
 }
@@ -255,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn limit_reached_and_disallowed_windows_block_and_additional_limits_are_keyed() {
+    fn a_refusal_blocks_the_full_window_and_additional_limits_are_keyed() {
         let body = json!({
             "rate_limit": {
                 "allowed": false,
@@ -274,7 +282,7 @@ mod tests {
         });
         let windows = windows_of(&body);
         assert!(windows[0].blocked);
-        assert!(windows[1].blocked);
+        assert!(!windows[1].blocked, "only the full window is hit");
         assert_eq!(windows[2].key, "codex.gpt-5-4-mini");
         assert_eq!(windows[2].used_pct, Some(55.0));
         assert!(!windows[2].blocked);

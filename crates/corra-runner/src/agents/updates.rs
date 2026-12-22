@@ -1024,13 +1024,10 @@ mod tests {
                 .spawn()
             {
                 Ok(c) => break c,
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::yield_now(),
                 Err(e) => panic!("{e}"),
             }
         };
-        std::thread::sleep(Duration::from_millis(200));
         prune(&versions, &[versions.join("2.1.4"), versions.join("2.1.3")]);
         let _ = held.kill();
         let _ = held.wait();

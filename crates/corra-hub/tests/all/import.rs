@@ -274,7 +274,13 @@ async fn imported_settings_keep_each_agents_own_defaults_instead_of_a_claudes_pr
         .await
         .unwrap();
     let t = r.hub.db().thread(other.thread).await.unwrap().unwrap();
-    assert_eq!(t.settings, AgentSettings::default());
+    assert_eq!(
+        t.settings,
+        AgentSettings {
+            permission_mode: Some("build".into()),
+            ..Default::default()
+        }
+    );
     let claude = corra_hub::import::session(
         &r.hub,
         Wanted {
@@ -287,7 +293,7 @@ async fn imported_settings_keep_each_agents_own_defaults_instead_of_a_claudes_pr
     let t = r.hub.db().thread(claude.thread).await.unwrap().unwrap();
     assert_eq!(t.settings.model.as_deref(), Some("opus"));
     assert_eq!(t.settings.effort.as_deref(), Some("high"));
-    assert_eq!(t.settings.permission_mode, None);
+    assert_eq!(t.settings.permission_mode.as_deref(), Some("default"));
 }
 
 #[tokio::test]
@@ -369,10 +375,16 @@ async fn a_session_from_a_paired_computer_lands_in_its_project_in_its_own_folder
 #[tokio::test]
 async fn a_fork_isnt_made_beside_manager_threads() {
     let r = rig().await;
-    let parent = corra_hub::import::session(&r.hub, wanted(&r, "recent"))
-        .await
-        .unwrap()
-        .thread;
+    let parent = corra_hub::import::session(
+        &r.hub,
+        Wanted {
+            agent: AgentKind::Claude,
+            ..wanted(&r, "recent")
+        },
+    )
+    .await
+    .unwrap()
+    .thread;
     r.hub
         .append(
             parent,
@@ -386,6 +398,7 @@ async fn a_fork_isnt_made_beside_manager_threads() {
                 anchor: None,
                 resets_at: None,
                 summary: None,
+                session_lost: false,
             },
         )
         .await

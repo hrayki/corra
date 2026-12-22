@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -28,6 +29,7 @@ pub struct E2b {
     envd: Option<String>,
     scheme: &'static str,
     http: Api,
+    longest_secs: AtomicU64,
 }
 
 impl Default for E2b {
@@ -43,6 +45,7 @@ impl E2b {
             envd: None,
             scheme: "https",
             http: Api::new(NAME, Duration::from_secs(2)),
+            longest_secs: AtomicU64::new(LIFETIME_SECS),
         }
     }
 
@@ -117,12 +120,19 @@ impl E2b {
         {
             Err(e) => match plan_hours(&e) {
                 Some(hours) => {
-                    self.call(hub, Method::POST, path, Some(body(hours * 3600)))
-                        .await
+                    let longest = hours * 3600;
+                    let made = self
+                        .call(hub, Method::POST, path, Some(body(longest)))
+                        .await?;
+                    self.longest_secs.store(longest, Ordering::Relaxed);
+                    Ok(made)
                 }
                 None => Err(e),
             },
-            ok => ok,
+            Ok(made) => {
+                self.longest_secs.store(LIFETIME_SECS, Ordering::Relaxed);
+                Ok(made)
+            }
         }
     }
 
@@ -388,7 +398,9 @@ impl Provider for E2b {
     }
 
     fn max_lifetime(&self) -> Option<Duration> {
-        Some(Duration::from_secs(LIFETIME_SECS))
+        Some(Duration::from_secs(
+            self.longest_secs.load(Ordering::Relaxed),
+        ))
     }
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {

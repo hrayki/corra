@@ -280,6 +280,14 @@ impl Provider for Modal {
         true
     }
 
+    fn billed(&self) -> String {
+        format!(
+            "Starts small and grows on demand up to this. Billed per second for what it uses: about ${:.2} per CPU-hour and ${:.3} per GB-hour.",
+            crate::pricing::MODAL_CPU.usd * 3600.0,
+            crate::pricing::MODAL_MEMORY.usd * 3600.0
+        )
+    }
+
     fn max_lifetime(&self) -> Option<Duration> {
         Some(Duration::from_secs(24 * 3600))
     }

@@ -217,6 +217,9 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
     let old = hub
         .auto_settle_days()
         .is_some_and(|days| now - last >= days * 86_400_000);
+    let settings = hub
+        .fit_settings(w.agent, &Hub::project_defaults(&p, w.agent), w.agent, None)
+        .await?;
     let t = Thread {
         id: new_id(),
         project: p.id,
@@ -225,7 +228,7 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
         machine: Some(w.machine),
         session_id: Some(w.session),
         cwd: b.cwd,
-        settings: Hub::project_defaults(&p, w.agent),
+        settings: settings.settings,
         status: ThreadStatus::Idle,
         last_seq: 0,
         last_reply_seq: 0,

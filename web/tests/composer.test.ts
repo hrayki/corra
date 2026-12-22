@@ -99,6 +99,51 @@ test('Stop stays in reach while a running thread has text or only an image in it
   }
 })
 
+test('a message whose upload a reload cuts off is back in its box, and one that went is not', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  const box = page.locator('[data-composer]')
+  const submit = async (text: string) => {
+    await box.fill(text)
+    await page.getByLabel('Attach files').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('stops') })
+    await page.getByRole('button', { name: 'Send' }).click()
+  }
+  try {
+    let held: (r: Route) => void = () => {}
+    const reached = new Promise<Route>((resolve) => (held = resolve))
+    await page.route('**/upload/a?**', (r) => held(r))
+    await page.goto(`${base}tests/composer/index.html`)
+    await submit('a long thought')
+    await reached
+    await box.fill('and one more')
+    const other = await context.newPage()
+    await other.goto(`${base}tests/composer/index.html`)
+    await other.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-composer]')?.value === 'and one more')
+    await other.evaluate(async () => {
+      await navigator.locks.query()
+      await new Promise((r) => requestAnimationFrame(r))
+    })
+    assert.equal(await other.locator('[data-composer]').inputValue(), 'and one more', 'another tab took a message still on its way')
+    await other.close()
+    await page.reload()
+    await page.waitForFunction(
+      () => document.querySelector<HTMLTextAreaElement>('[data-composer]')?.value === 'a long thought\n\nand one more',
+      undefined,
+      { timeout: 5000 },
+    )
+
+    held = (r) => void r.fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
+    await submit('this one goes')
+    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'send'))
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.includes('sending')))
+    await page.reload()
+    await box.waitFor()
+    assert.equal(await box.inputValue(), '')
+  } finally {
+    await context.close()
+  }
+})
+
 test('what you type while a message uploads is neither sent with it nor erased', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

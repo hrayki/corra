@@ -110,7 +110,6 @@ export function TextBox(props: {
         if (untrack(draft) === oldValue) setDraft(value)
         if (scope && untrack(draft) === value) unsavedText.delete(scope)
       },
-      { defer: true },
     ),
   )
   const dirty = () => !!props.onSave && draft() !== props.value

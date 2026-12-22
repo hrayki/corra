@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
 import { harnessOf, state } from '../lib/state'
-import { agentSessions, agentSignIn, cancelAgentSignIn, finishAgentSignIn, importSession, machineLook } from '../lib/machines'
+import { agentSessions, agentSignIn, cancelAgentSignIn, finishAgentSignIn, importSession, isPhone, machineLook } from '../lib/machines'
 import type { FoundSession } from '../proto/FoundSession'
 import type { Missed } from '../proto/Missed'
 import type { AgentSignIn } from '../proto/AgentSignIn'
@@ -25,11 +25,10 @@ function folder(path: string, home: string) {
 
 const listedMachines = () =>
   Object.values(state.machines)
-    .filter((m) => m.status !== 'destroyed' && m.status !== 'destroying' && !m.ephemeral)
+    .filter((m) => m.status !== 'destroyed' && m.status !== 'destroying' && !m.ephemeral && !isPhone(m))
     .sort((a, b) => a.name.localeCompare(b.name))
 
-const defaultMachine = (machines: ReturnType<typeof listedMachines>) =>
-  machines.find((m) => m.status === 'connected' && m.kind !== 'android') ?? machines.find((m) => m.kind !== 'android')
+const defaultMachine = (machines: ReturnType<typeof listedMachines>) => machines.find((m) => m.status === 'connected') ?? machines[0]
 
 export function ImportSession(props: { machine?: string }) {
   const machine = () => props.machine ?? defaultMachine(listedMachines())?.id

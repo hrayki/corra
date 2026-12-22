@@ -65,6 +65,26 @@ struct Asked {
     env: Vec<(String, String)>,
 }
 
+async fn prompted(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    thread: ThreadId,
+) {
+    while let Some(msg) = rx.recv().await {
+        if let HubMsg::Prompt { spec, .. } = &msg
+            && spec.thread == thread
+        {
+            return;
+        }
+        if let HubMsg::Request { id, body } = msg {
+            assert!(!matches!(body, RunnerRequest::Title { .. }), "asked early");
+            hub.resolve_pending(machine, id, Ok(json!({})));
+        }
+    }
+    panic!("the runner's channel closed");
+}
+
 async fn title_asked(
     hub: &HubRef,
     machine: MachineId,
@@ -255,6 +275,7 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_and_only_its_own_agen
             )
             .await
             .unwrap();
+        prompted(&hub, machine, &mut rx, t.id).await;
         let (tx, _) = mpsc::unbounded_channel();
         corra_hub::calls::from_runner(
             &hub,
@@ -275,6 +296,7 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_and_only_its_own_agen
         .await
         .unwrap();
         if own {
+            tokio::time::sleep(Duration::from_secs(60)).await;
             corra_hub::calls::from_runner(
                 &hub,
                 machine,

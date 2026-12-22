@@ -55,6 +55,7 @@ async fn spawn_unpaired(
         update: false,
         local_socket: Some(sock_path.to_path_buf()),
         data_dir: Some(data_dir.to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     socket_made(sock_path).await;
     handle
@@ -231,6 +232,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
                 resets_at: None,
                 summary: None,
                 anchor: None,
+                session_lost: false,
             },
         );
         record_folder(&data_dir, &work_dir.to_string_lossy());
@@ -247,6 +249,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(data_dir.clone()),
+        first_retry: crate::RETRY,
     }));
 
     socket_made(&sock_path).await;
@@ -470,6 +473,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(data_dir.clone()),
+        first_retry: crate::RETRY,
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -545,6 +549,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         update: false,
         local_socket: Some(sock_path.clone()),
         data_dir: Some(dir.path().join("data")),
+        first_retry: crate::RETRY,
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();
@@ -1126,6 +1131,7 @@ async fn welcome_acked_runner(
         update: false,
         local_socket: Some(sock_path.to_path_buf()),
         data_dir: Some(data_dir.to_path_buf()),
+        first_retry: crate::RETRY,
     }));
     socket_made(sock_path).await;
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
@@ -1307,5 +1313,73 @@ async fn an_event_acked_through_welcome_stays_visible_until_the_copy_has_it() {
         check_welcome_event_visible(&sock_path, &data_dir, thread_id).await;
     fetch_welcome_event(&mut ws, &copy, &data_dir, thread_id, hub_machine, event_ts).await;
     subscribe_welcome_event(&mut reader, &mut wh, 3, thread_id).await;
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_create_and_a_send_the_app_repeats_after_losing_the_answer_run_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    env.set("HOME", dir.path());
+    env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
+    write_fake_claude(&mut env, dir.path());
+    let sock_path = dir.path().join("local.sock");
+    let data_dir = dir.path().join("data");
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
+    let said = |s: &str| vec![InputPart::Text { text: s.into() }];
+    let create = AppCall::CreateThread {
+        project: new_id(),
+        agent: AgentKind::Claude,
+        machine: None,
+        cwd: Some(dir.path().to_string_lossy().into()),
+        settings: AgentSettings::default(),
+        input: said("first"),
+        fresh: None,
+        max_hours: None,
+        client_id: Some(new_id().to_string()),
+    };
+    let (mut reader, mut wh, _) = connect_client(&sock_path).await;
+    let (made, pushed) = call_app(&mut reader, &mut wh, 1, create.clone()).await;
+    let made: Thread = serde_json::from_value(made).unwrap();
+    events_until_complete(&mut reader, made.id, pushed).await;
+    let send = AppCall::Send {
+        thread: made.id,
+        input: said("second"),
+        settings: None,
+        queue: false,
+        client_id: Some(new_id().to_string()),
+    };
+    let (_, pushed) = call_app(&mut reader, &mut wh, 2, send.clone()).await;
+    events_until_complete(&mut reader, made.id, pushed).await;
+    let ran = queue_events(&data_dir, made.id, 0).len();
+
+    abort_runner(runner).await;
+    std::fs::remove_file(&sock_path).ok();
+    let runner = spawn_unpaired(&data_dir, &sock_path).await;
+    let (mut reader, mut wh, _) = connect_client(&sock_path).await;
+    let (again, _) = call_app(&mut reader, &mut wh, 1, create).await;
+    let again: Thread = serde_json::from_value(again).unwrap();
+    assert_eq!(again.id, made.id, "the repeat made a second thread");
+    call_app(&mut reader, &mut wh, 2, send).await;
+    let last = AppCall::Send {
+        thread: made.id,
+        input: said("third"),
+        settings: None,
+        queue: false,
+        client_id: Some(new_id().to_string()),
+    };
+    let (_, pushed) = call_app(&mut reader, &mut wh, 3, last).await;
+    let events = events_until_complete(&mut reader, made.id, pushed).await;
+    let asked: Vec<_> = events
+        .iter()
+        .filter_map(|e| {
+            let Event::TurnStarted { input, .. } = &e.event else {
+                return None;
+            };
+            Some(input.clone())
+        })
+        .collect();
+    assert_eq!(asked, [said("third")], "a repeated message ran again");
+    assert!(queue_events(&data_dir, made.id, 0).len() > ran);
     abort_runner(runner).await;
 }

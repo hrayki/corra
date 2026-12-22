@@ -42,6 +42,8 @@ after(async () => {
   await server?.close()
 })
 
+const nextFrame = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+
 const projectButton = (page: Page) => page.getByRole('button', { name: 'Project', exact: true })
 const projectText = (page: Page) => projectButton(page).innerText()
 
@@ -73,7 +75,7 @@ test('a new thread pins its recent project when loaded and keeps sending there a
     await folder.fill('/manual/alpha')
     await page.locator('[data-composer]').fill('ship it')
     await page.evaluate(() => window.newThreadFixture.addThread({ id: 't-beta', project: 'p-beta', updated_at: 100 }))
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    await nextFrame(page)
     assert.match(await projectText(page), /alpha/)
     assert.doesNotMatch(await projectText(page), /beta/)
     assert.equal(await folder.inputValue(), '/manual/alpha')
@@ -111,7 +113,7 @@ test('explicit project choices stick, manual folders are kept per project, and r
     await page.waitForFunction(() => document.querySelector('button[aria-label="Project"]')?.textContent?.includes('beta'))
     assert.equal(await folder.inputValue(), '/manual/beta')
     await page.evaluate(() => window.newThreadFixture.removeProject('p-beta'))
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    await nextFrame(page)
     const text = await projectText(page)
     assert.doesNotMatch(text, /alpha/)
     assert.doesNotMatch(text, /beta/)
@@ -136,6 +138,41 @@ test('a project passed to the new thread route is chosen instead of the recent o
   }
 })
 
+test('a link to a project that is gone or renamed picks no other project', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await page.evaluate(() => window.newThreadFixture.open('renamed-since'))
+    await loadDefault(page)
+    await page.getByText('No project is called renamed-since').waitFor()
+    assert.match(await projectText(page), /Choose a project/)
+    await page.locator('[data-composer]').fill('ship it')
+    assert.ok(await page.getByRole('button', { name: 'Start' }).isDisabled())
+    await chooseProject(page, 'beta')
+    assert.match(await projectText(page), /beta/)
+    assert.ok(await page.getByRole('button', { name: 'Start' }).isEnabled())
+  } finally {
+    await context.close()
+  }
+})
+
+test('a link to a project this device has not heard of yet picks it once it arrives', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await page.evaluate(() => window.newThreadFixture.open('beta'))
+    await page.evaluate(() => window.newThreadFixture.load([{ id: 'p-alpha', name: 'alpha', path: '/code/alpha' }]))
+    await page.getByText('No project is called beta').waitFor()
+    await loadDefault(page)
+    await page.getByText('No project is called beta').waitFor({ state: 'detached', timeout: 3000 })
+    assert.match(await projectText(page), /beta/)
+  } finally {
+    await context.close()
+  }
+})
+
 test('a project on a codex-only machine defaults a new thread to Codex', async () => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
   const page = await context.newPage()
@@ -150,6 +187,24 @@ test('a project on a codex-only machine defaults a new thread to Codex', async (
     await page.waitForFunction(() => window.newThreadCalls.some((c) => c.op === 'create_thread'))
     const made = await page.evaluate(() => window.newThreadCalls.find((c) => c.op === 'create_thread'))
     assert.equal(made?.agent, 'codex')
+  } finally {
+    await context.close()
+  }
+})
+
+test('every control of a new cloud thread fits a 320 px wide phone', async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 640 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await loadDefault(page)
+    await page.evaluate(() => window.newThreadFixture.setMachineAgents('p-alpha', ['claude']))
+    for (const name of ['Project', 'Fresh machine', 'Agent', 'Permissions', 'Model and effort', 'Start']) {
+      const box = await page.getByRole('button', { name, exact: true }).boundingBox()
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.width >= 32, `${name} is cut off: ${JSON.stringify(box)}`)
+    }
+    const model = page.getByRole('button', { name: 'Model and effort', exact: true }).locator('span').first()
+    assert.ok((await model.boundingBox())!.width >= 24, 'the model’s name has no room')
   } finally {
     await context.close()
   }

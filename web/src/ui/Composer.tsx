@@ -27,14 +27,14 @@ import { addPending, dropPending, settlePending, stopThread, takeRestored } from
 import { call } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { isLocalThread, textOf } from '../lib/model'
-import { state } from '../lib/state'
+import { state, threadHarness } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
-import { continueList, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
+import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
@@ -134,6 +134,7 @@ function draftOf(key: string): Draft {
     const saved = loadDraft(key)
     d = blank(saved.text, saved.images)
     drafts.set(key, d)
+    void takeCutOff(key).then((texts) => texts.length && giveBack(key, { text: texts.join('\n\n'), images: [], files: [], uploaded: [] }))
   }
   return d
 }
@@ -535,7 +536,11 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const thread = props.thread.id
     const queued = busy() && !now
     const sent = input.freeze()
+    const release = holdSending(thread, sent.text)
     input.clear(sent)
+    await deliver(thread, sent, queued).finally(release)
+  }
+  const deliver = async (thread: string, sent: Sent, queued: boolean) => {
     const items = outgoing(sent.images, sent.files)
     let saved: Uploaded[] = []
     if (items.length) {
@@ -581,6 +586,9 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     },
     get agent() {
       return props.thread.agent
+    },
+    get harness() {
+      return threadHarness(props.thread.id)
     },
     get model() {
       return state.views[props.thread.id]?.model

@@ -303,11 +303,10 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
             .await
         })
     };
-    assert!(
-        tokio::time::timeout(Duration::from_millis(300), &mut second)
-            .await
-            .is_err()
-    );
+    tokio::time::pause();
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut second).await;
+    tokio::time::resume();
+    assert!(early.is_err());
     assert!(
         !second_in.load(Ordering::SeqCst),
         "a second export started while the first was still running"
@@ -356,11 +355,10 @@ async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
         let (sync, base, stale) = (sync.clone(), dir.path().to_path_buf(), exports.clone());
         tokio::spawn(async move { sync.restore_replacing(thread, &base, &[stale]).await })
     };
-    assert!(
-        tokio::time::timeout(Duration::from_millis(300), &mut restoring)
-            .await
-            .is_err()
-    );
+    tokio::time::pause();
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut restoring).await;
+    tokio::time::resume();
+    assert!(early.is_err());
     assert!(
         exports.is_dir(),
         "the folder went while a save was writing to it"

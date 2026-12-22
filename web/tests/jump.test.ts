@@ -37,8 +37,10 @@ async function withPage(run: (page: Page) => Promise<void>) {
   const context = await browser.newContext()
   const page = await context.newPage()
   try {
+    await page.clock.install()
     await page.goto(`${base}tests/jump/index.html`)
     await page.getByLabel('Hints').waitFor()
+    await page.clock.pauseAt(Date.now() + 3_600_000)
     await run(page)
   } finally {
     await context.close()
@@ -54,7 +56,10 @@ const ctrlDownOnly = (page: Page) =>
 
 async function hintsUp(page: Page) {
   await ctrlDownOnly(page)
-  await page.waitForFunction(() => document.querySelector('output')?.textContent === 'ctrl')
+  await page.clock.runFor(299)
+  assert.equal(await shown(page), 'hidden')
+  await page.clock.runFor(1)
+  assert.equal(await shown(page), 'ctrl')
 }
 
 test('Ctrl held alone shows the hints, and moving the pointer or focus with Ctrl still held keeps them', () =>

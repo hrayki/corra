@@ -80,10 +80,16 @@ test('background work falls back to the ids an older runner reports', () => {
   assert.equal(runningWork(undefined), undefined)
 })
 
-test('harnesses come from the session, then the machine, then the hub', () => {
+test('a session changes only what its harness reports at runtime, and the hub knows better than an older runner', () => {
   const refined = { ...agy, supports_fork: false }
   assert.equal(pickHarness('antigravity', [agy], { session: refined }).supports_fork, false)
-  assert.equal(pickHarness('antigravity', [agy], { machine: machine([{ kind: 'antigravity', harness: refined }]) }).supports_fork, false)
+  const forkable: HarnessInfo = { ...codex, protocol: 'codex_app_server', supports_fork: true }
+  const stale = { ...forkable, supports_fork: false }
+  assert.equal(pickHarness('codex', [forkable], { session: stale }).supports_fork, true)
+  const older = machine([{ kind: 'antigravity', harness: refined }])
+  assert.equal(pickHarness('antigravity', [agy], { machine: older }).supports_fork, true)
+  assert.equal(offers([agy], older)[0].harness.supports_fork, true)
+  assert.equal(pickHarness('antigravity', [], { machine: older }).supports_fork, false)
   assert.equal(pickHarness('antigravity', [agy]).supports_fork, true)
   assert.equal(pickHarness('opencode', []).supports_fork, false)
 })
@@ -101,11 +107,13 @@ test('a machine offers the harnesses it has, and ones corra installs on first us
   assert.ok(offers([codex]).every((o) => o.ready))
 })
 
-test('fork shows on every turn only where the harness can fork at a turn', () => {
-  assert.equal(canFork(claude, false), true)
-  assert.equal(canFork(agy, false), false)
-  assert.equal(canFork(agy, true), true)
-  assert.equal(canFork(codex, true), false)
+test('fork shows on the last turn wherever the harness forks, and on an earlier one only with a point to fork from', () => {
+  assert.equal(canFork(claude, false, true), true)
+  assert.equal(canFork(claude, false, false), false)
+  assert.equal(canFork(claude, true, false), true)
+  assert.equal(canFork(agy, false, true), false)
+  assert.equal(canFork(agy, true, false), true)
+  assert.equal(canFork(codex, true, true), false)
 })
 
 test('the new thread agent defaults to an explicit choice first', () => {
@@ -119,6 +127,12 @@ test('a remembered agent is kept only when it is installed on the target machine
   assert.equal(defaultAgent(undefined, 'codex', all, machine([{ kind: 'codex' }])), 'codex')
   assert.equal(defaultAgent(undefined, 'claude', all, machine([{ kind: 'codex' }])), 'codex')
   assert.equal(defaultAgent(undefined, 'opencode', all, machine([{ kind: 'opencode' }])), 'opencode')
+})
+
+test('a remembered agent Corra installs itself is kept on a machine that lacks it, and is no one else’s first choice', () => {
+  const all = [agy, codex]
+  assert.equal(defaultAgent(undefined, 'antigravity', all, machine([{ kind: 'codex' }])), 'antigravity')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'codex' }])), 'codex')
 })
 
 test('a codex-only machine picks codex and an opencode-only machine picks opencode', () => {

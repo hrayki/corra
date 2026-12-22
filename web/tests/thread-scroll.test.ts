@@ -198,3 +198,20 @@ test('a thread reopens at the message you were reading when something above it i
     const after = await messageTop(page, 'Reply a 4')
     assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
   }))
+
+test('an approval names the subagent that asks, and answering it leaves nothing to jump to', () =>
+  withPage(async (page) => {
+    await openThread(page, 'b')
+    await page.evaluate(() => window.threadFixture.askApproval('a'))
+    await openThread(page, 'a')
+    await page.getByText('Asked by its subagent: Clean the build').waitFor()
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await page.getByRole('button', { name: 'Allow once' }).click()
+    await page.evaluate(() => window.threadFixture.answerApproval('a'))
+    await page.getByRole('button', { name: 'Allow once' }).waitFor({ state: 'detached' })
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')
+      return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
+    })
+    await page.getByRole('button', { name: 'Jump to latest' }).waitFor({ state: 'detached', timeout: 2000 })
+  }))

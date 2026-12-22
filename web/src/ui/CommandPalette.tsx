@@ -150,7 +150,7 @@ export function CommandPalette() {
     for (const t of threads) {
       const proj = state.projects[t.project]?.name ?? ''
       if (!matches(t.title, proj, t.agent)) continue
-      const shown = shownStatus(liveStatus(t), unread(t), t.id === cur)
+      const shown = shownStatus(liveStatus(t), unread(t), t.id === cur, !!t.settled_at)
       const word = statusWord(shown)
       out.push({
         id: `t:${t.id}`,

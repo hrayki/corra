@@ -23,7 +23,6 @@ use corra_core::clock::Hlc;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, HubMsg};
 use corra_proto::*;
-use rusqlite::OptionalExtension;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -123,6 +122,7 @@ pub struct Hub {
     requests: requests::Requests,
     quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
+    compacting: Mutex<HashSet<ThreadId>>,
     runner_up: tokio::sync::Notify,
     activity: Mutex<HashMap<MachineId, i64>>,
     compact_woke: Mutex<HashSet<MachineId>>,
@@ -137,7 +137,6 @@ pub struct Hub {
     stopping: Mutex<HashSet<ThreadId>>,
     unhanded: Mutex<HashMap<String, ThreadId>>,
     sends: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
-    taken: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
     presence: Mutex<HashMap<u64, Instant>>,
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
@@ -207,41 +206,13 @@ pub struct ProjectChange {
     pub trusted: Option<bool>,
 }
 
-fn chatgpt_auth(
-    apps: broadcast::Sender<Arc<Outbound>>,
-    db: Db,
-) -> Arc<crate::chatgpt::ChatgptAuth> {
+fn chatgpt_auth(apps: broadcast::Sender<Arc<Outbound>>) -> Arc<crate::chatgpt::ChatgptAuth> {
     Arc::new(crate::chatgpt::ChatgptAuth::new(move |auth| {
-        let ended = matches!(auth, ChatgptSignIn::Ended { .. });
         if apps
             .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
             .is_err()
         {
             tracing::trace!("no app is listening for the ChatGPT sign-in");
-        }
-        if ended {
-            let db = db.clone();
-            let apps = apps.clone();
-            tokio::spawn(async move {
-                crate::usage::clear(&db, AgentKind::Codex).await;
-                if apps
-                    .send(Arc::new(Outbound::All(HubToApp::Usage {
-                        usage: AgentUsage {
-                            source: None,
-                            account: None,
-                            agent: AgentKind::Codex,
-                            updated_at: now_ms(),
-                            windows: vec![],
-                            error: None,
-                            refreshable: false,
-                            complete: false,
-                        },
-                    })))
-                    .is_err()
-                {
-                    tracing::trace!("no app is listening for the cleared Codex usage");
-                }
-            });
         }
     }))
 }
@@ -287,12 +258,11 @@ impl Hub {
             stopping: Mutex::new(HashSet::new()),
             unhanded: Mutex::new(HashMap::new()),
             sends: Mutex::default(),
-            taken: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
-            chatgpt: chatgpt_auth(apps.clone(), db.clone()),
+            chatgpt: chatgpt_auth(apps.clone()),
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
@@ -352,6 +322,7 @@ impl Hub {
             requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),
+            compacting: Mutex::new(HashSet::new()),
             runner_up: tokio::sync::Notify::new(),
             activity: Mutex::new(HashMap::new()),
             compact_woke: Mutex::new(HashSet::new()),
@@ -868,18 +839,14 @@ impl Hub {
     }
 
     pub async fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
-        let change = s.clone();
+        let mut settings = self
+            .pick(agent)
+            .await
+            .map(|p| p.settings)
+            .unwrap_or_default();
+        settings.merge(s);
+        let settings = self.fit_pick(agent, &settings).await?;
         self.db.write(move |c| -> rusqlite::Result<_> {
-            let mut settings: AgentSettings = c
-                .query_row(
-                    "SELECT settings FROM agent_picks WHERE agent = ?1",
-                    [agent.as_str()],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_default();
-            settings.merge(&change);
             c.execute(
                 "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
                 rusqlite::params![agent.as_str(), corra_core::json(&settings)],
@@ -911,6 +878,7 @@ impl Hub {
         self.publish(Outbound::All(HubToApp::Settings {
             settings: settings.clone(),
         }));
+        self.share_with_copies();
     }
 
     pub fn shared_session(&self) -> SharedSession {
@@ -1263,16 +1231,6 @@ impl Hub {
                 .unwrap()
                 .insert(thread, (n, now_ms()));
         }
-        if !status["rate_limit"].is_null()
-            && let Ok(Some(t)) = self.db.thread(thread).await
-        {
-            tracing::info!(
-                agent = %t.agent.as_str(),
-                "usage reported: {}",
-                status["rate_limit"]
-            );
-            crate::usage::ingest_rate_limit(self, t.agent, &status["rate_limit"]).await;
-        }
         let merged = {
             let mut all = self.live_status.lock().unwrap();
             let entry = all.entry(thread).or_default();
@@ -1318,7 +1276,7 @@ impl Hub {
         status.map(Value::Object)
     }
 
-    async fn agent_env_with_keys(
+    pub(crate) async fn agent_env_with_keys(
         &self,
         agent: AgentKind,
         include_keys: bool,
@@ -1399,8 +1357,8 @@ impl Hub {
         )
     }
 
-    pub fn set_chatgpt_on_signed_in(&self, hook: impl Fn() + Send + Sync + 'static) {
-        self.chatgpt.set_on_signed_in(hook);
+    pub fn set_chatgpt_on_login(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.chatgpt.set_on_login(hook);
     }
 
     pub fn point_chatgpt_at(&self, issuer: &str, backend: &str) {
@@ -1543,6 +1501,21 @@ impl Hub {
             }
         }
         self.set_runner_copy(machine, conn_id, true);
+        let shared = self.shared_session();
+        tell(tx, HubMsg::Shared { shared });
+    }
+
+    fn share_with_copies(&self) {
+        let shared = self.shared_session();
+        let runners = self.runners.lock().unwrap();
+        for c in runners.values().filter(|c| c.ready && c.copy) {
+            tell(
+                &c.tx,
+                HubMsg::Shared {
+                    shared: shared.clone(),
+                },
+            );
+        }
     }
 
     pub(crate) async fn poll_changes(&self) -> Result<()> {
@@ -1895,6 +1868,7 @@ mod tests {
             anchor: None,
             resets_at: None,
             summary: None,
+            session_lost: false,
         }
     }
 

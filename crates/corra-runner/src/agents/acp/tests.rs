@@ -170,6 +170,7 @@ fn launch_out(
     mpsc::UnboundedSender<SessionCmd>,
     crate::agents::session::Out,
 ) {
+    crate::testing::no_home();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);
@@ -195,6 +196,7 @@ fn launch_out(
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -208,9 +210,12 @@ fn launch_out(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: "fix the build".into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "fix the build".into(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -296,6 +301,7 @@ fn launch_shared(
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -309,9 +315,12 @@ fn launch_shared(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: input.to_string(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: input.to_string(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -323,6 +332,7 @@ fn launch_shared(
         let sender = fake.servers.clone();
         let mut acp = match Acp::open_with(agent, &ctx, false, move || {
             spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::testing::no_home();
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let (our_r, our_w) = tokio::io::split(ours);
             let (their_r, their_w) = tokio::io::split(theirs);
@@ -558,6 +568,7 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
     } })).await;
     drain(&mut rx, asked).await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "and this".into(),
         }],
@@ -602,9 +613,47 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
 }
 
 #[tokio::test]
-async fn modes_normalize_and_unsupported_modes_leave_agy_as_it_is() {
+async fn a_mode_agy_doesnt_offer_fails_the_turn_and_says_so() {
+    for stored in ["auto", "workspace-write", "docs"] {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings {
+            permission_mode: Some(stored.into()),
+            ..Default::default()
+        });
+        sign_in(&mut agy).await;
+        let new = agy.expect("session/new").await;
+        agy.answer(&new, real_session()).await;
+        let out = drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::TurnCompleted { .. }))
+        })
+        .await;
+        let failed = out.iter().find_map(|o| {
+            if let AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                error,
+                ..
+            }) = o
+            {
+                error.clone()
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            failed.as_deref(),
+            Some(format!("Antigravity doesn't offer the permission mode {stored}, so this message didn't run. Pick one of its modes and send it again.").as_str()),
+            "in {stored}"
+        );
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, AgentOut::Event(Event::TurnStarted { .. }))),
+            "in {stored}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modes_normalize_onto_agy_ids() {
     for (stored, set) in [
-        ("auto", None),
         ("accept-edits", Some("accept-edits")),
         ("acceptEdits", Some("accept-edits")),
     ] {
@@ -822,6 +871,7 @@ async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
 
     cmd.send(SessionCmd::Interrupt).unwrap();
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "next after idle stop".into(),
         }],
@@ -854,6 +904,7 @@ async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
     open(&mut agy).await;
     let first = agy.expect("session/prompt").await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "cancelled steer".into(),
         }],
@@ -903,6 +954,7 @@ async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_pro
     agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Working on it." } })).await;
     drain(&mut rx, |o| matches!(o, AgentOut::Delta { .. })).await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "also update the docs".into(),
         }],
@@ -962,6 +1014,7 @@ async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on(
     open(&mut agy).await;
     let first = agy.expect("session/prompt").await;
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "also update the docs".into(),
         }],
@@ -1442,6 +1495,7 @@ async fn a_failed_resume_fails_the_turn_without_starting_a_new_conversation() {
     let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
         panic!("the session should end with an error: {out:?}")
     };
+    assert!(format!("{out:?}").contains("session_lost: true"), "{out:?}");
     assert!(e.contains("couldn't reopen this conversation"), "{e}");
     assert!(e.contains("session old-sid is gone"), "{e}");
     assert!(e.contains("kept"), "{e}");
@@ -1489,6 +1543,7 @@ fn launch_with_bin(
     mpsc::UnboundedReceiver<AgentOut>,
     mpsc::UnboundedSender<SessionCmd>,
 ) {
+    crate::testing::no_home();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);
@@ -1514,6 +1569,7 @@ fn launch_with_bin(
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
+            account: None,
             resume_at: None,
             fork_of: None,
             context: None,
@@ -1527,9 +1583,12 @@ fn launch_with_bin(
         extra_dirs: vec![],
         out: crate::agents::session::Out::new(out_tx),
         cmds: cmd_rx,
-        initial: Some(vec![InputPart::Text {
-            text: "fix the build".into(),
-        }]),
+        initial: Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "fix the build".into(),
+            }],
+        }),
     };
     edit(&mut ctx.spec);
     ctx.cwd = PathBuf::from(&ctx.spec.cwd);
@@ -1612,6 +1671,7 @@ async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
     assert_eq!(req_turn, started_turn);
 
     cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
         input: vec![InputPart::Text {
             text: "queued during sign in".into(),
         }],

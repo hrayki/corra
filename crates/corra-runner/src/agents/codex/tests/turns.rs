@@ -7,6 +7,7 @@ fn key() -> Vec<(String, String)> {
 fn send(rig: &Rig, text: &str) {
     rig.cmds
         .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
             input: say(text),
             settings: None,
         })
@@ -157,10 +158,22 @@ fn idle_between_turns(events: &[AgentOut]) -> bool {
     false
 }
 
+fn background_work(events: &[AgentOut]) -> Vec<usize> {
+    events
+        .iter()
+        .filter_map(|o| {
+            let AgentOut::Event(Event::Status { work: Some(w), .. }) = o else {
+                return None;
+            };
+            Some(w.len())
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_parent_turn() {
     let mut rig = start("children", key(), |_| {}, say("review it"));
-    rig.until(|events| !nested(events, "background result").is_empty())
+    rig.until(|events| results(events).len() == 2 && background_work(events).last() == Some(&0))
         .await;
     let (events, _log, _) = rig.finish().await;
     assert_eq!(starts(&events), 1, "a subagent opened a turn: {events:#?}");
@@ -245,17 +258,8 @@ async fn subagent_output_and_failure_stay_under_their_task_and_never_close_the_p
         !contexts.contains(&9_000_000),
         "a subagent's usage became the thread's context: {contexts:?}"
     );
-    let work: Vec<usize> = events
-        .iter()
-        .filter_map(|o| {
-            let AgentOut::Event(Event::Status { work: Some(w), .. }) = o else {
-                return None;
-            };
-            Some(w.len())
-        })
-        .collect();
+    let work = background_work(&events);
     assert!(work.iter().any(|n| *n > 0), "{work:?}");
-    assert_eq!(work.last(), Some(&0), "{work:?}");
 }
 
 #[tokio::test]
@@ -315,7 +319,9 @@ async fn send_now_and_stop_reach_the_parent_turn_and_its_running_subagent() {
     rig.until(|events| {
         events.iter().any(
             |o| matches!(o, AgentOut::Event(Event::Status { work: Some(w), .. }) if w.is_empty()),
-        )
+        ) && events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Title(t) if t == "late request answered"))
     })
     .await;
     let (events, log, _) = rig.finish().await;
@@ -479,7 +485,8 @@ async fn a_message_held_for_a_question_shows_once_when_it_is_steered() {
     send(&rig, "while asked");
     rig.auto_answer = true;
     rig.answer_requests();
-    rig.until(turn_completed).await;
+    rig.until(|events| turn_completed(events) && !said_by_user(events, "while asked").is_empty())
+        .await;
     let (events, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "turn/steer").len(), 1, "{log:?}");
     assert_eq!(said_by_user(&events, "while asked").len(), 1, "{events:#?}");
@@ -607,4 +614,23 @@ async fn subagents_of_a_turn_that_wakes_after_stop_are_left_to_run() {
         )),
         "{events:#?}"
     );
+}
+
+#[tokio::test]
+async fn an_outage_is_told_once_and_a_single_reconnect_not_at_all() {
+    let mut rig = start("reconnecting", key(), |_| {}, say("go"));
+    rig.until(turn_completed).await;
+    let (events, _, _) = rig.finish().await;
+    let told: Vec<&String> = events
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Event(Event::Notice { text, .. }) = o {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("stream disconnected"), "{told:?}");
 }
