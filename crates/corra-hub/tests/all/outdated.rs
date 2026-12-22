@@ -118,6 +118,7 @@ async fn rig(env: &mut crate::EnvGuard) -> Rig {
 async fn peer_running(rig: &Rig) -> ThreadId {
     let mut t = rig.hub.db().thread(rig.thread).await.unwrap().unwrap();
     t.id = new_id();
+    t.title = "the long one".into();
     t.session_id = None;
     t.status = ThreadStatus::Running;
     t.updated_at = now_ms();
@@ -307,7 +308,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
     answer(&mut old, id, json!({ "status": "updating" })).await;
     until("the reason to show", || async {
         rig.hub.project_stage(rig.project).as_deref()
-            == Some("Waiting for a turn on box to end, so its runner can update")
+            == Some("Waiting for “the long one” to end its turn, so the runner on box can update")
     })
     .await;
     rig.hub
@@ -496,4 +497,115 @@ async fn a_runner_that_cant_update_fails_the_message_with_its_reason() {
         .await;
     }
     assert_eq!(rig.hub.project_stage(rig.project), None);
+}
+
+async fn status(rig: &Rig) -> ThreadStatus {
+    rig.hub
+        .db()
+        .thread(rig.thread)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+#[tokio::test]
+async fn an_idle_thread_isnt_compacted_while_its_runner_waits_to_update() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    note_cache_use(&rig.hub, rig.thread, 250_000, now_ms()).await;
+    let nearly_expired = now_ms() + 52 * 60_000;
+
+    compact_idle(&rig.hub, nearly_expired).await.unwrap();
+    assert_eq!(status(&rig).await, ThreadStatus::Idle);
+    assert!(!rig.hub.delivering(rig.thread).await);
+
+    let mut new = replaced(&rig, old).await;
+    compact_idle(&rig.hub, nearly_expired).await.unwrap();
+    prompted(&mut new, &rig).await;
+}
+
+async fn replaced(rig: &Rig, old: Ws) -> Ws {
+    drop(old);
+    until("the old runner to be gone", || async {
+        !rig.hub.runner_connected(rig.machine)
+    })
+    .await;
+    connect(rig, Some(RUNNER_API), true, &[]).await
+}
+
+async fn told_it_waits(ws: &mut Ws, rig: &Rig) {
+    loop {
+        let m = tokio::select! {
+            m = next(ws) => m,
+            () = until("the reason to show", || async {
+                rig.hub.project_stage(rig.project).is_some()
+            }) => return,
+        };
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::UpdateRunner,
+        } = m
+        {
+            send(
+                ws,
+                &RunnerMsg::Reply {
+                    id,
+                    ok: None,
+                    err: Some("A thread is active on this machine".into()),
+                },
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_thread_that_waits_for_an_update_frees_it_for_the_next_message() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    send_message(&rig).await.unwrap().unwrap();
+    told_it_waits(&mut old, &rig).await;
+
+    let unsent = rig.hub.interrupt(rig.thread).await.unwrap();
+    assert_eq!(unsent.len(), 1);
+    until("the thread to be free", || async {
+        status(&rig).await == ThreadStatus::Idle && !rig.hub.delivering(rig.thread).await
+    })
+    .await;
+
+    rig.hub.mark_prepared(rig.machine, rig.project);
+    send_message(&rig).await.unwrap().unwrap();
+    while !asks_to_update(&next(&mut old).await) {}
+    assert_eq!(status(&rig).await, ThreadStatus::Starting);
+    assert!(rig.hub.queued(rig.thread).await.is_empty());
+    let mut new = replaced(&rig, old).await;
+    prompted(&mut new, &rig).await;
+}
+
+#[tokio::test]
+async fn a_waiting_thread_stays_starting_when_the_old_runner_reports_its_session_idle() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    send_message(&rig).await.unwrap().unwrap();
+    told_it_waits(&mut old, &rig).await;
+
+    for (thread, status) in [
+        (rig.thread, ThreadStatus::Idle),
+        (peer, ThreadStatus::Waiting),
+    ] {
+        send(&mut old, &RunnerMsg::ThreadStatus { thread, status }).await;
+    }
+    until("both reports to arrive", || async {
+        rig.hub.db().thread(peer).await.unwrap().unwrap().status == ThreadStatus::Waiting
+    })
+    .await;
+    assert_eq!(status(&rig).await, ThreadStatus::Starting);
 }

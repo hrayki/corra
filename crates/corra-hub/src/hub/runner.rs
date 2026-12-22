@@ -626,6 +626,9 @@ impl Hub {
     }
 
     pub async fn runner_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
+        if self.starts_unknown_to_runner(thread).await? {
+            return Ok(());
+        }
         self.runner_status_from(thread, None, status).await
     }
 
@@ -1866,16 +1869,23 @@ impl Hub {
                 )
             );
         }
-        let busy = self
+        let busy: Vec<String> = self
             .db
             .threads_on_machine(machine)
             .await?
-            .iter()
-            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting));
-        Ok(if busy {
-            format!("Waiting for a turn on {name} to end, so its runner can update")
-        } else {
-            format!("Updating the runner on {name}")
+            .into_iter()
+            .filter(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting))
+            .map(|t| t.title)
+            .collect();
+        Ok(match &busy[..] {
+            [] => format!("Updating the runner on {name}"),
+            [one] => {
+                format!("Waiting for “{one}” to end its turn, so the runner on {name} can update")
+            }
+            [first, rest @ ..] => format!(
+                "Waiting for “{first}” and {} more to end their turns, so the runner on {name} can update",
+                rest.len()
+            ),
         })
     }
 
