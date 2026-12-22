@@ -63,6 +63,7 @@ type FlatItem = {
   thread?: Thread
   nested?: boolean
   aside?: boolean
+  quiet?: boolean
   separator?: boolean
   place?: Place
   foldKey?: string
@@ -128,10 +129,8 @@ function nearView(view: View, top: number, height: number) {
 function showSpan(el: HTMLElement, span: VirtualSpan, sync: () => void) {
   const viewport = el.clientHeight || 800
   const top = clampScroll(scrollFor(span, el.scrollTop, viewport), el.scrollHeight, viewport)
-  if (Math.abs(top - el.scrollTop) > 0.5) {
-    el.scrollTop = top
-    sync()
-  }
+  if (Math.abs(top - el.scrollTop) > 0.5) el.scrollTop = top
+  sync()
 }
 
 export function Sidebar() {
@@ -234,17 +233,18 @@ export function Sidebar() {
 
   const narrow = () => windowWidth() < 768
   const headerHeight = () => (narrow() ? 44 : 36)
-  const rowBase = () => (narrow() ? 64 : 56)
+  const rowHeight = (quiet: boolean) => (narrow() ? 44 : 36) + (quiet ? 0 : 20)
   const moreHeight = () => (narrow() ? 40 : 32)
 
-  const familyItems = (list: Thread[], prefix: string, rb: number, placeOf: (t: Thread) => Place) => {
+  const familyItems = (list: Thread[], prefix: string, placeOf: (t: Thread) => Place) => {
     const items: FlatItem[] = []
     let offset = 0
     let first = true
     for (const t of list) {
       const kids = childrenOf(t)
       const separator = !first
-      const height = rb + (separator ? 1 : 0)
+      const quiet = shown(t) === 'idle'
+      const height = rowHeight(quiet) + (separator ? 1 : 0)
       items.push({
         key: `${prefix}row:${t.id}`,
         kind: 'row',
@@ -254,13 +254,15 @@ export function Sidebar() {
         thread: t,
         nested: false,
         aside: kids.length > 0,
+        quiet,
         separator,
         place: placeOf(t),
       })
       offset += height
       first = false
       for (const w of listedKids(t)) {
-        const nestedHeight = rb + 1
+        const quiet = shown(w) === 'idle'
+        const nestedHeight = rowHeight(quiet) + 1
         items.push({
           key: `${prefix}row:${w.id}`,
           kind: 'row',
@@ -270,6 +272,7 @@ export function Sidebar() {
           thread: w,
           nested: true,
           aside: false,
+          quiet,
           separator: true,
           place: 'branch',
         })
@@ -281,7 +284,6 @@ export function Sidebar() {
 
   const navLayout = createMemo<NavLayout>(() => {
     const hh = headerHeight()
-    const rb = rowBase()
     const mh = moreHeight()
     const blocks: BlockLayout[] = []
     let y = NAV_TOP
@@ -292,7 +294,7 @@ export function Sidebar() {
     }
     const pinnedList = pinned()
     if (pinnedList.length) {
-      const fam = familyItems(pinnedList, '', rb, () => 'thread')
+      const fam = familyItems(pinnedList, '', () => 'thread')
       const top = y
       const height = 2 + hh + fam.height
       addBlock(
@@ -317,7 +319,7 @@ export function Sidebar() {
       let childrenHeight = 0
       if (!foldedNow) {
         const listed = listedOf(g)
-        const fam = familyItems(listed, '', rb, () => 'folder')
+        const fam = familyItems(listed, '', () => 'folder')
         items = fam.items
         childrenHeight = fam.height
         const hidden = g.open.length - listed.length
@@ -370,7 +372,7 @@ export function Sidebar() {
   })
 
   const settledLayout = createMemo<SettledLayout>(() => {
-    const fam = familyItems(settled(), 'settled:', rowBase(), () => 'thread')
+    const fam = familyItems(settled(), 'settled:', () => 'thread')
     const itemMap = new Map(fam.items.map((it) => [it.key, it] as const))
     const order = fam.items.map((it) => it.key)
     return { items: fam.items, itemMap, order, total: fam.height + 2 }
@@ -534,10 +536,12 @@ export function Sidebar() {
         <Row
           t={t()}
           active={current() === t().id}
-          project={place()}
+          place={place()}
+          showPlace={!item().quiet || item().place === 'thread'}
           num={num(t())}
           aside={!!item().aside}
           nested={!!item().nested}
+          quiet={!!item().quiet}
           separator={!!item().separator}
         />
         <Show when={kids().length > 0}>
@@ -894,10 +898,12 @@ function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open
 function Row(props: {
   t: Thread
   active: boolean
-  project?: string
+  place?: string
+  showPlace: boolean
   num?: number
   aside?: boolean
   nested?: boolean
+  quiet: boolean
   separator?: boolean
 }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active, !!props.t.settled_at)
@@ -919,18 +925,20 @@ function Row(props: {
         )
       }
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 flex-col gap-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
+      class="group/card flex min-w-0 items-center gap-x-1.5 gap-y-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
       classList={{
+        'flex-wrap': !props.quiet,
         'border-t border-sidebar-border/60': props.separator !== false,
         'pl-3': !props.nested,
         'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
       }}
-      title={props.project ? `${props.t.title} · ${props.project}` : undefined}
+      title={props.place ? `${props.t.title} · ${props.place}` : undefined}
     >
+      <AgentIcon agent={props.t.agent} size={14} title={harnessOf(props.t.agent).name} />
       <span
-        class="truncate text-[14px] leading-5 transition-colors duration-100"
+        class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
         classList={{
-          'pr-12': !!props.aside,
+          'pr-12': !!props.aside && !props.quiet,
           'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.active,
           'font-medium text-sidebar-text': strong() || props.active,
           'text-sidebar-text/80 group-hover/card:text-sidebar-text': !props.t.settled_at && !strong() && !props.active,
@@ -938,20 +946,28 @@ function Row(props: {
       >
         {props.t.title}
       </span>
-      <span class="flex h-[18px] min-w-0 items-center gap-1.5 text-[12px] text-sidebar-mute">
-        <AgentIcon agent={props.t.agent} size={13} title={harnessOf(props.t.agent).name} />
+      <span
+        class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute"
+        classList={{ 'shrink-0': props.quiet, 'mr-12': props.quiet && !!props.aside, 'min-w-0 basis-full pl-5': !props.quiet }}
+      >
         <Show when={word()}>
           <span class="inline-flex shrink-0 items-center gap-1">
             <StatusMark status={shown()} class="-mx-[2px]" />
             <span class={`font-medium ${statusTone[shown()]}`}>{word()}</span>
           </span>
         </Show>
-        <Show when={props.project}>
-          <span class="min-w-0 truncate text-faint">{props.project}</span>
+        <Show when={props.showPlace && props.place}>
+          <span class="min-w-0 truncate text-faint" classList={{ 'max-w-20': props.quiet }}>
+            {props.place}
+          </span>
         </Show>
         <Show
           when={hints() && props.num}
-          fallback={<span class="num ml-auto shrink-0 text-[12px] text-sidebar-mute">{ago(props.t.updated_at)}</span>}
+          fallback={
+            <Show when={!(props.quiet && props.aside)}>
+              <span class="num ml-auto shrink-0">{ago(props.t.updated_at)}</span>
+            </Show>
+          }
         >
           <kbd
             class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-sidebar-border bg-raised px-1 font-mono text-[11px] text-sidebar-text shadow-[0_1px_0_var(--line)]"

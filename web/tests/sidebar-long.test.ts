@@ -67,7 +67,7 @@ test('a nested list with 100 threads renders only around the viewport and collap
     assert.ok((await rows(page).count()) < 40)
     assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
-      nav.scrollTop = 5700
+      nav.scrollTop = 3700
       nav.dispatchEvent(new Event('scroll'))
     })
     await page.locator('nav a[href="#/t/c100"]').waitFor()
@@ -142,6 +142,34 @@ test('status markers, pinning, folded groups and Find stay live on a long sideba
     assert.equal(await rows(page).count(), 1)
   }))
 
+for (const [device, viewport] of [
+  ['desktop', { width: 1280, height: 720 }],
+  ['phone', { width: 390, height: 844 }],
+] as const)
+  test(`rows of every state sit right under each other on a ${device}`, () =>
+    withSidebar(async (page) => {
+      await page.setViewportSize(viewport)
+      await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+      await fire(page, 'wait-thread', 'c002')
+      await fire(page, 'work-thread', 'c004')
+      await fire(page, 'wait-thread', 'aaaa')
+      await page.locator('nav a[href="#/t/c002"]').getByText('Needs you').waitFor()
+      const check = () =>
+        page.locator('nav [data-vkey="row:aaaa"], nav [data-vkey^="row:c"]').evaluateAll((slots) =>
+          slots.slice(1).flatMap((slot, i) => {
+            const gap = slot.getBoundingClientRect().top - slots[i]!.getBoundingClientRect().bottom
+            return Math.abs(gap) > 0.6 ? [`${slot.getAttribute('data-vkey')}: ${gap}`] : []
+          }),
+        )
+      assert.deepEqual(await check(), [])
+      const quiet = await page.locator('nav a[href="#/t/c003"]').evaluate((el) => el.getBoundingClientRect().height)
+      const waiting = await page.locator('nav a[href="#/t/c002"]').evaluate((el) => el.getBoundingClientRect().height)
+      assert.ok(quiet < waiting, `a quiet row takes ${quiet} px, one that needs you ${waiting} px`)
+      await fire(page, 'idle-thread', 'c002')
+      await page.locator('nav a[href="#/t/c002"]').getByText('Needs you').waitFor({ state: 'detached' })
+      assert.deepEqual(await check(), [])
+    }))
+
 test('Tab moves through offscreen virtualized rows and scrolls them into view', () =>
   withSidebar(async (page) => {
     await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
@@ -170,6 +198,23 @@ test('Tab moves through offscreen virtualized rows and scrolls them into view', 
     assert.equal(new Set(hrefs).size, hrefs.length)
     assert.equal(hrefs.at(-1), '#/t/c024')
     assert.ok((await page.locator('nav').evaluate((nav) => nav.scrollTop)) > 0)
+  }))
+
+test('Tab still reaches the next row when the list has scrolled but not redrawn yet', () =>
+  withSidebar(async (page) => {
+    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+    await page.locator('nav a[href="#/t/c001"]').waitFor()
+    const [from, to] = await page.evaluate(async () => {
+      const nav = document.querySelector('nav')!
+      const last = [...nav.querySelectorAll<HTMLElement>('a[href^="#/t/c"]')].at(-1)!
+      nav.scrollTop += last.getBoundingClientRect().top - nav.getBoundingClientRect().top - nav.clientHeight / 2
+      last.focus({ preventScroll: true })
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+      await Promise.resolve()
+      return [last, document.activeElement].map((el) => Number(el?.getAttribute('href')?.slice(-3)))
+    })
+    assert.equal(to, from! + 1)
   }))
 
 test('the Settled pane virtualizes its rows and reaches the last one', () =>
