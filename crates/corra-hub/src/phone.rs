@@ -685,7 +685,7 @@ pub fn defs(hub: &Hub) -> Vec<ToolDef> {
         ),
         tool(
             "phone.forward",
-            "Make the phone's localhost:PORT reach this thread's machine's localhost:PORT, so an app on the phone can use a dev server running here. It lasts until the phone is stopped or put to sleep; forwarding the port again points it at the machine that asked last.",
+            "Make the phone's localhost:PORT reach this thread's machine's localhost:PORT, so an app on the phone can use a dev server running here. It lasts until this turn ends or the phone is stopped; forwarding the port again points it at the machine that asked last.",
             json!({ "port": { "type": "integer", "description": "The port, same on both sides." } }),
             &["port"],
         ),

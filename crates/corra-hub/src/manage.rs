@@ -57,11 +57,16 @@ fn size_line(providers: &[ProviderInfo]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut out = "Cores x GB of memory, like 4x8.".to_string();
+    let mut out = "Cores x GB of memory, like 4x8. A new size applies at the next wake, on daytona to the next machine.".to_string();
     for p in providers {
         if let Some(l) = p.kinds.iter().find_map(|k| k.limits.as_ref()) {
+            let paid = if crate::pricing::bills_use(&p.name) {
+                "a ceiling, billed by use"
+            } else {
+                "the exact size, billed whole while awake"
+            };
             out.push_str(&format!(
-                " On {}, a ceiling: CPUs {}; GB {}.",
+                " On {}, {paid}: CPUs {}; GB {}.",
                 p.name,
                 list(&l.cpus),
                 list(&l.memory_gb)
