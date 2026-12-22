@@ -50,6 +50,7 @@ pub(super) fn detached(
             rules: String::new(),
             github_sign_in: false,
             images: Default::default(),
+            agent_version: None,
         },
         cwd,
         extra_dirs: vec![],

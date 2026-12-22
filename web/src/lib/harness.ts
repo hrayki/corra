@@ -21,6 +21,7 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     supports_images: false,
     installs_itself: false,
     auto_mode_per_model: false,
+    versions_bring_models: false,
     titles_itself: false,
     models: [],
     modes: [],

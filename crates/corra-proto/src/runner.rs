@@ -531,6 +531,15 @@ pub enum RunnerRequest {
         agent: AgentKind,
     },
     UpdateRunner,
+    CheckAgents,
+    UpdateAgent {
+        agent: AgentKind,
+    },
+    AgentModels {
+        agent: AgentKind,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+    },
     Title {
         agent: AgentKind,
         prompt: String,
@@ -579,6 +588,7 @@ mod tests {
                 to: Some("2.1.332".into()),
                 error: "no space left".into(),
             }),
+            latest: None,
             harness: None,
         };
         let json = serde_json::to_value(&failed).unwrap();

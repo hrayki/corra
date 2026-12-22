@@ -54,7 +54,8 @@ impl Runner {
             return true;
         };
         let changed = spec.as_ref().is_some_and(|next| {
-            matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error) && s.spec_changed(next)
+            matches!(s.status, ThreadStatus::Idle | ThreadStatus::Error)
+                && s.spec_changed(next, self.agents.one(next.agent).as_ref())
         });
         let starting = s.status == ThreadStatus::Starting;
         let prompt = HeldPrompt {
@@ -259,6 +260,7 @@ impl Runner {
             rules: rules.unwrap_or_default(),
             github_sign_in: false,
             images: Default::default(),
+            agent_version: None,
             project: None,
         }
     }

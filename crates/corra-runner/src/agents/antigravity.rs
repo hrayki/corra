@@ -18,7 +18,7 @@ use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
-use super::{Brought, Env, Titled, Wanted};
+use super::{Brought, Env, Listed, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Antigravity;
@@ -99,6 +99,14 @@ impl Harness for Antigravity {
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(super::acp::titled::title(self, prompt, env))
+    }
+
+    fn choices(
+        &'static self,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Listed>> {
+        Box::pin(super::acp::titled::choices(self, env))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {

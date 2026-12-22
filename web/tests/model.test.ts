@@ -66,6 +66,7 @@ const snapshot = (projects: Project[], machines: Machine[], threads: Thread[], l
   providers: [],
   picks: [],
   harnesses: [],
+  choices: [],
 })
 
 const localState = (overrides: Partial<LocalState> = {}): LocalState => ({
@@ -176,7 +177,7 @@ test('a project update from the hub clears optional fields it omits or nulls', (
   }
   for (const cleared of [bare, { ...bare, icon: null, default_machine: null, computer: null, kind: null, path: null }]) {
     const s = initialState()
-    reduce(s, wire({ t: 'snapshot', projects: [full], machines: [], threads: [], providers: [], picks: [], harnesses: [] }))
+    reduce(s, wire({ t: 'snapshot', projects: [full], machines: [], threads: [], providers: [], picks: [], harnesses: [], choices: [] }))
     const before = s.projects['p-1']
     reduce(s, wire({ t: 'project', project: cleared }))
     assert.equal(s.projects['p-1'], before)

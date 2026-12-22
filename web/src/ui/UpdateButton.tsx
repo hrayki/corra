@@ -9,7 +9,9 @@ import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
-import { checkForUpdates } from '../lib/updates'
+import { changes, checkForUpdates } from '../lib/updates'
+import { wantsYou, type AgentChange } from '../lib/agentupdates'
+import { AgentUpdates, updateAgent, updatingAgent } from './AgentUpdates'
 import { Btn } from './controls'
 import { escapeCloses } from '../lib/keymap'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
@@ -31,9 +33,18 @@ export function UpdateButton() {
   const deskState = () => desktopUpdate()
   const hasDeskUpdate = () => desktopUpdateReady(deskState())
   const hasHubUpdate = () => !!hubUpdate() || !!going()
-  const updateCount = () => (hasDeskUpdate() ? 1 : 0) + (hasHubUpdate() ? 1 : 0)
-  const managed = () => state.hubUpdate !== null || !!desk()
-  const canUpdateBoth = () => !!hubUpdate() && !going() && hasDeskUpdate() && deskState()?.status === 'available'
+  const agents = () => changes().filter((c) => c.state !== 'away')
+  const apart = () => (hasDeskUpdate() ? 1 : 0) + (hasHubUpdate() ? 1 : 0)
+  const updateCount = () => apart() + agents().length
+  const calls = () => apart() + agents().filter(wantsYou).length
+  const checks = () => state.hubUpdate !== null || !!desk() || Object.keys(state.machines).length > 0
+  const startable = (): (() => Promise<void>)[] => [
+    ...agents()
+      .filter((c) => c.state !== 'updating' && !updatingAgent(c))
+      .map((c: AgentChange) => () => updateAgent(c)),
+    ...(hubUpdate() && !going() ? [() => switchHub(hubUpdate()!.version)] : []),
+    ...(hasDeskUpdate() && deskState()?.status === 'available' ? [installApp] : []),
+  ]
 
   const [checking, setChecking] = createSignal(false)
   const [current, setCurrent] = createSignal(false)
@@ -65,7 +76,8 @@ export function UpdateButton() {
   const hubNamed = () => versionName(hubUpdate()?.version ?? '')
   const deskNamed = () => versionName(deskState()?.availableVersion ?? '')
   const tip = () => {
-    if (updateCount() === 2) return '2 updates available (Desktop and Hub)'
+    if (updateCount() > 1) return `${updateCount()} updates available`
+    if (!apart()) return `${agents()[0].name} update available`
     if (hasDeskUpdate()) {
       const when = deskNamed().when
       return when ? `Desktop update available · released ${when}` : 'Desktop update available'
@@ -79,30 +91,17 @@ export function UpdateButton() {
     if (!open()) pushToast(message)
   }
 
-  const installDesktop = async () => {
-    const d = desk()
-    if (!d || desktopBusy()) return
-    setError('')
-    setDesktopBusy(true)
-    try {
-      const next = await d.updates.install()
-      if (next.status === 'error' && next.error) failed(next.error)
-    } catch (e) {
-      failed(errorText(e))
-    } finally {
-      setDesktopBusy(false)
-    }
+  const installApp = async () => {
+    const next = await desk()!.updates.install()
+    if (next.status === 'error' && next.error) throw new Error(next.error)
   }
 
-  const installBoth = async () => {
-    const u = hubUpdate()
-    if (!u || !desk()) return
+  const start = async (steps: (() => Promise<void>)[]) => {
+    if (desktopBusy()) return
     setError('')
     setDesktopBusy(true)
     try {
-      await switchHub(u.version)
-      const next = await desk()!.updates.install()
-      if (next.status === 'error' && next.error) failed(next.error)
+      for (const step of steps) await step()
     } catch (e) {
       failed(errorText(e))
     } finally {
@@ -153,7 +152,7 @@ export function UpdateButton() {
     <Show
       when={updateCount() > 0}
       fallback={
-        <Show when={managed()}>
+        <Show when={checks()}>
           <button
             data-ui="button"
             type="button"
@@ -184,12 +183,12 @@ export function UpdateButton() {
         classList={{ 'bg-ink/[0.07] text-ink': open() }}
       >
         <CircleArrowUp size={17} class={going() || desktopBusy() ? 'animate-pulse' : ''} />
-        <Show
-          when={updateCount() > 1}
-          fallback={<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent ring-2 ring-panel" />}
-        >
+        <Show when={calls() === 1}>
+          <span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent ring-2 ring-panel" />
+        </Show>
+        <Show when={calls() > 1}>
           <span class="num absolute top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white ring-2 ring-panel">
-            {updateCount()}
+            {calls()}
           </span>
         </Show>
       </button>
@@ -198,10 +197,10 @@ export function UpdateButton() {
           <div class="fixed inset-0 z-40" onClick={close} />
           <div
             role="dialog"
-            aria-label={updateCount() > 1 ? 'Updates available' : hasDeskUpdate() ? 'Desktop update' : 'Hub update'}
+            aria-label="Updates"
             data-ui="dialog"
             style={style()}
-            class="z-50 rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
+            class="z-50 max-h-[min(34rem,calc(100dvh-5rem))] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
           >
             <div class="text-[11.5px] font-medium text-faint">
               {updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}
@@ -244,7 +243,12 @@ export function UpdateButton() {
                     }
                   >
                     <div class="mt-2.5 flex items-center gap-2">
-                      <Btn small kind={hasHubUpdate() ? 'plain' : 'primary'} disabled={desktopBusy()} onClick={() => void installDesktop()}>
+                      <Btn
+                        small
+                        kind={hasHubUpdate() ? 'plain' : 'primary'}
+                        disabled={desktopBusy()}
+                        onClick={() => void start([installApp])}
+                      >
                         Update desktop
                       </Btn>
                     </div>
@@ -259,9 +263,7 @@ export function UpdateButton() {
 
             <Show when={hasHubUpdate()}>
               <div class={hasDeskUpdate() ? '' : 'mt-2'}>
-                <Show when={hasDeskUpdate()}>
-                  <div class="mb-0.5 text-[12px] font-medium text-mute">Hub</div>
-                </Show>
+                <div class="mb-0.5 text-[12px] font-medium text-mute">Hub</div>
                 <Show when={hubUpdate()}>
                   {(u) => (
                     <div class="flex min-w-0 items-baseline gap-1.5" title={u().version}>
@@ -321,11 +323,19 @@ export function UpdateButton() {
               </div>
             </Show>
 
-            <Show when={canUpdateBoth()}>
-              <div class="mt-3.5 flex items-center justify-between gap-2 border-t border-line pt-3">
-                <span class="text-[12px] text-mute">Update Hub and Desktop together</span>
-                <Btn small kind="primary" disabled={desktopBusy() || !!going()} onClick={() => void installBoth()}>
-                  Update both
+            <Show when={agents().length}>
+              <Show when={apart()}>
+                <div class="my-3.5 border-t border-line" />
+              </Show>
+              <div classList={{ 'mt-2.5': !apart() }}>
+                <AgentUpdates changes={changes()} onError={failed} />
+              </div>
+            </Show>
+
+            <Show when={startable().length > 1}>
+              <div class="mt-3.5 flex justify-end border-t border-line pt-3">
+                <Btn small kind="primary" class="max-md:h-10" disabled={desktopBusy() || !!going()} onClick={() => void start(startable())}>
+                  Update all
                 </Btn>
               </div>
             </Show>

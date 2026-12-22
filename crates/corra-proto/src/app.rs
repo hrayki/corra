@@ -183,6 +183,11 @@ pub enum AppCall {
         #[serde(default)]
         check: bool,
     },
+    CheckAgents,
+    UpdateAgent {
+        machine: MachineId,
+        agent: AgentKind,
+    },
     SwitchHub {
         version: String,
     },
@@ -996,6 +1001,8 @@ pub enum HubToApp {
         picks: Vec<AgentPick>,
         #[serde(default)]
         harnesses: Vec<crate::HarnessInfo>,
+        #[serde(default)]
+        choices: Vec<crate::AgentChoices>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         phone: Option<crate::PhoneStatus>,
@@ -1005,6 +1012,9 @@ pub enum HubToApp {
     },
     Picks {
         picks: Vec<AgentPick>,
+    },
+    Choices {
+        choices: Vec<crate::AgentChoices>,
     },
     Project {
         project: Project,

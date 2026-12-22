@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelLabel, pickerState } from '../src/lib/choices.ts'
+import { modelLabel, offered, pickerState } from '../src/lib/choices.ts'
+import type { AgentChoices } from '../src/proto/AgentChoices.ts'
+import type { Machine } from '../src/proto/Machine.ts'
 import type { Choice } from '../src/proto/Choice.ts'
 import type { HarnessInfo } from '../src/proto/HarnessInfo.ts'
 import { blankHarness } from '../src/lib/harness.ts'
@@ -154,4 +156,21 @@ test('a harness without effort levels shows no effort, and its own modes come fi
   )
   assert.equal(s.mode.id, 'build')
   assert.equal(s.modelName, 'opencode/big-pickle')
+})
+
+test('a model from a newer agent is offered in every thread, except where the agent can’t be updated', () => {
+  const opus = (resolved_model: string) => ({ id: 'opus', name: 'Opus', resolved_model })
+  const mine = { id: 'mine', name: 'Mine' }
+  const all: AgentChoices[] = [
+    { agent: 'claude', version: '2.1.10', models: [opus('claude-opus-5-6')], modes: [] },
+    { agent: 'claude', version: '2.1.9', models: [opus('claude-opus-5-5')], modes: [] },
+  ]
+  const on = (update?: object) => ({ info: { agents: [{ kind: 'claude', version: '2.1.9', update }] } }) as unknown as Machine
+  const old = { version: '2.1.9', model: 'claude-opus-5-5', models: [opus('claude-opus-5-5'), mine] }
+  assert.deepEqual(offered(all, 'claude', on(), old).models, [opus('claude-opus-5-6'), mine])
+  assert.deepEqual(offered(all, 'claude', on()).models, [opus('claude-opus-5-6')])
+  const theirs = on({ state: 'outdated', latest: '2.1.10' })
+  assert.deepEqual(offered(all, 'claude', theirs, old).models, old.models)
+  assert.deepEqual(offered(all, 'claude', theirs).models, [opus('claude-opus-5-5')])
+  assert.deepEqual(offered([], 'claude', on(), old).models, old.models)
 })

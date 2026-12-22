@@ -12,7 +12,7 @@ use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Found, Places, Release};
-use super::{Brought, Env, Titled, Wanted};
+use super::{Brought, Env, Listed, Titled, Wanted};
 use super::{Message, SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
 
@@ -21,6 +21,7 @@ mod files;
 mod import;
 mod install;
 mod limits;
+mod listed;
 mod proxy;
 mod stream;
 mod system;
@@ -87,6 +88,14 @@ impl Harness for Claude {
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
         Box::pin(async move { title::title(&prompt, env).await })
+    }
+
+    fn choices(
+        &'static self,
+        env: Env,
+        _tokens: Option<crate::agent_token::Client>,
+    ) -> BoxFuture<'static, Result<Listed>> {
+        Box::pin(listed::choices(env))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
@@ -797,6 +806,7 @@ mod env_tests {
                     rules: String::new(),
                     github_sign_in: false,
                     images: Default::default(),
+                    agent_version: None,
                     project: None,
                 },
                 cwd: "/tmp".into(),

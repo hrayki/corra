@@ -1,6 +1,7 @@
 mod approvals;
 mod blobs;
 pub mod browse;
+mod choices;
 mod env;
 pub mod machine_log;
 mod moving;
@@ -129,6 +130,7 @@ pub struct Hub {
     sleeping: Mutex<HashSet<MachineId>>,
     slept: tokio::sync::Notify,
     phone_generation: watch::Sender<u64>,
+    asked_choices: Mutex<HashMap<String, Instant>>,
     phone_panels: Mutex<PhonePanels>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
@@ -331,6 +333,7 @@ impl Hub {
             sleeping: Mutex::new(HashSet::new()),
             slept: tokio::sync::Notify::new(),
             phone_generation: watch::channel(0).0,
+            asked_choices: Mutex::default(),
             phone_panels: Mutex::new(PhonePanels::default()),
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
@@ -951,6 +954,7 @@ impl Hub {
             providers,
             picks,
             harnesses: HarnessInfo::all(),
+            choices: self.agent_choices().await,
             phone: Some(crate::phone::status(self).await),
         };
         Ok((snap, sent))

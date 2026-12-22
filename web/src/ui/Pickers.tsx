@@ -3,10 +3,10 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
-import { pickerState } from '../lib/choices'
+import { offered, pickerState, type Session } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
-import { prefs } from '../lib/prefs'
 import type { HarnessInfo } from '../proto/HarnessInfo'
+import type { Machine } from '../proto/Machine'
 import { Menu } from './menus'
 
 const pill =
@@ -15,40 +15,28 @@ const pill =
 const bypassPill =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-warn/40 bg-warn/10 px-2 text-[12.5px] font-medium text-warn hover:border-warn/70 max-md:h-9'
 
-export function rememberChoices(agent: AgentKind, v?: { model?: string; models?: Choice[]; modes?: Choice[] }) {
-  if (!v?.models?.length && !v?.modes?.length && !v?.model) return
-  const saved = prefs.choices(agent)
-  const was = saved.get()
-  saved.set({
-    models: v.models?.length ? v.models : was.models,
-    modes: v.modes?.length ? v.modes : was.modes,
-    model: v.model || was.model,
-  })
-}
-
 export function SettingsPickers(props: {
   settings: AgentSettings
   onChange: (s: AgentSettings) => void
   agent?: AgentKind
   harness?: HarnessInfo
-  model?: string
-  models?: Choice[]
+  machine?: Machine
+  session?: Session
   efforts?: Choice[]
-  modes?: Choice[]
   mode?: string
 }) {
   const agent = () => props.agent ?? state.harnesses[0]?.kind ?? 'claude'
   const harness = () => props.harness ?? harnessOf(agent())
-  const saved = () => prefs.choices(agent()).get()
-  const models = () => (props.models?.length ? props.models : (saved().models ?? []))
+  const list = createMemo(() => offered(state.choices, agent(), props.machine, props.session))
+  const models = () => list().models ?? []
   const st = createMemo(() =>
     pickerState({
       harness: harness(),
       settings: props.settings,
       models: models(),
-      modes: props.modes?.length ? props.modes : saved().modes,
+      modes: list().modes,
       efforts: props.efforts,
-      model: props.model ?? saved().model,
+      model: list().model,
       mode: props.mode,
     }),
   )

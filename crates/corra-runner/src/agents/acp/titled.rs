@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 
 use super::found::{detached, opened};
 use super::settings::apply_settings;
-use super::{Acp, AcpAgent, State, absorb_choice_updates, prompt_usage};
+use super::{Acp, AcpAgent, State, absorb_choice_updates, listed, prompt_usage};
 use crate::agents::title::{Scratch, clean_title};
-use crate::agents::{Env, Titled};
+use crate::agents::{Env, Listed, SessionCtx, Titled};
 
 const ASKING_FOR: Duration = Duration::from_secs(90);
 
@@ -23,16 +23,53 @@ pub async fn title(agent: &'static dyn AcpAgent, prompt: String, env: Env) -> Re
         .unwrap_or_else(|_| Err(anyhow!("{name} took too long to title the thread")))
 }
 
-async fn ask(
+pub async fn choices(agent: &'static dyn AcpAgent, env: Env) -> Result<Listed> {
+    let mut scratch = Scratch::new()?;
+    let mut open = Open::start(agent, &mut scratch, env).await?;
+    let mut st = State::new(&open.ctx, agent, &[]);
+    st.session.clone_from(&open.session);
+    st.choices.read(&open.made);
+    absorb_choice_updates(&mut open.acp, &mut st);
+    open.acp.kill().await;
+    Ok(listed(&st))
+}
+
+struct Open {
+    ctx: SessionCtx,
+    acp: Acp,
+    made: Value,
+    session: String,
+}
+
+impl Open {
+    async fn start(agent: &'static dyn AcpAgent, scratch: &mut Scratch, env: Env) -> Result<Open> {
+        let dir = scratch.path().to_path_buf();
+        let (ctx, _seen) = detached(agent, dir.clone(), env);
+        let mut acp = opened(agent, &ctx).await?;
+        match session_in(agent, &mut acp, &dir).await {
+            Ok((made, session)) => {
+                let forgotten = session.clone();
+                scratch.on_drop(move |dir| agent.forget(dir, &forgotten));
+                Ok(Open {
+                    ctx,
+                    acp,
+                    made,
+                    session,
+                })
+            }
+            Err(e) => {
+                acp.kill().await;
+                Err(e)
+            }
+        }
+    }
+}
+
+async fn session_in(
     agent: &'static dyn AcpAgent,
-    scratch: &mut Scratch,
-    model: String,
-    prompt: String,
-    env: Env,
-) -> Result<Titled> {
-    let dir = scratch.path().to_path_buf();
-    let (ctx, _seen) = detached(agent, dir.clone(), env);
-    let mut acp = opened(agent, &ctx).await?;
+    acp: &mut Acp,
+    dir: &std::path::Path,
+) -> Result<(Value, String)> {
     let made = acp
         .call(
             "session/new",
@@ -44,8 +81,22 @@ async fn ask(
         .as_str()
         .ok_or_else(|| anyhow!("{} started a session without an id", agent.kind().name()))?
         .to_string();
-    let forgotten = session.clone();
-    scratch.on_drop(move |dir| agent.forget(dir, &forgotten));
+    Ok((made, session))
+}
+
+async fn ask(
+    agent: &'static dyn AcpAgent,
+    scratch: &mut Scratch,
+    model: String,
+    prompt: String,
+    env: Env,
+) -> Result<Titled> {
+    let Open {
+        ctx,
+        mut acp,
+        made,
+        session,
+    } = Open::start(agent, scratch, env).await?;
     let titled = said(&ctx, &mut acp, agent, &made, &session, model, &prompt).await;
     acp.kill().await;
     titled

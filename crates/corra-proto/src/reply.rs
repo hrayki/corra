@@ -358,6 +358,8 @@ pub struct AppReplies {
     pub rewind_thread: (),
     pub db_stats: DbStats,
     pub hub_version: HubVersion,
+    pub check_agents: (),
+    pub update_agent: (),
     pub switch_hub: (),
     pub sessions: Vec<SignedIn>,
     pub revoke_session: (),

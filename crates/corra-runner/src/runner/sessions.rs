@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use corra_core::versions::newer;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
@@ -20,7 +21,11 @@ fn spec_mark(tools: &[ToolDef], env: &[(String, String)]) -> [u8; 32] {
 }
 
 impl Session {
-    pub(super) fn spec_changed(&self, next: &StartSpec) -> bool {
+    pub(super) fn spec_changed(
+        &self,
+        next: &StartSpec,
+        installed: Option<&AgentAvailability>,
+    ) -> bool {
         let cur = &self.spec;
         cur.agent != next.agent
             || files::expand(&cur.cwd) != files::expand(&next.cwd)
@@ -29,6 +34,23 @@ impl Session {
             || cur.shared != next.shared
             || cur.rules != next.rules
             || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
+            || self.wants_newer_agent(next, installed)
+    }
+
+    fn wants_newer_agent(&self, next: &StartSpec, installed: Option<&AgentAvailability>) -> bool {
+        let (Some(wanted), Some(running), Some(installed)) =
+            (&next.agent_version, &self.version, installed)
+        else {
+            return false;
+        };
+        let can_update = !matches!(installed.update, Some(AgentUpdate::Outdated { .. }));
+        self.spec.agent_version != next.agent_version
+            && newer(wanted, running)
+            && (can_update
+                || installed
+                    .version
+                    .as_ref()
+                    .is_some_and(|here| !newer(wanted, here)))
     }
 }
 
@@ -117,6 +139,7 @@ impl Runner {
                 returning: vec![],
                 turn: None,
                 restart: None,
+                version: None,
             },
         );
         if let Some(out) = out {
@@ -134,7 +157,8 @@ impl Runner {
         if self.agents.managed() {
             agents::harness(spec.agent).drop_written_login(&spec.agent_env);
         }
-        agents::spawn(SessionCtx {
+        let ready = self.newer_agent_first(spec.agent, spec.agent_version.as_ref());
+        let ctx = SessionCtx {
             baseline,
             hub_url: self.hub_url.clone(),
             git_token: self.git_token(),
@@ -148,7 +172,8 @@ impl Runner {
             cmds: cmd_rx,
             initial,
             tokens: Some(self.token_client.clone()),
-        });
+        };
+        agents::spawn(ctx, ready);
     }
 
     fn checkpoint(&self, thread: ThreadId, turn: String) {
@@ -429,7 +454,13 @@ impl Runner {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
-        let event = super::fit::fit_event(thread, event);
+        let mut event = super::fit::fit_event(thread, event);
+        if let Event::Session { version, .. } = &mut event {
+            if s.version.is_none() {
+                s.version = self.agents.one(s.agent).and_then(|a| a.version);
+            }
+            version.clone_from(&s.version);
+        }
         if let Event::Session { session_id, .. } = &event
             && !valid_session_id(session_id)
         {
@@ -648,7 +679,7 @@ impl Runner {
         if let Some(next) = s.held[0]
             .spec
             .as_ref()
-            .filter(|next| s.spec_changed(next))
+            .filter(|next| s.spec_changed(next, self.agents.one(next.agent).as_ref()))
             .cloned()
         {
             s.ending = Some(Ending::Restarting);

@@ -80,6 +80,7 @@ export type ThreadView = {
   modes?: Choice[]
   permissionMode?: string
   harness?: HarnessInfo
+  version?: string
   slashCommands: string[]
   preface: Entry[]
   turns: TurnView[]
@@ -241,6 +242,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       if (e.efforts?.length) v.efforts = e.efforts
       if (e.modes?.length) v.modes = e.modes
       v.permissionMode = e.permission_mode
+      v.version = e.version
       if (e.harness) v.harness = e.harness
       break
     case 'turn_started': {

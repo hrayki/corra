@@ -1,4 +1,7 @@
+import type { AgentChoices } from '../proto/AgentChoices'
+import type { AgentKind } from '../proto/AgentKind'
 import type { HarnessInfo } from '../proto/HarnessInfo'
+import type { Machine } from '../proto/Machine'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { Access } from '../proto/Access'
 import type { Choice } from '../proto/Choice'
@@ -52,6 +55,20 @@ function closestEffort(wanted: string | undefined, offered: Choice[]): string | 
   const ranked = offered.filter((e) => order.includes(e.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   const below = ranked.filter((e) => order.indexOf(e.id) <= order.indexOf(wanted)).at(-1)
   return (below ?? ranked[0] ?? offered[0]).id
+}
+
+export type Session = { version?: string; model?: string; models?: Choice[]; modes?: Choice[] }
+
+export function offered(all: AgentChoices[], agent: AgentKind, machine?: Machine, session: Session = {}): Omit<Session, 'version'> {
+  const installed = machine?.info?.agents.find((a) => a.kind === agent)
+  const stuck = installed?.update?.state === 'outdated' ? installed.version : undefined
+  const mine = all.filter((c) => c.agent === agent)
+  const listed = mine.find((c) => c.version === stuck) ?? mine[0]
+  const model = session.model ?? listed?.model
+  const modes = session.modes?.length ? session.modes : listed?.modes
+  if (!listed || (session.models?.length && session.version === listed.version)) return { model, modes, models: session.models }
+  const own = (session.models ?? []).filter((m) => !listed.models.some((l) => l.id === m.id))
+  return { model, modes, models: [...listed.models, ...own] }
 }
 
 export type PickerInput = {

@@ -1283,6 +1283,7 @@ impl Hub {
             rules: p.rules.clone(),
             github_sign_in: p.trusted,
             images: self.db.held_images(thread).await?,
+            agent_version: None,
         })
     }
 
@@ -1357,6 +1358,9 @@ impl Hub {
         if let Some(now) = self.db.thread(thread).await? {
             spec.settings = now.settings;
         }
+        spec.agent_version = self
+            .version_for(spec.agent, spec.settings.model.as_ref())
+            .await;
         drop(unhanded);
         self.send_runner(
             machine,

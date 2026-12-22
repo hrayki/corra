@@ -1,3 +1,4 @@
+import type { AgentChoices } from '../proto/AgentChoices'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentPick } from '../proto/AgentPick'
 import type { AgentUsage } from '../proto/AgentUsage'
@@ -79,6 +80,7 @@ export type State = {
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   harnesses: HarnessInfo[]
+  choices: AgentChoices[]
   phone: PhoneStatus | null
   pending: Record<string, Pending[]>
   restore: Record<string, DraftRestore | undefined>
@@ -115,6 +117,7 @@ export function initialState(): State {
     picks: {},
     providers: [],
     harnesses: [],
+    choices: [],
     phone: null,
     pending: {},
     restore: {},
@@ -282,6 +285,7 @@ export function reduce(s: State, m: StateMessage) {
       s.providers = m.providers
       setPicks(s, m.picks)
       if (m.harnesses?.length) s.harnesses = m.harnesses
+      if (m.choices?.length) s.choices = m.choices
       if (m.phone !== undefined) s.phone = m.phone
       return
     }
@@ -318,6 +322,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'picks':
       setPicks(s, m.picks)
+      return
+    case 'choices':
+      s.choices = m.choices
       return
     case 'usage':
       putUsage(s, m.usage)

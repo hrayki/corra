@@ -492,6 +492,7 @@ fn an_old_local_store_cannot_smuggle_an_unsafe_session_id() {
         efforts: vec![],
         modes: vec![],
         harness: None,
+        version: None,
     })
     .unwrap();
     let notice = serde_json::to_string(&Event::Notice {
