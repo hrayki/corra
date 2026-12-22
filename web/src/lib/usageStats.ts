@@ -1,7 +1,8 @@
 import { tokens } from './format.ts'
 import type { AgentKind } from '../proto/AgentKind.ts'
-import type { LimitReading } from '../proto/LimitReading.ts'
+import type { MachineSpend } from '../proto/MachineSpend.ts'
 import type { UsageFilter } from '../proto/UsageFilter.ts'
+import type { UsageGroup } from '../proto/UsageGroup.ts'
 import type { UsageRange } from '../proto/UsageRange.ts'
 import type { UsageTotals } from '../proto/UsageTotals.ts'
 
@@ -60,6 +61,8 @@ export function priceText(t: UsageTotals): string {
   }
 }
 
+export const amountText = (t: UsageTotals): string => (priceOf(t).kind === 'unpriced' ? 'No price' : money(cost(t)))
+
 export function priceDetail(t: UsageTotals): string {
   const parts: string[] = []
   if (t.reported_usd > 0) parts.push(`${money(t.reported_usd)} reported by the agent`)
@@ -78,7 +81,7 @@ export function costNote(t: UsageTotals, by = 'the agents'): string {
         : p.kind === 'reported'
           ? `Reported by ${by}.`
           : ''
-  const unpriced = t.unpriced_tokens > 0 ? `${tokens(t.unpriced_tokens)} tokens from models with no known price aren't in this total.` : ''
+  const unpriced = t.unpriced_tokens > 0 ? `${tokens(t.unpriced_tokens)} tokens from models with no known price aren’t in this total.` : ''
   return [split, unpriced].filter(Boolean).join(' ')
 }
 
@@ -111,74 +114,54 @@ export function moneyAxis(ticks: number[]): (usd: number) => string {
   return (usd) => `$${usd.toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })}`
 }
 
-export type LimitPoint = { at: number; pct: number | undefined; blocked: boolean }
+const ALWAYS_SHOWN = 5
+const WORTH_A_ROW = 0.01
+const WORTH_FOLDING = 3
 
-export type LimitEvent = { kind: 'hit' | 'resume'; at: number; thread?: string; window: string }
-
-export type LimitLine = {
-  agent: AgentKind
-  window: string
-  label: string
-  points: LimitPoint[]
-  hits: LimitEvent[]
-  resumes: LimitEvent[]
+export function foldSmall<T>(rows: T[], value: (row: T) => number, most = Infinity): { shown: T[]; folded: T[] } {
+  const sorted = [...rows].sort((a, b) => value(b) - value(a))
+  const total = sorted.reduce((sum, r) => sum + value(r), 0)
+  const large = sorted.filter((r) => value(r) >= total * WORTH_A_ROW).length
+  const keep = Math.min(most, Math.max(ALWAYS_SHOWN, large))
+  if (sorted.length - keep < WORTH_FOLDING) return { shown: sorted, folded: [] }
+  return { shown: sorted.slice(0, keep), folded: sorted.slice(keep) }
 }
 
-export function limitLines(readings: LimitReading[], since: number, until: number): LimitLine[] {
-  const lines = new Map<string, LimitLine>()
-  const resets = new Map<string, number | undefined>()
-  const resumes: LimitReading[] = []
-  const hits: LimitEvent[] = []
-  const put = (line: LimitLine, p: LimitPoint) => {
-    const at = Math.max(p.at, since)
-    if (line.points.at(-1)?.at === at) line.points.pop()
-    line.points.push({ ...p, at })
+export function sumTotals(all: UsageTotals[]): UsageTotals {
+  const sum = { ...all[0] }
+  for (const t of all.slice(1)) for (const key of Object.keys(sum) as (keyof UsageTotals)[]) sum[key] += t[key]
+  return sum
+}
+
+export function withDeletedTogether(
+  groups: UsageGroup[],
+  exists: (key: string) => boolean,
+): { groups: UsageGroup[]; deleted?: UsageGroup } {
+  const deleted = groups.filter((g) => !exists(g.key))
+  if (deleted.length < 2) return { groups }
+  return {
+    groups: groups.filter((g) => exists(g.key)),
+    deleted: { key: 'deleted', name: `${deleted.length} deleted projects`, totals: sumTotals(deleted.map((g) => g.totals)) },
   }
-  for (const r of [...readings].sort((a, b) => a.at - b.at)) {
-    if (r.cause === 'resume') {
-      if (r.at >= since) resumes.push(r)
+}
+
+export type MachineTotal = Omit<MachineSpend, 'size' | 'disk_gb'> & { sizes: string[] }
+
+export function byMachine(spans: MachineSpend[]): MachineTotal[] {
+  const out = new Map<string, MachineTotal>()
+  for (const { size, disk_gb: _, ...m } of [...spans].sort((a, b) => b.usd - a.usd)) {
+    const had = out.get(m.machine)
+    if (!had) {
+      out.set(m.machine, { ...m, sizes: [size] })
       continue
     }
-    const id = `${r.agent} ${r.window}`
-    let line = lines.get(id)
-    if (!line) {
-      line = { agent: r.agent, window: r.window, label: r.label, points: [], hits: [], resumes: [] }
-      lines.set(id, line)
-    }
-    line.label = r.label || line.label
-    const reset = resets.get(id)
-    if (line.points.at(-1)?.pct !== undefined && reset !== undefined && reset < r.at) put(line, { at: reset, pct: 0, blocked: false })
-    put(line, { at: r.at, pct: r.blocked ? 100 : r.used_pct, blocked: r.blocked })
-    resets.set(id, r.resets_at)
-    if (r.cause !== 'hit') continue
-    const hit: LimitEvent = { kind: 'hit', at: r.at, thread: r.thread, window: r.window }
-    hits.push(hit)
-    if (r.at >= since) line.hits.push(hit)
+    had.usd += m.usd
+    had.awake_ms += m.awake_ms
+    had.asleep_ms += m.asleep_ms
+    had.at_most ||= m.at_most
+    if (!had.sizes.includes(size)) had.sizes.push(size)
   }
-  for (const [id, line] of lines) {
-    const reset = resets.get(id)
-    if (line.points.at(-1)?.pct !== undefined && reset !== undefined && reset <= until) put(line, { at: reset, pct: 0, blocked: false })
-  }
-  const all = [...lines.values()].filter((l) => l.points.some((p) => p.pct !== undefined))
-  for (const r of resumes) {
-    const mine = all.filter((l) => l.agent === r.agent)
-    const hit = hits.findLast((h) => h.at <= r.at && mine.some((l) => l.window === h.window) && (!r.thread || h.thread === r.thread))
-    const line = mine.find((l) => !hit || l.window === hit.window)
-    line?.resumes.push({ kind: 'resume', at: r.at, thread: r.thread, window: line.window })
-  }
-  return all
+  return [...out.values()]
 }
 
-export type Cluster<T> = { items: T[]; x0: number; x1: number }
-
-export function clusters<T>(items: T[], x: (item: T) => number, gap: number): Cluster<T>[] {
-  const out: Cluster<T>[] = []
-  for (const [item, at] of items.map((i) => [i, x(i)] as const).sort((a, b) => a[1] - b[1])) {
-    const last = out.at(-1)
-    if (last && at - last.x1 < gap) {
-      last.items.push(item)
-      last.x1 = at
-    } else out.push({ items: [item], x0: at, x1: at })
-  }
-  return out
-}
+export const upTo = (usd: number, atMost: boolean) => (atMost && usd > 0 ? `up to ${money(usd)}` : money(usd))

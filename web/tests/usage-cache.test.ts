@@ -97,7 +97,7 @@ test('a second visit shows the cached report at once and updates it when the fre
     await page.goto(`${base}tests/usage-cache/index.html`)
     await page.getByText('$1.00', { exact: true }).waitFor()
     await page.evaluate(() => window.usagePage.leave())
-    await page.getByText('API-equivalent cost').waitFor({ state: 'detached' })
+    await page.getByText('Agents at API prices').waitFor({ state: 'detached' })
     const held = new Promise<void>((resolve) => {
       releaseHeld = resolve
     })

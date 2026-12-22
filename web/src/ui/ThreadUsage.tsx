@@ -2,8 +2,8 @@ import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-
 import { Portal } from 'solid-js/web'
 import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
-import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
-import { Breakdown, UsageFigures, cachedReport, usageReport } from './usage/parts'
+import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
+import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
@@ -78,9 +78,12 @@ export function ThreadUsage(props: { thread: string }) {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <UsageFigures totals={r().totals} by={by()} compact />
-              <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">
-                <Breakdown groups={r().models} name={modelName} />
+              <AgentCost totals={r().totals} by={by()} size="small" />
+              <div class="mt-5">
+                <UsageFigures totals={r().totals} compact />
+              </div>
+              <div class="-mx-4 mt-4 -mb-4 border-t border-line">
+                <ModelCosts models={r().models} />
               </div>
             </div>
           </Portal>

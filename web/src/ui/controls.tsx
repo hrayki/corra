@@ -105,17 +105,25 @@ export function Segmented<T extends string | boolean>(props: {
   label: string
   value: T
   options: { value: T; label: string }[]
+  fill?: boolean
   onChange: (v: T) => void
 }) {
   return (
-    <div role="group" aria-label={props.label} class="inline-flex max-w-full flex-wrap rounded-lg bg-panel p-0.5 ring-1 ring-line/80">
+    <div
+      role="group"
+      aria-label={props.label}
+      class="inline-flex max-w-full rounded-lg bg-panel p-0.5 ring-1 ring-line/80"
+      classList={{ 'flex-wrap': !props.fill, 'max-sm:flex max-sm:w-full': !!props.fill }}
+    >
       <For each={props.options}>
         {(o) => (
           <button
             data-ui="button"
             type="button"
-            class="h-7 rounded-md px-3 text-[13px]"
+            class="h-7 rounded-md text-[13px]"
             classList={{
+              'px-3': !props.fill,
+              'px-1 max-sm:flex-auto sm:px-3': !!props.fill,
               'bg-raised font-medium text-ink shadow-sm ring-1 ring-ink/[0.08]': props.value === o.value,
               'text-mute hover:text-ink': props.value !== o.value,
             }}
