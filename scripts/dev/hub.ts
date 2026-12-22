@@ -1395,7 +1395,7 @@ function putLimits(db, now) {
     "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const putNow = db.prepare(
-    "INSERT INTO usage_readings (agent, reading) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
+    "INSERT INTO usage_readings (agent, account, at, reading) VALUES (?, 'machine:seed', ?, ?) ON CONFLICT(agent, account) DO UPDATE SET at = excluded.at, reading = excluded.reading",
   );
   for (const [agent, windows] of Object.entries(WINDOWS)) {
     const rnd = seeded(agent.length * 31 + agent.charCodeAt(0));
@@ -1435,6 +1435,7 @@ function putLimits(db, now) {
     }
     putNow.run(
       agent,
+      at,
       JSON.stringify({
         agent,
         updated_at: at,
