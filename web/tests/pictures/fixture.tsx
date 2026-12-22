@@ -2,8 +2,11 @@ import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { PictureViewer, viewPicture } from '../../src/ui/pictures'
 
+const tall = new URLSearchParams(location.search).has('tall')
+const [w, h] = tall ? [900, 3600] : [1600, 1200]
+
 const src = `data:image/svg+xml,${encodeURIComponent(
-  "<svg xmlns='http://www.w3.org/2000/svg' width='1600' height='1200'><rect width='1600' height='1200' fill='#c94'/><circle cx='800' cy='600' r='300' fill='#145'/></svg>",
+  `<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}'><rect width='${w}' height='${h}' fill='#c94'/><circle cx='${w / 2}' cy='${h / 2}' r='300' fill='#145'/></svg>`,
 )}`
 
 render(

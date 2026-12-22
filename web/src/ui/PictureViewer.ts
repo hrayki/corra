@@ -1,4 +1,5 @@
 const MAX = 4
+const CLICK = 2
 const STEP = 1.25
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -50,9 +51,10 @@ export function PictureViewer(props: { src: string; onClose: () => void }) {
   let oy = 0
   let dragging = false
   let suppressClick = false
-  let clickTimer: number | undefined
   let drag: { id: number; x: number; y: number; ox: number; oy: number; moved: boolean } | null = null
 
+  const actualSize = () => img.naturalWidth / (img.offsetWidth || 1)
+  const largest = () => Math.max(MAX, actualSize())
   const clamp = (v: number, scaled: number, room: number) => {
     const m = Math.max(0, (scaled - room) / 2)
     return Math.min(m, Math.max(-m, v))
@@ -66,7 +68,7 @@ export function PictureViewer(props: { src: string; onClose: () => void }) {
     root.classList.toggle('cursor-zoom-out', scale <= 1)
     pctBtn.textContent = `${Math.round(scale * 100)}%`
     outBtn.disabled = scale <= 1
-    inBtn.disabled = scale >= MAX
+    inBtn.disabled = scale >= largest()
     if (document.activeElement instanceof HTMLButtonElement && document.activeElement.disabled && root.contains(document.activeElement))
       closeBtn.focus()
   }
@@ -77,7 +79,7 @@ export function PictureViewer(props: { src: string; onClose: () => void }) {
     render()
   }
   const zoomTo = (next: number, px?: number, py?: number) => {
-    const target = Math.min(MAX, Math.max(1, next))
+    const target = Math.min(largest(), Math.max(1, next))
     if (target === scale) return
     if (target <= 1) {
       reset()
@@ -126,15 +128,9 @@ export function PictureViewer(props: { src: string; onClose: () => void }) {
       suppressClick = false
       return
     }
-    if (scale > 1) return
-    window.clearTimeout(clickTimer)
-    clickTimer = window.setTimeout(() => props.onClose(), 260)
-  })
-  img.addEventListener('dblclick', (e) => {
-    e.stopPropagation()
-    window.clearTimeout(clickTimer)
+    if (e.detail > 1) return
     if (scale > 1) reset()
-    else zoomTo(2, e.clientX, e.clientY)
+    else zoomTo(Math.max(CLICK, actualSize()), e.clientX, e.clientY)
   })
   const panTo = (dx: number, dy: number) => {
     if (!drag) return
