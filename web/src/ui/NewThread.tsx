@@ -344,7 +344,7 @@ export function NewThread(props: { project?: string }) {
   })
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
+    <div class="flex min-h-0 flex-1 flex-col">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2 md:hidden">
         <a
           href={href({ kind: 'home' })}
@@ -376,60 +376,65 @@ export function NewThread(props: { project?: string }) {
           </Show>
         }
       >
-        <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:h-full md:flex-none">
-          <div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)] md:h-[calc(50%-4rem)] md:flex-none md:pt-8">
-            <div class="space-y-6 md:mt-auto">
-              <Show when={asking().length}>
-                <section>
-                  <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
-                    Needs you
-                    <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
-                  </h2>
-                  <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                    <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
-                  </div>
-                </section>
-              </Show>
-              <Show when={recentHere().length}>
-                <section>
-                  <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {project()?.name}</h2>
-                  <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                    <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
-                  </div>
-                </section>
-              </Show>
-            </div>
+        <div class="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 pt-6 pb-4 [mask-image:linear-gradient(to_bottom,transparent,black_1.5rem,black_calc(100%-1rem),transparent)] sm:px-6">
+          <div class="mx-auto w-full max-w-3xl space-y-6">
+            <Show when={asking().length}>
+              <section>
+                <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
+                  Needs you
+                  <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
+                </h2>
+                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                  <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
+                </div>
+              </section>
+            </Show>
+            <Show when={recentHere().length}>
+              <section>
+                <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {project()?.name}</h2>
+                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                  <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
+                </div>
+              </section>
+            </Show>
           </div>
-          <div class="shrink-0 pt-2 pb-3 md:pt-0 md:pb-12">
-            <InputBox
-              input={input}
-              autofocus
-              placeholder="What should the agent do?"
-              onSubmit={() => void start()}
-              left={pickers.mode}
-              right={
-                <>
-                  {pickers.model}
-                  <SendButton label="Start" disabled={!input.hasContent() || !project() || busy()} onClick={start} />
-                </>
-              }
-            />
-            <div class="@container mt-1.5">
+        </div>
+        <div class="shrink-0 px-4 pt-1 pb-4 sm:px-6">
+          <div class="mx-auto max-w-3xl">
+            <Show when={error()}>
+              <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
+            </Show>
+            <Show when={uploadOf(uploading() ?? '')}>
+              {(p) => <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />}
+            </Show>
+            <Show when={project() && browsing()}>
+              <div class="mb-1.5">
+                <FolderPicker
+                  machine={machine()}
+                  folder={folder()}
+                  fallback={home()}
+                  pick={setManualFolder}
+                  close={() => setBrowsing(false)}
+                />
+              </div>
+            </Show>
+            <div class="@container mb-1.5">
               <div class="flex flex-wrap items-center md:gap-x-0.5">
-                <Menu label="Project" items={projectItems()} class={`${quietMenu} max-w-full min-w-0`}>
+                <Menu label="Project" side="top" items={projectItems()} class={`${quietMenu} max-w-full min-w-0`}>
                   <ProjectIcon project={project()} size={16} />
-                  <span class="truncate font-medium text-ink md:max-w-36">{project()?.name ?? 'Choose a project'}</span>
+                  <span class="truncate font-medium text-ink md:max-w-56">{project()?.name ?? 'Choose a project'}</span>
                   {chevron()}
                 </Menu>
                 <Show when={project()} fallback={<span class="min-w-0 truncate px-2 text-[13px] text-mute">{missing()}</span>}>
                   <Show when={makes()} fallback={<span class={`${place} px-2 text-mute`}>{where()}</span>}>
-                    <Menu label="Machine" items={machineItems()} class={`${quietMenu} shrink-0`}>
+                    <Menu label="Machine" side="top" items={machineItems()} class={`${quietMenu} shrink-0`}>
                       {where()}
                       {chevron()}
                     </Menu>
                   </Show>
                   <Menu
                     label="Folder"
+                    side="top"
                     title={cwd()}
                     items={folderItems()}
                     class={`${quietMenu} shrink-0 justify-center max-md:min-w-10 @max-[300px]:min-w-8`}
@@ -443,6 +448,7 @@ export function NewThread(props: { project?: string }) {
                 </Show>
                 <Menu
                   label="Agent"
+                  side="top"
                   align="end"
                   class={`${quietMenu} ml-auto shrink-0`}
                   items={agents().map((o) => ({
@@ -461,27 +467,19 @@ export function NewThread(props: { project?: string }) {
                 </Menu>
               </div>
             </div>
-            <Show when={project() && browsing()}>
-              <div class="mt-1.5">
-                <FolderPicker
-                  machine={machine()}
-                  folder={folder()}
-                  fallback={home()}
-                  pick={setManualFolder}
-                  close={() => setBrowsing(false)}
-                />
-              </div>
-            </Show>
-            <Show when={uploadOf(uploading() ?? '')}>
-              {(p) => (
-                <div class="mt-3">
-                  <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />
-                </div>
-              )}
-            </Show>
-            <Show when={error()}>
-              <div class="mt-3 text-[12.5px] text-bad">{error()}</div>
-            </Show>
+            <InputBox
+              input={input}
+              autofocus
+              placeholder="What should the agent do?"
+              onSubmit={() => void start()}
+              left={pickers.mode}
+              right={
+                <>
+                  {pickers.model}
+                  <SendButton label="Start" disabled={!input.hasContent() || !project() || busy()} onClick={start} />
+                </>
+              }
+            />
           </div>
         </div>
       </Show>
