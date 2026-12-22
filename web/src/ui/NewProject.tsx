@@ -268,8 +268,9 @@ export function NewProject() {
               </div>
             </div>
 
-            <MainLine value={allowMain()} onChange={async (v) => setAllowMain(v)} />
-            <SetupLines setup={setup()} onChange={(change) => setSetup({ ...setup(), ...change })} />
+            <SetupLines setup={setup()} onChange={(change) => setSetup({ ...setup(), ...change })}>
+              <MainLine value={allowMain()} onChange={async (v) => setAllowMain(v)} />
+            </SetupLines>
           </Card>
 
           <div class="mt-4 flex flex-wrap items-center gap-3">

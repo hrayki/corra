@@ -12,7 +12,7 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'kinds'> & { creates_
   creates_machines: p.creates_machines ?? true,
   credentials: [],
   connected: true,
-  billed: '',
+  billed: `${p.label} bills its own way.`,
   changes: '',
 })
 

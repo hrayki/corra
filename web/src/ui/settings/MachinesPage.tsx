@@ -2,10 +2,10 @@ import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Smartphone from 'lucide-solid/icons/smartphone'
-import { backgroundOn, hubConnected, state } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
-import { clock } from '../../lib/format'
+import { clock, minutesText } from '../../lib/format'
 import { createPairingCode, isAwake, isPhone, machineLook, projectMachine, seenAgo } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
@@ -15,6 +15,7 @@ import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
 import { Card, Fold, Page, Problem, Row, Setting } from '../kit'
 import { Dot } from '../status'
+import { MachineStanding, UpdateRunner } from '../MachineParts'
 import { href } from '../../lib/route'
 import { useAction } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
@@ -107,26 +108,6 @@ function where(e: Entry): string {
   return [providerLabel(provider), size, until].filter(Boolean).join(' · ')
 }
 
-function Standing(props: { machine?: Machine }) {
-  return (
-    <Show when={props.machine} fallback={<Dot tone="off" text="No machine yet" />}>
-      {(m) => (
-        <Show when={m().update_pending} fallback={<Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />}>
-          <Dot
-            tone="warn"
-            text={
-              <>
-                {machineLook(m()).word}
-                <span class="max-sm:hidden">, update waiting</span>
-              </>
-            }
-          />
-        </Show>
-      )}
-    </Show>
-  )
-}
-
 function EntryIcon(props: { entry: Entry }) {
   const project = () => (props.entry.kind === 'project' ? props.entry.project : undefined)
   const provider = () => props.entry.machine?.provider ?? project()?.provider ?? ''
@@ -151,7 +132,7 @@ function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
       icon={<EntryIcon entry={props.entry} />}
       name={props.entry.name}
       detail={where(props.entry)}
-      value={<Standing machine={props.entry.machine} />}
+      value={<MachineStanding machine={props.entry.machine} />}
       open={open()}
       onToggle={() => setOpen(!open())}
     >
@@ -186,23 +167,12 @@ function Actions(props: { entry: Entry; onError: (e: string) => void }) {
       {label}
     </Btn>
   )
-  const updateRunner = () => call({ op: 'update_runner', machine: m()!.id })
   return (
     <div class="mt-2.5 flex flex-wrap items-center gap-2">
       <Show when={canWake()}>{button('Wake', () => call({ op: 'wake_project', project: project()!.id }))}</Show>
       <Show when={canSleep()}>{button('Sleep now', () => call({ op: 'sleep_project', project: project()!.id }))}</Show>
       <Show when={m()?.update_pending && !gone()}>
-        <Show when={backgroundOn(m()!.id)} fallback={button('Update runner', updateRunner)}>
-          <InlineConfirm
-            label="Update runner"
-            kind="plain"
-            confirmLabel="Stop background work and update"
-            danger
-            class="max-md:h-10"
-            detail="Updating restarts the runner. Commands and agents running in the background on this machine stop."
-            onConfirm={() => run(updateRunner)}
-          />
-        </Show>
+        <UpdateRunner machine={m()!} disabled={act.busy()} run={run} />
       </Show>
       <For each={projects()}>
         {(p) => <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>}
@@ -320,8 +290,6 @@ function PairingPanel(props: { code: PairingCode; busy: boolean; onNew: () => vo
     </div>
   )
 }
-
-const minutesText = (n: number) => (n % 60 === 0 ? counted(n / 60, 'hour') : counted(n, 'minute'))
 
 function Running(props: { settings: HubSettings }) {
   const [error, setError] = createSignal('')

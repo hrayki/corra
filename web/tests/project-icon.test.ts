@@ -263,3 +263,56 @@ test('a failed icon retries after its sign-in is synced again', async () => {
     await context.close()
   }
 })
+
+const projectPage = async (page: Page) => {
+  await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+  await page.locator('main').getByRole('heading', { name: 'project one' }).waitFor()
+}
+
+const asked = (page: Page, op: string) => page.evaluate((name) => window.iconCalls.filter((c) => c.op === name), op)
+
+test('a project line closed with unsaved rules says so, and keeps them until they are saved', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 1200 } })
+  const page = await context.newPage()
+  try {
+    await projectPage(page)
+    const line = page.locator('main').getByRole('button', { name: 'Rules', exact: true })
+    assert.equal(await line.count(), 0, 'nothing is set yet')
+    await page.getByRole('button', { name: 'Add to the project' }).click()
+    await page.getByRole('menuitem', { name: /^Rules/ }).click()
+    const rules = page.getByRole('textbox', { name: 'Rules' })
+    await rules.fill('# Keep it small')
+    await line.click()
+    await page.getByText('Not saved').waitFor({ timeout: 2000 })
+    assert.equal((await asked(page, 'update_project')).length, 0)
+    await line.click()
+    assert.equal(await rules.inputValue(), '# Keep it small')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await page.getByText('Keep it small', { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal((await asked(page, 'update_project'))[0]?.rules, '# Keep it small')
+    await line.click()
+    assert.equal(await page.getByText('Not saved').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('making a manager and deleting a project each wait for a second click', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 1200 } })
+  const page = await context.newPage()
+  try {
+    await projectPage(page)
+    await page.locator('main').getByRole('button', { name: 'Manager', exact: true }).click()
+    await page.getByRole('button', { name: 'Make it a manager' }).click()
+    assert.equal((await asked(page, 'update_project')).length, 0)
+    await page.getByRole('button', { name: 'Yes, make project one a manager' }).click()
+    await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'update_project' && c.trusted === true))
+    await page.getByRole('button', { name: 'Delete project' }).click()
+    await page.getByText(/and its 1 thread for good/).waitFor({ timeout: 2000 })
+    assert.equal((await asked(page, 'delete_project')).length, 0)
+    await page.getByRole('button', { name: 'Delete project' }).click()
+    await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'delete_project'))
+  } finally {
+    await context.close()
+  }
+})

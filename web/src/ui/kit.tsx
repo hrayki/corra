@@ -188,7 +188,7 @@ export function Fold(props: {
 }) {
   const id = createUniqueId()
   return (
-    <div class="overflow-hidden">
+    <div class="[&>*:first-child]:rounded-t-[inherit] [&>*:last-child]:rounded-b-[inherit]">
       <Line
         icon={props.icon}
         name={props.name}

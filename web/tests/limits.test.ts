@@ -59,19 +59,6 @@ test('a kind with whole sizes offers only those sizes in the picker', async () =
   }
 })
 
-test('the limit tip describes the chosen provider, not another one', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/limits/index.html`)
-    await page.getByRole('button', { name: 'Limit:', exact: true }).click()
-    await page.getByText('Billed for its size while awake.').waitFor({ timeout: 2000 })
-    assert.ok(!(await page.content()).includes('Billed for what it uses.'))
-  } finally {
-    await context.close()
-  }
-})
-
 test('a kind with disk sizes offers the disk for the chosen size and fits it', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

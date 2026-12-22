@@ -1,12 +1,11 @@
-import { Show, createSignal } from 'solid-js'
+import { Show } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf, sizeLabel } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, sizeLabel } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
 import { ProviderIcon } from './icons'
-import { Segmented } from './controls'
 
 export type ProjectPlace = { key: string; label: string; provider: string }
 
@@ -168,39 +167,5 @@ export function SizePicker(props: SizeProps) {
         )}
       </Show>
     </>
-  )
-}
-
-export function LimitPicker(props: SizeProps & { provider?: string }) {
-  const tip = () => providerOf(props.provider)?.billed || undefined
-  const [open, setOpen] = createSignal(false)
-  return (
-    <>
-      <span class="inline-flex flex-wrap items-center gap-1.5">
-        <button
-          data-ui="button"
-          type="button"
-          data-tip={tip()}
-          aria-expanded={open()}
-          class="-mx-1 inline-flex h-8 items-center rounded-md px-1 text-[13px] text-mute underline decoration-faint decoration-dotted underline-offset-4 hover:text-ink max-md:h-10"
-          onClick={() => setOpen(!open())}
-        >
-          Limit:
-        </button>
-        <SizePicker {...props} />
-      </span>
-      <Show when={open()}>
-        <p class="basis-full text-[12.5px] text-mute">{tip()}</p>
-      </Show>
-    </>
-  )
-}
-
-export function MainAndTagsPicker(props: { value: boolean; onChange: (allowMain: boolean) => void }) {
-  return (
-    <div>
-      <Segmented label="Main and tags" value={props.value} options={MAIN_POLICY} onChange={props.onChange} />
-      <p class="mt-1.5 text-[12.5px] text-mute">{MAIN_POLICY.find((m) => m.value === props.value)?.hint}</p>
-    </div>
   )
 }
