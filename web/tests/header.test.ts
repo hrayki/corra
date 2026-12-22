@@ -65,18 +65,12 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   }
 }
 
-test('without the sidebar the thread actions are in the header on a phone and in a popped-out window', async () => {
-  for (const [viewport, route] of [
-    [{ width: 390, height: 844 }, '#/t/a'],
-    [{ width: 1280, height: 800 }, '?popout=1#/t/a'],
-  ] as const) {
-    await withPage(viewport, route, async (page) => {
-      assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
-      const button = page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' })
-      await button.click()
-      assertActions(await menuLabels(page), true)
-    })
-  }
+test('a popped-out window has the thread actions in its header', async () => {
+  await withPage({ width: 1280, height: 800 }, '?popout=1#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
+    await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).click()
+    assertActions(await menuLabels(page), true)
+  })
 })
 
 test('with the sidebar the thread actions open by right-click and move to the header when it is hidden', async () => {

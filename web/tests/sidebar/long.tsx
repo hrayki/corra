@@ -1,6 +1,7 @@
 import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
+import { ContextMenuHost } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
@@ -97,4 +98,12 @@ window.addEventListener('lose-hub', (e) => {
   setState('local', { connected: linked, hubConnected: false, unsynced: 3 })
 })
 
-render(() => <Sidebar />, document.getElementById('root')!)
+render(
+  () => (
+    <>
+      <ContextMenuHost />
+      <Sidebar />
+    </>
+  ),
+  document.getElementById('root')!,
+)

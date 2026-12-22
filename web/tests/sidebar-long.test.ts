@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createServer } from 'vite'
-import { chromium } from 'playwright'
+import { chromium, devices } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
 
@@ -189,6 +189,33 @@ for (const [device, viewport] of [
       await page.locator('nav a[href="#/t/c002"]').getByText('Needs you').waitFor({ state: 'detached' })
       assert.deepEqual(await check(), [])
     }))
+
+test('holding a thread on an iPhone opens its actions and letting go stays on the list', async () => {
+  const context = await browser.newContext(devices['iPhone 14'])
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/long.html`)
+    const row = page.locator('nav a[href="#/t/d001"]')
+    const box = (await row.boundingBox())!
+    const touch = await context.newCDPSession(page)
+    const touchPoints = [{ x: box.x + 60, y: box.y + 15 }]
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints })
+    await page.getByRole('menuitem', { name: 'Rename' }).waitFor()
+    await page.evaluate(() =>
+      window.addEventListener('touchend', (e) => document.body.setAttribute('data-let-go', String(e.defaultPrevented))),
+    )
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.locator('body[data-let-go]').waitFor()
+    assert.equal(await page.locator('body').getAttribute('data-let-go'), 'true', 'letting go would also open the thread')
+    assert.equal(await page.getByRole('menuitem', { name: 'Rename' }).isVisible(), true)
+    assert.equal(await page.evaluate(() => location.hash), '')
+    await page.keyboard.press('Escape')
+    await row.tap()
+    assert.equal(await page.evaluate(() => location.hash), '#/t/d001')
+  } finally {
+    await context.close()
+  }
+})
 
 test('Tab moves through offscreen virtualized rows and scrolls them into view', () =>
   withSidebar(async (page) => {

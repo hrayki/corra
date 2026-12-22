@@ -391,7 +391,7 @@ export function ThreadPane(props: { id: string }) {
       ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
       : [],
   )
-  const showActions = () => poppedOut() || sidebarCollapsed() || windowWidth() < 768
+  const showActions = () => windowWidth() >= 768 && (poppedOut() || sidebarCollapsed())
 
   const [background, setBackground] = createSignal(false)
   createEffect(() => {

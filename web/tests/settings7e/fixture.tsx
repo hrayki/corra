@@ -4,7 +4,7 @@ import { render } from 'solid-js/web'
 import { setPaletteOpen } from '../../src/lib/dialogs'
 import { CommandPalette } from '../../src/ui/CommandPalette'
 import { ProviderIcon } from '../../src/ui/icons'
-import { ContextMenuHost, Menu, openContextMenu } from '../../src/ui/menus'
+import { ContextMenuHost, Menu, contextMenu } from '../../src/ui/menus'
 
 declare global {
   interface Window {
@@ -48,11 +48,11 @@ function Fixture() {
       <button
         type="button"
         aria-label="Context target"
-        onClick={(e) =>
-          openContextMenu(e, [
+        onClick={
+          contextMenu(() => [
             { label: 'Ctx alpha', onSelect: () => setPicked('ctx-alpha') },
             { label: 'Ctx gamma', onSelect: () => setPicked('ctx-gamma') },
-          ])
+          ]).onContextMenu
         }
       >
         Context

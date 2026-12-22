@@ -19,7 +19,7 @@ import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
-import { openContextMenu } from './menus'
+import { contextMenu } from './menus'
 import { HubRow } from './HubNotice'
 import { UsageMeter } from './UsagePopover'
 import { LazyPane } from './controls'
@@ -33,7 +33,7 @@ import { toggleSidebar } from '../lib/layout'
 import { mostUrgent, needsYou, shownStatus, statusTone, statusWord, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
-import { lastSentBy, newestSentFirst } from '../lib/order'
+import { byProject } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
 import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
@@ -163,7 +163,6 @@ export function Sidebar() {
     return Object.values(state.threads).filter((t) => !t.hidden_at && (!needle || t.title.toLowerCase().includes(needle)))
   })
   const projectName = (t: Thread) => state.projects[t.project]?.name ?? 'Other'
-  const groupKeyOf = (t: Thread) => `project:${projectName(t)}`
   createEffect(() => {
     const id = current()
     const t = id ? state.threads[id] : undefined
@@ -180,35 +179,24 @@ export function Sidebar() {
       .filter((t) => t.pinned_at && topLevel(t))
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
-  const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
   const groups = createMemo(() => {
-    const byKey = new Map<string, Thread[]>()
-    for (const t of threads()) {
-      if (t.pinned_at || t.settled_at || !topLevel(t)) continue
-      const key = groupKeyOf(t)
-      const list = byKey.get(key)
-      if (list) list.push(t)
-      else byKey.set(key, [t])
-    }
+    const top = threads().filter((t) => !t.pinned_at && !t.settled_at && topLevel(t))
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
     const keep = (t: Thread) => own(t) || childrenOf(t).some(own)
-    return [...byKey.entries()]
-      .map(([key, open]) => {
-        open.sort(newestSentFirst(state.sent))
-        const all = open.flatMap((t) => [t, ...childrenOf(t)])
-        const active = all.find((t) => t.id === current())
-        return {
-          key,
-          foldKey: projectName(open[0]),
-          name: projectName(open[0]),
-          keep,
-          flag: mostUrgent(all.map(shown)),
-          open,
-          hasCurrent: !!active,
-          currentTitle: active?.title,
-        }
-      })
-      .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
+    return byProject(top, Object.values(state.threads), state.sent, projectName).map(({ name, open }) => {
+      const all = open.flatMap((t) => [t, ...childrenOf(t)])
+      const active = all.find((t) => t.id === current())
+      return {
+        key: `project:${name}`,
+        foldKey: name,
+        name,
+        keep,
+        flag: mostUrgent(all.map(shown)),
+        open,
+        hasCurrent: !!active,
+        currentTitle: active?.title,
+      }
+    })
   })
   const groupOf = createMemo(() => new Map(groups().map((g) => [g.key, g])))
   const activeBlockKey = createMemo(() => {
@@ -889,14 +877,9 @@ function Row(props: {
       href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
       data-selected={props.active ? 'true' : undefined}
-      onContextMenu={(e) =>
-        openContextMenu(
-          e,
-          threadActions(props.t, (m) => pushToast(m)),
-        )
-      }
+      {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 items-center gap-x-1.5 gap-y-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
+      class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-x-1.5 gap-y-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
       classList={{
         'flex-wrap': !props.quiet,
         'border-t border-sidebar-border/60': props.separator !== false,

@@ -263,3 +263,32 @@ test('the Ctrl+N shortcut opens the thread whose row shows N after another proje
     await context.close()
   }
 })
+
+test('the closed sidebar shows what each project needs and lists its threads inside the window', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 560 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/strip.html`)
+    const tiles = page.getByRole('navigation', { name: 'Projects' }).getByRole('button')
+    await tiles.first().waitFor()
+    const labels = await tiles.evaluateAll((all) => all.map((el) => el.getAttribute('aria-label')))
+    assert.deepEqual([labels[0], labels[1], labels.at(-1)], ['ab', 'abcd: Needs you', 'last'])
+    const listed = async () => {
+      const menu = page.getByRole('menu')
+      await menu.waitFor()
+      const box = (await menu.boundingBox())!
+      assert.ok(box.y >= 0 && box.y + box.height <= 560 && box.x + box.width <= 1000, `outside the window: ${JSON.stringify(box)}`)
+      return menu.getByRole('menuitem').evaluateAll((all) => all.map((el) => el.querySelector('.truncate')?.textContent))
+    }
+    await tiles.nth(1).click()
+    assert.deepEqual(await listed(), ['lead', 'helper asks', 'New thread', 'Project settings'])
+    await page.keyboard.press('Escape')
+    await tiles.last().click()
+    assert.equal((await listed()).length, 32)
+    assert.ok((await page.getByRole('menu').boundingBox())!.height > 320, 'a long list near the bottom has no room')
+    await page.getByRole('menuitem', { name: 'l29' }).click()
+    assert.equal(await page.evaluate(() => location.hash), '#/t/l29')
+  } finally {
+    await context.close()
+  }
+})
