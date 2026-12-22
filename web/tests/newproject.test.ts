@@ -43,7 +43,7 @@ after(async () => {
 })
 
 const choose = async (page: Page, menu: string, item: string) => {
-  await page.getByRole('button', { name: menu, exact: true }).click()
+  await page.locator(`button[aria-haspopup="menu"][aria-label="${menu}"]`).click()
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
 
@@ -116,6 +116,58 @@ test('switching provider or kind refits the new project size to a whole shape it
     assert.equal(made?.provider, 'agent37')
     assert.equal(made?.kind, 'container')
     assert.equal(made?.size, '4x32')
+  } finally {
+    await context.close()
+  }
+})
+
+test('a new project starts where most projects run, and says what a taken or bad name does', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newproject/index.html?projects`)
+    const runsOn = page.locator('button[aria-haspopup="menu"][aria-label="Runs on"]')
+    await runsOn.waitFor()
+    assert.match(await runsOn.innerText(), /Agent37/)
+    const create = page.getByRole('button', { name: 'Create project' })
+    await page.getByLabel('Name').fill('web')
+    await page.getByText('You already have a web, so this one will be called web-3.').waitFor()
+    assert.equal(await create.isDisabled(), false)
+    await page.getByLabel('Name').fill('my app')
+    await page.getByText(/Use only letters/).waitFor()
+    assert.equal(await create.isDisabled(), true)
+  } finally {
+    await context.close()
+  }
+})
+
+test('rules, tools and env vars added to a new project are created with it', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/newproject/index.html`)
+    await page.getByLabel('Name').fill('setup')
+    const add = async (part: string) => {
+      await page.getByRole('button', { name: 'Add to the project' }).click()
+      await page.getByRole('menuitem', { name: new RegExp(`^${part}`) }).click()
+      return page.getByRole('group', { name: part, exact: true })
+    }
+    await (await add('Rules')).getByRole('textbox').fill('# Keep it small')
+    await page.getByRole('button', { name: 'Rules', exact: true }).click()
+    await page.getByText('Keep it small', { exact: true }).waitFor()
+    const tools = (await add('Tools')).getByRole('textbox')
+    await tools.fill('node@22')
+    await tools.press('Enter')
+    await add('Env vars')
+    await choose(page, 'Attach an env var', 'Radar RADAR_TOKEN')
+    await choose(page, 'Main and tags', 'On its own It pushes to the default branch and tags, and merges, on its own.')
+    await page.getByRole('button', { name: 'Create project' }).click()
+    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
+    const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+    assert.equal(made?.rules, '# Keep it small')
+    assert.deepEqual(made?.tools, ['node@22'])
+    assert.deepEqual(made?.env, ['e1'])
+    assert.equal(made?.allow_main, true)
   } finally {
     await context.close()
   }

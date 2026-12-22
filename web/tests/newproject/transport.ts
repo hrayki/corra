@@ -1,6 +1,17 @@
 export * from '../../src/lib/transport'
 
-export type Call = { op: string; name?: string; provider?: string; kind?: string; size?: string; machine?: string }
+export type Call = {
+  op: string
+  name?: string
+  provider?: string
+  kind?: string
+  size?: string
+  machine?: string
+  rules?: string
+  tools?: string[]
+  env?: string[]
+  allow_main?: boolean
+}
 
 declare global {
   interface Window {
@@ -12,7 +23,7 @@ window.newProjectCalls = []
 
 export function call(c: Call): Promise<unknown> {
   window.newProjectCalls.push(c)
-  if (c.op === 'list_env') return Promise.resolve([])
+  if (c.op === 'list_env') return Promise.resolve([{ key: 'e1', label: 'Radar', var: 'RADAR_TOKEN' }])
   if (c.op === 'create_project')
     return Promise.resolve({
       id: 'p-new',

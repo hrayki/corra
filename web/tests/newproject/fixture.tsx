@@ -3,6 +3,7 @@ import { render } from 'solid-js/web'
 import { setState } from '../../src/lib/state'
 import { NewProject } from '../../src/ui/NewProject'
 import type { Machine } from '../../src/proto/Machine'
+import type { Project } from '../../src/proto/Project'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 
 const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'kinds'> & { creates_machines?: boolean }): ProviderInfo => ({
@@ -81,7 +82,28 @@ const lab = (id: string, name: string, status: Machine['status'], kind?: string)
   apply_setup: false,
 })
 
-const mode = new URLSearchParams(location.search).get('machines')
+const project = (id: string, name: string, provider: string): Project => ({
+  id,
+  name,
+  provider,
+  repos: [],
+  size: '4x8',
+  settings: {},
+  rules: '',
+  tools: [],
+  packages: [],
+  script: '',
+  env: [],
+  allow_main: false,
+  trusted: false,
+  created_at: 0,
+})
+
+const params = new URLSearchParams(location.search)
+const mode = params.get('machines')
+const projects = params.has('projects')
+  ? [project('p1', 'api', 'agent37'), project('p2', 'web', 'agent37'), project('p3', 'web-2', 'modal')]
+  : []
 const machines = !mode
   ? {}
   : {
@@ -95,7 +117,7 @@ setState({
   hubSynced: true,
   conn: 'open',
   providers: mode ? [provider({ name: 'existing', label: 'Paired machine', kinds: [], creates_machines: false })] : providers,
-  projects: {},
+  projects: Object.fromEntries(projects.map((p) => [p.id, p])),
   machines,
   threads: {},
 })

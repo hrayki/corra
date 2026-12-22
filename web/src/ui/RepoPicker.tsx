@@ -62,7 +62,7 @@ export function RepoPicker(props: {
       <button
         data-ui="button"
         type="button"
-        class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint"
+        class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint max-md:h-10"
         aria-expanded={open()}
         onClick={() => {
           setOpen(!open())
@@ -77,7 +77,7 @@ export function RepoPicker(props: {
       <Show when={open()}>
         <div
           data-ui="menu"
-          class={`absolute top-9 right-0 z-30 overflow-hidden rounded-xl border border-line shadow-[var(--shadow)] ${props.compact ? 'w-80 max-w-[calc(100vw-2rem)]' : 'left-0'}`}
+          class={`absolute top-full right-0 mt-1 z-30 overflow-hidden rounded-xl border border-line shadow-[var(--shadow)] ${props.compact ? 'w-80 max-w-[calc(100vw-2rem)]' : 'left-0'}`}
         >
           <label class="flex h-10 items-center gap-2 border-b border-line px-3 text-mute">
             <Search size={14} />

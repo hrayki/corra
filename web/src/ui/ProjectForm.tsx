@@ -61,6 +61,7 @@ export function PlaceAndKindPicker(props: {
           class={placePill}
           items={props.kinds.map((k) => ({
             label: k.label,
+            detail: k.about || undefined,
             checked: k.name === props.selectedKind?.name,
             onSelect: () => props.onSelectKind(k.name),
           }))}
@@ -73,23 +74,106 @@ export function PlaceAndKindPicker(props: {
   )
 }
 
-export function LimitPicker(props: {
+type SizeProps = {
   limits: SizeLimits
   size: string
   onChange: (size: string) => void
   pill?: string
   diskGb?: number
   onDiskChange?: (diskGb: number) => void
-  provider?: string
-}) {
-  const tip = () => providerOf(props.provider)?.billed || undefined
-  const [open, setOpen] = createSignal(false)
+}
+
+export function SizePicker(props: SizeProps) {
   const current = () => fitSize(props.limits, props.size)
   const cur = () => parseSize(current())
   const pill = () => props.pill ?? placePill
   const sizes = () => props.limits.sizes ?? []
   const range = () => (props.onDiskChange ? diskRange(props.limits, current()) : undefined)
   const disk = () => fitDisk(props.limits, current(), props.diskGb)
+  return (
+    <>
+      <Show
+        when={sizes().length}
+        fallback={
+          <>
+            <Menu
+              label="CPUs up to"
+              class={pill()}
+              items={props.limits.cpus.map((n) => ({
+                label: cpuLabel(n),
+                checked: n === cur().cpu,
+                onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
+              }))}
+            >
+              <span class="num">{cpuLabel(cur().cpu)}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+            <Menu
+              label="Memory up to"
+              class={pill()}
+              items={props.limits.memory_gb.map((n) => ({
+                label: `${n} GB`,
+                checked: n === cur().memory_gb,
+                onSelect: () => props.onChange(`${cur().cpu}x${n}`),
+              }))}
+            >
+              <span class="num">{cur().memory_gb} GB</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </>
+        }
+      >
+        <Menu
+          label="Size"
+          class={pill()}
+          items={sizes().map((size) => ({
+            label: sizeLabel(size) ?? size,
+            checked: size === current(),
+            onSelect: () => props.onChange(size),
+          }))}
+        >
+          <span class="num">{sizeLabel(current()) ?? current()}</span>
+          <ChevronDown size={13} class="text-faint" />
+        </Menu>
+      </Show>
+      <Show when={range()}>
+        {(r) => (
+          <span class={pill()}>
+            <span>Disk</span>
+            <input
+              data-ui="input"
+              type="number"
+              aria-label="Disk in GB"
+              class="num w-12 bg-transparent text-right outline-none"
+              min={r().min_gb}
+              max={r().max_gb}
+              step={1}
+              value={disk()}
+              title={`${r().min_gb} to ${r().max_gb} GB`}
+              onInput={(e) => {
+                const n = e.currentTarget.valueAsNumber
+                if (Number.isInteger(n) && n >= r().min_gb && n <= r().max_gb) props.onDiskChange?.(n)
+              }}
+              onBlur={(e) => {
+                const n = e.currentTarget.valueAsNumber
+                const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
+                if (fitted !== undefined) {
+                  e.currentTarget.value = String(fitted)
+                  if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
+                }
+              }}
+            />
+            <span>GB</span>
+          </span>
+        )}
+      </Show>
+    </>
+  )
+}
+
+export function LimitPicker(props: SizeProps & { provider?: string }) {
+  const tip = () => providerOf(props.provider)?.billed || undefined
+  const [open, setOpen] = createSignal(false)
   return (
     <>
       <span class="inline-flex flex-wrap items-center gap-1.5">
@@ -103,81 +187,7 @@ export function LimitPicker(props: {
         >
           Limit:
         </button>
-        <Show
-          when={sizes().length}
-          fallback={
-            <>
-              <Menu
-                label="CPUs up to"
-                class={pill()}
-                items={props.limits.cpus.map((n) => ({
-                  label: cpuLabel(n),
-                  checked: n === cur().cpu,
-                  onSelect: () => props.onChange(`${n}x${cur().memory_gb}`),
-                }))}
-              >
-                <span class="num">{cpuLabel(cur().cpu)}</span>
-                <ChevronDown size={13} class="text-faint" />
-              </Menu>
-              <Menu
-                label="Memory up to"
-                class={pill()}
-                items={props.limits.memory_gb.map((n) => ({
-                  label: `${n} GB`,
-                  checked: n === cur().memory_gb,
-                  onSelect: () => props.onChange(`${cur().cpu}x${n}`),
-                }))}
-              >
-                <span class="num">{cur().memory_gb} GB</span>
-                <ChevronDown size={13} class="text-faint" />
-              </Menu>
-            </>
-          }
-        >
-          <Menu
-            label="Size"
-            class={pill()}
-            items={sizes().map((size) => ({
-              label: sizeLabel(size) ?? size,
-              checked: size === current(),
-              onSelect: () => props.onChange(size),
-            }))}
-          >
-            <span class="num">{sizeLabel(current()) ?? current()}</span>
-            <ChevronDown size={13} class="text-faint" />
-          </Menu>
-        </Show>
-        <Show when={range()}>
-          {(r) => (
-            <span class={pill()}>
-              <span>Disk</span>
-              <input
-                data-ui="input"
-                type="number"
-                aria-label="Disk in GB"
-                class="num w-12 bg-transparent text-right outline-none"
-                min={r().min_gb}
-                max={r().max_gb}
-                step={1}
-                value={disk()}
-                title={`${r().min_gb} to ${r().max_gb} GB`}
-                onInput={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isInteger(n) && n >= r().min_gb && n <= r().max_gb) props.onDiskChange?.(n)
-                }}
-                onBlur={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
-                  if (fitted !== undefined) {
-                    e.currentTarget.value = String(fitted)
-                    if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
-                  }
-                }}
-              />
-              <span>GB</span>
-            </span>
-          )}
-        </Show>
+        <SizePicker {...props} />
       </span>
       <Show when={open()}>
         <p class="basis-full text-[12.5px] text-mute">{tip()}</p>

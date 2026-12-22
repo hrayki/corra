@@ -149,7 +149,7 @@ export function Segmented<T extends string | boolean>(props: {
   )
 }
 
-export type Choice<T> = { label: string; value: T }
+export type Choice<T> = { label: string; detail?: string; value: T }
 
 export function Pick<T>(props: {
   label: string
@@ -181,6 +181,7 @@ export function Pick<T>(props: {
   const items = (): MenuItem[] => {
     const list: MenuItem[] = props.choices.map((c) => ({
       label: c.label,
+      detail: c.detail,
       checked: c.label === props.shown,
       onSelect: () => void save(c.value),
     }))
