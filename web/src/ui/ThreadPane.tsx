@@ -578,7 +578,7 @@ export function ThreadPane(props: { id: string }) {
               onTouchMove={touched}
               onPointerDown={touched}
               onKeyDown={touched}
-              class="h-full overflow-y-auto"
+              class="@container/chat h-full overflow-y-auto"
             >
               <div ref={pin} class="mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6">
                 <Show when={earlier()}>
