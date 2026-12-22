@@ -14,15 +14,12 @@ import { openRequest, unanswered, type TurnView } from '../lib/timeline'
 import { askedFor } from './Requests'
 import { LazyPane } from './controls'
 import { PanelCorner } from './PanelToggle'
-import { ThreadHeader } from './ThreadHeader'
+import { ThreadIslands } from './ThreadIslands'
 import { ThreadSides } from './ThreadSides'
-import type { MenuItem } from './menus'
 import { RunningTasks } from './Agents'
-import { threadActions } from './actions'
 import { refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
 import { href } from '../lib/route'
-import { keyLabel } from '../lib/keymap'
 import { prefs, type ThreadPlace } from '../lib/prefs'
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
@@ -41,6 +38,8 @@ function repeatsError(turns: TurnView[], i: number) {
   if (!t || !before || !t.error || t.error !== before.error || t.input.length) return false
   return t.entries.every((e) => (e.type === 'notice' && e.text === t.error) || (e.type === 'item' && !!e.item.parent))
 }
+
+const ISLANDS = 56
 
 const asTurn = (p: Pending): TurnView => ({ id: p.client, input: p.parts, settings: {}, started: p.at, entries: [], after: [] })
 
@@ -232,9 +231,11 @@ export function ThreadPane(props: { id: string }) {
     }
     step()
   }
+  const [away, setAway] = createSignal(false)
   const onScroll = () => {
     if (pending) return
     const top = scroller.scrollTop
+    if (Math.abs(top - lastTop) > 2) setAway(top > lastTop && top > ISLANDS && fromBottom() > 8)
     const hand = Date.now() - byHand < 400
     const near = fromBottom() < 8
     if (top < lastTop) setStick(!hand && fromBottom() < 1)
@@ -316,12 +317,6 @@ export function ThreadPane(props: { id: string }) {
 
   const [error, setError] = createSignal('')
   const find = createFind({ thread: props.id, scroller: () => scroller, unstick: () => setStick(false) })
-  const menu = createMemo<MenuItem[]>(() =>
-    thread()
-      ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
-      : [],
-  )
-
   const [background, setBackground] = createSignal(false)
   createEffect(() => {
     const at = state.live[props.id]?.background ?? 0
@@ -339,9 +334,6 @@ export function ThreadPane(props: { id: string }) {
     <Show when={thread()} fallback={<Missing id={props.id} />}>
       <div class="relative flex min-h-0 flex-1">
         <div data-ui="chat" class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
-          <Show when={besideChat().sides === 'none'}>
-            <ThreadHeader facts={facts} menu={menu()} />
-          </Show>
           <Show when={find.open()}>
             <FindBar find={find} />
           </Show>
@@ -373,6 +365,7 @@ export function ThreadPane(props: { id: string }) {
               onPointerDown={touched}
               onKeyDown={touched}
               class="h-full overflow-y-auto [container:chat/size]"
+              classList={{ 'under-islands': besideChat().sides === 'none', 'islands-away': away() }}
             >
               <Show when={besideChat().sides !== 'none'}>
                 <ThreadSides
@@ -384,7 +377,11 @@ export function ThreadPane(props: { id: string }) {
                   onJump={() => setStick(false)}
                 />
               </Show>
-              <div ref={pin} class="mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6">
+              <div
+                ref={pin}
+                class="mx-auto max-w-3xl px-4 pb-2 sm:px-6"
+                classList={{ 'pt-7': besideChat().sides !== 'none', 'pt-14 max-md:pt-16': besideChat().sides === 'none' }}
+              >
                 <Show when={earlier()}>
                   <div class="pb-7 text-center">
                     <button
@@ -480,8 +477,8 @@ export function ThreadPane(props: { id: string }) {
                 </Show>
               </div>
             </div>
-            <Show when={besideChat().sides !== 'none'}>
-              <PanelCorner thread={props.id} />
+            <Show when={besideChat().sides === 'none'} fallback={<PanelCorner thread={props.id} />}>
+              <ThreadIslands facts={facts} away={away()} onFind={find.show} onError={setError} />
             </Show>
           </div>
           <Show when={!stick() && !(asking() && askSeen())}>

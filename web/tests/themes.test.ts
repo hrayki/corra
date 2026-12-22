@@ -135,8 +135,6 @@ const REGION_COLOURS = [
   '--sidebar-border',
   '--sidebar-row-hover',
   '--sidebar-row-selected',
-  '--header-bg',
-  '--header-border',
   '--chat-bg',
   '--composer-bg',
   '--composer-border',
@@ -287,7 +285,6 @@ const readable = (where: string, read: Read, wallpaper: Wallpaper) => {
   sidebar('--raised in the sidebar', plain(read['--raised']))
   sidebar('--sidebar-row-hover', overRange(read['--sidebar-row-hover'], sideRange), 4.4)
   sidebar('--sidebar-row-selected', overRange(read['--sidebar-row-selected'], sideRange), 4.4)
-  main('--header-bg', overRange(read['--header-bg'], plain(chatBase)))
   main('--chat-bg', chatRange)
   main('--agent-message-bg', overRange(read['--agent-message-bg'], chatRange))
   main('--code-bg', overRange(read['--code-bg'], chatRange))

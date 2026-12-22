@@ -106,7 +106,7 @@ export function ThreadCard(props: {
     ]
   }
   return (
-    <section aria-label="Thread details" class={`${card} p-1.5 ${props.class ?? ''}`}>
+    <section data-ui="thread-card" aria-label="Thread details" class={`${card} p-1.5 ${props.class ?? ''}`}>
       <div class="flex min-h-7 flex-col justify-center pt-1 pb-1.5 pl-2.5" classList={{ 'pr-8': !panel(), 'pr-2.5': !!panel() }}>
         <h1 class="line-clamp-3 text-[14px] leading-5 font-semibold wrap-anywhere">{thread().title}</h1>
         <Show when={f().word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
@@ -210,7 +210,7 @@ export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onErr
     <div ref={full.root} class="relative" {...full.pointer}>
       <h1 class="sr-only">{thread().title}</h1>
       <button
-        data-ui="button"
+        data-ui="thread-card"
         type="button"
         aria-label="Thread details"
         aria-expanded={full.open()}

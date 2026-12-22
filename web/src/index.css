@@ -85,8 +85,6 @@
   --sidebar-border: var(--line);
   --sidebar-row-hover: color-mix(in oklab, var(--ink) 3%, transparent);
   --sidebar-row-selected: color-mix(in oklab, var(--ink) 4.5%, transparent);
-  --header-bg: var(--bg);
-  --header-border: var(--line);
   --chat-bg: var(--bg);
   --composer-bg: var(--raised);
   --composer-border: var(--line);
@@ -153,11 +151,6 @@
 [data-ui='timeline'] {
   position: relative;
   isolation: isolate;
-}
-
-[data-ui='header'] {
-  background-color: var(--header-bg);
-  border-color: var(--header-border);
 }
 
 [data-ui='composer'] {
@@ -534,4 +527,20 @@ input:focus-visible,
 [data-theme='dark'] .shiki,
 [data-theme='dark'] .shiki span {
   color: var(--shiki-dark);
+}
+
+@property --islands {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.under-islands {
+  --islands: 4rem;
+  mask-image: linear-gradient(to bottom, transparent calc(var(--islands) * 0.6), black var(--islands));
+  transition: --islands 200ms;
+}
+
+.under-islands.islands-away {
+  --islands: 0px;
 }

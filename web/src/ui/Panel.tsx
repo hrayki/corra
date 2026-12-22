@@ -43,7 +43,7 @@ export function SidePanel(props: { thread: string }) {
       style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
-      <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
+      <div class="flex h-[52px] max-md:h-[61px] shrink-0 items-center gap-1 border-b border-line px-3">
         <div
           role="tablist"
           aria-label="Side panel views"

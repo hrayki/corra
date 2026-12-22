@@ -134,7 +134,14 @@ test('a message stays exactly where it was sent, once, while the hub confirms it
 
 test('an answer that beats the news of its turn leaves the message in place', () =>
   withPage(async (page) => {
-    const below = async () => (await messageTop(page, 'first')) - (await messageTop(page, 'Reply a 12'))
+    const below = async () => {
+      await messageTop(page, 'first')
+      return page.evaluate(() => {
+        const top = (text: string) =>
+          [...document.querySelectorAll('*')].find((el) => !el.children.length && el.textContent === text)!.getBoundingClientRect().top
+        return top('first') - top('Reply a 12')
+      })
+    }
     await page.evaluate(() => window.threadFixture.sendPending('a', 'first'))
     const sent = await below()
     await page.evaluate(() => window.threadFixture.answerEarly('a', 'Early words'))
