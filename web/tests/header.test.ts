@@ -66,7 +66,16 @@ test('where a card has no room, the title floats over the chat, steps aside whil
   await withPage({ width: 900, height: 500 }, '?popout=1#/t/a', async (page) => {
     const title = page.getByRole('button', { name: 'Thread details' })
     const shown = () => title.evaluate((el) => getComputedStyle(el.closest('.absolute')!).opacity)
-    const scroll = (by: number) => page.locator('[data-ui="timeline"] .overflow-y-auto').evaluate((el, by) => void (el.scrollTop += by), by)
+    const chat = page.locator('[data-ui="timeline"] .overflow-y-auto')
+    const scroll = (by: number) =>
+      chat.evaluate(
+        (el, by) =>
+          new Promise<void>((done) => {
+            el.addEventListener('scroll', () => requestAnimationFrame(() => done()), { once: true })
+            el.scrollTop += by
+          }),
+        by,
+      )
     const settles = (opacity: string) =>
       page.waitForFunction(
         (o) => getComputedStyle(document.querySelector('[aria-label="Thread details"]')!.closest('.absolute')!).opacity === o,
@@ -74,6 +83,10 @@ test('where a card has no room, the title floats over the chat, steps aside whil
       )
     assert.equal(await shown(), '1')
     await page.locator('[data-ui="timeline"] .max-w-3xl').evaluate((el) => (el.style.minHeight = '3000px'))
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-ui="timeline"] .overflow-y-auto')!
+      return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+    })
     await scroll(-5000)
     await settles('1')
     await scroll(400)
