@@ -1,9 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, usageProviders, windowDurationMs, windowPace } from '../src/lib/usage.ts'
+import {
+  activeWindows,
+  formatReset,
+  formatUpdatedAgo,
+  limitColumns,
+  limitPools,
+  limitVerdict,
+  limitedNow,
+  usageProviders,
+  windowDurationMs,
+  windowPace,
+} from '../src/lib/usage.ts'
 import type { AgentKind } from '../src/proto/AgentKind.ts'
 import type { UsageHarness, UsageThread } from '../src/lib/usage.ts'
 import type { AgentUsage } from '../src/proto/AgentUsage.ts'
+import type { UsageWindow } from '../src/proto/UsageWindow.ts'
 
 const now = 1_775_880_000_000
 
@@ -84,7 +96,7 @@ test('the pace says where a window is heading in plain words', () => {
   assert.equal(over?.text, 'On pace to reach the limit in 1h 10m')
 
   const early = windowPace({ key: 'seven_day', label: 'Weekly', used_pct: 4, resets_at: now + 6.8 * 86_400_000, blocked: false }, now)
-  assert.equal(early?.text, 'On pace to reach the limit in 4d 19h')
+  assert.equal(early?.text, 'Too early to tell')
 
   const limited = windowPace({ key: 'five_hour', label: '5-hour', used_pct: 100, resets_at: now + 3600_000, blocked: true }, now)
   assert.equal(limited?.text, undefined)
@@ -110,10 +122,10 @@ test('the pace shows early with usage or elapsed time, but not in the first five
   assert.equal(justReset?.text, undefined)
 
   const fiveMinutesIn = windowPace(
-    { key: 'five_hour', label: '5-hour', used_pct: 10, resets_at: now + 5 * 3600_000 - 5 * 60_000, blocked: false },
+    { key: 'five_hour', label: '5-hour', used_pct: 40, resets_at: now + 5 * 3600_000 - 5 * 60_000, blocked: false },
     now,
   )
-  assert.equal(fiveMinutesIn?.text, 'On pace to reach the limit in 45m')
+  assert.equal(fiveMinutesIn?.text, 'On pace to reach the limit in 8m')
 })
 
 test('every harness window key gets a duration, including Codex primary, secondary and labelled keys', () => {
@@ -230,4 +242,74 @@ test('formatUpdatedAgo handles never checked and recent timestamps', () => {
   assert.equal(formatUpdatedAgo(0, now), 'Not checked yet')
   assert.equal(formatUpdatedAgo(now - 10_000, now), 'Updated just now')
   assert.equal(formatUpdatedAgo(now - 45_000, now), 'Updated 45s ago')
+})
+
+const HOUR = 3600_000
+const DAY = 24 * HOUR
+const win = (key: string, label: string, used_pct: number, left: number, blocked = false): UsageWindow => ({
+  key,
+  label,
+  used_pct,
+  resets_at: now + left,
+  blocked,
+})
+
+test('every harness lands in the same columns, and only a second pool of models gets its own name', () => {
+  const claude = [
+    win('five_hour', '5-hour', 62, HOUR),
+    win('seven_day', 'Weekly', 19, 5 * DAY),
+    win('seven_day_overage_included', 'Weekly (Fable)', 40, 5 * DAY),
+  ]
+  const gemini = [win('gemini-5h', 'Gemini · 5-hour', 13, 4 * HOUR), win('gemini-weekly', 'Gemini · Weekly', 67, 4 * DAY)]
+  const other = [win('3p-5h', 'Claude/GPT · 5-hour', 44, 2 * HOUR), win('3p-weekly', 'Claude/GPT · Weekly', 90, 2 * DAY)]
+  const go = [
+    win('five_hour', 'Go · 5-hour', 0, 5 * HOUR),
+    win('seven_day', 'Go · Weekly', 3, 6 * DAY),
+    win('monthly', 'Go · Monthly', 50, 26 * DAY),
+  ]
+  const codex = [win('primary', '5-hour', 0, 5 * HOUR), win('secondary', 'Weekly', 74, 4 * DAY)]
+  const shown = (windows: UsageWindow[]) =>
+    limitPools(windows, now).map((p) => [p.name, Object.fromEntries(Object.entries(p.cells).map(([head, w]) => [head, w.used_pct]))])
+
+  assert.deepEqual(limitColumns([...go, ...claude, ...gemini, ...codex], now), ['5-hour', 'Week', 'Month'])
+  assert.deepEqual(shown(claude), [
+    ['', { '5-hour': 62, Week: 19 }],
+    ['Fable', { Week: 40 }],
+  ])
+  assert.deepEqual(shown(gemini), [['', { '5-hour': 13, Week: 67 }]])
+  assert.deepEqual(shown([...gemini, ...other]), [
+    ['Gemini', { '5-hour': 13, Week: 67 }],
+    ['Claude/GPT', { '5-hour': 44, Week: 90 }],
+  ])
+  assert.deepEqual(shown(go), [['', { '5-hour': 0, Week: 3, Month: 50 }]])
+  assert.deepEqual(shown(codex), [['', { '5-hour': 0, Week: 74 }]])
+})
+
+test('the line under an agent names the limit that locks it out longest, and stays quiet on early noise', () => {
+  const says = (...windows: UsageWindow[]) => limitVerdict(windows, now)
+  assert.deepEqual(says(win('five_hour', '5-hour', 62, HOUR), win('seven_day', 'Weekly', 19, 5 * DAY)), { tone: 'plain', text: 'On track' })
+
+  const both = says(win('five_hour', '5-hour', 60, 4 * HOUR), win('seven_day', 'Weekly', 67, 4 * DAY + 19 * HOUR))
+  assert.equal(both.tone, 'warn')
+  assert.match(both.text, /^Week runs out in about 1d 2h, back \S+day$/)
+
+  const month = says(win('seven_day', 'Go · Weekly', 40, 6 * DAY), win('monthly', 'Go · Monthly', 50, 26 * DAY))
+  assert.match(month.text, /^Month runs out in about 4d, back \S+ \d+$/)
+
+  assert.deepEqual(says(win('five_hour', '5-hour', 13, 4.5 * HOUR)), { tone: 'plain', text: 'On track' })
+})
+
+test('a used up limit wins over a forecast, and the one that stops every model wins over one model’s', () => {
+  const says = (...windows: UsageWindow[]) => limitVerdict(windows, now)
+  const five = says(
+    win('five_hour', '5-hour', 100, HOUR, true),
+    win('seven_day', 'Weekly', 91, 5 * DAY),
+    win('seven_day_overage_included', 'Weekly (Fable)', 100, 5 * DAY, true),
+  )
+  assert.equal(five.tone, 'bad')
+  assert.match(five.text, /^5-hour limit used up, back at \d/)
+
+  const pool = says(win('gemini-weekly', 'Gemini · Weekly', 67, 4 * DAY), win('3p-weekly', 'Claude/GPT · Weekly', 100, 2 * DAY, true))
+  assert.equal(pool.tone, 'bad')
+  assert.match(pool.text, /^Claude\/GPT week used up, back \S+day$/)
 })
