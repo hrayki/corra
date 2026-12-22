@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -125,5 +125,37 @@ test('fork shows in the thread menu and on the timeline for the same threads', a
     } finally {
       await context.close()
     }
+  }
+})
+
+test('the side panel closes from the same spot it opens from', async () => {
+  for (const [viewport, route] of [
+    [{ width: 1440, height: 800 }, '#/t/a'],
+    [{ width: 1280, height: 800 }, '?popout=1#/t/a'],
+    [{ width: 900, height: 700 }, '#/t/a'],
+    [{ width: 390, height: 844 }, '#/t/a'],
+  ] as const) {
+    await withPage(viewport, route, async (page) => {
+      const open = page.getByRole('button', { name: 'Changes, files and terminal' })
+      const close = page.getByRole('button', { name: 'Close panel' })
+      const spot = async (button: Locator) => {
+        const box = (await button.locator('svg').boundingBox())!
+        return { x: box.x, y: box.y }
+      }
+      const { x, y } = await spot(open)
+      await page.mouse.click(x + 8, y + 8)
+      await close.waitFor()
+      assert.deepEqual(await spot(close), { x, y }, `moved at ${viewport.width} px`)
+      assert.equal(await open.count(), 0)
+      await page.mouse.click(x + 8, y + 8)
+      await close.waitFor({ state: 'detached' })
+      assert.deepEqual(await spot(open), { x, y })
+      await open.focus()
+      await page.keyboard.press('Enter')
+      await close.waitFor()
+      await page.keyboard.press('Enter')
+      await close.waitFor({ state: 'detached' })
+      assert.equal(await open.evaluate((el) => el === document.activeElement), true)
+    })
   }
 })

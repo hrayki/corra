@@ -1,6 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
 import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
@@ -11,7 +10,7 @@ import { liveStatus, state, synced } from '../lib/state'
 import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
-import { lastTab, panel, setPanel, windowWidth } from '../lib/panel'
+import { panel, setPanel, windowWidth } from '../lib/panel'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
@@ -21,6 +20,7 @@ import type { InputPart } from '../proto/InputPart'
 import { isCompactCommand, openRequest, type TurnView } from '../lib/timeline'
 import { askedFor } from './Requests'
 import { IconBtn, LazyPane } from './controls'
+import { PanelToggle } from './PanelToggle'
 import { Menu, type MenuItem } from './menus'
 import { ProviderIcon } from './icons'
 import { StatusMark } from './status'
@@ -410,7 +410,7 @@ export function ThreadPane(props: { id: string }) {
     <Show when={thread()} fallback={<Missing id={props.id} />}>
       <div class="relative flex min-h-0 flex-1">
         <div data-ui="chat" class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
-          <header data-ui="header" class="flex h-[52px] shrink-0 items-center gap-2 border-b px-3 sm:px-5">
+          <header data-ui="header" class="flex h-[52px] shrink-0 items-center gap-2 border-b px-3 sm:pl-5">
             <a
               href={href({ kind: 'home' })}
               aria-label="Back to threads"
@@ -529,21 +529,6 @@ export function ThreadPane(props: { id: string }) {
                 </IconBtn>
               )}
             </Show>
-            <button
-              data-ui="button"
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
-              classList={{ 'bg-ink/5 text-ink': !!panel() }}
-              aria-label="Changes, files and terminal"
-              aria-expanded={!!panel()}
-              title="Changes, files and terminal"
-              onClick={() => setPanel(panel() ? null : lastTab())}
-            >
-              <Show when={totals().n > 0}>
-                <span class="num font-mono text-[11.5px] text-ok">+{totals().a}</span>
-                <span class="num font-mono text-[11.5px] text-bad">−{totals().r}</span>
-              </Show>
-              <PanelRight size={16} />
-            </button>
             <Show when={showActions()}>
               <Menu
                 label="Thread actions"
@@ -553,6 +538,14 @@ export function ThreadPane(props: { id: string }) {
               >
                 <Ellipsis size={16} />
               </Menu>
+            </Show>
+            <Show when={!panel()}>
+              <PanelToggle>
+                <Show when={totals().n > 0}>
+                  <span class="num font-mono text-[11.5px] text-ok">+{totals().a}</span>
+                  <span class="num font-mono text-[11.5px] text-bad">−{totals().r}</span>
+                </Show>
+              </PanelToggle>
             </Show>
           </header>
           <Show when={find.open()}>
