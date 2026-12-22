@@ -365,7 +365,9 @@ function Steps(props: {
           />
         </div>
       </Show>
-      <Show when={props.current}>{props.render(props.entries[props.entries.length - 1])}</Show>
+      <Show when={props.current && props.entries[props.entries.length - 1]} keyed>
+        {(latest: Entry) => props.render(latest)}
+      </Show>
     </div>
   )
 }
@@ -870,7 +872,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     if (next) fetchDetail()
   }
   return (
-    <div data-ui="tool-call">
+    <div data-ui="tool-call" data-status={status()}>
       <button
         data-ui="button"
         class="flex w-full items-baseline gap-2 text-left text-[13px] leading-[1.5]"

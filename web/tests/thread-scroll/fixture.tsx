@@ -18,6 +18,7 @@ declare global {
       lengthenAsk(id: string, n: number): void
       unloadBefore(id: string, turn: string): void
       sendPending(id: string, text: string): void
+      step(id: string, status: 'running' | 'completed'): void
       answerEarly(id: string, text: string): void
       startPending(id: string): void
       steerPending(id: string): void
@@ -178,6 +179,11 @@ window.threadFixture = {
     const pid = ++pendingSerial
     const p = { id: pid, parts: [{ type: 'text' as const, text }], queued: false, client: `sent-${pid}`, at: Date.now() }
     setState('pending', id, (l) => [...(l ?? []), p])
+  },
+  step(id, status) {
+    const turn = state.views[id].turns.at(-1)!.id
+    const item = { id: 'step-1', type: 'tool_call' as const, name: 'Bash', input: { command: 'make' }, status }
+    take(id, { ...next(), kind: status === 'running' ? 'item_started' : 'item_completed', turn, item })
   },
   answerEarly(id, text) {
     const turn = state.pending[id][0].client

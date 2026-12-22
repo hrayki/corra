@@ -132,6 +132,20 @@ test('a message stays exactly where it was sent, once, while the hub confirms it
     assert.deepEqual(await seen('and this'), steered)
   }))
 
+test('a step opened while it runs is still open when it finishes', () =>
+  withPage(async (page) => {
+    await page.evaluate(() => {
+      window.threadFixture.sendPending('a', 'build it')
+      window.threadFixture.startPending('a')
+      window.threadFixture.step('a', 'running')
+    })
+    const row = page.locator('[data-ui="tool-call"]').last()
+    await row.locator('button').first().click()
+    await page.evaluate(() => window.threadFixture.step('a', 'completed'))
+    await row.and(page.locator('[data-status="completed"]')).waitFor()
+    assert.equal(await row.locator('button').first().getAttribute('aria-expanded'), 'true')
+  }))
+
 test('an answer that beats the news of its turn leaves the message in place', () =>
   withPage(async (page) => {
     const below = async () => {
