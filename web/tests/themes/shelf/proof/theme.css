@@ -1,4 +1,4 @@
-[data-theme-name='proof'] {
+:root {
   --round: 0.75;
   --bg: #0b1220;
   --panel: #111a2c;
@@ -30,10 +30,32 @@
   --code-bg: #08111d;
   --menu-bg: #142943;
   --dialog-bg: #1a304d;
-  --sidebar-wallpaper: linear-gradient(135deg, #2b6cb0, #0f766e 45%, #b45309);
-  --chat-wallpaper: url('./art.svg');
-  --wallpaper-dim: 0.8;
+  --card-bg: #12233bcc;
+  --art: url('./art.svg');
+  --art-position: 30% 70%;
+  --sidebar-veil: 0.75;
+  --text-veil: 0.8;
+  --edge-veil: 0.25;
   --glass-blur: 14px;
   --motion: 1;
   color-scheme: dark;
+}
+
+[data-ui='agent-message'] {
+  padding: 10px 14px;
+  border: 1px solid #2b4a6b;
+  border-radius: 14px;
+}
+
+[data-ui='art'] {
+  animation: proof-drift calc(12s * var(--motion)) linear infinite alternate;
+}
+
+@keyframes proof-drift {
+  from {
+    transform: scale(1.02);
+  }
+  to {
+    transform: scale(1.08);
+  }
 }

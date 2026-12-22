@@ -430,6 +430,7 @@ pub struct AppState {
     pub hub: HubRef,
     pub auth: AuthRef,
     pub data: std::path::PathBuf,
+    pub themes: Arc<crate::themes::Shelf>,
 }
 
 pub async fn state(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {

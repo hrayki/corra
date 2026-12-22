@@ -38,8 +38,11 @@ export function SidePanel(props: { thread: string }) {
   return (
     <aside
       data-ui="side-panel"
-      class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
-      classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
+      class="relative flex min-w-0 flex-col border-line max-md:flex-1 md:shrink-0 md:border-l"
+      classList={{
+        'bg-pane': !panelOverlays(),
+        'bg-bg md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays(),
+      }}
       style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />

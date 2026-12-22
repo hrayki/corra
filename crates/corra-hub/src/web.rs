@@ -10,10 +10,18 @@ use rust_embed::{Embed, EmbeddedFile};
 #[allow_missing = true]
 struct Assets;
 
-pub fn csp() -> String {
-    let directives: Vec<String> = serde_json::from_str(include_str!("../../../web/csp.json"))
-        .expect("web/csp.json is a list of directives");
+fn policy(file: &str) -> String {
+    let directives: Vec<String> =
+        serde_json::from_str(file).expect("a policy file is a list of directives");
     directives.join("; ")
+}
+
+pub fn csp() -> String {
+    policy(include_str!("../../../web/csp.json"))
+}
+
+fn scene_csp() -> String {
+    policy(include_str!("../../../web/csp-scene.json"))
 }
 
 pub fn build() -> Option<String> {
@@ -121,6 +129,16 @@ fn serve_file(file: EmbeddedFile, mime: &str, cache: &str) -> Response {
 
 pub async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    let mut res = asset(path);
+    if path == "scene.html" {
+        let policy = HeaderValue::from_str(&scene_csp()).expect("a valid header");
+        res.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    res
+}
+
+fn asset(path: &str) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     if let Some(file) = Assets::get(path) {
         let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -131,7 +149,7 @@ pub async fn static_handler(uri: Uri) -> Response {
         };
         return serve_file(file, mime.as_ref(), cache);
     }
-    let api = ["dist/", "git/", "runner", "auth/", "app"];
+    let api = ["dist/", "git/", "runner", "auth/", "app", "themes"];
     if path.contains('.') || api.iter().any(|p| path.starts_with(p)) {
         return StatusCode::NOT_FOUND.into_response();
     }

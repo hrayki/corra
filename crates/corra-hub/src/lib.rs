@@ -33,6 +33,7 @@ pub mod session_files;
 pub mod shrink;
 pub mod starting;
 pub mod storage;
+pub mod themes;
 pub mod timestamps;
 pub mod tools;
 pub mod tunnels;
@@ -110,6 +111,7 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
         hub,
         auth,
         data: opts.data.clone(),
+        themes: std::sync::Arc::new(themes::Shelf::new(&opts.data)),
     };
     Ok(Built {
         router: routes().with_state(state.clone()),
@@ -140,6 +142,8 @@ fn routes() -> Router<AppState> {
         .route("/download/{ticket}", get(downloads::serve))
         .route("/media/{thread}", get(files::media))
         .route("/blob/{sha256}", get(files::blob))
+        .route("/themes", get(themes::list))
+        .route("/themes/{id}/{version}/{file}", get(themes::file))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
         .route("/runner/chunks/{thread}", post(files::missing))

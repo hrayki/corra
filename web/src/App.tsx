@@ -16,7 +16,7 @@ import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
 import { lazyPart } from './lib/version'
-import './lib/theme'
+import { takeOffTheme, theme } from './lib/theme'
 import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './lib/layout'
 
 import './lib/typeto'
@@ -25,6 +25,7 @@ import './lib/notify'
 import { href } from './lib/route'
 import { pressed, useKeys } from './lib/keymap'
 
+const Scene = lazy(lazyPart(() => import('./ui/Scene')))
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
 const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
@@ -93,8 +94,19 @@ function Main() {
     setPaletteOpen((v) => !v)
     return true
   })
+  useKeys('global', (e) => {
+    if (e.code !== 'KeyC' || !e.altKey || !(e.ctrlKey || e.metaKey) || e.getModifierState('AltGraph')) return false
+    takeOffTheme()
+    return true
+  })
   return (
-    <div class="flex h-full">
+    <div class="isolate flex h-full">
+      <div data-ui="art" aria-hidden="true" />
+      <Show when={theme().scene}>
+        <LazyPane what="the theme's scene" class="hidden">
+          <Scene />
+        </LazyPane>
+      </Show>
       <PictureViewer />
       <ContextMenuHost />
       <ToastHost />
@@ -149,7 +161,15 @@ function Main() {
           />
         </div>
       </div>
-      <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' && !poppedOut() }}>
+      <main
+        data-page={r().kind}
+        class="flex min-w-0 flex-1 flex-col"
+        classList={{
+          page: r().kind !== 'thread',
+          wide: r().kind === 'usage' || r().kind === 'settings',
+          'max-md:hidden': r().kind === 'home' && !poppedOut(),
+        }}
+      >
         <div classList={{ 'md:hidden': !sidebarCollapsed() && !poppedOut() }}>
           <HubNote />
         </div>

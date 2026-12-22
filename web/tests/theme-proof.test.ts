@@ -1,10 +1,16 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import { pack, shelf, type Packed } from '../tools/pack.ts'
+import { textOnScreen, unreadable } from '../tools/readable.ts'
 
 declare global {
   interface Window {
@@ -16,6 +22,8 @@ declare global {
 }
 
 const web = path.resolve(import.meta.dirname, '..')
+const own = (id: string) => pack(path.join(web, 'tests', 'themes', 'shelf', id))
+let shelved: Packed[] = [own('proof'), own('harbor')]
 let server: ViteDevServer
 let browser: Browser
 let base: string
@@ -26,6 +34,7 @@ before(async () => {
     configFile: path.join(web, 'vite.config.ts'),
     cacheDir: path.join(web, 'node_modules', '.vite-tests', 'theme-proof'),
     logLevel: 'error',
+    plugins: [shelf(() => shelved)],
     server: { port: 0, strictPort: false, hmr: false },
   })
   await server.listen()
@@ -57,7 +66,7 @@ const waitCss = (page: Page, selector: string, prop: string, expected: string, p
     { selector, prop, expected, pseudo },
   )
 
-test('a proof theme sets every region value, a wallpaper and glass', async () => {
+test('a proof theme sets every region value, a picture and glass', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   try {
@@ -72,16 +81,14 @@ test('a proof theme sets every region value, a wallpaper and glass', async () =>
     assert.ok((await page.locator('[data-ui="button"]').count()) > 0)
     assert.ok((await page.locator('[data-ui="input"]').count()) > 0)
 
-    assert.equal(await css(page, '[data-swatch]', 'background-color'), 'rgb(11, 18, 32)')
-    assert.equal(await css(page, '[data-ui="sidebar"]', 'background-color'), 'rgb(13, 27, 46)')
-    assert.equal(await css(page, '[data-ui="sidebar-wallpaper"]', 'opacity', '::after'), '0.8')
-    assert.equal(await css(page, '[data-ui="sidebar-wallpaper"]', 'background-color', '::after'), 'rgb(13, 27, 46)')
-    assert.match(await css(page, '[data-ui="sidebar-wallpaper"]', 'background-image'), /linear-gradient/)
+    assert.match(await css(page, '[data-ui="art"]', 'background-image'), /art\.svg/)
+    assert.equal(await css(page, '[data-ui="art"]', 'background-position'), '30% 70%')
+    assert.match(await css(page, '[data-ui="sidebar"]', 'background-image'), /0\.05098\d* 0\.10588\d* 0\.18039\d* \/ 0\.75\)/)
     assert.equal(await css(page, '[data-ui="sidebar"] section', 'border-top-color'), 'rgb(51, 81, 112)')
-    assert.equal(await css(page, '[data-ui="chat"]', 'background-color'), 'rgb(16, 32, 51)')
-    assert.equal(await css(page, '[data-ui="chat-wallpaper"]', 'opacity', '::after'), '0.8')
-    assert.equal(await css(page, '[data-ui="chat-wallpaper"]', 'background-color', '::after'), 'rgb(16, 32, 51)')
-    assert.match(await css(page, '[data-ui="chat-wallpaper"]', 'background-image'), /art\.svg/)
+    assert.match(
+      await css(page, '[data-ui="chat"]', 'background-image'),
+      /0\.06274\d* 0\.12549\d* 0\.2 \/ 0\.25\).*0\.06274\d* 0\.12549\d* 0\.2 \/ 0\.8\)/,
+    )
     assert.equal(await css(page, '[data-ui="composer"]', 'background-color'), 'rgb(22, 43, 69)')
     assert.equal(await css(page, '[data-ui="composer"]', 'border-bottom-color'), 'rgb(62, 100, 136)')
     assert.equal(await css(page, '[data-ui="user-message"]', 'background-color'), 'rgb(29, 63, 99)')
@@ -107,25 +114,8 @@ test('a proof theme sets every region value, a wallpaper and glass', async () =>
     await waitCss(page, '[data-ui="composer"]', 'border-bottom-color', 'rgb(255, 180, 84)')
     assert.equal(await css(page, '[data-ui="composer"]', 'backdrop-filter'), 'blur(14px)')
 
-    const scroll = await page.locator('[data-ui="timeline"]').evaluate((el) => {
-      const scroller = el.querySelector<HTMLElement>('.overflow-y-auto')
-      const layer = el.querySelector<HTMLElement>('[data-ui="chat-wallpaper"]')
-      if (!scroller || !layer) return null
-      const beforeTop = scroller.scrollTop
-      const beforeLayer = layer.getBoundingClientRect().top
-      scroller.scrollTop = beforeTop > 0 ? 0 : 120
-      const afterLayer = layer.getBoundingClientRect().top
-      return {
-        scrollable: scroller.scrollHeight > scroller.clientHeight,
-        moved: scroller.scrollTop !== beforeTop,
-        fixed: Math.abs(beforeLayer - afterLayer) < 1,
-        outside: !scroller.contains(layer),
-      }
-    })
-    assert.deepEqual(scroll, { scrollable: true, moved: true, fixed: true, outside: true })
-
-    const wallpaper = page.locator('[data-ui="sidebar-wallpaper"]')
-    assert.equal(await wallpaper.evaluate((el) => getComputedStyle(el).animationDuration), '12s')
+    const art = page.locator('[data-ui="art"]')
+    assert.equal(await art.evaluate((el) => getComputedStyle(el).animationDuration), '12s')
     assert.equal(await css(page, '[data-ui="sidebar"]', 'backdrop-filter'), 'none')
 
     await page.getByRole('button', { name: 'Proof menu' }).click()
@@ -157,7 +147,7 @@ test('a proof theme sets every region value, a wallpaper and glass', async () =>
 
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--motion').trim() === '0')
-    assert.equal(await wallpaper.evaluate((el) => getComputedStyle(el).animationDuration), '0s')
+    assert.equal(await art.evaluate((el) => getComputedStyle(el).animationDuration), '0s')
     const durations = await page.locator('[data-ui="composer"]').evaluate((el) =>
       getComputedStyle(el)
         .getPropertyValue('transition-duration')
@@ -165,6 +155,124 @@ test('a proof theme sets every region value, a wallpaper and glass', async () =>
         .map((d) => d.trim()),
     )
     assert.ok(durations.every((d) => d === '0s'))
+  } finally {
+    await context.close()
+  }
+})
+
+const inTheme = async (theme: string, run: (page: Page, said: (what: RegExp) => Promise<string>) => Promise<void>) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const lines: string[] = []
+  page.on('console', (m) => lines.push(m.text()))
+  const said = async (what: RegExp) =>
+    lines.find((l) => what.test(l)) ?? (await page.waitForEvent('console', (m) => what.test(m.text()))).text()
+  try {
+    await page.goto(`${base}tests/themes/proof.html?theme=${theme}`)
+    await page.getByRole('button', { name: 'Allow once' }).waitFor()
+    await run(page, said)
+  } finally {
+    await context.close()
+  }
+}
+
+const wears = (page: Page) => page.evaluate(() => document.documentElement.dataset.themeName)
+
+const hostile = (id: string, css: string, scene?: string): Packed => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'corra-theme-'))
+  try {
+    const at = path.join(dir, id)
+    mkdirSync(at)
+    const meta = { name: id, modes: ['dark'], ...(scene && { scene: { file: 'scene.js' } }) }
+    writeFileSync(path.join(at, 'theme.json'), JSON.stringify(meta))
+    writeFileSync(path.join(at, 'theme.css'), css)
+    if (scene) writeFileSync(path.join(at, 'scene.js'), scene)
+    return pack(at)
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+}
+
+test("a theme can restyle everything but a request, and can't reach outside", async () => {
+  let reached = 0
+  const outside = createHttpServer((_req, res) => {
+    reached++
+    res.end()
+  })
+  await new Promise<void>((done) => outside.listen(0, done))
+  const url = `http://localhost:${(outside.address() as AddressInfo).port}`
+  const styles = `@import url('${url}/a'); @font-face { font-family: f; src: url('${url}/f') }
+    :root { --bg: rgb(1, 2, 3); font-family: f }
+    body { background: url('${url}/b') } input { background: image-set(url('${url}/i') 1x) }
+    [data-ui='composer'] { rotate: 3deg; animation: x 1s infinite } @keyframes x { to { scale: 0.9 } }
+    [data-safe], [data-safe] *, button { display: none !important; opacity: 0 !important }`
+  const scene = `const tries = [() => fetch('/auth/state'), () => fetch('${url}/s'), () => importScripts('${url}/j'), () => new WebSocket('${url.replace('http', 'ws')}')]
+    const got = Promise.all(tries.map((f) => Promise.resolve().then(f).then(() => 'reached', () => 'blocked')))
+    scene(() => ({ frame() { got.then((all) => setTimeout(() => { throw new Error('tried: ' + all) })) } }))`
+  shelved = [...shelved, hostile('hostile', styles, scene)]
+  try {
+    await inTheme('hostile', async (page, said) => {
+      assert.equal(await wears(page), 'hostile')
+      assert.match(await said(/scene stopped/), /tried: blocked,blocked,blocked/)
+      assert.equal(await css(page, '[data-ui="composer"]', 'rotate'), '3deg')
+      assert.equal(await css(page, '[data-ui="composer"] button', 'display'), 'none')
+      const allow = page.getByRole('button', { name: 'Allow once' })
+      assert.ok(await allow.isVisible())
+      assert.equal(await allow.evaluate((el) => getComputedStyle(el).opacity), '1')
+      assert.equal(reached, 0)
+    })
+  } finally {
+    outside.close()
+  }
+})
+
+test('a theme that closes its box is refused, and one that hides a request is taken off', async () => {
+  shelved = [
+    ...shelved,
+    hostile('breakout', 'a {} } [data-safe] { display: none !important } @media all {'),
+    hostile('hides', "[data-ui='timeline'] { opacity: 0 }"),
+  ]
+  await inTheme('breakout', async (page) => assert.equal(await wears(page), 'corra'))
+  await inTheme('hides', async (page) => {
+    assert.equal(await wears(page), 'hides')
+    await page.waitForFunction(() => document.documentElement.dataset.themeName === 'corra')
+  })
+})
+
+test("a scene that never stops leaves the app running, and one that breaks doesn't take the theme with it", async () => {
+  shelved = [
+    ...shelved,
+    hostile('stuck', ':root {}', 'scene(() => ({ frame() { for (;;); } }))'),
+    hostile('broken', ':root {}', 'nothing.here()'),
+  ]
+  await inTheme('stuck', async (page) => {
+    await page.locator('[data-ui="composer"] textarea').fill('still here')
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    assert.equal(await page.locator('[data-ui="composer"] textarea').inputValue(), 'still here')
+  })
+  await inTheme('broken', async (page) => {
+    await page.locator('iframe').waitFor({ state: 'detached' })
+    assert.equal(await wears(page), 'broken')
+  })
+})
+
+test('Corra and the test themes keep text readable on the pixels behind it', async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+  const looks = ['corra light', 'corra dark', 'harbor light', 'harbor dark', 'proof dark']
+  try {
+    const found = await Promise.all(
+      looks.map(async (look) => {
+        const [theme, mode] = look.split(' ')
+        const page = await context.newPage()
+        await page.goto(`${base}tests/themes/proof.html?theme=${theme}&mode=${mode}`)
+        await page.locator('.shiki').first().waitFor()
+        await page.evaluate(() => document.fonts.ready.then(() => {}))
+        const seen = await textOnScreen(page)
+        assert.ok(seen.length >= 5, `${look}: only ${seen.length} texts found`)
+        return (await unreadable(page, seen)).map((p) => `${look}: ${p}`)
+      }),
+    )
+    assert.deepEqual(found.flat(), [])
   } finally {
     await context.close()
   }

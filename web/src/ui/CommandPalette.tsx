@@ -14,7 +14,7 @@ import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
-import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
+import { choice, putOn, setChoice, takeOffTheme, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
 import { threadActions } from './actions'
 import { pushToast } from '../lib/toast'
@@ -95,10 +95,20 @@ export function CommandPalette() {
         icon: 'theme',
         run: () => {
           const all = themes()
-          pickTheme(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length].id)
+          putOn(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length])
         },
       },
     ]
+    if (theme().id !== 'corra') {
+      actions.push({
+        id: 'act:plain',
+        section: 'Actions',
+        label: 'Back to the Corra theme',
+        hint: keyLabel('mod+alt+c'),
+        icon: 'theme',
+        run: takeOffTheme,
+      })
+    }
     if (theme().modes.length > 1) {
       actions.push({
         id: 'act:mode',

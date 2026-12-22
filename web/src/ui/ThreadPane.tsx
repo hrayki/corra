@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
-import { state, synced } from '../lib/state'
+import { liveStatus, state, synced } from '../lib/state'
+import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
 import { besideChat, panel, setPanel } from '../lib/panel'
 import { threadFacts } from '../lib/threadFacts'
@@ -79,6 +80,13 @@ export function ThreadPane(props: { id: string }) {
     const last = view()?.turns.at(-1)
     return !!starts() || (!!last && unanswered(last))
   }
+
+  createEffect(
+    on(
+      () => !!view() && props.id,
+      (id) => id && onCleanup(opens(id)),
+    ),
+  )
 
   let scroller!: HTMLDivElement
   const [stick, setStick] = createSignal(true)
@@ -333,7 +341,12 @@ export function ThreadPane(props: { id: string }) {
   return (
     <Show when={thread()} fallback={<Missing id={props.id} />}>
       <div class="relative flex min-h-0 flex-1">
-        <div data-ui="chat" class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
+        <div
+          data-ui="chat"
+          data-status={liveStatus(thread()!)}
+          class="flex min-w-0 flex-1 flex-col"
+          classList={{ 'max-md:hidden': !!panel() }}
+        >
           <Show when={find.open()}>
             <FindBar find={find} />
           </Show>
@@ -356,7 +369,6 @@ export function ThreadPane(props: { id: string }) {
             </a>
           </Show>
           <div data-ui="timeline" class="relative min-h-0 flex-1">
-            <div data-ui="chat-wallpaper" aria-hidden="true" />
             <div
               ref={scroller}
               onScroll={onScroll}
@@ -502,7 +514,7 @@ export function ThreadPane(props: { id: string }) {
           <LazyPane
             what="the side panel"
             onClose={() => setPanel(null)}
-            class="w-80 shrink-0 border-l border-line bg-bg max-md:fixed max-md:inset-0 max-md:z-30 max-md:w-full"
+            class="w-80 shrink-0 border-l border-line bg-bg md:bg-pane max-md:fixed max-md:inset-0 max-md:z-30 max-md:w-full"
           >
             <SidePanel thread={props.id} />
           </LazyPane>

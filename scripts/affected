@@ -12,7 +12,7 @@ REACH = [
     (r"(crates|machines|\.cargo|\.config)/.*|Cargo\.(toml|lock)|rust-toolchain\.toml", RUST),
     (r"helpers/modal/testdata/.*", ("modal", *RUST)),
     (r"helpers/modal/.*", ("modal", "rust-lint")),
-    (r"web/csp\.json", ("web", "desktop", *RUST)),
+    (r"web/csp(-scene)?\.json", ("web", "desktop", *RUST)),
     (r"web/tests/.*|web/\.[^/]+|web/tsconfig[^/]*\.json", ("web",)),
     (r"web/.*", ("web", "desktop", "rust-test")),
     (r"desktop/src/shared/.*", ("desktop", "web")),

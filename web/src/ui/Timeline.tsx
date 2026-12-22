@@ -44,6 +44,7 @@ import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
+import { arrives } from '../lib/arrived'
 import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
 import { errorText } from '../lib/action'
@@ -553,6 +554,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
         <Thumbs parts={props.turn.input} class="mb-1" />
         <Show when={texts().length}>
           <div
+            ref={(el) => arrives(el, props.turn.outcome ? undefined : props.thread, props.turn.id, 'sent')}
             data-ui="user-message"
             class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
           >
@@ -710,7 +712,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         )}
       </Match>
       <Match when={b().type === 'agent_message'}>
-        <div data-ui="agent-message">
+        <div data-ui="agent-message" ref={(el) => arrives(el, props.ended ? undefined : props.thread, props.item.id, 'reply')}>
           <Markdown
             text={props.item.live ?? (b() as { text: string }).text}
             thread={props.thread}
@@ -737,7 +739,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         <AgentRow thread={props.thread} item={props.item} kids={props.kids} cwd={props.cwd} />
       </Match>
       <Match when={b().type === 'tool_call'}>
-        <ToolRow thread={props.thread} item={props.item} kids={props.kids} cwd={props.cwd} />
+        <ToolRow thread={props.thread} item={props.item} kids={props.kids} cwd={props.cwd} ended={props.ended} />
       </Match>
       <Match when={b().type === 'todos'}>
         <div class="space-y-1 py-0.5">
@@ -849,7 +851,7 @@ function Reasoning(props: { item: ItemView }) {
   )
 }
 
-function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, ItemView[]>; cwd?: string }) {
+function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, ItemView[]>; cwd?: string; ended?: boolean }) {
   const [open, setOpen] = createSignal(false)
   const [loadingDetail, setLoadingDetail] = createSignal(false)
   const [detailErr, setDetailErr] = createSignal('')
@@ -872,7 +874,11 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     if (next) fetchDetail()
   }
   return (
-    <div data-ui="tool-call" data-status={status()}>
+    <div
+      data-ui="tool-call"
+      data-status={status()}
+      ref={(el) => arrives(el, props.ended ? undefined : props.thread, props.item.id, 'step')}
+    >
       <button
         data-ui="button"
         class="flex w-full items-baseline gap-2 text-left text-[13px] leading-[1.5]"

@@ -596,7 +596,6 @@ export function Sidebar() {
 
   return (
     <aside data-ui="sidebar" class="flex h-full w-full flex-col">
-      <div data-ui="sidebar-wallpaper" aria-hidden="true" />
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
         <a href={href({ kind: 'home' })} aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
           <img src="/favicon.svg" alt="" class="size-6" />
@@ -690,7 +689,7 @@ export function Sidebar() {
               aria-expanded={settledShown()}
               onClick={() => setSettledOpen(!settledOpen())}
             >
-              <span class="truncate">Settled</span> <span class="num shrink-0 text-faint">{settled().length}</span>
+              <span class="truncate">Settled</span> <span class="num shrink-0">{settled().length}</span>
               <ChevronUp size={13.5} class="shrink-0 transition-transform duration-100" classList={{ 'rotate-180': settledOpen() }} />
             </button>
           </Show>
@@ -876,6 +875,7 @@ function Row(props: {
     <a
       href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
+      data-status={shown()}
       data-selected={props.active ? 'true' : undefined}
       {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
       aria-current={props.active ? 'page' : undefined}

@@ -1,3 +1,4 @@
+@layer guard, theme, base, components, utilities;
 @import 'tailwindcss';
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
@@ -17,6 +18,7 @@
 
 @theme inline {
   --color-bg: var(--bg);
+  --color-pane: rgb(from var(--bg) r g b / calc(1 - (1 - var(--text-veil)) * 0.4));
   --color-scrim: light-dark(rgb(from var(--ink) r g b / 0.25), rgb(0 0 0 / 0.5));
   --color-panel: var(--panel);
   --color-raised: var(--raised);
@@ -96,57 +98,93 @@
   --code-bg: var(--panel);
   --menu-bg: var(--raised);
   --dialog-bg: var(--raised);
-  --sidebar-wallpaper: none;
-  --chat-wallpaper: none;
-  --wallpaper-dim: 0;
+  --card-bg: var(--raised);
+  --art: none;
+  --art-position: 50% 50%;
+  --sidebar-veil: 1;
+  --text-veil: 1;
+  --edge-veil: 1;
   --glass-blur: none;
   --motion: 1;
+}
+
+@layer guard {
+  [data-safe] {
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+}
+
+[data-ui='art'] {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--art) var(--art-position) / cover no-repeat;
+}
+
+[data-ui='scene'] {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  color-scheme: light;
+}
+
+[data-ui='scene'][data-layer='front'] {
+  z-index: 30;
 }
 
 [data-ui='sidebar'] {
   position: relative;
   isolation: isolate;
-  background-color: var(--sidebar-bg);
+  --raised: var(--card-bg);
+  --under-text: rgb(from var(--sidebar-bg) r g b / var(--sidebar-veil));
+  background-image: linear-gradient(
+    var(--under-text) 6.5rem,
+    rgb(from var(--sidebar-bg) r g b / calc(var(--sidebar-veil) * var(--sidebar-veil))) 10rem calc(100% - 7rem),
+    var(--under-text) calc(100% - 3.5rem)
+  );
   color: var(--sidebar-text);
 }
 
-[data-ui='sidebar-wallpaper'],
-[data-ui='chat-wallpaper'] {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
+main {
+  --raised: var(--card-bg);
 }
 
-[data-ui='sidebar-wallpaper'] {
-  background-image: var(--sidebar-wallpaper);
+main.wide {
+  --column: 32rem;
 }
 
-[data-ui='chat-wallpaper'] {
-  background-image: var(--chat-wallpaper);
-}
-
-[data-ui='sidebar-wallpaper']::after,
-[data-ui='chat-wallpaper']::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  opacity: var(--wallpaper-dim);
-}
-
-[data-ui='sidebar-wallpaper']::after {
-  background-color: var(--sidebar-bg);
-}
-
-[data-ui='chat-wallpaper']::after {
-  background-color: var(--chat-bg);
-}
-
+main.page,
 [data-ui='chat'] {
-  background-color: var(--chat-bg);
+  --edge: rgb(from var(--chat-bg) r g b / var(--edge-veil));
+  --middle: rgb(from var(--chat-bg) r g b / var(--text-veil));
+  --veiled: calc(var(--text-veil) - var(--edge-veil));
+  --outer: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.16));
+  --half: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.5));
+  --inner: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.84));
+  --side: calc(50% - var(--column, 25rem));
+  background-image: linear-gradient(
+    90deg,
+    var(--edge),
+    var(--outer) calc(var(--side) * 0.25),
+    var(--half) calc(var(--side) * 0.5),
+    var(--inner) calc(var(--side) * 0.75),
+    var(--middle) var(--side),
+    var(--middle) calc(100% - var(--side)),
+    var(--inner) calc(100% - var(--side) * 0.75),
+    var(--half) calc(100% - var(--side) * 0.5),
+    var(--outer) calc(100% - var(--side) * 0.25),
+    var(--edge)
+  );
+}
+
+[data-ui='message-list'] {
+  background-color: rgb(from var(--card-bg) r g b / min(0.9, (1 - var(--edge-veil)) * 2));
 }
 
 [data-ui='timeline'] {

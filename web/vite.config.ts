@@ -16,6 +16,7 @@ export default defineConfig({
       '/upload': hub,
       '/media': hub,
       '/blob': hub,
+      '/themes': hub,
     },
   },
   build: { target: 'es2023', sourcemap: false, assetsInlineLimit: 0 },

@@ -95,7 +95,6 @@ export function Strip() {
   }
   return (
     <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
-      <div data-ui="sidebar-wallpaper" aria-hidden="true" />
       <div class="flex shrink-0 flex-col items-center gap-0.5 py-2.5">
         <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-9 items-center justify-center rounded-lg">
           <img src="/favicon.svg" alt="" class="size-[22px]" />

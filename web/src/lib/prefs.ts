@@ -1,3 +1,4 @@
+import { isShelfTheme, type ShelfTheme } from '../themes/index.ts'
 import type { OmarchyTheme } from '../../../desktop/src/shared/bridge.ts'
 
 const PREFIX = 'corra:'
@@ -109,6 +110,7 @@ export const prefs = {
   token: (hub: string) => optional(hub ? `token:${hub}` : 'token'),
   theme: pref<ThemeChoice>('theme', oneOf(MODES), 'auto', text),
   themeName: pref('theme-name', text, '', text),
+  worn: pref<ShelfTheme | null>('worn-theme', json(isShelfTheme), null, JSON.stringify),
   omarchy: pref<OmarchyTheme | null>('omarchy', json(isOmarchy), null, JSON.stringify),
   draft: (key: string) => pref('draft:' + key, text, '', text),
   sending: (key: string) => pref<Sending[]>('sending:' + key, json(isSending), [], JSON.stringify),

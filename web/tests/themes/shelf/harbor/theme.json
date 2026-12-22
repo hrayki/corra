@@ -1,0 +1,26 @@
+{
+  "name": "Harbor",
+  "modes": ["light", "dark"],
+  "swatches": {
+    "light": {
+      "bg": "#f7f9fb",
+      "panel": "#eef2f6",
+      "raised": "#ffffff",
+      "line": "#d5dde6",
+      "ink": "#14202b",
+      "mute": "#46576a",
+      "faint": "#6f8093",
+      "accent": "#1f6feb"
+    },
+    "dark": {
+      "bg": "#0d151c",
+      "panel": "#121c25",
+      "raised": "#17232e",
+      "line": "#2a3a49",
+      "ink": "#dde6ee",
+      "mute": "#a9b8c6",
+      "faint": "#7d8d9c",
+      "accent": "#58a6ff"
+    }
+  }
+}

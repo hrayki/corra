@@ -99,7 +99,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
   }
 
   return (
-    <div class="flex h-full items-center justify-center bg-bg p-6 text-ink">
+    <div data-safe class="flex h-full items-center justify-center bg-bg p-6 text-ink">
       <div class="w-full max-w-sm">
         <div class="mb-6 flex items-center justify-between">
           <div class="flex items-center gap-2.5">

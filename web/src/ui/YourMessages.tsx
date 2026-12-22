@@ -24,36 +24,34 @@ function follow(list: () => HTMLElement | undefined, props: Props) {
   )
 }
 
-export function MessageList(props: Props & { class?: string }) {
+export function MessageList(props: Props) {
   let list: HTMLElement | undefined
   follow(() => list, props)
   return (
-    <nav
-      ref={list}
-      aria-label="Your messages"
-      class={`no-scrollbar relative min-h-0 overflow-y-auto py-3 pr-4 ${fade} ${props.class ?? ''}`}
-    >
-      <For each={props.said}>
-        {(s) => (
-          <button
-            data-ui="button"
-            type="button"
-            aria-current={s.item === props.now ? 'true' : undefined}
-            title={s.text}
-            class="group/said flex h-7 w-full min-w-0 items-center gap-2.5 text-left text-[12.5px]"
-            classList={{
-              'font-medium text-ink': s.item === props.now,
-              'text-mute hover:text-ink': s.item !== props.now,
-              pulse: s.item === props.going,
-            }}
-            onClick={() => props.onPick(s)}
-          >
-            <Tick now={s.item === props.now} />
-            <span class="min-w-0 truncate">{s.text}</span>
-          </button>
-        )}
-      </For>
-    </nav>
+    <div data-ui="message-list" class="-ml-1 flex min-h-0 flex-col rounded-xl pl-2.5">
+      <nav ref={list} aria-label="Your messages" class={`no-scrollbar relative min-h-0 overflow-y-auto py-3 pr-4 ${fade}`}>
+        <For each={props.said}>
+          {(s) => (
+            <button
+              data-ui="button"
+              type="button"
+              aria-current={s.item === props.now ? 'true' : undefined}
+              title={s.text}
+              class="group/said flex h-7 w-full min-w-0 items-center gap-2.5 text-left text-[12.5px]"
+              classList={{
+                'font-medium text-ink': s.item === props.now,
+                'text-mute hover:text-ink': s.item !== props.now,
+                pulse: s.item === props.going,
+              }}
+              onClick={() => props.onPick(s)}
+            >
+              <Tick now={s.item === props.now} />
+              <span class="min-w-0 truncate">{s.text}</span>
+            </button>
+          )}
+        </For>
+      </nav>
+    </div>
   )
 }
 
@@ -69,13 +67,18 @@ export function MessageTicks(props: Props & { peek: Peek }) {
   let list: HTMLElement | undefined
   follow(() => list, props)
   return (
-    <div ref={(el) => props.peek.root(el)} class="relative flex min-h-0 w-fit flex-col" {...props.peek.pointer}>
+    <div
+      ref={(el) => props.peek.root(el)}
+      data-ui="message-list"
+      class="relative -ml-1 flex min-h-0 w-fit flex-col rounded-xl pl-2.5"
+      {...props.peek.pointer}
+    >
       <button
         data-ui="button"
         type="button"
         aria-label="Your messages"
         aria-expanded={props.peek.open()}
-        class="flex min-h-0 flex-col rounded-lg pr-6"
+        class="flex min-h-0 flex-col rounded-lg pr-2.5"
         onClick={() => props.peek.toggle()}
       >
         <span ref={list} class={`relative min-h-0 overflow-y-hidden py-3 ${fade}`}>
