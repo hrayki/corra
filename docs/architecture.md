@@ -190,11 +190,12 @@ seconds, and `corra-runner unpair` stops it for good.
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Pairing the same computer again
 (matched by its `computer_id`, or the token it already had) reuses its machine, project and threads, keeps its settings
-and replaces its token; one removed in Settings › Machines is destroyed, so pairing it again makes a fresh one. Threads Desktop starts on it
-while the hub is away join its own project. Agents use that computer's own installs and logins unless "Use the hub's
-agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
-nor the shared skills, unless "Apply Corra's setup on this computer" is on for it; the shared rules and the settings an
-agent takes per session reach Corra's threads either way.
+and replaces its token; one removed in Settings › Machines is destroyed, so pairing it again makes a fresh one. Threads
+Desktop starts on it while the hub is away join its own project. Agents use that computer's own installs and logins
+unless "Use the hub's agent logins" is on for it in Settings. With "Apply Corra's setup on this computer" off, Corra
+clones the repos of the projects that run there and, when the computer has mise, installs the tools those repos' own
+mise files name; a project's own tools, packages and script and the shared skills wait until it's on. The shared rules
+and the settings an agent takes per session reach Corra's threads either way.
 
 ### The phone
 
@@ -218,7 +219,8 @@ like `node@22`), the system packages it installs with apt, an optional setup scr
 hub keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
 the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
 waits until it's done. A paired computer applies a project's setup the first time a thread of that project starts after
-it connects: its repos always, and the rest only while "Apply Corra's setup on this computer" is on for it.
+it connects: its repos and the tools their own mise files name always, and the rest only while "Apply Corra's setup on
+this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
 as it is, saying so in the log. It writes the tools into `~/.corra/setup/<project id>/mise.toml` and installs them,
@@ -344,12 +346,13 @@ no approvals of its own. A thread's keys, env vars and tools are fixed when its 
 restarts on the same session to pick up changes. A running turn that calls a tool the hub no longer has hears the
 current names instead.
 
-A manager project is trusted with everything but the hub's keys: its threads get the tools that manage Corra (projects
+A manager project is trusted with nearly everything the hub holds: its threads get the tools that manage Corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
-hub's GitHub account, and its machine every repo; its own pushes and merges go through without asking. It gets no agent, cloud
-or Exa key: its `env.*` tools save, attach and remove env vars but never read a value, and the env vars attached to it
-are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on. Its
-`machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and
+hub's GitHub account, and its machine every repo; its own pushes and merges go through without asking. Its cloud machine
+gets the agent logins like any other project's, but never a cloud key or the Exa key. Its `env.*` tools never show a
+value, but a session gets the values of the env vars attached to its project, so a manager can read any saved env var by
+attaching it to a project. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it
+on. Its `machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and
 `machines.list` adds what the hub saw of each machine in the last hour: when its runner connected, how often the
 connection dropped and the last error, which the hub keeps in memory only. `machines.list` and `projects.list` also
 report the temporary-machine limits and how many temporary machines are in use, per project and in total.
@@ -512,10 +515,10 @@ and named for its commit time and short hash, like `2026.11.26-143205-6793d3e`.
 
 Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher, the desktop
 updater and Desktop's runner install check the SHA-256 checksums and the signature against the built-in public key (or
-`CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
-`CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release without it, checks it before downloading, and installs a
-version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
-the signature.
+`CORRA_RELEASE_PUBKEY`) before switching. The launcher takes a release without `SHA256SUMS.sig` only until it has taken
+a signed one, which it remembers for good, and never while `CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release
+without it, checks it before downloading, and installs a version only when the signed SHA256SUMS lists its VERSION.
+install-desktop.sh checks VERSION against SHA256SUMS but not the signature.
 
 The hub, Desktop and the app order versions alike: any SemVer version is newer than any dated one, dated ones compare by
 their time, and SemVer ones by SemVer precedence, so a pre-release like `v0.13.0-rc.1` is older than `v0.13.0`. The app

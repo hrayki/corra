@@ -47,7 +47,8 @@ And if you need them:
 - `CORRA_THEMES`: where themes come from, as an `https://` address or a `file://` folder. Default is
   `https://themes.corra.build`. [Themes](themes.md) has the layout.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
-- `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
+- `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases from the start. Without it, the launcher rejects them
+  once it has taken a signed one.
 - `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's
   own. The app needs Device Flow on; Corra sends no client secret.
 
@@ -78,12 +79,13 @@ with `CORRA_HUB` and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
 Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra
-install projects' tools, packages and setup scripts and the shared skills there. `corra-runner pair --service` runs the
-runner as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand,
-pass `--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude
-Code process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it.
-Runner TLS rejects P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes
-a paired machine and revokes its token.
+install projects' tools, packages and setup scripts and the shared skills there. Either way it clones the repos of the
+projects that run there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner
+as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass
+`--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code
+process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS
+rejects P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired
+machine and revokes its token.
 
 ## Projects
 

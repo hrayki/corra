@@ -380,7 +380,7 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
             setup.skills.is_some()
         ),
         (0, 0, "", false),
-        "with the switch off, corra installs and writes nothing on the computer"
+        "with the switch off, only the repos reach the computer"
     );
     let shared = spec
         .shared
