@@ -94,8 +94,8 @@ export function thawAll(find: () => number[]) {
 
 export const isFrozen = (pid: number) => stat(pid)?.state === "T";
 
-export const commandOf = (pid: number) =>
-  read(`/proc/${pid}/cmdline`).split("\0").join(" ").trim().slice(0, 160);
+export const commandOf = (pid: number, most = 160) =>
+  read(`/proc/${pid}/cmdline`).split("\0").join(" ").trim().slice(0, most);
 
 export type Measure = {
   pid: number;

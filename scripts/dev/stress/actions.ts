@@ -405,7 +405,7 @@ const look: Act = async (w, r, app, step) => {
   const choice = r.int(0, 8);
   if (choice === 0) await app.call({ op: "search", query: mark.slice(0, 40) });
   if (choice === 1)
-    await app.call({ op: "usage_stats", range: "week", filter: {} } as never);
+    await app.call({ op: "usage_stats", range: "7d", filter: {} } as never);
   if (choice === 2) await app.call({ op: "db_stats" });
   if (!t) return "no thread";
   const thread = t.id;

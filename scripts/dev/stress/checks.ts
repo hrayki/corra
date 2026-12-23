@@ -59,6 +59,15 @@ function unrest(w: World): string[] {
       if (moving) out.push(`machine ${m.name} is ${m.status}`);
     }
   });
+  w.db((db) => {
+    for (const m of all(
+      db,
+      `SELECT m.name FROM machines m LEFT JOIN threads t ON t.id = m.fresh_for
+       WHERE m.fresh_for IS NOT NULL AND m.status NOT IN ('destroyed', 'failed')
+         AND (t.id IS NULL OR t.settled_at IS NOT NULL OR t.hidden_at IS NOT NULL)`,
+    ))
+      out.push(`fresh machine ${m.name} outlives its thread`);
+  });
   for (const b of w.cloud.live()) {
     if (b.status === "booting" || b.status === "stopping")
       out.push(`sandbox ${b.name} is ${b.status}`);
@@ -177,12 +186,18 @@ type Turn = {
   unread: Set<string>;
   tools: number;
   outcome?: string;
+  endedByHub: boolean;
   error?: string;
   startedAt: number;
   endedAt: number;
 };
 
-function turnsOf(w: World, thread: string, events: StoredEvent[]): Turn[] {
+function turnsOf(
+  w: World,
+  thread: string,
+  events: StoredEvent[],
+  hubs: Set<number>,
+): Turn[] {
   const turns: Turn[] = [];
   const by = new Map<string, Turn>();
   const bad = (what: string) =>
@@ -204,6 +219,7 @@ function turnsOf(w: World, thread: string, events: StoredEvent[]): Turn[] {
         folded: [],
         unread: new Set(),
         tools: 0,
+        endedByHub: false,
         startedAt: e.ts,
         endedAt: 0,
       };
@@ -227,7 +243,9 @@ function turnsOf(w: World, thread: string, events: StoredEvent[]): Turn[] {
     if (e.kind === "turn_completed") {
       const t = by.get(e.turn);
       if (!t) return bad(`turn ${e.turn} ends without a start`);
-      if (t.outcome) return bad(`turn ${e.turn} ends twice`);
+      if (t.outcome && !t.endedByHub)
+        return bad(`turn ${e.turn} ends twice, at ${e.seq}`);
+      t.endedByHub = hubs.has(e.seq);
       t.outcome = e.outcome;
       t.error = e.error;
       t.endedAt = e.ts;
@@ -283,7 +301,14 @@ function checkMessages(w: World, db: DatabaseSync) {
   }
   for (const id of threads) {
     const events = eventsOf(db, id);
-    const turns = turnsOf(w, id, events);
+    const hubs = new Set(
+      all(
+        db,
+        "SELECT seq FROM events WHERE thread = ? AND runner_seq IS NULL",
+        id,
+      ).map((e) => e.seq as number),
+    );
+    const turns = turnsOf(w, id, events, hubs);
     const failures = events.filter(
       (e) =>
         e.kind === "notice" &&
@@ -517,7 +542,7 @@ function checkMachines(w: World, db: DatabaseSync) {
     if (m.status === "asleep") {
       if (!["stopped", "lost"].includes(real)) bad(`its sandbox is ${real}`);
       if (running.length && !(box && w.cloud.frozen(box)))
-        bad(`it runs ${running.map(commandOf).join("; ")}`);
+        bad(`it runs ${running.map((p) => commandOf(p)).join("; ")}`);
     }
     if (
       m.status === "destroyed" &&
@@ -537,6 +562,44 @@ function checkMachines(w: World, db: DatabaseSync) {
     .get(w.computer.machine) as Row | undefined;
   if (c?.status !== "connected")
     w.fail("a machine", `the computer is on and shows as ${c?.status}`);
+}
+
+function checkAgents(w: World, db: DatabaseSync) {
+  const places = [
+    { name: "the computer", machine: w.computer.machine, all: w.computer },
+    ...w.cloud
+      .live()
+      .filter((b) => b.status === "running")
+      .map((b) => ({ name: b.name, machine: b.machine, all: b })),
+  ];
+  for (const { name, machine, all: at } of places) {
+    const known = new Map(
+      all(
+        db,
+        "SELECT id, session_id FROM threads WHERE machine = ? AND session_id IS NOT NULL",
+        machine,
+      ).map((t) => [t.session_id as string, t.id as string]),
+    );
+    const seen = new Set<string>();
+    for (const pid of at.processes()) {
+      const args = commandOf(pid, 2000).split(" ");
+      if (!args.some((a) => a.endsWith("fake-claude.ts"))) continue;
+      if (args.includes("--fork-session")) continue;
+      const flag = args.findIndex((a) =>
+        ["--session-id", "--resume"].includes(a),
+      );
+      if (flag < 0) continue;
+      const session = args[flag + 1];
+      if (seen.has(session))
+        w.fail("an agent", `two of them run session ${session} on ${name}`);
+      seen.add(session);
+      if (!known.has(session))
+        w.fail(
+          "an agent",
+          `one runs session ${session} on ${name}, and no thread there has it`,
+        );
+    }
+  }
 }
 
 type Snapshot = Extract<HubToApp, { t: "snapshot" }>;
@@ -617,9 +680,15 @@ function appDiffers(
 ): string[] {
   const s = app.state;
   const linked = s.connection === "runner-linked";
+  const shown = new Set(snap.machines.map((m) => m.id));
+  const kept = index(
+    Object.values(s.machines).filter(
+      (m) => m.status !== "destroyed" || shown.has(m.id),
+    ),
+  );
   const out = [
     ...differences("thread", s.threads, index(snap.threads), []),
-    ...differences("machine", s.machines, index(snap.machines), LIVE),
+    ...differences("machine", kept, index(snap.machines), LIVE),
     ...differences("project", s.projects, index(snap.projects), []),
   ];
   if (plain(s.settings) !== plain(snap.settings))
@@ -862,6 +931,7 @@ export async function checkAll(w: World) {
     checkWaits(w, db);
     checkUsage(w, db);
     checkMachines(w, db);
+    checkAgents(w, db);
   });
   await checkApps(w);
   await checkCopy(w);
