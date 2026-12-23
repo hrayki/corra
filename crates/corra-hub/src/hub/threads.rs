@@ -10,7 +10,7 @@ use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 
 use super::moving::lock_of;
-use super::runner::Session;
+use super::runner::{NoAnswer, Session};
 use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
@@ -839,14 +839,13 @@ impl Hub {
             if self.busy(t.id).await || self.delivering(t.id).await {
                 continue;
             }
-            if let Some(q) = self
-                .queued(t.id)
-                .await
-                .into_iter()
-                .find(|q| q.waits_for == Some(machine))
-            {
-                first.push((t.id, q.id));
-            }
+            let queue = self.queued(t.id).await;
+            let Some(waiting) = queue.iter().find(|q| q.waits_for == Some(machine)) else {
+                continue;
+            };
+            let held = self.db.last_outcome(t.id).await? == Some(TurnOutcome::Failed);
+            let next = if held { waiting } else { &queue[0] };
+            first.push((t.id, next.id.clone()));
         }
         Ok(first)
     }
@@ -1283,6 +1282,14 @@ impl Hub {
         let r = self
             .deliver_now(thread, d.input, id.clone(), d.approved)
             .await;
+        if let Err(e) = &r
+            && self.waits_for_its_machine(thread, e).await
+            && self.pending_delivery(&id).await?
+        {
+            tracing::info!(%thread, "a message waits for its machine, which went away as it was sent: {e:#}");
+            self.release_delivery(thread);
+            return Ok(true);
+        }
         if r.is_err() && !self.pending_delivery(&id).await.unwrap_or(true) {
             self.release_delivery(thread);
             if !self.delivering(thread).await {
@@ -1305,6 +1312,21 @@ impl Hub {
             self.send_next_queued(thread).await;
         }
         r
+    }
+
+    async fn waits_for_its_machine(&self, thread: ThreadId, e: &anyhow::Error) -> bool {
+        if self
+            .offline_computer(thread)
+            .await
+            .is_ok_and(|away| away.is_some())
+        {
+            let idle = self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle);
+            if let Err(e) = idle.await {
+                tracing::warn!(%thread, "couldn't show that a message waits for its computer: {e:#}");
+            }
+            return true;
+        }
+        matches!(e.downcast_ref(), Some(NoAnswer::Gone))
     }
 
     async fn pending_delivery(&self, id: &str) -> Result<bool> {

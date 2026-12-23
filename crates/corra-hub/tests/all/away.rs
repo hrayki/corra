@@ -514,3 +514,52 @@ async fn a_computer_that_comes_back_stops_only_the_agents_of_threads_deleted_mea
         .collect();
     assert_eq!(stopped, [deleted.id]);
 }
+
+#[tokio::test]
+async fn a_message_whose_computer_drops_as_it_goes_out_is_sent_when_it_is_back() {
+    let o = computer(ThreadStatus::Idle).await;
+    let mut ws = back(&o).await;
+    connected(&o, true).await;
+    o.hub.send(o.thread, text("A"), None, true).await.unwrap();
+    loop {
+        let m = ws.next().await.unwrap().unwrap();
+        let Ok(HubMsg::Request { .. }) = serde_json::from_str(m.to_text().unwrap_or_default())
+        else {
+            continue;
+        };
+        break;
+    }
+    drop(ws);
+    connected(&o, false).await;
+    crate::all_quiet().await;
+    assert_eq!(status(&o).await, ThreadStatus::Idle);
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "A");
+}
+
+#[tokio::test]
+async fn a_message_sent_while_away_goes_after_the_ones_already_queued() {
+    let o = computer(ThreadStatus::Idle).await;
+    let ws = back_running(&o, &[o.thread]).await;
+    connected(&o, true).await;
+    let started = Event::TurnStarted {
+        turn: "a".into(),
+        input: vec![],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    let run = o.hub.append(o.thread, None, now_ms(), started);
+    run.await.unwrap();
+    o.hub.send(o.thread, text("A"), None, true).await.unwrap();
+    assert_eq!(queued(&o).await, [("A".to_string(), None)]);
+    drop(ws);
+    connected(&o, false).await;
+    o.hub.send(o.thread, text("B"), None, true).await.unwrap();
+
+    let mut ws = back(&o).await;
+    let (first, delivery) = prompt(&mut ws).await;
+    assert_eq!(first, "A");
+    ends_turn(&o, &delivery).await;
+    assert_eq!(prompt(&mut ws).await.0, "B");
+}
