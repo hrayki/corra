@@ -775,8 +775,14 @@ settings as they are at that moment, so a mode picked while a machine wakes or a
 confirmed message still counts as on its way until the thread's status next changes or its session ends, for at most 10
 seconds, so a message queued meanwhile waits for the turn the first one starts instead of slipping into it. The runner
 keeps each event until the hub acks it and sends it again when it reconnects, even after a restart, so events from
-before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as stopped. The hub keeps the ids
-of messages another thread sent in `sent_by_threads`, so search can tell them from the user's.
+before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as stopped. An answer or a Stop
+lost with a machine's connection goes again once the machine is back and still asks or works, and the hub stops the
+agents of threads that were deleted or moved to another machine meanwhile. The hub keeps the ids of messages another
+thread sent in `sent_by_threads`, so search can tell them from the user's.
+
+An app shows a message as being sent until its event arrives. Each app with the thread open hears when a Stop or a
+settle takes such a message back (`taken_back`). A subscribe answers with the messages still on their way, and one that
+is neither there nor in the thread goes back to the composer of the app that sent it.
 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain

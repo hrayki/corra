@@ -1,7 +1,7 @@
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Outbound, ThreadChange, hash_token, new_token};
 use corra_proto::app::HubToApp;
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunningThread};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -49,6 +49,10 @@ async fn say(ws: &mut Ws, m: &RunnerMsg) {
 }
 
 async fn back(o: &Offline) -> Ws {
+    back_running(o, &[]).await
+}
+
+async fn back_running(o: &Offline, threads: &[ThreadId]) -> Ws {
     let mut req = format!("{}/runner", o.base.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
@@ -63,7 +67,16 @@ async fn back(o: &Offline) -> Ws {
             runner_api: Some(RUNNER_API),
             ..Default::default()
         },
-        threads: vec![],
+        threads: threads
+            .iter()
+            .map(|t| RunningThread {
+                thread: *t,
+                last_seq: 0,
+                status: ThreadStatus::Running,
+                agents: None,
+                commands: None,
+            })
+            .collect(),
         waiting: vec![],
         unsaved: vec![],
         fresh: false,
@@ -476,4 +489,28 @@ async fn an_app_that_comes_back_learns_which_messages_are_still_on_their_way() {
     });
     assert!(told, "settling dropped the message without a word");
     assert_eq!(sending().await, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn a_computer_that_comes_back_stops_only_the_agents_of_threads_deleted_meanwhile() {
+    let o = computer(ThreadStatus::Idle).await;
+    let made_offline = new_id();
+    let row = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    let deleted = Thread {
+        id: new_id(),
+        ..row
+    };
+    o.hub.db().insert_thread(&deleted).await.unwrap();
+    o.hub.remove_thread(deleted.id).await.unwrap();
+
+    let mut ws = back_running(&o, &[o.thread, deleted.id, made_offline]).await;
+    let stopped: Vec<ThreadId> = crate::heard_once_quiet(&mut ws)
+        .await
+        .iter()
+        .filter_map(|m| match serde_json::from_str(m).unwrap() {
+            HubMsg::Stop { thread } => Some(thread),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stopped, [deleted.id]);
 }

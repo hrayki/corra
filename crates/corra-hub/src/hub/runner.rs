@@ -1491,6 +1491,7 @@ impl Hub {
         }
         self.db.set_machine_info(machine, &info).await?;
         let api = info.api();
+        let reported: Vec<ThreadId> = threads.iter().map(|t| t.thread).collect();
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
@@ -1524,6 +1525,7 @@ impl Hub {
             c.github = Some(github);
         }
         drop(handing);
+        self.stop_strays(machine, tx, reported).await?;
         self.runner_up.notify_waiters();
         if !self.runner_outdated(machine)
             && let Err(e) = self.sort_terminals(machine, terms).await
@@ -1566,6 +1568,26 @@ impl Hub {
             }
         }
         Ok((owned, acks))
+    }
+
+    async fn stop_strays(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        reported: Vec<ThreadId>,
+    ) -> Result<()> {
+        for thread in reported {
+            match self.db.thread(thread).await? {
+                Some(t) if t.machine == Some(machine) => continue,
+                Some(_) => {}
+                None if self.db.thread_deleted(thread).await? => {
+                    tell(tx, HubMsg::CleanupUploads { thread });
+                }
+                None => continue,
+            }
+            tell(tx, HubMsg::Stop { thread });
+        }
+        Ok(())
     }
 
     async fn claim_runner_gated(
