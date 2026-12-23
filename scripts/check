@@ -103,7 +103,7 @@ web() {
   run in_dir web pnpm run format:check
   run scripts/guard web
   [[ ${web_built:-} ]] || build_web
-  run in_dir web pnpm test
+  run in_dir web env -u CORRA_HUB pnpm test
 }
 
 desktop() {

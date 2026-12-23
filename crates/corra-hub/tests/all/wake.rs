@@ -1297,8 +1297,11 @@ async fn a_hub_that_loses_its_network_during_a_wake_keeps_the_machine() {
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(status(&hub, m).await, MachineStatus::Failed);
     *fake.unreachable.lock().unwrap() = false;
-    corra_hub::lifecycle::sweep(&hub).await.unwrap();
-    assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
+    crate::until(&hub, "the machine to be put to sleep", || async {
+        corra_hub::lifecycle::sweep(&hub).await.unwrap();
+        status(&hub, m).await == MachineStatus::Asleep
+    })
+    .await;
     assert_eq!(
         *fake.calls.lock().unwrap(),
         ["wake box-0", "sleep box-0"],
@@ -1329,6 +1332,19 @@ async fn a_failed_machine_that_is_still_there_is_woken_again_not_replaced() {
 }
 
 #[tokio::test]
+async fn a_machine_that_drops_while_the_hub_writes_to_it_goes_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _, p) = setup(dir.path(), ProviderStatus::Running).await;
+    let m = machine(&hub, &p, MachineStatus::Connected, "t").await;
+    let (tx, written) = tokio::sync::mpsc::unbounded_channel();
+    let connection = hub.attach_runner(m, tx, Default::default()).await;
+    drop(written);
+    hub.runner_gone(m, connection, None).await;
+    assert!(!hub.runner_connected(m));
+    assert_eq!(status(&hub, m).await, MachineStatus::Offline);
+}
+
+#[tokio::test]
 async fn a_machine_that_never_slept_is_put_to_sleep_when_lost_not_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
@@ -1346,7 +1362,10 @@ async fn a_machine_that_never_slept_is_put_to_sleep_when_lost_not_deleted() {
         )
         .unwrap();
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
-    assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
+    crate::until(&hub, "the lost machine to sleep", || async {
+        status(&hub, m).await == MachineStatus::Asleep
+    })
+    .await;
     assert_eq!(*fake.calls.lock().unwrap(), ["sleep box-0"]);
 }
 

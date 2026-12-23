@@ -66,6 +66,7 @@ export const themeSwatch = (t: Theme, mode: ThemeMode): SwatchColours => {
 let inline: string[] = []
 let sheet: CSSStyleSheet | undefined
 let turn = 0
+let lookNow = ''
 
 const STARTS_WITHIN = 1500
 
@@ -88,6 +89,9 @@ function wear(t: Theme, m: ThemeMode, styled: CSSStyleSheet | undefined) {
   sheet = styled
   setCurrent(t)
   setMode(m)
+  const next = JSON.stringify([t.id, t.version, m, tokens])
+  if (next === lookNow) return
+  lookNow = next
   setLook((n) => n + 1)
 }
 

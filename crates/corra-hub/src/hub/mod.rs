@@ -1014,6 +1014,14 @@ impl Hub {
             .is_some_and(|c| c.conn_id == conn_id && c.open())
     }
 
+    fn holds_runner(&self, machine: MachineId, conn_id: u64) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.conn_id == conn_id)
+    }
+
     fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
         let mut runners = self.runners.lock().unwrap();
         if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
@@ -1053,7 +1061,7 @@ impl Hub {
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
         let offline = {
             let _connecting = self.connecting.lock().await;
-            if !self.runner_is_current(machine, conn_id) {
+            if !self.holds_runner(machine, conn_id) {
                 return;
             }
             self.machine_log.dropped(machine, error);

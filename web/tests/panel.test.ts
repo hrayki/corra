@@ -12,6 +12,7 @@ const fakeTransport = path.join(web, 'tests', 'panel', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
+let listThemes: Promise<void> | undefined
 
 before(async () => {
   server = await createServer({
@@ -25,6 +26,12 @@ before(async () => {
         name: 'fake-hub',
         enforce: 'pre',
         resolveId: (source, importer) => (/(^|\/)transport$/.test(source) && importer?.startsWith(src) ? fakeTransport : null),
+        configureServer: (vite) => {
+          vite.middlewares.use('/themes', async (_, res) => {
+            await listThemes
+            res.setHeader('content-type', 'application/json').end('[]')
+          })
+        },
       },
     ],
   })
@@ -200,6 +207,29 @@ test('the terminal comes back after its panel closes, and once it ended a new on
     await opened(() => side.getByRole('button', { name: 'New terminal' }).click())
     await side.getByText('Terminal closed').waitFor({ state: 'detached' })
   } finally {
+    await context.close()
+  }
+})
+
+test('a fresh list of themes leaves the terminal someone types in alone', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const attaches = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_attach').length)
+  let list = () => {}
+  listThemes = new Promise((done) => (list = done))
+  try {
+    await page.goto(`${base}tests/panel/index.html`)
+    await page.locator('[data-ui="side-panel"]').getByRole('tab', { name: 'Terminal' }).click()
+    await page.waitForFunction(() => window.panelCalls.some((c) => c.op === 'term_resize'))
+    assert.equal(await attaches(), 1)
+    const listed = page.waitForResponse('**/themes').then((r) => r.finished())
+    list()
+    await listed
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    assert.equal(await attaches(), 1)
+  } finally {
+    list()
+    listThemes = undefined
     await context.close()
   }
 })
