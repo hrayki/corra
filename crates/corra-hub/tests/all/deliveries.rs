@@ -1239,3 +1239,45 @@ async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
         .unwrap();
     assert!(noted > before, "a laptop's copy never hears of it");
 }
+
+#[tokio::test]
+async fn an_event_saved_only_in_part_is_taken_whole_when_the_runner_sends_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let session = RunnerMsg::Event {
+        thread,
+        seq: 1,
+        ts: now_ms(),
+        event: Event::Session {
+            session_id: "0192e3a4-0000-7000-8000-000000000001".into(),
+            model: None,
+            cwd: "/work".into(),
+            tools: vec![],
+            slash_commands: vec![],
+            permission_mode: None,
+            models: vec![],
+            efforts: vec![],
+            modes: vec![],
+            harness: None,
+            version: None,
+        },
+    };
+    let side = crate::db_file(dir.path());
+    side.execute_batch(
+        "CREATE TRIGGER full BEFORE UPDATE OF session_id ON threads WHEN new.session_id IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    )
+    .unwrap();
+    assert!(
+        hub.from_runner(machine, &tx, session.clone())
+            .await
+            .is_err()
+    );
+    side.execute_batch("DROP TRIGGER full").unwrap();
+    hub.from_runner(machine, &tx, session).await.unwrap();
+    assert_eq!(
+        hub.db().thread(thread).await.unwrap().unwrap().session_id,
+        Some("0192e3a4-0000-7000-8000-000000000001".into())
+    );
+}

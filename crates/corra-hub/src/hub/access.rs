@@ -11,9 +11,11 @@ use serde_json::{Value, json};
 
 use super::notes::{Note, When};
 use super::requests::RequestId;
+use super::runner::{Followed, follow_event};
 use super::{Hub, Outbound};
 use crate::access::{Told, told};
 use crate::db::{append_in, machine_by_id, project_by_id, save_project};
+use corra_core::clock::Clock;
 use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 const MAX_WAITING: usize = 5;
@@ -89,6 +91,20 @@ impl Grant {
     }
 }
 
+pub(super) fn asked_access(
+    c: &Connection,
+    thread: ThreadId,
+    request: &str,
+) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_by_kind
+           WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') = ?2
+             AND json_extract(data, '$.request.action') = ?3)",
+        [&thread.to_string(), request, ACCESS_REQUEST],
+        |r| r.get(0),
+    )
+}
+
 pub(super) fn is_access(event: &Event) -> bool {
     matches!(
         event,
@@ -120,9 +136,9 @@ fn room_for_one_more(waiting: &[Waiting]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
 struct Happened {
-    events: Vec<(ThreadId, StoredEvent)>,
+    clock: Clock,
+    events: Vec<(ThreadId, StoredEvent, Followed)>,
     closed: Vec<String>,
     files: Vec<(MachineId, String)>,
     threads: BTreeSet<ThreadId>,
@@ -130,6 +146,17 @@ struct Happened {
 }
 
 impl Happened {
+    fn new(clock: Clock) -> Self {
+        Happened {
+            clock,
+            events: vec![],
+            closed: vec![],
+            files: vec![],
+            threads: BTreeSet::new(),
+            ended: 0,
+        }
+    }
+
     fn resolve(
         &mut self,
         c: &mut Transaction,
@@ -142,8 +169,10 @@ impl Happened {
             id: id.to_string(),
             response,
         };
-        if let Some(stored) = append_in(c, thread, None, now_ms(), event)? {
-            self.events.push((thread, stored));
+        let now = now_ms();
+        if let Some(stored) = append_in(c, thread, None, now, event)? {
+            let followed = follow_event(c, thread, &stored, false, &self.clock.now(now))?;
+            self.events.push((thread, stored, followed));
         }
         self.closed.push(id.to_string());
         self.threads.insert(thread);
@@ -484,21 +513,6 @@ fn decide(
 }
 
 impl Hub {
-    pub(super) async fn asked_access(&self, thread: ThreadId, request: &str) -> Result<bool> {
-        let request = request.to_string();
-        self.db
-            .read(move |c| {
-                c.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_by_kind
-                       WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') = ?2
-                         AND json_extract(data, '$.request.action') = ?3)",
-                    [&thread.to_string(), &request, ACCESS_REQUEST],
-                    |r| r.get(0),
-                )
-            })
-            .await
-    }
-
     pub async fn live_access(&self, thread: ThreadId) -> Result<Vec<Grant>> {
         self.db.read(move |c| live_in(c, thread)).await
     }
@@ -885,10 +899,11 @@ impl Hub {
                 "This card doesn't show what the thread asked for. Reload the app and read it again."
             );
         }
+        let clock = self.db.clock().clone();
         let (decided, happened) = self
             .db
             .write(move |tx| {
-                let mut h = Happened::default();
+                let mut h = Happened::new(clock);
                 let decided = decide(tx, &mut h, &wire, thread, &ask, response)?;
                 Ok::<_, anyhow::Error>((decided, h))
             })
@@ -921,8 +936,8 @@ impl Hub {
                 waiting.cancel();
             }
         }
-        for (thread, stored) in h.events {
-            if let Err(e) = Box::pin(self.appended(thread, stored)).await {
+        for (thread, stored, followed) in h.events {
+            if let Err(e) = Box::pin(self.appended(thread, stored, followed)).await {
                 tracing::warn!(%thread, "couldn't follow up on access that changed: {e:#}");
             }
         }
@@ -1141,9 +1156,10 @@ impl Hub {
     ) -> Result<Vec<tokio::task::JoinHandle<()>>> {
         let happened = {
             let _one = self.requests.access.lock().await;
+            let clock = self.db.clock().clone();
             self.db
                 .write(move |c| {
-                    let mut h = Happened::default();
+                    let mut h = Happened::new(clock);
                     change(c, &mut h)?;
                     Ok::<_, anyhow::Error>(h)
                 })

@@ -1507,9 +1507,33 @@ impl Db {
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
+        let appended = self.append_event_with(thread, runner_seq, ts, event, |_, _| Ok(()));
+        Ok(appended.await?.map(|(stored, ())| stored))
+    }
+
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    pub(crate) async fn append_event_with<T: Send + 'static>(
+        &self,
+        thread: ThreadId,
+        runner_seq: Option<i64>,
+        ts: i64,
+        event: &Event,
+        follow: impl FnOnce(&rusqlite::Transaction, &StoredEvent) -> rusqlite::Result<T>
+        + Send
+        + 'static,
+    ) -> Result<Option<(StoredEvent, T)>> {
         let event = event.clone();
-        self.write(move |tx| append_in(tx, thread, runner_seq, ts, event))
-            .await
+        self.write(move |tx| {
+            let Some(stored) = append_in(tx, thread, runner_seq, ts, event)? else {
+                return Ok(None);
+            };
+            let followed = follow(tx, &stored)?;
+            anyhow::Ok(Some((stored, followed)))
+        })
+        .await
     }
 
     pub async fn insert_imported_events(

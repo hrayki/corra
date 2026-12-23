@@ -289,18 +289,37 @@ impl Hub {
     ) -> Result<Option<i64>> {
         let mut event = event;
         self.confirm_images(&mut event).await?;
-        let Some(stored) = self.db.append_event(thread, runner_seq, ts, &event).await? else {
+        let replied = matches!(
+            &event,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        ) && !crate::schedule::is_quiet_turn(self, thread);
+        let at = self.db.clock().now(ts);
+        let appended = self
+            .db
+            .append_event_with(thread, runner_seq, ts, &event, move |tx, stored| {
+                follow_event(tx, thread, stored, replied, &at)
+            })
+            .await?;
+        let Some((stored, changed)) = appended else {
             return match runner_seq {
                 Some(rs) => self.db.event_seq_for_runner_seq(thread, rs).await,
                 None => Ok(None),
             };
         };
         let hub_seq = stored.seq;
-        self.appended(thread, stored).await?;
+        self.appended(thread, stored, changed).await?;
         Ok(Some(hub_seq))
     }
 
-    pub(super) async fn appended(&self, thread: ThreadId, stored: StoredEvent) -> Result<()> {
+    pub(super) async fn appended(
+        &self,
+        thread: ThreadId,
+        stored: StoredEvent,
+        changed: Followed,
+    ) -> Result<()> {
         let ts = stored.ts;
         let event = stored.event.clone();
         if let Ok(Some(t)) = self.db.thread(thread).await {
@@ -314,59 +333,6 @@ impl Hub {
         if let Event::RequestResolved { id, .. } = &event {
             self.requests.unanswer(id);
         }
-        let settled = if let Event::RequestResolved { id, .. } = &event
-            && !self.asked_access(thread, id).await?
-        {
-            Some(self.settled_status(thread).await?)
-        } else {
-            None
-        };
-        let replied = matches!(
-            &event,
-            Event::TurnCompleted {
-                outcome: TurnOutcome::Completed,
-                ..
-            }
-        ) && !crate::schedule::is_quiet_turn(self, thread);
-        if replied {
-            self.db.note_reply(thread, stored.seq).await?;
-        }
-        let seen = event.clone();
-        let changed = self
-            .db
-            .change_thread_at(thread, ts, move |t| {
-                let event = seen;
-                if let Event::Session {
-                    session_id, model, ..
-                } = &event
-                {
-                    if valid_session_id(session_id) {
-                        t.session_id = Some(session_id.clone());
-                        if t.settings.model.is_none() {
-                            t.settings.model = model.clone();
-                        }
-                    }
-                } else if let Event::SettingsChanged { settings } = &event {
-                    t.settings.merge(settings);
-                } else if matches!(&event, Event::TurnStarted { .. }) {
-                    t.settled_at = None;
-                } else if replied {
-                    t.last_reply_seq = stored.seq;
-                }
-                let Some(next) = status_after(t.status, &event, settled) else {
-                    return matches!(
-                        &event,
-                        Event::Session { .. } | Event::SettingsChanged { .. }
-                    )
-                    .then_some((false, false));
-                };
-                let moved = t.status != next.status;
-                t.status = next.status;
-                t.last_seq = stored.seq;
-                t.updated_at = now_ms();
-                Some((next.drain, moved))
-            })
-            .await?;
         let mut drain = false;
         if let Some((t, (drains, moved))) = changed {
             drain = drains;
@@ -510,24 +476,6 @@ impl Hub {
             }
             _ => {}
         }
-    }
-
-    async fn settled_status(
-        &self,
-        thread: ThreadId,
-    ) -> Result<(ThreadStatus, Option<TurnOutcome>)> {
-        let outcome = self.db.last_outcome(thread).await?;
-        let open = self.db.open_requests(thread).await?;
-        let status = if open.iter().any(|e| !is_access(&e.event)) {
-            ThreadStatus::Waiting
-        } else if self.db.open_turn(thread).await?.is_some() {
-            ThreadStatus::Running
-        } else if outcome == Some(TurnOutcome::Failed) {
-            ThreadStatus::Error
-        } else {
-            ThreadStatus::Idle
-        };
-        Ok((status, outcome))
     }
 
     async fn cancel_cards_of(&self, thread: ThreadId, turn: &str) -> Result<()> {
@@ -1874,6 +1822,74 @@ fn answers_for_hub(event: &Event) -> bool {
             event,
             Event::Request { request: AgentRequest::HubAction { action, .. }, .. } if action != "agent.sign_in"
         )
+}
+
+pub(super) type Followed = Option<(Thread, (bool, bool))>;
+
+pub(super) fn follow_event(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    stored: &StoredEvent,
+    replied: bool,
+    at: &corra_core::clock::Hlc,
+) -> rusqlite::Result<Followed> {
+    let event = &stored.event;
+    let settled = match event {
+        Event::RequestResolved { id, .. } if !super::access::asked_access(tx, thread, id)? => {
+            Some(settled_status(tx, thread)?)
+        }
+        _ => None,
+    };
+    if replied {
+        corra_core::threads::note_reply(tx, thread, stored.seq)?;
+    }
+    let change = |t: &mut Thread| {
+        if let Event::Session {
+            session_id, model, ..
+        } = event
+        {
+            if valid_session_id(session_id) {
+                t.session_id = Some(session_id.clone());
+                if t.settings.model.is_none() {
+                    t.settings.model.clone_from(model);
+                }
+            }
+        } else if let Event::SettingsChanged { settings } = event {
+            t.settings.merge(settings);
+        } else if matches!(event, Event::TurnStarted { .. }) {
+            t.settled_at = None;
+        } else if replied {
+            t.last_reply_seq = stored.seq;
+        }
+        let Some(next) = status_after(t.status, event, settled) else {
+            return matches!(event, Event::Session { .. } | Event::SettingsChanged { .. })
+                .then_some((false, false));
+        };
+        let moved = t.status != next.status;
+        t.status = next.status;
+        t.last_seq = stored.seq;
+        t.updated_at = now_ms();
+        Some((next.drain, moved))
+    };
+    corra_core::threads::change_thread_with_clock(tx, thread, change, at)
+}
+
+fn settled_status(
+    c: &rusqlite::Connection,
+    thread: ThreadId,
+) -> rusqlite::Result<(ThreadStatus, Option<TurnOutcome>)> {
+    let outcome = corra_core::events::last_outcome(c, thread)?;
+    let open = corra_core::events::open_requests(c, thread)?;
+    let status = if open.iter().any(|e| !is_access(&e.event)) {
+        ThreadStatus::Waiting
+    } else if corra_core::events::open_turn(c, thread)?.is_some() {
+        ThreadStatus::Running
+    } else if outcome == Some(TurnOutcome::Failed) {
+        ThreadStatus::Error
+    } else {
+        ThreadStatus::Idle
+    };
+    Ok((status, outcome))
 }
 
 pub(crate) struct NextStatus {
