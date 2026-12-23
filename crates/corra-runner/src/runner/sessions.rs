@@ -175,6 +175,7 @@ impl Runner {
             hub_url: self.hub_url.clone(),
             git_token: self.git_token(),
             git_proxy: self.git_proxy_url().map(str::to_string),
+            managed: self.agents.managed(),
             hub: self.hub_tx.clone(),
             sync: self.sync.clone(),
             spec,

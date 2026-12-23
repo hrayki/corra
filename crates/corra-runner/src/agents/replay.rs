@@ -211,6 +211,7 @@ async fn replay_and_stay(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec,
@@ -572,6 +573,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
@@ -666,6 +668,78 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
     );
     drop(cmd_tx);
     tokio::time::timeout(WAIT, session).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn bypass_permissions_deletes_without_asking_only_where_that_is_allowed() {
+    let rm =
+        "Dangerous rm operation on statically-unresolvable target: command substitution output";
+    let rule = "Permission rule Bash(git push:*) requires confirmation for this command.";
+    let skip = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
+    for (managed, mode, var, reason, asks) in [
+        (true, "bypassPermissions", None, rm, false),
+        (true, "bypassPermissions", Some("0"), rm, false),
+        (true, "bypassPermissions", None, rule, true),
+        (true, "acceptEdits", None, rm, true),
+        (false, "bypassPermissions", Some("0"), rm, true),
+        (false, "bypassPermissions", Some("1"), rm, false),
+    ] {
+        let case = format!("{managed} {mode} {var:?} {reason}");
+        let (out_tx, mut out) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let mut ctx = super::tests::session(cmd_rx);
+        ctx.out = super::session::Out::new(out_tx);
+        ctx.managed = managed;
+        ctx.spec.agent = AgentKind::Claude;
+        ctx.spec.settings.permission_mode = Some(mode.into());
+        ctx.spec
+            .agent_env
+            .extend(var.map(|v| (skip.to_string(), v.to_string())));
+        ctx.initial = Some(crate::agents::Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "clean up".into(),
+            }],
+            note: None,
+        });
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let (runner_reads, runner_writes) = tokio::io::split(theirs);
+        let (claude_reads, mut claude_writes) = tokio::io::split(ours);
+        let session = tokio::spawn(super::claude::replay(
+            ctx,
+            Box::new(runner_reads),
+            Box::new(runner_writes),
+        ));
+        let mut from_runner = BufReader::new(claude_reads).lines();
+        written(&mut from_runner, "user").await;
+        let ask = json!({ "type": "control_request", "request_id": "r1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_1",
+            "input": { "command": "cd /tmp/x && rm -rf $(ls -d sub)" }, "decision_reason": reason,
+        } });
+        claude_writes
+            .write_all(format!("{ask}\n").as_bytes())
+            .await
+            .unwrap();
+        if asks {
+            let asked = async {
+                loop {
+                    if let AgentOut::Event(Event::Request { id, .. }) = out.recv().await.unwrap() {
+                        return id;
+                    }
+                }
+            };
+            let id = tokio::time::timeout(WAIT, asked).await.expect(&case);
+            assert_eq!(id, "r1", "{case}");
+        } else {
+            let answer = written(&mut from_runner, "control_response").await;
+            assert_eq!(answer["response"]["request_id"], "r1", "{case}");
+            let body = &answer["response"]["response"];
+            assert_eq!(body["behavior"], "allow", "{case}");
+            assert_eq!(body["updatedInput"], ask["request"]["input"], "{case}");
+        }
+        drop((cmd_tx, claude_writes));
+        tokio::time::timeout(WAIT, session).await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1288,6 +1362,7 @@ async fn record_with(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
@@ -1440,6 +1515,7 @@ async fn session_left_with_a_background_command(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {

@@ -791,6 +791,7 @@ mod env_tests {
                 hub_url: String::new(),
                 git_token: String::new(),
                 git_proxy: None,
+                managed: false,
                 hub: hub_tx,
                 sync: None,
                 spec: StartSpec {

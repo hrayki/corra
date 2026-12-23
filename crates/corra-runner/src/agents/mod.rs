@@ -412,6 +412,7 @@ pub struct SessionCtx {
     pub hub_url: String,
     pub git_token: String,
     pub git_proxy: Option<String>,
+    pub managed: bool,
     pub hub: mpsc::UnboundedSender<HubCall>,
     pub sync: Option<crate::sync::SyncRef>,
     pub spec: StartSpec,
@@ -876,6 +877,7 @@ mod tests {
             hub_url: String::new(),
             git_token: String::new(),
             git_proxy: None,
+            managed: false,
             hub: hub_tx,
             sync: None,
             spec: StartSpec {

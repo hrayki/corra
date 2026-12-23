@@ -19,7 +19,7 @@ export function Gutter(props: { side: 'left' | 'right'; onScroll: (by: number) =
       data-gutter={props.side}
       aria-hidden="true"
       tabindex={-1}
-      class="absolute inset-y-0 w-[max(1.5rem,calc((100%-48rem)/2))] overflow-y-scroll overscroll-contain [scrollbar-width:none] max-md:hidden"
+      class="absolute inset-y-0 w-[max(1.5rem,calc((100%-48rem)/2))] no-scrollbar overflow-y-scroll overscroll-contain max-md:hidden"
       classList={{ 'left-0': props.side === 'left', 'right-0': props.side === 'right' }}
       onPointerEnter={rest}
       onScroll={() => {

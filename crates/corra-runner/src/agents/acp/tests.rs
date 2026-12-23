@@ -184,6 +184,7 @@ fn launch_out(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
@@ -292,6 +293,7 @@ fn launch_shared(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
@@ -1604,6 +1606,7 @@ fn launch_with_bin(
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
