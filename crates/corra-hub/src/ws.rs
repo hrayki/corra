@@ -313,8 +313,12 @@ fn spawn_forwarder(
     subs: Arc<std::sync::Mutex<Watched>>,
     tx: AppTx,
     mut sub: broadcast::Receiver<Arc<Outbound>>,
+    snapshot_sent: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<bool> {
     tokio::spawn(async move {
+        if snapshot_sent.await.is_err() {
+            return false;
+        }
         loop {
             match sub.recv().await {
                 Ok(out) => {
@@ -416,7 +420,15 @@ async fn app_loop(
     let sub = hub.subscribe();
     let subs: Arc<std::sync::Mutex<Watched>> = Default::default();
     let mut writer = spawn_writer(sink, ctrl_rx, data_rx, close_rx);
-    let mut forwarder = spawn_forwarder(hub.clone(), client.clone(), subs.clone(), tx.clone(), sub);
+    let (snapshot_sent, after_snapshot) = oneshot::channel();
+    let mut forwarder = spawn_forwarder(
+        hub.clone(),
+        client.clone(),
+        subs.clone(),
+        tx.clone(),
+        sub,
+        after_snapshot,
+    );
 
     let mut shutdown = hub.subscribe_shutdown();
     let mut signed_out = false;
@@ -432,6 +444,9 @@ async fn app_loop(
             crate::auth::touch_session(&hub, &client.session);
         }
         send_initial(&hub, &tx).await?;
+        if snapshot_sent.send(()).is_err() {
+            return Ok(());
+        }
         let mut lines = Lines::default();
 
         loop {
@@ -633,15 +648,25 @@ async fn handle_subscribe(
             break;
         }
     }
-    if let Some(status) = hub.live_status(thread).await {
-        tx.send(&HubToApp::Status { thread, status }).await;
-    }
-    tx.send(&HubToApp::Queue {
-        thread,
-        items: hub.queued(thread).await,
-    })
-    .await;
+    send_now(hub, tx, thread).await;
     reply(Subscribed { last_seq: after }, |r| r.subscribe)
+}
+
+async fn send_now(hub: &HubRef, tx: &AppTx, thread: ThreadId) {
+    let read = async || (hub.live_status(thread).await, hub.queued(thread).await);
+    let mut now = read().await;
+    loop {
+        let (status, items) = now.clone();
+        if let Some(status) = status {
+            tx.send(&HubToApp::Status { thread, status }).await;
+        }
+        tx.send(&HubToApp::Queue { thread, items }).await;
+        let later = read().await;
+        if later == now {
+            return;
+        }
+        now = later;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

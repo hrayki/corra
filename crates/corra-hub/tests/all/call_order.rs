@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use corra_hub::hub::NewProject;
+use corra_hub::hub::{NewProject, Outbound};
+use corra_proto::app::HubToApp;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -159,4 +160,27 @@ async fn what_someone_types_in_a_terminal_arrives_in_the_order_they_typed_it() {
         }
     }
     assert_eq!(arrived, typed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_gets_the_snapshot_before_any_change_made_since() {
+    let o = super::uploads::offline_computer().await;
+    let news = tokio::spawn({
+        let hub = o.hub.clone();
+        let thread = o.thread;
+        async move {
+            loop {
+                hub.publish(Outbound::All(HubToApp::Sent { thread, at: 1 }));
+                tokio::task::yield_now().await;
+            }
+        }
+    });
+    for _ in 0..5 {
+        let url = format!("{}/app", o.base.replace("http://", "ws://"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let first = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["t"], "snapshot", "{first}");
+    }
+    news.abort();
 }
