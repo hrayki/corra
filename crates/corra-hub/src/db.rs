@@ -1710,10 +1710,14 @@ impl Db {
     }
 
     pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
-        self.delete_thread_at(thread, None).await
+        self.delete_thread_at(thread, None).await.map(|_| ())
     }
 
-    pub(crate) async fn delete_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
+    pub(crate) async fn delete_thread_at(
+        &self,
+        thread: ThreadId,
+        at: Option<Hlc>,
+    ) -> Result<Vec<ThreadId>> {
         let now = now_ms();
         let at = at.unwrap_or_else(|| self.clock.now(now));
         self.write(move |c| corra_core::threads::delete_thread(c, thread, &at, now))

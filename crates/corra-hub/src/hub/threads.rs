@@ -1923,10 +1923,13 @@ impl Hub {
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.clear_stopping(thread);
         self.requests.forget_answers(thread);
-        self.db.delete_thread_at(thread, at).await?;
+        let started = self.db.delete_thread_at(thread, at).await?;
         self.forget_live(thread).await;
         self.sends.lock().unwrap().remove(&thread);
         self.publish_gone(HubToApp::ThreadRemoved { thread }).await;
+        for t in started {
+            self.publish_thread(t).await;
+        }
         self.github_recheck().await;
         Ok(())
     }

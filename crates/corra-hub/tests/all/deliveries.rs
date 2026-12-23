@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use corra_hub::hub::HubRef;
-use corra_proto::app::Speaker;
+use corra_hub::hub::{HubRef, Outbound};
+use corra_proto::app::{HubToApp, Speaker};
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -1209,4 +1209,26 @@ async fn a_thread_deleted_while_its_runner_reports_leaves_nothing_working() {
         assert_eq!(hub.background(t.id), Default::default());
         assert_eq!(hub.live_status(t.id).await, None);
     }
+}
+
+#[tokio::test]
+async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, starter, _) = setup(dir.path()).await;
+    let row = hub.db().thread(starter).await.unwrap().unwrap();
+    let started = Thread {
+        id: new_id(),
+        started_by: Some(starter),
+        ..row
+    };
+    hub.db().insert_thread(&started).await.unwrap();
+    let before = hub.db().latest_change().await.unwrap();
+    let mut apps = hub.subscribe();
+    hub.remove_thread(starter).await.unwrap();
+
+    let told = std::iter::from_fn(|| apps.try_recv().ok()).any(|out| {
+        matches!(&*out, Outbound::All(HubToApp::Thread { thread }) if thread.id == started.id && thread.started_by.is_none())
+    });
+    assert!(told, "apps still show who started it");
+    assert_eq!(hub.db().latest_change().await.unwrap(), before + 2);
 }

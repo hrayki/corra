@@ -242,7 +242,7 @@ pub fn delete_thread(
     thread: ThreadId,
     at: &Hlc,
     now_ms: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Vec<ThreadId>> {
     let id = thread.to_string();
     tx.execute(
         "INSERT INTO thread_gone(thread, hlc, at) VALUES (?1, ?2, ?3)
@@ -250,9 +250,16 @@ pub fn delete_thread(
          WHERE excluded.hlc > thread_gone.hlc",
         params![&id, at.to_string(), now_ms],
     )?;
+    let started = tx
+        .prepare("SELECT id FROM threads WHERE started_by = ?1")?
+        .query_map([&id], |r| Ok(crate::uuid(r.get(0)?)))?
+        .collect::<rusqlite::Result<Vec<ThreadId>>>()?;
     tx.execute("DELETE FROM threads WHERE id = ?1", [&id])?;
     changes::note(tx, ChangeKind::Thread, &id)?;
-    Ok(())
+    for t in &started {
+        changes::note(tx, ChangeKind::Thread, t)?;
+    }
+    Ok(started)
 }
 
 pub fn note_reply(tx: &Transaction, thread: ThreadId, seq: i64) -> rusqlite::Result<()> {
