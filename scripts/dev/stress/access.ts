@@ -151,11 +151,16 @@ export const ACCESS_ACTIONS: readonly (readonly [
 const words = (input: InputPart[]) =>
   input.map((p) => (p.type === "text" ? p.text : "")).join("\n");
 
-function heard(events: StoredEvent[], starts: string, label: string): string[] {
+function heard(events: StoredEvent[], starts: string, label: string) {
   const unread = new Set(
     events.flatMap((e) => (e.kind === "unread" ? [e.item] : [])),
   );
-  const said = new Set<string>();
+  const finished = new Set(
+    events.flatMap((e) =>
+      e.kind === "turn_completed" && e.outcome === "completed" ? [e.turn] : [],
+    ),
+  );
+  const said = new Map<string, boolean>();
   for (const e of events) {
     const [id, text] =
       e.kind === "turn_started"
@@ -163,12 +168,15 @@ function heard(events: StoredEvent[], starts: string, label: string): string[] {
         : e.kind === "item_completed" && e.item.type === "user_message"
           ? [e.item.id, words(e.item.content)]
           : ["", ""];
-    if (!id || unread.has(id)) continue;
-    if (text.startsWith(starts) && text.includes(label)) said.add(id);
+    if (!id || unread.has(id) || !("turn" in e)) continue;
+    if (!text.startsWith(starts) || !text.includes(label)) continue;
+    const whole = finished.has(e.turn) && !text.includes(NOT_YET);
+    said.set(id, whole || !!said.get(id));
   }
-  return [...said];
+  return { ever: said.size, whole: [...said.values()].filter(Boolean).length };
 }
 
+const NOT_YET = "isn't on this machine yet";
 const TOLD = {
   allow: "[corra] The user allowed",
   deny: "[corra] The user said no",
@@ -221,7 +229,7 @@ export function checkAnswers(
       tell(`it shows ${answers.length} answers, and one was given`);
     const kind = a.response.type === "deny" ? "deny" : "allow";
     const told = heard(events, TOLD[kind], a.label);
-    if (told.length > 1) tell(`the agent heard ${kind} ${told.length} times`);
+    if (told.whole > 1) tell(`the agent heard ${kind} ${told.whole} times`);
     const ended = events.some(
       (e) =>
         e.kind === "request_resolved" &&
@@ -232,7 +240,7 @@ export function checkAnswers(
       ended ||
       w.ledger.reasons.some((x) => x.thread === a.thread) ||
       kept.some((n) => n.startsWith(a.thread) && n.includes(a.label));
-    if (!told.length && !excused) tell(`the agent never heard ${kind}`);
+    if (!told.ever && !excused) tell(`the agent never heard ${kind}`);
     w.ledger.count(`access ${kind}`);
   }
 }
