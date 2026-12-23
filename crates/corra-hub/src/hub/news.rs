@@ -248,14 +248,11 @@ impl Hub {
         if follower.is_none_or(|f| f.project != t.project) {
             return crate::follow::status_note(t, project, event);
         }
-        let last = match event {
-            Event::TurnCompleted { turn, .. } => self
-                .db
-                .events_tail(t.id, 200)
-                .await
-                .ok()
-                .and_then(|tail| crate::follow::last_message(&tail, turn)),
-            _ => None,
+        let last = if let Event::TurnCompleted { turn, .. } = event {
+            let tail = self.db.events_tail(t.id, 200).await.ok();
+            tail.and_then(|tail| crate::follow::last_message(&tail, turn))
+        } else {
+            None
         };
         crate::follow::note(t, project, event, last.as_deref())
     }
