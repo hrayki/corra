@@ -183,6 +183,7 @@ mod all {
     mod fresh_machines;
     mod github_signin;
     mod github_tools;
+    mod guarded_pushes;
     mod history;
     mod icons;
     mod import;

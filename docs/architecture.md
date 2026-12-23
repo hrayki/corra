@@ -320,7 +320,11 @@ channel, and the hub forwards fetches and pushes with its own token for the proj
 delete any branch but the default one. Pushing to the default branch or a tag, and merging, wait for my yes in the
 thread unless the project allows them. A yes covers the exact commits it showed, and a merge merges only the head commit
 I saw into the base branch I saw: the hub reads the base again right before it merges, and no agent's change of a base in
-that repo goes to GitHub between the two. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
+that repo goes to GitHub between the two. A push follows the setting of the project whose thread sent it, and when it
+names no thread, of the strictest project on the machine with that repo. The hub keeps each repo's default branch for a
+day, but asks GitHub again for every push that moves or deletes an existing branch it would otherwise let through, and
+again after a yes, so a branch just made the default is guarded at once. A push that only makes new branches or tags,
+or whose project allows the default branch, needs no such look. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
 lost connection. A workflow that runs on any branch runs that branch's code with the repo's secrets, so secrets belong
 in workflows that run only on the default branch or tags.
 
@@ -340,7 +344,7 @@ current names instead.
 
 A manager project is trusted with everything but the hub's keys: its threads get the tools that manage Corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
-hub's GitHub account, and its machine every repo with no push guard and merging without asking. It gets no agent, cloud
+hub's GitHub account, and its machine every repo; its own pushes and merges go through without asking. It gets no agent, cloud
 or Exa key: its `env.*` tools save, attach and remove env vars but never read a value, and the env vars attached to it
 are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on. Its
 `machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and

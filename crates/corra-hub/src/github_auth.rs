@@ -141,7 +141,7 @@ fn client_id(hub: &Hub) -> String {
     hub.github_auth.client_id.lock().unwrap().clone()
 }
 
-fn web(hub: &Hub) -> String {
+pub fn web(hub: &Hub) -> String {
     hub.github_auth
         .web
         .lock()

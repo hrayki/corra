@@ -217,18 +217,9 @@ async fn handle(
         return Ok(denied("unsupported git service"));
     }
 
-    let machine_projects = s.hub.machine_projects(m.id).await?;
-    let trusted = machine_projects.iter().any(|p| p.trusted);
-    let allowed = trusted
-        || machine_projects.iter().any(|p| {
-            p.repos.iter().any(|r| {
-                r.github
-                    .as_deref()
-                    .map(|g| g.eq_ignore_ascii_case(&full))
-                    .unwrap_or(false)
-            })
-        });
-    if !allowed {
+    let mut projects = s.hub.machine_projects(m.id).await?;
+    projects.retain(|p| p.trusted || has_repo(p, &full));
+    if projects.is_empty() {
         return Ok(denied(&format!(
             "{full} isn't one of this machine's project repos"
         )));
@@ -239,7 +230,15 @@ async fn handle(
         Err(e) => return Ok(denied(&format!("{e:#}"))),
     };
 
-    let push = if rest == "git-receive-pack" && !trusted {
+    let asking = match rest {
+        "git-receive-pack" => named_thread(&s, m.id, &headers).await,
+        _ => None,
+    };
+    if let Some(own) = asking.and_then(|t| projects.iter().position(|p| p.id == t.project)) {
+        projects = vec![projects.swap_remove(own)];
+    }
+
+    let push = if rest == "git-receive-pack" && !projects.iter().all(|p| p.trusted) {
         let gzipped = headers
             .get("content-encoding")
             .and_then(|v| v.to_str().ok())
@@ -258,14 +257,6 @@ async fn handle(
         let commands = match push_commands(&push.header) {
             Some(c) if !c.is_empty() => c,
             _ => return Ok(denied("couldn't read the push")),
-        };
-        let default = match default_branch(&s, &gh, &full).await {
-            Ok(b) => b,
-            Err(e) => {
-                return Ok(denied(&format!(
-                    "couldn't look up {full}'s default branch, so the push was refused: {e:#}"
-                )));
-            }
         };
         let sideband = first_caps(&push.header)
             .split(' ')
@@ -288,69 +279,52 @@ async fn handle(
                     .then(|| format!("machines push branches and tags only, so {r} wasn't pushed"))
             }));
         }
-        let guarded: Vec<String> = commands
-            .iter()
-            .filter(|(_, _, r)| is_guarded(r, &default))
-            .map(|(_, new, r)| describe(new, r))
-            .collect();
-        let project = machine_projects.iter().find(|p| {
-            p.repos.iter().any(|r| {
-                r.github
-                    .as_deref()
-                    .is_some_and(|g| g.eq_ignore_ascii_case(&full))
-            })
-        });
-        if !guarded.is_empty() && !project.is_some_and(|p| p.allow_main) {
-            let key = approval_key(&full, &commands, &default);
-            if !granted(&s, &key).await {
-                let shown = serde_json::json!({ "repo": full, "push": guarded });
-                let asked = s
-                    .hub
-                    .push_answer(&key, &default, async {
-                        asking_thread(&s, m.id, &headers)
-                            .await
-                            .map(|(thread, turn)| (thread, turn, shown))
-                    })
-                    .await?;
-                let Some(mut rx) = asked else {
-                    let why = format!(
-                        "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
-                    );
-                    return Ok(refuse_all(&|r: &str| {
-                        is_guarded(r, &default).then(|| why.clone())
-                    }));
-                };
-                let mut shutdown = s.hub.subscribe_shutdown();
-                let answer = tokio::time::timeout(std::time::Duration::from_secs(240), async {
-                    loop {
-                        if let Some(a) = rx.borrow().clone() {
-                            return a;
-                        }
-                        tokio::select! {
-                            _ = shutdown.wait_for(|down| *down) => return Err("the hub is restarting; run the push again".to_string()),
-                            res = rx.changed() => {
-                                if res.is_err() {
-                                    return Err("the push was cancelled".to_string());
-                                }
-                            }
-                        }
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err("still waiting for a yes in the app; run the same push again once it's allowed".to_string())
-                });
-                if let Err(why) = answer {
-                    return Ok(refuse_all(&|r: &str| {
-                        is_guarded(r, &default).then(|| why.clone())
-                    }));
+        let mut allowed = None;
+        while !projects.iter().all(|p| p.trusted || p.allow_main) {
+            let default = match default_branch(&s, &full, &commands).await {
+                Ok(b) => b,
+                Err(e) => {
+                    return Ok(denied(&format!(
+                        "couldn't look up {full}'s default branch, so the push was refused: {e:#}"
+                    )));
                 }
+            };
+            let guarded: Vec<String> = commands
+                .iter()
+                .filter(|(_, _, r)| is_guarded(r, &default))
+                .map(|(_, new, r)| describe(new, r))
+                .collect();
+            let key = approval_key(&full, &commands, &default);
+            if guarded.is_empty() || allowed.as_ref() == Some(&key) || granted(&s, &key).await {
+                break;
             }
+            let shown = serde_json::json!({ "repo": full, "push": guarded });
+            let asked = s
+                .hub
+                .push_answer(&key, &default, async {
+                    asking_thread(&s, m.id, &headers)
+                        .await
+                        .map(|(thread, turn)| (thread, turn, shown))
+                })
+                .await?;
+            let answer = match asked {
+                Some(rx) => push_answered(&s, rx).await,
+                None => Err(format!(
+                    "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
+                )),
+            };
+            if let Err(why) = answer {
+                return Ok(refuse_all(&|r: &str| {
+                    is_guarded(r, &default).then(|| why.clone())
+                }));
+            }
+            allowed = Some(key);
         }
         push
     } else {
         let url = format!(
-            "https://github.com/{full}.git/{rest}{}",
+            "{}/{full}.git/{rest}{}",
+            crate::github_auth::web(&s.hub),
             query.map(|q| format!("?{q}")).unwrap_or_default()
         );
         let client = &s.hub.http();
@@ -391,7 +365,8 @@ async fn handle(
     };
 
     let url = format!(
-        "https://github.com/{full}.git/{rest}{}",
+        "{}/{full}.git/{rest}{}",
+        crate::github_auth::web(&s.hub),
         query.map(|q| format!("?{q}")).unwrap_or_default()
     );
     let gh = crate::github_auth::token(&s.hub).await.unwrap_or(gh);
@@ -417,6 +392,43 @@ async fn handle(
         }
     }
     Ok(out.body(Body::from_stream(resp.bytes_stream()))?)
+}
+
+fn has_repo(p: &corra_proto::Project, full: &str) -> bool {
+    p.repos
+        .iter()
+        .filter_map(|r| r.github.as_deref())
+        .any(|g| g.eq_ignore_ascii_case(full))
+}
+
+async fn push_answered(
+    s: &AppState,
+    mut rx: crate::hub::PushAnswer,
+) -> std::result::Result<(), String> {
+    let mut shutdown = s.hub.subscribe_shutdown();
+    let answer = async {
+        loop {
+            if let Some(a) = rx.borrow().clone() {
+                return a;
+            }
+            tokio::select! {
+                _ = shutdown.wait_for(|down| *down) => return Err("the hub is restarting; run the push again".to_string()),
+                res = rx.changed() => {
+                    if res.is_err() {
+                        return Err("the push was cancelled".to_string());
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(240), answer)
+        .await
+        .unwrap_or_else(|_| {
+            Err(
+                "still waiting for a yes in the app; run the same push again once it's allowed"
+                    .to_string(),
+            )
+        })
 }
 
 const MAX_PUSH_BYTES: usize = 256 << 20;
@@ -497,6 +509,7 @@ async fn granted(s: &AppState, key: &str) -> bool {
 
 fn odd_ref(r: &str) -> bool {
     !(r.starts_with("refs/heads/") || r.starts_with("refs/tags/"))
+        || r.contains(|c: char| c == ' ' || c.is_control())
 }
 
 pub fn is_guarded(r: &str, default: &str) -> bool {
@@ -520,6 +533,16 @@ fn describe(new: &str, r: &str) -> String {
     }
 }
 
+async fn named_thread(
+    s: &AppState,
+    machine: corra_proto::MachineId,
+    headers: &HeaderMap,
+) -> Option<corra_proto::Thread> {
+    let named = headers.get("x-corra-thread")?.to_str().ok()?;
+    let thread = s.hub.db().thread(named.trim().parse().ok()?).await.ok()??;
+    (thread.machine == Some(machine) && thread.hidden_at.is_none()).then_some(thread)
+}
+
 pub async fn asking_thread(
     s: &AppState,
     machine: corra_proto::MachineId,
@@ -532,13 +555,7 @@ pub async fn asking_thread(
             _ => None,
         })
     };
-    if let Some(tid) = headers
-        .get("x-corra-thread")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<corra_proto::ThreadId>().ok())
-        && let Ok(Some(t)) = s.hub.db().thread(tid).await
-        && t.machine == Some(machine)
-        && t.hidden_at.is_none()
+    if let Some(t) = named_thread(s, machine, headers).await
         && let Some(turn) = turn_of(t.id).await
     {
         return Some((t.id, turn));
@@ -599,34 +616,29 @@ pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
     }
 }
 
-async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String> {
-    let repo = full.to_owned();
-    let cached: Option<String> = s
-        .hub
-        .db()
-        .read(move |c| {
-            c.query_row(
-                "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
-                rusqlite::params![repo, corra_proto::now_ms() - 86_400_000],
-                |r| r.get(0),
-            )
-            .optional()
-        })
-        .await?;
-    if let Some(b) = cached {
-        return Ok(b);
+fn moves_a_branch((old, _, r): &(String, String, String)) -> bool {
+    r.starts_with("refs/heads/") && old.chars().any(|c| c != '0')
+}
+
+async fn default_branch(
+    s: &AppState,
+    full: &str,
+    commands: &[(String, String, String)],
+) -> Result<String> {
+    let known = known_default_branch(s, full).await?;
+    let unsure = |known: &str| {
+        commands
+            .iter()
+            .any(|c| moves_a_branch(c) && !is_guarded(&c.2, known))
+    };
+    if let Some(known) = known
+        && !unsure(&known)
+    {
+        return Ok(known);
     }
-    let v: serde_json::Value = s
-        .hub
-        .http()
-        .get(format!("https://api.github.com/repos/{full}"))
-        .bearer_auth(token)
-        .header("user-agent", "corra")
-        .header("accept", "application/vnd.github+json")
-        .send()
+    let v = crate::github::Api::new(&s.hub)
         .await?
-        .error_for_status()?
-        .json()
+        .call(Method::GET, &format!("/repos/{full}"), None)
         .await?;
     let b = v["default_branch"]
         .as_str()
@@ -640,6 +652,21 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         )
     }).await?;
     Ok(b)
+}
+
+async fn known_default_branch(s: &AppState, full: &str) -> Result<Option<String>> {
+    let repo = full.to_owned();
+    s.hub
+        .db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
+                rusqlite::params![repo, corra_proto::now_ms() - 86_400_000],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await
 }
 
 #[cfg(test)]
