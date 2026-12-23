@@ -88,9 +88,7 @@ pub async fn spawn(hub: Arc<Hub>) {
     every(&hub, Duration::ZERO, soon, |hub| async move {
         hub.chatgpt().keep_fresh().await;
     });
-    once(&hub, soon, |hub| async move {
-        hub.redeliver_unconnected().await
-    });
+    once(&hub, soon, |hub| async move { hub.redeliver_left().await });
     every(&hub, soon, Duration::from_secs(600), |hub| async move {
         orphans(&hub).await;
         let now = now_ms();

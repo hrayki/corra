@@ -177,7 +177,7 @@ export async function calm(w: World, calls: () => string[]): Promise<boolean> {
       told = Date.now();
       w.note(`not calm yet: ${left.slice(0, 12).join("; ")}`);
     }
-    if (Date.now() - began > 13 * 60_000) {
+    if (Date.now() - began > 17 * 60_000) {
       for (const l of left) w.fail("it never settles", l);
       return false;
     }

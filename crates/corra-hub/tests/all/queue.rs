@@ -934,7 +934,7 @@ async fn a_message_that_fails_when_it_goes_again_tells_the_app_that_sent_it() {
             .unwrap();
         }
         let mut apps = hub.subscribe();
-        hub.redeliver_unconnected().await;
+        hub.redeliver_left().await;
         crate::until(&hub, "the error", || async {
             let t = hub.db().thread(thread).await.unwrap().unwrap();
             t.status == ThreadStatus::Error

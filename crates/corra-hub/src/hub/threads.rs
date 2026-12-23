@@ -371,13 +371,9 @@ impl Hub {
         }
     }
 
-    pub async fn redeliver_unconnected(self: &Arc<Self>) {
+    pub async fn redeliver_left(self: &Arc<Self>) {
         for (id, d) in self.deliveries().await {
-            if !self
-                .machine_of(d.thread)
-                .await
-                .is_some_and(|m| self.runner_connected(m))
-            {
+            if !self.unhanded.lock().unwrap().contains_key(&id) {
                 self.redeliver(id, d);
             }
         }

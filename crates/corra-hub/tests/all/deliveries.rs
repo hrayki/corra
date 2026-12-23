@@ -1291,6 +1291,22 @@ async fn a_thread_settled_before_its_message_goes_again_is_idle() {
 }
 
 #[tokio::test]
+async fn a_message_left_by_a_restart_goes_even_if_its_thread_got_a_machine_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    let input = serde_json::to_string(&text("hello")).unwrap();
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO deliveries (id, thread, input, at) VALUES ('left', ?1, ?2, ?3)",
+            rusqlite::params![thread.to_string(), input, now_ms()],
+        )
+        .unwrap();
+    hub.redeliver_left().await;
+    assert_eq!(delivery_of(&got(&mut rx).await).as_deref(), Some("left"));
+}
+
+#[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
