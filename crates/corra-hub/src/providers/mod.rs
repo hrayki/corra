@@ -373,6 +373,9 @@ pub trait Provider: Send + Sync {
     async fn running(&self, _hub: &Hub) -> Result<Vec<String>> {
         Ok(vec![])
     }
+    async fn find(&self, _hub: &Hub, _m: &Machine) -> Result<Option<String>> {
+        Ok(None)
+    }
     async fn destroy(&self, _hub: &Hub, _provider_ref: &str) -> Result<()> {
         Ok(())
     }
@@ -505,6 +508,7 @@ pub struct Providers {
     project_starts: OneAtATime<ProjectId>,
     temporary_starts: OneAtATime<MachineId>,
     status_every_ms: AtomicU64,
+    since: i64,
     pub hub_url: String,
 }
 
@@ -650,6 +654,7 @@ impl Providers {
             project_starts: OneAtATime::default(),
             temporary_starts: OneAtATime::default(),
             status_every_ms: AtomicU64::new(STATUS_EVERY.as_millis() as u64),
+            since: now_ms(),
             hub_url,
         }
     }
@@ -1146,6 +1151,8 @@ impl Providers {
         let _starting = Starting(self.starting.clone(), m.id);
         let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
         Self::announce_start(hub, p, woke, what, provider.describe().label).await;
+        self.clear_cut_short(hub, provider.as_ref(), m, woke)
+            .await?;
         hub.db().set_machine_starting(m.id, now_ms()).await?;
         if !hub.db().move_machine(m.id, MachineStatus::Creating).await? {
             bail!("the machine was removed before it started");
@@ -1162,6 +1169,41 @@ impl Providers {
         }
         Self::wait_and_prepare(hub, &provider, p, m, &r, woke).await?;
         Ok(m.id)
+    }
+
+    async fn clear_cut_short(
+        &self,
+        hub: &Hub,
+        provider: &dyn Provider,
+        m: &Machine,
+        woke: bool,
+    ) -> Result<()> {
+        let since = hub.db().machine_since(m.id).await?;
+        let another_hubs =
+            since.awake.is_none() && since.starting.is_some_and(|at| at < self.since);
+        if !another_hubs || (woke && provider.sleep_keeps_machine()) {
+            return Ok(());
+        }
+        if let Some(left) = provider.find(hub, m).await? {
+            tracing::warn!(machine = %m.name, left, "deleting what a start the hub didn't live to see left");
+            provider.destroy(hub, &left).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn learn_ref(&self, hub: &Arc<Hub>, m: &Machine) -> Result<()> {
+        let Some(provider) = self.get(&m.provider).filter(|p| p.creates_machines()) else {
+            return Ok(());
+        };
+        let since = hub.db().machine_since(m.id).await?;
+        if self.is_starting(m.id) || since.awake.is_some() || !hub.runner_connected(m.id) {
+            return Ok(());
+        }
+        if let Some(r) = provider.find(hub, m).await? {
+            tracing::info!(machine = %m.name, r, "learned which machine this is from its provider");
+            hub.db().activate_machine(m.id, &r, now_ms()).await?;
+        }
+        Ok(())
     }
 
     pub async fn start_machine(&self, hub: &Arc<Hub>, m: &Machine) -> Result<MachineId> {

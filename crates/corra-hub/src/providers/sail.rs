@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use base64::Engine;
-use corra_proto::MachineId;
+use corra_proto::{Machine, MachineId};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
@@ -433,6 +433,45 @@ pub fn dockerfile() -> String {
     )
 }
 
+impl Sail {
+    async fn listed(
+        &self,
+        hub: &Hub,
+        wanted: impl Fn(&Value) -> bool + Send + Sync,
+    ) -> Result<Vec<String>> {
+        let wanted = &wanted;
+        let Some(app) = self.app(hub, false).await? else {
+            return Ok(vec![]);
+        };
+        let app = &app;
+        every_page(|next| {
+            Box::pin(async move {
+                let offset: usize = next.and_then(|n| n.parse().ok()).unwrap_or(0);
+                let page = self
+                    .call(
+                        hub,
+                        Method::GET,
+                        &format!(
+                            "/sailboxes?app={app}&exclude_status=terminating,terminated&limit=100&offset={offset}"
+                        ),
+                        None,
+                    )
+                    .await?;
+                let all: Vec<&Value> = page["data"].as_array().into_iter().flatten().collect();
+                let ids = all
+                    .iter()
+                    .filter(|b| wanted(b))
+                    .filter_map(|b| text(b, "sailbox_id").map(String::from))
+                    .collect();
+                let more = page["has_more"] == true && !all.is_empty();
+                let next = more.then(|| (offset + all.len()).to_string());
+                Ok((ids, next))
+            })
+        })
+        .await
+    }
+}
+
 #[async_trait]
 impl Provider for Sail {
     fn name(&self) -> &'static str {
@@ -569,35 +608,13 @@ impl Provider for Sail {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let Some(app) = self.app(hub, false).await? else {
-            return Ok(vec![]);
-        };
-        let app = &app;
-        every_page(|next| {
-            Box::pin(async move {
-                let offset: usize = next.and_then(|n| n.parse().ok()).unwrap_or(0);
-                let page = self
-                    .call(
-                        hub,
-                        Method::GET,
-                        &format!(
-                            "/sailboxes?app={app}&exclude_status=terminating,terminated&limit=100&offset={offset}"
-                        ),
-                        None,
-                    )
-                    .await?;
-                let ids: Vec<String> = page["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|b| text(b, "sailbox_id").map(String::from))
-                    .collect();
-                let more = page["has_more"] == true && !ids.is_empty();
-                let next = more.then(|| (offset + ids.len()).to_string());
-                Ok((ids, next))
-            })
-        })
-        .await
+        self.listed(hub, |_| true).await
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let id = m.id.to_string();
+        let ours = |b: &Value| text(b, "external_id") == Some(&id);
+        Ok(self.listed(hub, ours).await?.pop())
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {

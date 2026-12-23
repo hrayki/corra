@@ -14,6 +14,7 @@ use super::{
     ProviderStatus, RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
 };
 use crate::hub::Hub;
+use corra_proto::Machine;
 
 const API: &str = "https://api.daytona.com";
 const NAME: &str = "Daytona";
@@ -168,21 +169,29 @@ impl Daytona {
         &self,
         hub: &Hub,
         path: &str,
-        labels: Option<String>,
-        tag: &str,
+        search: bool,
+        labels: &Value,
     ) -> Result<Vec<String>> {
         every_page(|cursor| {
-            let labels = labels.clone();
             Box::pin(async move {
                 let mut q = vec![("limit", "200".to_string())];
-                q.extend(labels.map(|l| ("labels", l)));
+                q.extend(search.then(|| ("labels", labels.to_string())));
                 q.extend(cursor.map(|c| ("cursor", c)));
                 let page = self.api(hub, Method::GET, path, &q, None).await?;
                 let next = page["next_cursor"].as_str().map(String::from);
-                Ok((labelled(&page, tag), next))
+                Ok((labelled(&page, labels), next))
             })
         })
         .await
+    }
+
+    async fn labelled_so(&self, hub: &Hub, labels: Value) -> Result<Vec<String>> {
+        match self.list(hub, "/sandboxes/search", true, &labels).await {
+            Err(e) if status_of(&e) == Some(501) => {
+                self.list(hub, "/sandboxes", false, &labels).await
+            }
+            r => r,
+        }
     }
 
     async fn boot(&self, hub: &Hub, id: &str, env: &[(String, String)]) -> Result<()> {
@@ -250,12 +259,15 @@ fn status_from(s: &str) -> Option<ProviderStatus> {
     }
 }
 
-pub fn labelled(page: &Value, hub_tag: &str) -> Vec<String> {
+pub fn labelled(page: &Value, labels: &Value) -> Vec<String> {
     page["sandboxes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|s| s["labels"]["corra-hub"] == hub_tag)
+        .filter(|s| {
+            let mut wanted = labels.as_object().into_iter().flatten();
+            wanted.all(|(name, value)| s["labels"][name] == *value)
+        })
         .filter(|s| !matches!(s["status"].as_str(), Some("deleting" | "deleted")))
         .filter_map(|s| s["id"].as_str().map(String::from))
         .collect()
@@ -453,15 +465,16 @@ impl Provider for Daytona {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let tag = hub_tag(hub).await;
-        let labels = json!({ "corra-hub": tag }).to_string();
-        match self
-            .list(hub, "/sandboxes/search", Some(labels), &tag)
+        self.labelled_so(hub, json!({ "corra-hub": hub_tag(hub).await }))
             .await
-        {
-            Err(e) if status_of(&e) == Some(501) => self.list(hub, "/sandboxes", None, &tag).await,
-            r => r,
-        }
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let labels = json!({
+            "corra-hub": hub_tag(hub).await,
+            "corra-machine": m.id.to_string(),
+        });
+        Ok(self.labelled_so(hub, labels).await?.pop())
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {

@@ -11,6 +11,7 @@ use super::{
     dns_name, runner_label, with_sandbox_env,
 };
 use crate::hub::Hub;
+use corra_proto::Machine;
 
 const API: &str = "https://api.sprites.dev";
 const SERVICE: &str = "corra-runner";
@@ -273,6 +274,11 @@ impl Provider for Sprites {
             })
         })
         .await
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let name = dns_name(&m.name, 63);
+        Ok(self.running(hub).await?.into_iter().find(|r| *r == name))
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {

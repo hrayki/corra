@@ -11,6 +11,7 @@ use super::{
     ProviderStatus, ShapeDiskRange, boot_command, dns_name, hub_tag,
 };
 use crate::hub::Hub;
+use corra_proto::Machine;
 
 const API: &str = "https://api.agent37.com/v1";
 const SANDBOX: &str = "https://sandbox.agent37.app/v1";
@@ -459,6 +460,33 @@ fn status_from(v: &Value) -> Result<ProviderStatus> {
     })
 }
 
+fn instance_name(machine: &str, hub_tag: &str) -> String {
+    let room = 59usize.saturating_sub(hub_tag.len());
+    format!("{}-{hub_tag}", dns_name(machine, room))
+}
+
+impl Agent37 {
+    async fn named(&self, hub: &Hub, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        let v = self.api(hub, Method::GET, "/instances", None).await?;
+        let list = if v.is_array() {
+            v
+        } else {
+            v.get("data")
+                .or_else(|| v.get("instances"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        Ok(list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| i["name"].as_str().is_some_and(&wanted))
+            .filter(|i| !matches!(i["status"].as_str(), Some("deleted" | "deleting")))
+            .filter_map(|i| i["id"].as_str().map(String::from))
+            .collect())
+    }
+}
+
 #[async_trait]
 impl Provider for Agent37 {
     fn name(&self) -> &'static str {
@@ -620,12 +648,7 @@ impl Provider for Agent37 {
             _ => "vm",
         };
         let disk = instance_disk_gb(&req.kind, req.size.memory_gb, req.disk_gb);
-        let tag = hub_tag(hub).await;
-        let suffix = format!("-{tag}");
-        let name = format!(
-            "{}{suffix}",
-            dns_name(&req.name, 60usize.saturating_sub(suffix.len()))
-        );
+        let name = instance_name(&req.name, &hub_tag(hub).await);
         let fingerprint = env_fingerprint(&req.env);
         let env: serde_json::Map<String, Value> =
             req.env.into_iter().map(|(k, v)| (k, json!(v))).collect();
@@ -767,31 +790,14 @@ impl Provider for Agent37 {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let v = self.api(hub, Method::GET, "/instances", None).await?;
-        let list = if v.is_array() {
-            v
-        } else {
-            v.get("data")
-                .or_else(|| v.get("instances"))
-                .cloned()
-                .unwrap_or_default()
-        };
-        let tag = hub_tag(hub).await;
-        let suffix = format!("-{tag}");
-        Ok(list
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter(|i| {
-                        i["name"]
-                            .as_str()
-                            .is_some_and(|n| n.starts_with("corra-") && n.ends_with(&suffix))
-                    })
-                    .filter(|i| !matches!(i["status"].as_str(), Some("deleted" | "deleting")))
-                    .filter_map(|i| i["id"].as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default())
+        let suffix = format!("-{}", hub_tag(hub).await);
+        self.named(hub, |n| n.starts_with("corra-") && n.ends_with(&suffix))
+            .await
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let name = instance_name(&m.name, &hub_tag(hub).await);
+        Ok(self.named(hub, |n| n == name).await?.pop())
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {

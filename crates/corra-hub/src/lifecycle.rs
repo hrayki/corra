@@ -329,6 +329,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 }
             }
             MachineStatus::Connected => {
+                learn_ref(hub, &m).await;
                 let awake = since.awake.unwrap_or(m.created_at);
                 let age = Duration::from_millis((now - awake).max(0) as u64);
                 let ends_within =
@@ -441,10 +442,17 @@ async fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>
     }
 }
 
+async fn learn_ref(hub: &Arc<Hub>, m: &Machine) {
+    if let Err(e) = hub.providers().learn_ref(hub, m).await {
+        tracing::warn!(machine = %m.name, "couldn't ask the provider for a connected machine's id: {e:#}");
+    }
+}
+
 async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) -> Result<()> {
     let Some(provider) = hub.providers().get(&m.provider) else {
         return Ok(());
     };
+    learn_ref(hub, m).await;
     let r = match how_to_rest(hub.db(), provider.sleeps(), m).await {
         Rest::Sleep(r) => r,
         Rest::Retire if !force && hub.holds_files(m) => {
@@ -999,6 +1007,17 @@ async fn known_refs_or_none(hub: &Hub, name: &str, mine: &[&Machine]) -> Option<
     }
 }
 
+async fn unknown_connected(hub: &Hub, mine: &[&Machine]) -> bool {
+    for m in mine.iter().filter(|m| hub.runner_connected(m.id)) {
+        let known = hub.db().machine_provider_ref(m.id).await;
+        if !matches!(known, Ok(Some(_))) {
+            tracing::warn!(machine = %m.name, "a connected machine isn't known by its provider's id, so none will be stopped");
+            return true;
+        }
+    }
+    false
+}
+
 pub async fn orphans(hub: &Arc<Hub>) {
     for name in hub.providers().names() {
         let Some(provider) = hub.providers().get(name) else {
@@ -1021,6 +1040,9 @@ pub async fn orphans(hub: &Arc<Hub>) {
         let Some(known) = known_refs_or_none(hub, name, &mine).await else {
             continue;
         };
+        if unknown_connected(hub, &mine).await {
+            continue;
+        }
         for r in running.into_iter().filter(|r| !known.contains(r)) {
             tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
             if let Err(e) = provider.destroy(hub, &r).await {

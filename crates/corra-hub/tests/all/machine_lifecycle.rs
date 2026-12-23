@@ -36,6 +36,9 @@ impl Provider for OrphanFake {
     async fn running(&self, _hub: &Hub) -> Result<Vec<String>> {
         Ok(vec!["ref-live".into()])
     }
+    async fn find(&self, _hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        Ok((m.name == "cut-short").then(|| "ref-live".into()))
+    }
     async fn destroy(&self, _hub: &Hub, provider_ref: &str) -> Result<()> {
         self.destroyed.lock().unwrap().push(provider_ref.into());
         Ok(())
@@ -337,4 +340,61 @@ async fn rerun_setup_waits_for_an_in_flight_prepare_on_the_same_machine() {
     );
     assert!(first.await.unwrap().is_ok());
     assert!(rerun.await.unwrap().unwrap().ok);
+}
+
+async fn cut_short(hub: &HubRef) -> (Arc<OrphanFake>, Machine) {
+    let fake = Arc::new(OrphanFake {
+        destroyed: Mutex::new(vec![]),
+    });
+    hub.providers().add(fake.clone());
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "cut-short".into(),
+            provider: "orphanfake".into(),
+            project: None,
+            size: "2x4".into(),
+            disk_gb: None,
+            token_hash: "cut-short".into(),
+            provider_ref: None,
+            status: MachineStatus::Creating,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_starting(m.id, now_ms() - 60_000)
+        .await
+        .unwrap();
+    (fake, m)
+}
+
+#[tokio::test]
+async fn a_machine_the_hub_restarted_under_is_known_again_once_it_connects() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (fake, m) = cut_short(&hub).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    hub.runner_hello(m.id, 1, &tx, hello()).await.unwrap();
+
+    corra_hub::lifecycle::orphans(&hub).await;
+    assert!(
+        fake.destroyed.lock().unwrap().is_empty(),
+        "a machine at work was deleted as unknown"
+    );
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(
+        hub.db().machine_provider_ref(m.id).await.unwrap(),
+        Some("ref-live".into())
+    );
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Connected);
+}
+
+#[tokio::test]
+async fn starting_a_machine_again_after_a_restart_deletes_what_the_first_start_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (fake, m) = cut_short(&hub).await;
+    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
 }

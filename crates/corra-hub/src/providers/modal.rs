@@ -13,6 +13,7 @@ use super::{
     ProviderStatus, boot_command,
 };
 use crate::hub::Hub;
+use corra_proto::Machine;
 
 pub struct Modal {
     helper: std::path::PathBuf,
@@ -369,6 +370,21 @@ impl Provider for Modal {
             )
             .await?;
         Ok(v.sandbox_ids)
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let v: ListReply = self
+            .call(
+                hub,
+                &Request::List {
+                    tags: BTreeMap::from([
+                        ("corra-hub".to_string(), super::hub_id(hub).await),
+                        ("corra-machine".to_string(), m.id.to_string()),
+                    ]),
+                },
+            )
+            .await?;
+        Ok(v.sandbox_ids.into_iter().next())
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {

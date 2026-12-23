@@ -16,6 +16,7 @@ use super::{
     hub_tag, with_sandbox_env,
 };
 use crate::hub::Hub;
+use corra_proto::Machine;
 
 const DOMAIN: &str = "e2b.app";
 const SANDBOX_HOSTED: &[&str] = &["e2b.app", "e2b.dev", "e2b.pro"];
@@ -198,6 +199,26 @@ impl E2b {
                 None => bail!("E2B closed the stream before the runner started"),
             }
         }
+    }
+
+    async fn with_metadata(&self, hub: &Hub, metadata: String) -> Result<Vec<String>> {
+        every_page(|next| {
+            let metadata = metadata.clone();
+            Box::pin(async move {
+                let mut q = vec![("metadata", metadata), ("limit", "100".into())];
+                q.extend(next.map(|t| ("nextToken", t)));
+                let r = self
+                    .send(hub, Method::GET, "/v2/sandboxes", &q, None)
+                    .await?;
+                let next = r
+                    .headers
+                    .get("X-Next-Token")
+                    .and_then(|h| h.to_str().ok())
+                    .map(String::from);
+                Ok((ids(&r.body), next))
+            })
+        })
+        .await
     }
 
     async fn boot(&self, hub: &Hub, sandbox: &Value) -> Result<String> {
@@ -479,23 +500,12 @@ impl Provider for E2b {
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
         let metadata = format!("corra-hub={}", hub_tag(hub).await);
-        every_page(|next| {
-            let metadata = metadata.clone();
-            Box::pin(async move {
-                let mut q = vec![("metadata", metadata), ("limit", "100".into())];
-                q.extend(next.map(|t| ("nextToken", t)));
-                let r = self
-                    .send(hub, Method::GET, "/v2/sandboxes", &q, None)
-                    .await?;
-                let next = r
-                    .headers
-                    .get("X-Next-Token")
-                    .and_then(|h| h.to_str().ok())
-                    .map(String::from);
-                Ok((ids(&r.body), next))
-            })
-        })
-        .await
+        self.with_metadata(hub, metadata).await
+    }
+
+    async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        let metadata = format!("corra-hub={}&corra-machine={}", hub_tag(hub).await, m.id);
+        Ok(self.with_metadata(hub, metadata).await?.pop())
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
