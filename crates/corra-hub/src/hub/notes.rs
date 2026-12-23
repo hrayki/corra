@@ -49,6 +49,13 @@ impl Note {
         }
     }
 
+    pub(super) fn that_reopens(thread: ThreadId, text: String) -> Self {
+        Note {
+            reopens: true,
+            ..Note::about_access(thread, text)
+        }
+    }
+
     pub(super) fn keep(&self, c: &Connection, when: When) -> rusqlite::Result<()> {
         c.execute(
             "INSERT INTO hub_notes (id, thread, text, at, request, needs_grant, reopens, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -139,10 +146,7 @@ impl Hub {
     }
 
     pub async fn say(self: &Arc<Self>, thread: ThreadId, text: String, queue: bool) -> Result<()> {
-        let note = Note {
-            reopens: true,
-            ..Note::about_access(thread, text)
-        };
+        let note = Note::that_reopens(thread, text);
         let kept = note.clone();
         self.db.write(move |c| kept.keep(c, When::Now)).await?;
         let sent = self.send_note(&note, queue).await;

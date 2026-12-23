@@ -1552,12 +1552,6 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) async fn sent_by_thread(&self, thread: ThreadId, message: &str) -> Result<bool> {
-        let message = message.to_string();
-        self.read(move |c| index::sent_by_thread(c, &thread.to_string(), Some(&message)))
-            .await
-    }
-
     pub(crate) async fn search_behind(&self) {
         self.behind.notified().await;
     }

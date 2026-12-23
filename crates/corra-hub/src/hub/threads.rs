@@ -15,7 +15,7 @@ use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, opt_uuid, uuid};
-use messages::By;
+use messages::{By, Take};
 
 mod fitting;
 mod landing;
@@ -884,21 +884,53 @@ impl Hub {
     }
 
     pub async fn send_queued_now(self: &Arc<Self>, thread: ThreadId, id: &str) -> Result<bool> {
-        let Some(queued) = self.take_queued(thread, Some(id)).await? else {
+        if self.note(id).await?.is_some() {
+            let taken = self.take_queued(thread, Some(id)).await?;
+            if taken.is_some() && self.note_due_again(id).await? {
+                self.send_due_notes(thread).await;
+            }
+            return Ok(taken.is_some());
+        }
+        let _guard = lock_of(&self.sends, thread).await;
+        self.refuse_removed_computer(thread).await?;
+        let waits = self.offline_computer(thread).await?.is_some();
+        if waits || self.holds_messages(thread, false).await? {
+            return Ok(self.queued(thread).await.iter().any(|q| q.id == id));
+        }
+        if let Some(m) = self.machine_of(thread).await {
+            self.used_beyond_compacting(m);
+        }
+        let taken = self.take_queued_as(thread, Some(id), Take::ByUser).await?;
+        let Some((next, Some((delivery, d)))) = taken else {
             return Ok(false);
         };
-        if self.note_due_again(id).await? {
-            self.send_due_notes(thread).await;
-            return Ok(true);
-        }
-        let by = if self.db.sent_by_thread(thread, id).await? {
-            By::Thread(None)
-        } else {
-            By::User
-        };
-        self.send_inner(thread, queued.input, None, false, None, by)
-            .await?;
+        self.dispatch(delivery, d, Some(next.id));
         Ok(true)
+    }
+
+    async fn refuse_removed_computer(&self, thread: ThreadId) -> Result<()> {
+        if let Some(m) = self.removed_computer(thread).await? {
+            bail!(
+                "{} was removed from Corra, so this thread has nowhere to run",
+                m.name
+            );
+        }
+        Ok(())
+    }
+
+    async fn holds_messages(&self, thread: ThreadId, queue: bool) -> Result<bool> {
+        let status = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?
+            .status;
+        let active = matches!(status, ThreadStatus::Running | ThreadStatus::Waiting);
+        let delivering = self.delivering(thread).await;
+        Ok(self.is_stopping(thread)
+            || status == ThreadStatus::Starting
+            || (queue && active)
+            || (delivering && (queue || !active)))
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
@@ -1048,10 +1080,10 @@ impl Hub {
         by: By,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
         let (by_thread, approved) = match &by {
-            By::User | By::Hub { .. } => (false, None),
+            By::User | By::Hub { .. } | By::Reminder(..) => (false, None),
             By::Thread(approved) => (true, approved.clone()),
         };
-        let by_hub = matches!(by, By::Hub { .. });
+        let by_hub = matches!(by, By::Hub { .. } | By::Reminder(..));
         Box::pin(async move {
             let _guard = lock_of(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
@@ -1059,12 +1091,7 @@ impl Hub {
             {
                 self.used_beyond_compacting(m);
             }
-            if let Some(m) = self.removed_computer(thread).await? {
-                bail!(
-                    "{} was removed from Corra, so this thread has nowhere to run",
-                    m.name
-                );
-            }
+            self.refuse_removed_computer(thread).await?;
             if let Some(s) = settings {
                 self.save_settings(thread, &s, None).await?;
             }
@@ -1079,14 +1106,7 @@ impl Hub {
             {
                 bail!("the thread is settled");
             }
-            let status = t.status;
-            let active = matches!(status, ThreadStatus::Running | ThreadStatus::Waiting);
-            let delivering = self.delivering(thread).await;
-            let hold = waits_for.is_some()
-                || self.is_stopping(thread)
-                || status == ThreadStatus::Starting
-                || (queue && active)
-                || (delivering && (queue || !active));
+            let hold = waits_for.is_some() || self.holds_messages(thread, queue).await?;
             let d = Delivery {
                 thread,
                 input,
@@ -1095,15 +1115,37 @@ impl Hub {
             };
             let saved = self
                 .db
-                .write(move |tx| {
+                .write(move |tx| -> rusqlite::Result<_> {
+                    if let By::Reminder(id, note) = &by {
+                        if !crate::reminders::take(tx, id)? {
+                            return Ok(None);
+                        }
+                        note.keep(tx, super::notes::When::Now)?;
+                    }
                     if let Some(id) = client_id.as_ref().filter(|_| by_hub) {
                         super::notes::sent(tx, id)?;
                     }
                     d.accept(tx, client_id, by_thread, hold, waits_for)
+                        .map(Some)
                 })
                 .await?;
-            Ok(self.accepted(thread, saved))
+            Ok(saved.is_some_and(|saved| self.accepted(thread, saved)))
         })
+    }
+
+    pub(crate) async fn send_reminder(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        text: String,
+        queue: bool,
+        reminder: String,
+    ) -> Result<()> {
+        let note = super::notes::Note::that_reopens(thread, text.clone());
+        let id = Some(note.id.clone());
+        let input = vec![InputPart::Text { text }];
+        self.send_inner(thread, input, None, queue, id, By::Reminder(reminder, note))
+            .await
+            .map(|_| ())
     }
 
     fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {

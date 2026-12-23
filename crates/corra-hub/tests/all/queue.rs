@@ -224,6 +224,29 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     assert!(rx.try_recv().is_err(), "something was sent after the stop");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_queued_message_that_cannot_be_sent_now_stays_in_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
+    hub.send(thread, text("first"), None, true).await.unwrap();
+    hub.send(thread, text("second"), None, true).await.unwrap();
+    let first = hub.queued(thread).await[0].id.clone();
+    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    )
+    .unwrap();
+    assert!(hub.send_queued_now(thread, &first).await.is_err());
+    assert_eq!(waiting(&hub, thread).await, ["first", "second"]);
+
+    side.execute_batch("DROP TRIGGER full").unwrap();
+    assert!(hub.send_queued_now(thread, &first).await.unwrap());
+    assert_eq!(waiting(&hub, thread).await, ["second"]);
+    assert!(!hub.send_queued_now(thread, &first).await.unwrap());
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
+}
+
 #[tokio::test]
 async fn a_queue_survives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();

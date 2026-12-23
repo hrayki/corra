@@ -242,7 +242,18 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
             expected
         );
     }
-    side.execute_batch("DROP TRIGGER keep_reminders").unwrap();
+    side.execute_batch(
+        "DROP TRIGGER keep_reminders;
+         CREATE TRIGGER full BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;
+         CREATE TRIGGER full_queue BEFORE INSERT ON queue BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        corra_hub::reminders::fire_due(&hub, due_at).await.unwrap(),
+        0
+    );
+    side.execute_batch("DROP TRIGGER full; DROP TRIGGER full_queue;")
+        .unwrap();
     assert_eq!(
         corra_hub::reminders::fire_due(&hub, due_at).await.unwrap(),
         1

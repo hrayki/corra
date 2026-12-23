@@ -63,12 +63,16 @@ async fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
         .await
 }
 
-async fn remove(hub: &Hub, id: &str) -> Result<bool> {
-    let id = id.to_owned();
-    hub.db()
-        .write(move |c| c.execute("DELETE FROM reminders WHERE id = ?1", [id]))
-        .await
+pub(crate) fn take(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<bool> {
+    c.execute("DELETE FROM reminders WHERE id = ?1", [id])
         .map(|n| n > 0)
+}
+
+async fn drop_reminder(hub: &Hub, r: &Reminder) -> Result<()> {
+    let id = r.id.clone();
+    hub.db().write(move |c| take(c, &id)).await?;
+    publish(hub, r.thread).await;
+    Ok(())
 }
 
 pub async fn publish(hub: &Hub, thread: ThreadId) {
@@ -200,41 +204,37 @@ pub async fn clear_thread(hub: &Hub, thread: ThreadId) {
     }
 }
 
-async fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
-    let removed = match hub.db().thread(r.thread).await {
-        Ok(t) => remove(hub, &r.id)
-            .await
-            .map(|gone| gone.then_some(t).flatten()),
-        Err(e) => Err(e),
-    };
-    match removed {
-        Ok(t) => {
-            publish(hub, r.thread).await;
-            t.filter(|t| t.hidden_at.is_none())
-        }
-        Err(e) => {
-            tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't take a due reminder off the list, so it waits for the next check: {e:#}");
-            None
-        }
-    }
-}
-
 pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
-    let due = due(hub, now).await?;
     let mut fired = 0;
-    for r in due {
-        if take(hub, &r).await.is_none() {
-            continue;
-        }
-        let text = format!("[corra] Reminder: {}", r.message);
-        let queue = hub.busy(r.thread).await;
-        tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
-        match hub.say(r.thread, text, queue).await {
-            Ok(_) => fired += 1,
+    for r in due(hub, now).await? {
+        match fire(hub, &r).await {
+            Ok(sent) => fired += usize::from(sent),
             Err(e) => {
-                tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't deliver reminder: {e:#}");
+                tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't deliver a due reminder, so it waits for the next check: {e:#}");
             }
         }
     }
     Ok(fired)
+}
+
+async fn fire(hub: &HubRef, r: &Reminder) -> Result<bool> {
+    let Some(t) = hub.db().thread(r.thread).await? else {
+        return Ok(false);
+    };
+    if t.hidden_at.is_some() {
+        drop_reminder(hub, r).await?;
+        return Ok(false);
+    }
+    if let Some(m) = hub.removed_computer(r.thread).await? {
+        tracing::warn!(thread = %r.thread, reminder = %r.id, "dropped a due reminder, since {} was removed", m.name);
+        drop_reminder(hub, r).await?;
+        return Ok(false);
+    }
+    let text = format!("[corra] Reminder: {}", r.message);
+    let queue = hub.busy(r.thread).await;
+    tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
+    hub.send_reminder(r.thread, text, queue, r.id.clone())
+        .await?;
+    publish(hub, r.thread).await;
+    Ok(true)
 }

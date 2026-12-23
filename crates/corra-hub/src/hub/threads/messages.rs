@@ -98,7 +98,7 @@ impl Hub {
         id: Option<&str>,
     ) -> Result<Option<Queued>> {
         Ok(self
-            .take_queued_as(thread, id, false)
+            .take_queued_as(thread, id, Take::Away)
             .await?
             .map(|(item, _)| item))
     }
@@ -108,15 +108,15 @@ impl Hub {
         thread: ThreadId,
         id: Option<&str>,
     ) -> Result<Option<(Queued, (String, Delivery))>> {
-        let taken = self.take_queued_as(thread, id, true).await?;
+        let taken = self.take_queued_as(thread, id, Take::ToSend).await?;
         Ok(taken.and_then(|(item, delivery)| Some((item, delivery?))))
     }
 
-    async fn take_queued_as(
+    pub(super) async fn take_queued_as(
         &self,
         thread: ThreadId,
         id: Option<&str>,
-        deliver: bool,
+        take: Take,
     ) -> Result<Option<(Queued, Option<(String, Delivery)>)>> {
         let id = id.map(str::to_string);
         let taken = self
@@ -135,10 +135,13 @@ impl Hub {
                     params![thread.to_string(), item.id],
                     |r| r.get(0),
                 )?;
-                if !deliver {
+                if take == Take::Away {
                     return Ok(Some((item, None, items)));
                 }
-                let approved = approved.map(|a| from_json(0, a)).transpose()?;
+                let approved = approved
+                    .filter(|_| take == Take::ToSend)
+                    .map(|a| from_json(0, a))
+                    .transpose()?;
                 let delivery = message_id(Some(&item.id));
                 Delivery::store_delivery(tx, &delivery, thread, &item.input, approved.as_ref())?;
                 let d = Delivery {
@@ -199,6 +202,14 @@ pub(super) enum By {
     User,
     Hub { reopens: bool },
     Thread(Option<Approved>),
+    Reminder(String, crate::hub::notes::Note),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Take {
+    Away,
+    ToSend,
+    ByUser,
 }
 
 pub(super) enum Accepted {
