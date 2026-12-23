@@ -7,6 +7,7 @@ import { ACTIONS, remove } from "./actions.ts";
 import { calm, checkAll, checkNothingLeft, Growth } from "./checks.ts";
 import { warnings } from "./logs.ts";
 import { freeMemory, killAll, sleep, why, withEnv } from "./processes.ts";
+import { questionsSurvive } from "./survives.ts";
 import { hubBack, TROUBLES } from "./trouble.ts";
 import { MARK, World } from "./world.ts";
 
@@ -208,6 +209,7 @@ async function round(w: World, n: number, a: Args, growth: Growth) {
   const settled = await calm(w, () => [...running.values()]);
   if (settled) await checkAll(w);
   w.ledger.endExcuses();
+  if (!w.violations.length && !a.hubStays) await questionsSurvive(w);
   const size = growth.sample(w);
   console.log(
     `${a.seeds[0]} round ${n}: acted ${Math.round(acted / 1000)} s, settled and checked in ${Math.round((Date.now() - began - acted) / 1000)} s; ${w.watch.threads().length} threads, ${w.cloud.live().length} machines; ${size}; ${freeMemory()} MB free`,
