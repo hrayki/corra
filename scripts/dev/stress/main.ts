@@ -298,7 +298,7 @@ async function runAll(a: Args): Promise<number> {
       process.exit(130);
     });
   const worker = async () => {
-    while (!stopped) {
+    for (;;) {
       const more = Date.now() - began < a.minutes * 60_000;
       const seed = waiting.shift() ?? (more ? newSeed() : undefined);
       if (!seed) return;
@@ -332,6 +332,7 @@ async function runAll(a: Args): Promise<number> {
         child.on("exit", (c) => ok(c ?? 1)),
       );
       children.delete(child);
+      if (stopped) await new Promise(() => {});
       ran++;
       try {
         const s = JSON.parse(
