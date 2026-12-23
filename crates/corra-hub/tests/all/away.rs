@@ -241,6 +241,23 @@ async fn a_message_sent_while_away_mid_turn_goes_once_the_left_turn_is_closed() 
 }
 
 #[tokio::test]
+async fn a_message_whose_turn_comes_as_the_computer_drops_goes_when_it_is_back() {
+    let o = computer(ThreadStatus::Running).await;
+    let ws = back_running(&o, &[o.thread]).await;
+    connected(&o, true).await;
+    o.hub.send(o.thread, text("B"), None, true).await.unwrap();
+    assert_eq!(queued(&o).await, [("B".to_string(), None)]);
+    drop(ws);
+    connected(&o, false).await;
+    ends_turn(&o, "a").await;
+    assert_eq!(queued(&o).await, [("B".to_string(), Some(o.machine))]);
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "B");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_message_waiting_for_a_computer_being_removed_stays_queued_for_its_give_back() {
     let o = computer(ThreadStatus::Idle).await;
     o.hub

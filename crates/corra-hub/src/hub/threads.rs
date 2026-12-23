@@ -813,10 +813,28 @@ impl Hub {
             .await
     }
 
+    async fn wait_for_computer(&self, thread: ThreadId, machine: MachineId) -> Result<()> {
+        let waiting = self
+            .db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE queue SET waits_for = ?1 WHERE thread = ?2 AND waits_for IS NULL",
+                    params![machine.to_string(), thread.to_string()],
+                )
+            })
+            .await?;
+        if waiting > 0 {
+            self.publish_queue(thread).await;
+        }
+        Ok(())
+    }
+
     async fn promote_queued(self: &Arc<Self>, thread: ThreadId, id: Option<&str>) -> Result<()> {
         let _guard = lock_of(&self.sends, thread).await;
-        if self.offline_computer(thread).await?.is_some()
-            || self.removed_computer(thread).await?.is_some()
+        if let Some(away) = self.offline_computer(thread).await? {
+            return self.wait_for_computer(thread, away.id).await;
+        }
+        if self.removed_computer(thread).await?.is_some()
             || self.busy(thread).await
             || self.delivering(thread).await
             || self.is_stopping(thread)
