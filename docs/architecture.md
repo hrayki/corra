@@ -121,7 +121,8 @@ refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent thread
 with a lightweight metadata index to avoid full-store scans on write) so reloads
 paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_ts` on subscribe, and
 cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting subscribed threads
-and in-flight fold loads; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
+and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what it has or
+start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
 (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load lazily behind an inline
 retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
 until pending calls settle). `conn.ts` treats any received frame as proof the socket is alive, reconnects once with no

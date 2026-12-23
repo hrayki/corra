@@ -260,6 +260,9 @@ export function resubscribe(which: (thread: string, loaded: boolean) => boolean)
   }
 }
 
+const startsMidway = (thread: string, events: StoredEvent[]) =>
+  !subscribed.has(thread) && !raw.get(thread)?.length && (events[0]?.seq ?? 1) > 1
+
 export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'reset' }>) {
   switch (m.t) {
     case 'reset':
@@ -277,6 +280,7 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
       }
       return
     case 'events':
+      if (startsMidway(m.thread, m.events)) return
       if (catching.has(m.thread)) catching.get(m.thread)!.push(...m.events)
       else addEvents(m.thread, m.events)
       return

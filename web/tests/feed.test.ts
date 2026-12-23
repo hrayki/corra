@@ -63,6 +63,41 @@ function turnStart(seq: number, turn: string, ts = 1000 + seq): StoredEvent {
   }
 }
 
+test('events of a thread not opened yet never pass for its whole history', async () => {
+  const page = await browser.newPage()
+  const history = [turnStart(1, 't1'), msgEv(2, 't1', 'm2', 'copied'), turnStart(3, 't2'), msgEv(4, 't2', 'm4', 'live')]
+  const after: number[] = []
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string; after_seq?: number }
+      if (msg.op === 'subscribe') {
+        after.push(msg.after_seq ?? 0)
+        ws.send(JSON.stringify({ t: 'events', thread: 'th-fork', events: history.slice(msg.after_seq) }))
+      }
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: msg.op === 'subscribe' ? { last_seq: 4 } : null }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const shown = await page.evaluate(
+    async (payload: string) => {
+      const { wsUrl, history } = JSON.parse(payload) as { wsUrl: string; history: StoredEvent[] }
+      const api = window.feedApi
+      await api.clearCache(api.cacheScope(''))
+      api.receiveFeed({ t: 'events', thread: 'th-fork', events: history.slice(2) })
+      await api.connect(wsUrl)
+      api.openThread('th-fork')
+      for (let i = 0; i < 120 && api.eventsOf('th-fork').length < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+      const seqs = api.eventsOf('th-fork').map((e) => e.seq)
+      api.disconnect()
+      return seqs
+    },
+    JSON.stringify({ wsUrl: base.replace(/^http/, 'ws') + 'app', history }),
+  )
+  assert.deepEqual(shown, [1, 2, 3, 4])
+  assert.deepEqual(after, [0])
+  await page.close()
+})
+
 test('a live event overtaking a window on a cached thread is kept in view and cache', async () => {
   const page = await browser.newPage()
   const cached: StoredEvent[] = [turnStart(1, 't1'), msgEv(5, 't1', 'old', 'cached')]
