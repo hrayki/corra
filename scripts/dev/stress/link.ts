@@ -85,6 +85,7 @@ class Pair {
     this.deaf = true;
     this[which].destroy();
     const other = which === "near" ? this.far : this.near;
+    if (other.destroyed) return this.close();
     other.once("close", () => this.link.pairs.delete(this));
     other.resume();
   }

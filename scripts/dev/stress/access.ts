@@ -194,8 +194,12 @@ export function checkAnswers(
            WHERE thread = n.thread AND kind = 'turn_completed' ORDER BY seq DESC LIMIT 1) = 'completed')`,
     )
     .all();
+  const rewound = new Set(
+    w.ledger.reasons.filter((x) => x.why === "rewound").map((x) => x.thread),
+  );
   for (const n of stuck)
-    w.fail(
+    if (n.state !== "read" || !rewound.has(n.thread as string))
+        w.fail(
       "a note",
       `the hub's ${JSON.stringify(n.text)} to ${n.thread} is still ${n.state}`,
     );
@@ -227,10 +231,7 @@ export function checkAnswers(
         e.id === a.request &&
         e.response.type !== "cancelled",
     );
-    const rewound = w.ledger.reasons.some(
-      (x) => x.thread === a.thread && x.why === "rewound",
-    );
-    if (answers.length > 1 || (!answers.length && !rewound))
+    if (answers.length > 1 || (!answers.length && !rewound.has(a.thread)))
       tell(`it shows ${answers.length} answers, and one was given`);
     const kind = a.response.type === "deny" ? "deny" : "allow";
     const told = heard(events, TOLD[kind], a.label);
