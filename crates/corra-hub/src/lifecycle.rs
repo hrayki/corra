@@ -101,6 +101,12 @@ pub async fn spawn(hub: Arc<Hub>) {
         if let Err(e) = empty_trash(&hub, now).await {
             tracing::warn!("couldn't empty the trash: {e:#}");
         }
+        if let Err(e) = hub.tidy_search().await {
+            tracing::warn!("couldn't clear deleted threads out of the search index: {e:#}");
+        }
+    });
+    once(&hub, Duration::from_secs(5), |hub| async move {
+        hub.keep_messages_indexed().await;
     });
     let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
     every(
@@ -364,7 +370,8 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     .await?
                     .starting
                     .unwrap_or(m.created_at);
-                if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
+                let kept = m.status == MachineStatus::Failed && !hub.machine_gone(&m).await?;
+                if (kept || now - since > 15 * 60 * 1000) && !hub.runner_connected(m.id) {
                     lost(hub, &m).await;
                 }
             }
@@ -604,6 +611,26 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
     }
 }
 
+async fn first_sleep(hub: &Arc<Hub>, m: &Machine) -> Result<Option<String>> {
+    let slept = hub.db().machine_sleep_ref(m.id).await?;
+    let (None, Some(_), Some(r)) = (&slept, &m.info, hub.db().machine_provider_ref(m.id).await?)
+    else {
+        return Ok(slept);
+    };
+    let Some(provider) = hub.providers().get(&m.provider).filter(|p| p.sleeps()) else {
+        return Ok(None);
+    };
+    let new = if provider.sleep_keeps_machine() {
+        r
+    } else if provider.status(hub, &r).await? == crate::providers::ProviderStatus::Gone {
+        return Ok(None);
+    } else {
+        provider.sleep(hub, &r).await?
+    };
+    hub.db().set_machine_sleep_ref(m.id, Some(&new)).await?;
+    Ok(Some(new))
+}
+
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
     if !hub.begin_sleep(m.id) {
         return false;
@@ -620,7 +647,13 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
         return true;
     }
     'done: {
-        let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
+        let sleep_ref = match first_sleep(hub, m).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(machine = %m.name, "couldn't put a lost machine to sleep, will try again: {e:#}");
+                break 'done;
+            }
+        };
         if let Some(s) = &sleep_ref {
             let Some(provider) = hub.providers().get(&m.provider) else {
                 hub.mark_asleep(m).await;

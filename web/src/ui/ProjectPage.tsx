@@ -11,7 +11,7 @@ import type { Machine } from '../proto/Machine'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
 import { agoText, minutesText } from '../lib/format'
-import { fitSize, kindOf, providerLabel, providerOf, sizeLabel } from '../lib/catalog'
+import { cpuLabel, fitSize, kindOf, paired, parseSize, providerLabel, providerOf, sizeLabel } from '../lib/catalog'
 import { isAwake, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
 import { projectIconPng } from '../lib/projectIcon'
@@ -23,7 +23,7 @@ import { Btn, InlineConfirm } from './controls'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { Card, Fold, Line, Problem, Section } from './kit'
 import { MachineStanding, UpdateRunner } from './MachineParts'
-import { PlaceAndKindPicker, SizePicker, projectPlaces } from './ProjectForm'
+import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
 import { MainLine, SetupLines } from './SetupLines'
 import { Dot } from './status'
@@ -269,6 +269,27 @@ function MachineLine(props: {
         ? { provider: state.machines[key.slice(8)]?.provider ?? 'existing', default_machine: key.slice(8) }
         : { provider: key },
     )
+  const [movingTo, setMovingTo] = createSignal<ProjectPlace>()
+  const pick = (key: string) => {
+    const old = props.machine
+    if (key === placeKey()) return setMovingTo(undefined)
+    if (old && !paired(old.provider) && key !== old.provider) setMovingTo(places().find((x) => x.key === key))
+    else move(key)
+  }
+  const leaving = (to: ProjectPlace) => {
+    const old = props.machine
+    const open = Object.values(state.threads).filter((t) => t.machine === old?.id && !t.settled_at && !t.hidden_at).length
+    const label = providerLabel(old?.provider)
+    const limits = kindOf(to.provider, undefined)?.limits
+    const size = limits && parseSize(fitSize(limits, props.p.size_chosen ? props.p.size : undefined))
+    const sized = size ? ` with ${cpuLabel(size.cpu)} and ${size.memory_gb} GB` : ''
+    const arriving = paired(to.provider) ? `New threads run on ${to.label}` : `New threads start on a new ${to.label} machine${sized}`
+    const rest =
+      open === 0
+        ? `, and the ${label} one is deleted now`
+        : `. The ${open === 1 ? 'open thread stays' : `${open} open threads stay`} on the ${label} one, which is deleted once ${open === 1 ? 'it’s' : 'they’re'} settled`
+    return `${arriving}${rest}. Anything not pushed from it is lost.`
+  }
   return (
     <div>
       <Fold
@@ -292,7 +313,7 @@ function MachineLine(props: {
               places={places()}
               selectedPlace={placeKey()}
               fallbackLabel={name()}
-              onSelectPlace={move}
+              onSelectPlace={pick}
               kinds={kinds()}
               selectedKind={kind()}
               onSelectKind={(k) => void props.update({ kind: k })}
@@ -309,7 +330,31 @@ function MachineLine(props: {
               )}
             </Show>
           </div>
-          <Show when={makes() && (provider()?.billed || provider()?.changes)}>
+          <Show when={movingTo()}>
+            {(to) => (
+              <div class="mt-3 flex flex-col items-start gap-2" role="group" aria-label={`Move to ${to().label}`}>
+                <p class="text-[12.5px]">{leaving(to())}</p>
+                <span class="inline-flex flex-wrap items-center gap-1">
+                  <Btn
+                    small
+                    kind="danger"
+                    class="max-md:h-10"
+                    disabled={waiting()}
+                    onClick={() => {
+                      move(to().key)
+                      setMovingTo(undefined)
+                    }}
+                  >
+                    Move to {to().label}
+                  </Btn>
+                  <Btn small kind="ghost" class="max-md:h-10" onClick={() => setMovingTo(undefined)}>
+                    Stay
+                  </Btn>
+                </span>
+              </div>
+            )}
+          </Show>
+          <Show when={!movingTo() && makes() && (provider()?.billed || provider()?.changes)}>
             <p class="mt-2 text-[12.5px] text-mute">
               {provider()?.billed} {provider()?.changes}
             </p>

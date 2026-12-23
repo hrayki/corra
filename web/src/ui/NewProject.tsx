@@ -4,7 +4,7 @@ import Info from 'lucide-solid/icons/info'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'
-import { fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
+import { USUAL_SIZE, fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Card, Problem } from './kit'
 import { isPhone, machineLook, projectMachine } from '../lib/machines'
@@ -85,11 +85,11 @@ export function NewProject() {
   const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
-  const [chosenSize, setChosenSize] = createSignal('4x8')
+  const [chosenSize, setChosenSize] = createSignal<string>()
   const [chosenDisk, setChosenDisk] = createSignal<number | undefined>(undefined)
   const size = () => {
     const limits = kind()?.limits
-    return limits ? fitSize(limits, chosenSize()) : chosenSize()
+    return limits ? fitSize(limits, chosenSize()) : (chosenSize() ?? USUAL_SIZE)
   }
   const diskGb = () => {
     const limits = kind()?.limits
@@ -121,7 +121,7 @@ export function NewProject() {
         repos: repos(),
         provider: onComputer() ? undefined : p.key,
         kind: onComputer() ? undefined : kind()?.name,
-        size: !onComputer() && kind()?.limits ? size() : undefined,
+        size: !onComputer() && kind()?.limits && chosenSize() ? size() : undefined,
         disk_gb: onComputer() ? undefined : diskGb(),
         machine: onComputer() ? p.key.slice(8) : undefined,
         ...setup(),

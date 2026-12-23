@@ -161,6 +161,16 @@ const MACHINES = [
     status: "connected",
     seen: 0,
   },
+  {
+    n: 9,
+    name: "corra-search-3e6d",
+    provider: "sail",
+    kind: "vm",
+    size: "8x16",
+    status: "asleep",
+    seen: 2 * HOUR,
+    sleep: true,
+  },
 ];
 
 const PROJECTS = [
@@ -179,6 +189,7 @@ const PROJECTS = [
   { n: 6, name: "legacy", repos: ["legacy"], machine: 6 },
   { n: 7, name: "playground", repos: ["playground"], machine: null },
   { n: 8, name: "laptop", repos: [], machine: 7, paired: true, path: "~" },
+  { n: 9, name: "search", repos: ["search"], machine: 9 },
 ];
 
 const QUESTIONS = [
@@ -995,7 +1006,7 @@ function machineRow(m, now, build) {
     status: m.status,
     project:
       m.provider === "existing" ? null : project ? id("b", project.n) : null,
-    size: m.provider === "existing" ? "existing" : "4x8",
+    size: m.provider === "existing" ? "existing" : (m.size ?? "4x8"),
     info: info && JSON.stringify(info),
     token_hash: phone
       ? createHash("sha256").update(PHONE_TOKEN).digest("hex")
@@ -1217,6 +1228,7 @@ function putCorraSpend(db, now) {
       daytona: ["sandbox", "4x8", 6],
       e2b: ["sandbox", "4x8", 3],
       agent37: ["android", "4x8", 2],
+      sail: ["vm", "8x16", 5],
     };
     const shape = shapes[m.provider];
     if (!shape) continue;
@@ -1577,6 +1589,7 @@ async function seed() {
       const pid = id("b", p.n);
       const m = MACHINES.find((x) => x.n === p.machine) ?? {
         provider: "modal",
+        size: "4x8",
         kind: "vm",
       };
       const clash = db
@@ -1597,7 +1610,7 @@ async function seed() {
         p.paired ? id("a", p.machine) : null,
         p.paired ? id("a", p.machine) : null,
         m.provider,
-        p.paired ? "existing" : "4x8",
+        p.paired ? "existing" : (m.size ?? "4x8"),
         JSON.stringify(p.settings ?? {}),
         now - (30 - p.n) * DAY,
         p.trusted ? 1 : 0,

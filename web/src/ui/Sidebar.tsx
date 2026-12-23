@@ -6,6 +6,7 @@ import Settings from 'lucide-solid/icons/settings'
 import Search from 'lucide-solid/icons/search'
 import KeyRound from 'lucide-solid/icons/key-round'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
+import MessageSquareText from 'lucide-solid/icons/message-square-text'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Pin from 'lucide-solid/icons/pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
@@ -14,7 +15,7 @@ import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
 import { harnessOf, liveStatus, loaded, state } from '../lib/state'
 import { pushToast } from '../lib/toast'
-import { setPaletteOpen } from '../lib/dialogs'
+import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
@@ -628,7 +629,13 @@ export function Sidebar() {
             class="min-w-0 flex-1 bg-transparent text-[13.5px] text-sidebar-text placeholder:text-faint"
             placeholder="Find a thread"
             value={q()}
+            enterkeyhint="search"
             onInput={(e) => setQ(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.isComposing || !q().trim()) return
+              e.preventDefault()
+              openPaletteWith(q().trim())
+            }}
           />
           <button
             data-ui="button"
@@ -662,6 +669,18 @@ export function Sidebar() {
               {q().trim() ? 'No matching threads.' : 'No active threads yet. Start one and it shows up here.'}
             </p>
           </div>
+        </Show>
+        <Show when={q().trim()}>
+          <button
+            data-ui="button"
+            type="button"
+            class="mb-3 flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text max-md:h-11"
+            onClick={() => openPaletteWith(q().trim())}
+          >
+            <MessageSquareText size={14} class="shrink-0" />
+            <span class="min-w-0 flex-1 truncate">Search all messages</span>
+            <kbd class="shrink-0 font-mono text-[11px] text-faint max-md:hidden">Enter</kbd>
+          </button>
         </Show>
       </nav>
       <Show when={settledShown()}>

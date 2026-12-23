@@ -19,13 +19,6 @@ pub(crate) enum Landing {
     Project,
 }
 
-fn gone(status: MachineStatus) -> bool {
-    matches!(
-        status,
-        MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
-    )
-}
-
 pub enum UploadTarget {
     Machine(MachineId),
     Hub(String),
@@ -75,13 +68,27 @@ impl Hub {
             .map(UploadTarget::Machine)
     }
 
+    pub(crate) async fn machine_gone(&self, m: &Machine) -> Result<bool> {
+        Ok(match m.status {
+            MachineStatus::Destroyed | MachineStatus::Destroying => true,
+            MachineStatus::Failed => self.db.machine_sleep_ref(m.id).await?.is_none(),
+            MachineStatus::Creating
+            | MachineStatus::Connected
+            | MachineStatus::Offline
+            | MachineStatus::Asleep => false,
+        })
+    }
+
     pub(crate) async fn landing(&self, machine: Option<MachineId>) -> Result<Landing> {
         let Some(id) = machine else {
             return Ok(Landing::Project);
         };
-        let Some(m) = self.db.machine(id).await?.filter(|m| !gone(m.status)) else {
+        let Some(m) = self.db.machine(id).await? else {
             return Ok(Landing::Project);
         };
+        if self.machine_gone(&m).await? {
+            return Ok(Landing::Project);
+        }
         Ok(match self.ephemeral_info(id).await {
             Some(eph) if eph.live() => Landing::Fresh(id),
             Some(_) => Landing::Project,
@@ -111,7 +118,10 @@ impl Hub {
         };
         machines.extend(p.default_machine);
         for m in self.db.machines().await? {
-            if self.providers.ours(p, &m) && !gone(m.status) && !machines.contains(&m.id) {
+            if self.providers.ours(p, &m)
+                && !machines.contains(&m.id)
+                && !self.machine_gone(&m).await?
+            {
                 machines.push(m.id);
             }
         }
@@ -165,6 +175,13 @@ impl Hub {
                     if self.providers.ours(&p, &m)
                         && matches!(self.landing(Some(m.id)).await?, Landing::Project)
                     {
+                        if matches!(m.status, MachineStatus::Asleep | MachineStatus::Failed) {
+                            let lost = format!(
+                                "{} couldn't be woken: {e:#}. This thread carries on on a new machine, and what wasn't pushed from the old one is lost.",
+                                m.name
+                            );
+                            self.hub_notice(t.id, NoticeLevel::Warning, lost).await;
+                        }
                         return self.replace_machine(t, &p, approved).await;
                     }
                     return Err(e);

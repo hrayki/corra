@@ -3,8 +3,20 @@ import type { Thread } from '../proto/Thread'
 
 const [renaming, setRenaming] = createSignal<Thread | null>(null)
 const [paletteOpen, setPaletteOpen] = createSignal(false)
+let handedOver = ''
 
 export { renaming, paletteOpen, setPaletteOpen }
+
+export function openPaletteWith(query: string) {
+  handedOver = query
+  setPaletteOpen(true)
+}
+
+export function takePaletteQuery() {
+  const query = handedOver
+  handedOver = ''
+  return query
+}
 
 export function openRename(thread: Thread) {
   setRenaming(thread)

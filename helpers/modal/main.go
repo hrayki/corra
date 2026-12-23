@@ -239,7 +239,21 @@ func deleteImage(ctx context.Context, c *modal.Client, req *imageRequest) (*okRe
 	return &okReply{OK: true}, nil
 }
 
+func snapshotStatus(ctx context.Context, c *modal.Client, id string) (*statusReply, error) {
+	_, err := c.Images.FromID(ctx, id, nil)
+	if notFound(err) {
+		return &statusReply{Status: "gone"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &statusReply{Status: "asleep"}, nil
+}
+
 func status(ctx context.Context, c *modal.Client, req *sandboxRequest) (*statusReply, error) {
+	if strings.HasPrefix(req.SandboxID, "im-") {
+		return snapshotStatus(ctx, c, req.SandboxID)
+	}
 	sb, err := c.Sandboxes.FromID(ctx, req.SandboxID, nil)
 	if notFound(err) {
 		return &statusReply{Status: "gone"}, nil

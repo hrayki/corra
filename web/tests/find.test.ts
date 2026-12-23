@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { itemAt, keep, label, occurrences, shows, spotAt, step } from '../src/lib/find.ts'
+import { itemAt, keep, label, occurrences, shows, spotAt, step, together } from '../src/lib/find.ts'
 import { buildView } from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
@@ -15,6 +15,13 @@ test('find ignores case beyond ASCII and maps each match back to the text as wri
   assert.deepEqual(found('ΣΊΣΥΦΟΣ', 'σίσυφοσ'), ['ΣΊΣΥΦΟΣ'], 'should fold letter by letter, as the hub does')
   assert.equal(found('aaaa', 'aa').length, 2, 'matches should not overlap, as the hub counts them')
   assert.deepEqual(found('anything', ''), [])
+})
+
+test('a passage is found where its words stand together, not where each first appears', () => {
+  const at = (text: string, words: string[]) => together(text, words).map(([a, b]) => `${text.slice(a, b)}@${a}`)
+  assert.deepEqual(at('backup first, then we restore it. Later: restore a Backup.', ['restore', 'backup']), ['restore@41', 'Backup@51'])
+  assert.deepEqual(at('one two', ['one', 'missing']), ['one@0'])
+  assert.deepEqual(at('nothing here', ['gone']), [])
 })
 
 test('the count reads as the place of the current match', () => {

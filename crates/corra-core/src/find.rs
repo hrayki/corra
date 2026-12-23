@@ -7,13 +7,13 @@ use crate::events::EventSource;
 
 const LIMIT: u32 = 1000;
 const CHUNK: i64 = 2000;
-const NOTE: &str = "[corra] ";
+pub const NOTE: &str = "[corra] ";
 
 pub fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-fn typed(input: &[InputPart]) -> String {
+pub fn typed(input: &[InputPart]) -> String {
     input
         .iter()
         .filter_map(|p| {

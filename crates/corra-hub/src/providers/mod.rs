@@ -4,6 +4,7 @@ pub mod e2b;
 mod existing;
 pub mod http;
 mod modal;
+pub mod sail;
 pub mod sprites;
 
 pub use modal::create_request as modal_create_request;
@@ -56,6 +57,7 @@ pub struct Limits {
     pub cpus: &'static [u32],
     pub memory_gb: &'static [u32],
     pub sizes: &'static [&'static str],
+    pub default_size: Option<&'static str>,
     pub disk_gb: Option<DiskRange>,
     pub disk_shapes: &'static [ShapeDiskRange],
 }
@@ -93,6 +95,7 @@ impl From<Kind> for KindInfo {
                 memory_gb: l.memory_gb.to_vec(),
                 sizes: (!l.sizes.is_empty())
                     .then(|| l.sizes.iter().map(|s| (*s).to_string()).collect()),
+                default_size: l.default_size.map(String::from),
                 disk_gb: l.disk_gb.map(|d| DiskLimits {
                     min_gb: d.min_gb,
                     max_gb: d.max_gb,
@@ -146,6 +149,15 @@ pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
         pick(&limits.cpus, w.cpu),
         pick(&limits.memory_gb, w.memory_gb)
     )
+}
+
+const USUAL_SIZE: &str = "4x8";
+
+pub fn usual_size(limits: Option<&SizeLimits>) -> String {
+    match limits {
+        Some(l) => fit_limits(l, l.default_size.as_deref().unwrap_or(USUAL_SIZE)),
+        None => USUAL_SIZE.into(),
+    }
 }
 
 pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
@@ -300,6 +312,23 @@ pub enum ProviderStatus {
     Gone,
 }
 
+#[derive(Debug)]
+pub struct MachineGone(pub String);
+
+impl std::fmt::Display for MachineGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MachineGone {}
+
+enum Parked {
+    Asleep,
+    Gone,
+    Unsure,
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn name(&self) -> &'static str;
@@ -307,6 +336,9 @@ pub trait Provider: Send + Sync {
     fn creates_machines(&self) -> bool;
     fn billed(&self) -> String {
         String::new()
+    }
+    async fn verify(&self, _hub: &Hub, _name: &str, _value: &str) -> Result<()> {
+        Ok(())
     }
     fn max_lifetime(&self) -> Option<Duration> {
         None
@@ -552,6 +584,16 @@ pub fn with_sandbox_env(env: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
+pub async fn tell_stage(hub: &Hub, machine: MachineId, stage: &str) {
+    match hub.db().machine(machine).await {
+        Ok(Some(Machine {
+            project: Some(p), ..
+        })) => hub.set_project_stage(p, Some(stage.into())).await,
+        Ok(_) => {}
+        Err(e) => tracing::warn!("couldn't show what a starting machine is doing: {e:#}"),
+    }
+}
+
 pub async fn runner_label(hub: &Hub) -> String {
     format!("corra-hub-{}", hub_tag(hub).await)
 }
@@ -594,6 +636,7 @@ impl Providers {
             Arc::new(sprites::Sprites::new()),
             Arc::new(daytona::Daytona::new()),
             Arc::new(e2b::E2b::new()),
+            Arc::new(sail::Sail::new()),
         ];
         for p in all {
             by_name.insert(p.name(), p);
@@ -660,6 +703,15 @@ impl Providers {
                     check(value.trim()).map_err(|e| anyhow!("{name}: {e}"))?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub async fn verify_credential(&self, hub: &Hub, name: &str, value: &str) -> Result<()> {
+        self.check_credential(name, value)?;
+        let all: Vec<_> = self.by_name.read().unwrap().values().cloned().collect();
+        for p in all {
+            p.verify(hub, name, value.trim()).await?;
         }
         Ok(())
     }
@@ -842,16 +894,17 @@ impl Providers {
         {
             return Ok(m.id);
         }
-        let asleep = hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .filter(|m| {
-                ours(m) && matches!(m.status, MachineStatus::Asleep | MachineStatus::Creating)
-            })
-            .max_by_key(|m| m.created_at);
-        let (m, woke) = match asleep {
+        let mut kept = vec![];
+        for m in hub.db().machines().await?.into_iter().filter(ours) {
+            let waits = matches!(
+                m.status,
+                MachineStatus::Asleep | MachineStatus::Creating | MachineStatus::Failed
+            );
+            if waits && !hub.machine_gone(&m).await? {
+                kept.push(m);
+            }
+        }
+        let (m, woke) = match kept.into_iter().max_by_key(|m| m.created_at) {
             Some(m) => {
                 let woke = m.status == MachineStatus::Asleep
                     || hub.db().machine_sleep_ref(m.id).await?.is_some();
@@ -918,22 +971,44 @@ impl Providers {
         m: &Machine,
         runtime: Option<&str>,
         sleep_ref: &str,
-    ) -> bool {
+    ) -> Parked {
         let target = runtime.unwrap_or(sleep_ref);
         let parked = if provider.sleep_keeps_machine() {
             Self::park_persistent_wake(hub, provider.as_ref(), m, target).await
         } else {
             Self::park_disposable_wake(hub, provider.as_ref(), m, runtime, sleep_ref).await
         };
-        if !parked {
-            return false;
+        if matches!(parked, Parked::Asleep) {
+            if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
+                tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
+            }
+            hub.mark_asleep(m).await;
         }
-        if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
-            tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
-            return false;
+        parked
+    }
+
+    async fn settle_failed_start(hub: &Arc<Hub>, m: &Machine, parked: Option<Parked>) {
+        match parked {
+            Some(Parked::Asleep) => return,
+            Some(Parked::Gone) => {
+                if let Err(e) = hub.db().forget_machine_refs(m.id).await {
+                    tracing::warn!(machine = %m.name, "couldn't record that a machine is gone: {e:#}");
+                }
+            }
+            Some(Parked::Unsure) => {
+                let since = hub.db().machine_since(m.id).await.unwrap_or_default();
+                if since.awake.is_none()
+                    && let Err(e) = hub.db().set_machine_awake(m.id, Some(now_ms())).await
+                {
+                    tracing::warn!(machine = %m.name, "couldn't record that a machine may be awake: {e:#}");
+                }
+                tracing::warn!(machine = %m.name, "a machine that didn't wake may still be awake, so the sweep will put it to sleep");
+            }
+            None => {}
         }
-        hub.mark_asleep(m).await;
-        true
+        if let Err(e) = hub.db().move_machine(m.id, MachineStatus::Failed).await {
+            tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {e:#}");
+        }
     }
 
     async fn park_persistent_wake(
@@ -941,21 +1016,24 @@ impl Providers {
         provider: &dyn Provider,
         m: &Machine,
         target: &str,
-    ) -> bool {
+    ) -> Parked {
         match provider.status(hub, target).await {
-            Ok(ProviderStatus::Gone) => false,
-            Ok(ProviderStatus::Stopped) => true,
-            _ => {
-                let Ok(new) = provider.sleep(hub, target).await else {
-                    return false;
-                };
-                if let Err(e) = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await {
-                    tracing::warn!(machine = %m.name, "couldn't record the machine's sleep: {e:#}");
-                    return false;
-                }
-                true
-            }
+            Ok(ProviderStatus::Gone) => return Parked::Gone,
+            Ok(ProviderStatus::Stopped) => return Parked::Asleep,
+            Ok(ProviderStatus::Running) | Err(_) => {}
         }
+        let new = match provider.sleep(hub, target).await {
+            Ok(new) => new,
+            Err(e) => {
+                tracing::warn!(machine = %m.name, "couldn't put a machine that didn't wake back to sleep: {e:#}");
+                return Parked::Unsure;
+            }
+        };
+        if let Err(e) = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await {
+            tracing::warn!(machine = %m.name, "couldn't record the machine's sleep: {e:#}");
+            return Parked::Unsure;
+        }
+        Parked::Asleep
     }
 
     async fn park_disposable_wake(
@@ -964,22 +1042,22 @@ impl Providers {
         m: &Machine,
         runtime: Option<&str>,
         sleep_ref: &str,
-    ) -> bool {
+    ) -> Parked {
         if let Some(r) = runtime.filter(|r| *r != sleep_ref) {
             if let Err(e) = provider.destroy(hub, r).await {
                 tracing::warn!(machine = %m.name, "couldn't delete a failed wake's instance: {e:#}");
-                return false;
+                return Parked::Unsure;
             }
             if let Err(e) = hub.db().clear_machine_provider_ref(m.id).await {
                 tracing::warn!(machine = %m.name, "couldn't clear the machine's provider id: {e:#}");
-                return false;
+                return Parked::Unsure;
             }
-            return true;
+            return Parked::Asleep;
         }
-        !matches!(
-            provider.status(hub, sleep_ref).await,
-            Ok(ProviderStatus::Gone)
-        )
+        match provider.status(hub, sleep_ref).await {
+            Ok(ProviderStatus::Gone) => Parked::Gone,
+            Ok(ProviderStatus::Running | ProviderStatus::Stopped) | Err(_) => Parked::Asleep,
+        }
     }
 
     async fn launch(
@@ -1009,16 +1087,12 @@ impl Providers {
                     m.id,
                     format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
                 );
-                let parked = if woke && let Some(sleep_ref) = sleep_ref.as_deref() {
-                    Self::park_failed_wake(hub, provider, m, None, sleep_ref).await
-                } else {
-                    false
+                let parked = match sleep_ref.as_deref().filter(|_| woke) {
+                    None => None,
+                    Some(_) if e.is::<MachineGone>() => Some(Parked::Gone),
+                    Some(s) => Some(Self::park_failed_wake(hub, provider, m, None, s).await),
                 };
-                if !parked
-                    && let Err(move_err) = hub.db().move_machine(m.id, MachineStatus::Failed).await
-                {
-                    tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {move_err:#}");
-                }
+                Self::settle_failed_start(hub, m, parked).await;
                 hub.publish_machine(m.id).await;
                 Err(e)
             }
@@ -1039,18 +1113,14 @@ impl Providers {
         }
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, r).await {
             hub.machine_failed(m.id, failure.to_string());
-            let parked = if woke && let Some(sleep_ref) = hub.db().machine_sleep_ref(m.id).await? {
-                Self::park_failed_wake(hub, provider, m, Some(r), &sleep_ref).await
-            } else {
-                false
+            let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;
+            let parked = match sleep_ref.filter(|_| woke) {
+                None => None,
+                Some(s) => Some(Self::park_failed_wake(hub, provider, m, Some(r), &s).await),
             };
-            if !parked {
-                if let Err(e) = hub.db().move_machine(m.id, MachineStatus::Failed).await {
-                    tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {e:#}");
-                }
-                if !woke {
-                    provider.destroy_unstarted(hub, r).await;
-                }
+            Self::settle_failed_start(hub, m, parked).await;
+            if !woke {
+                provider.destroy_unstarted(hub, r).await;
             }
             hub.publish_machine(m.id).await;
             bail!(failure);
@@ -1255,7 +1325,7 @@ impl Providers {
                     if self.get(&m.provider).is_some_and(|p| p.resizes_on_wake())
                         && let Some(owner) = hub.db().project(key).await?
                         && self.ours(&owner, m)
-                        && m.status == MachineStatus::Asleep
+                        && matches!(m.status, MachineStatus::Asleep | MachineStatus::Failed)
                     {
                         let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
                         let disk_gb = effective_wake_disk(m.disk_gb, owner.disk_gb);
@@ -1286,20 +1356,21 @@ impl Providers {
             if hub.runner_connected(m.id) && !self.is_starting(m.id) {
                 return Ok(m.id);
             }
+            if hub.machine_gone(&m).await? {
+                return Err(gone());
+            }
             match m.status {
                 MachineStatus::Connected | MachineStatus::Offline => {
                     if self.await_offline(hub, provider.as_ref(), p, m.id).await? {
                         return Ok(m.id);
                     }
                 }
-                MachineStatus::Creating | MachineStatus::Asleep => {
+                MachineStatus::Creating | MachineStatus::Asleep | MachineStatus::Failed => {
                     let woke = m.status == MachineStatus::Asleep
                         || hub.db().machine_sleep_ref(m.id).await?.is_some();
                     return self.start(hub, p, &m, woke, what).await;
                 }
-                MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
-                    return Err(gone());
-                }
+                MachineStatus::Destroyed | MachineStatus::Destroying => return Err(gone()),
             }
         }
         bail!("this thread's {what}machine stopped")

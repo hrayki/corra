@@ -1,11 +1,39 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	modal "github.com/modal-labs/modal-client/go"
 )
+
+type snapshots struct {
+	modal.ImageService
+	err error
+}
+
+func (s snapshots) FromID(context.Context, string, *modal.ImageFromIDParams) (*modal.Image, error) {
+	return &modal.Image{}, s.err
+}
+
+func TestASnapshotIsGoneOnlyWhenModalSaysSo(t *testing.T) {
+	ask := func(err error) (*statusReply, error) {
+		return status(context.Background(), &modal.Client{Images: snapshots{err: err}}, &sandboxRequest{SandboxID: "im-1"})
+	}
+	if r, err := ask(nil); err != nil || r.Status != "asleep" {
+		t.Fatalf("a snapshot that is there: %v, %v", r, err)
+	}
+	if r, err := ask(modal.NotFoundError{Exception: "Image 'im-1' not found"}); err != nil || r.Status != "gone" {
+		t.Fatalf("a deleted snapshot: %v, %v", r, err)
+	}
+	if r, err := ask(errors.New("unavailable")); err == nil {
+		t.Fatalf("a passing error was taken as an answer: %v", r)
+	}
+}
 
 func reset(t *testing.T, path string) {
 	t.Helper()

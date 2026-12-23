@@ -230,7 +230,7 @@ async fn create_phone_machine(hub: &HubRef, generation: u64) -> Result<MachineId
 }
 
 async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<MachineId>> {
-    if m.status == MachineStatus::Failed {
+    if hub.machine_gone(m).await? {
         crate::lifecycle::delete_machine(hub, m.id).await?;
         return Ok(None);
     }
@@ -253,9 +253,9 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
         Ok(id) => Ok(Some(id)),
         Err(e) => {
             let still = hub.db().machine(m.id).await.ok().flatten();
-            if still.as_ref().is_some_and(|x| {
-                !matches!(x.status, MachineStatus::Failed | MachineStatus::Destroyed)
-            }) {
+            if let Some(x) = &still
+                && !hub.machine_gone(x).await?
+            {
                 return Err(e);
             }
             if let Some(still) = still
@@ -408,6 +408,10 @@ pub async fn settings_changed(
 }
 
 pub async fn reconcile(hub: &HubRef) -> Result<()> {
+    if hub.settings().phone {
+        return Ok(());
+    }
+    let _guard = STARTING.lock().await;
     if hub.settings().phone {
         return Ok(());
     }

@@ -109,6 +109,18 @@ resume and fork and on every turn: `auto_review` in Auto review and `user` in ev
   smaller one applies to its next machine. Asleep, an instance is frozen with its memory, so programs carry on when it
   wakes; one whose memory can't be restored boots from its disk and Corra starts its runner again. Only the disk is
   billed while it sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
+- **Sail**: supported, on `sailbox-api.sailresearch.com`, always in its `us-east` region. A machine is a full VM
+  (Docker, FUSE and systemd work, KVM doesn't) that grows on demand up to the project's CPU, memory and disk limits and
+  is billed on what it uses while awake. It starts from Corra's base image with systemd added, where a `corra-runner`
+  service starts the runner at every boot, so a machine that reboots or comes back without its memory recovers on its
+  own. Sail's HTTP API can't build an image, only refuse one it doesn't have. When it does, Corra makes a small Sail
+  machine, has Sail's Python SDK build the image there with the hub's Sail key, and deletes that machine. An image that
+  changed or that Sail no longer has is built again the same way, so there's nothing saved to expire. Each hub keeps its
+  machines in a Sail app of its own, `corra-<hub>`. The machine's token goes in through a command's environment, not the
+  machine's, which anyone in the Sail account can read. Asleep, a machine is paused with its memory and costs nothing;
+  Sail's own automatic sleep is off, and `pause` is used because a machine put to `sleep` could wake on its own. A new
+  size applies at the next wake without restarting programs, and a disk only grows. When the account runs out of credit
+  Sail pauses every machine, and Corra keeps them asleep until there is some.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder
   at `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and

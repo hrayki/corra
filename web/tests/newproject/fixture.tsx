@@ -2,9 +2,11 @@ import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { setState } from '../../src/lib/state'
 import { NewProject } from '../../src/ui/NewProject'
+import { ProjectPage } from '../../src/ui/ProjectPage'
 import type { Machine } from '../../src/proto/Machine'
 import type { Project } from '../../src/proto/Project'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
+import type { Thread } from '../../src/proto/Thread'
 
 const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'kinds'> & { creates_machines?: boolean }): ProviderInfo => ({
   ...p,
@@ -99,13 +101,43 @@ const project = (id: string, name: string, provider: string): Project => ({
   created_at: 0,
 })
 
+const cloud: Machine = {
+  ...lab('m-cloud', 'corra-web-2-1a2b', 'asleep', 'vm'),
+  provider: 'modal',
+  project: 'p3',
+}
+
+const threadOn = (machine: Machine): Thread => ({
+  id: 't1',
+  project: 'p3',
+  title: 'Fix the login',
+  agent: 'claude',
+  machine: machine.id,
+  cwd: '~',
+  settings: {},
+  status: 'idle',
+  last_seq: 1,
+  last_reply_seq: 1,
+  seen_seq: 1,
+  created_at: 0,
+  updated_at: 0,
+  nested: false,
+})
+
 const params = new URLSearchParams(location.search)
+const shown = params.get('project')
 const mode = params.get('machines')
 const projects = params.has('projects')
-  ? [project('p1', 'api', 'agent37'), project('p2', 'web', 'agent37'), project('p3', 'web-2', 'modal')]
+  ? [
+      project('p1', 'api', 'agent37'),
+      project('p2', 'web', 'agent37'),
+      { ...project('p3', 'web-2', 'modal'), size: '8x16', size_chosen: params.has('chosen') || undefined },
+    ]
   : []
 const machines = !mode
-  ? {}
+  ? shown
+    ? { [cloud.id]: cloud }
+    : {}
   : {
       'm-phone': lab('m-phone', 'Android phone', 'connected', 'android'),
       ...(mode !== 'phone' ? { 'm-offline': lab('m-offline', 'Offline laptop', 'offline') } : {}),
@@ -119,15 +151,13 @@ setState({
   providers: mode ? [provider({ name: 'existing', label: 'Paired machine', kinds: [], creates_machines: false })] : providers,
   projects: Object.fromEntries(projects.map((p) => [p.id, p])),
   machines,
-  threads: {},
+  threads: params.has('open') ? { t1: threadOn(cloud) } : {},
 })
 
 render(
   () => (
     <div class="flex h-screen">
-      <main class="flex min-w-0 flex-1 flex-col">
-        <NewProject />
-      </main>
+      <main class="flex min-w-0 flex-1 flex-col">{shown ? <ProjectPage id={shown} /> : <NewProject />}</main>
     </div>
   ),
   document.getElementById('root')!,

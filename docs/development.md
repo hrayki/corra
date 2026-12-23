@@ -121,6 +121,9 @@ row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table
 as a push subscription does with its sign-in. Each kind of hub state has its own table with typed columns; there is no
 key-value table. Migrations run with foreign keys off, and the hub checks every reference before it commits them.
 
+A change to how `crates/corra-hub/src/search/words.rs` splits text needs a migration that empties `search_words` and
+`search_threads`. The hub then reads every message again in the background.
+
 The hub and the Modal helper share `helpers/modal/testdata/contract.json`; a request or reply change updates it and both
 sides together.
 
@@ -134,6 +137,7 @@ sides together.
 | No doc attributes, so no doc test that never runs | `scripts/guard` (doc-attribute) |
 | A push is checked as the commit it sends | `.githooks/pre-push`, `scripts/tests/pre_push_test.py` |
 | One version of each dependency | `scripts/guard` (dependency-split) |
+| Search never slices, indexes or unwraps, so no message can bring the hub down | `deny` in `crates/corra-hub/src/search/mod.rs` |
 | The hub never sleeps on a tokio thread | `crates/corra-hub/clippy.toml` |
 | The runner makes HTTP clients only in `tls.rs` | `crates/corra-runner/clippy.toml` |
 | Every schema version keeps a database fixture | `schema.rs` tests |

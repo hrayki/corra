@@ -31,7 +31,8 @@ export function UpdateButton() {
   }
   const desk = () => desktop()
   const deskState = () => desktopUpdate()
-  const hasDeskUpdate = () => desktopUpdateReady(deskState())
+  const deskChecking = () => deskState()?.status === 'checking' && !!deskState()?.availableVersion
+  const hasDeskUpdate = () => desktopUpdateReady(deskState()) || deskChecking()
   const hasHubUpdate = () => !!hubUpdate() || !!going()
   const agents = () => changes().filter((c) => c.state !== 'away')
   const apart = () => (hasDeskUpdate() ? 1 : 0) + (hasHubUpdate() ? 1 : 0)
@@ -49,20 +50,27 @@ export function UpdateButton() {
   const [checking, setChecking] = createSignal(false)
   const [current, setCurrent] = createSignal(false)
   const [found, setFound] = createSignal(false)
+  const [checked, setChecked] = createSignal(false)
   let quiet: number | undefined
   onCleanup(() => clearTimeout(quiet))
 
+  const updating = () => !!going() || desktopBusy()
+
   const checkNow = async () => {
     if (checking()) return
+    const listed = open()
     setChecking(true)
+    setChecked(false)
     setCurrent(false)
     try {
       const got = await checkForUpdates(state.hubUpdate !== null)
-      if (got.found) {
-        setFound(true)
-      } else if (got.error) {
-        pushToast(`Couldn't check for updates: ${got.error}`)
+      setChecked(!got.error)
+      if (got.error && (listed || !got.found)) {
+        failed(`Couldn't check for updates: ${got.error}`)
+      } else if (got.found) {
+        setFound(!listed)
       } else {
+        close()
         setCurrent(true)
         pushToast('Corra is up to date.', 'info')
         clearTimeout(quiet)
@@ -111,18 +119,23 @@ export function UpdateButton() {
 
   const close = () => setOpen(false)
   escapeCloses(open, close)
-  const toggle = () => {
-    if (open()) return close()
+  const show = () => {
     setError('')
+    setChecked(false)
     setHubConfirm(false)
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, h: r.height })
     setOpen(true)
   }
+  const toggle = () => {
+    if (open()) return close()
+    show()
+    if (!updating()) void checkNow()
+  }
   createEffect(() => {
     if (found() && updateCount() > 0 && btn) {
       setFound(false)
-      toggle()
+      if (!open()) show()
     }
   })
   const style = (): JSX.CSSProperties => {
@@ -182,7 +195,7 @@ export function UpdateButton() {
         class="relative flex size-9 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-100 hover:bg-ink/[0.06] hover:text-ink max-md:size-10"
         classList={{ 'bg-ink/[0.07] text-ink': open() }}
       >
-        <CircleArrowUp size={17} class={going() || desktopBusy() ? 'animate-pulse' : ''} />
+        <CircleArrowUp size={17} class={updating() ? 'animate-pulse' : ''} />
         <Show when={calls() === 1}>
           <span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent ring-2 ring-panel" />
         </Show>
@@ -202,8 +215,23 @@ export function UpdateButton() {
             style={style()}
             class="z-50 max-h-[min(34rem,calc(100dvh-5rem))] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
           >
-            <div class="text-[11.5px] font-medium text-faint">
-              {updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}
+            <div class="flex items-center gap-1.5 text-[11.5px] text-faint">
+              <span class="flex-1 font-medium">{updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}</span>
+              <span role="status">{checking() ? 'Checking…' : checked() ? 'Checked just now' : ''}</span>
+              <button
+                data-ui="button"
+                type="button"
+                title="Check again"
+                aria-label="Check again"
+                disabled={checking() || updating()}
+                onClick={() => {
+                  setError('')
+                  void checkNow()
+                }}
+                class="-my-1.5 -mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/[0.06] hover:text-ink disabled:pointer-events-none max-md:-my-3 max-md:-mr-3.5 max-md:size-10"
+              >
+                <RefreshCw size={12} class={checking() ? 'spin' : ''} />
+              </button>
             </div>
 
             <Show when={hasDeskUpdate() && deskState()}>
@@ -230,7 +258,7 @@ export function UpdateButton() {
                     )}
                   </Show>
                   <Show
-                    when={d().status === 'available'}
+                    when={d().status === 'available' || deskChecking()}
                     fallback={
                       <div class="mt-2">
                         <Show when={d().status === 'downloading'}>
@@ -246,7 +274,7 @@ export function UpdateButton() {
                       <Btn
                         small
                         kind={hasHubUpdate() ? 'plain' : 'primary'}
-                        disabled={desktopBusy()}
+                        disabled={desktopBusy() || deskChecking()}
                         onClick={() => void start([installApp])}
                       >
                         Update desktop
@@ -334,7 +362,7 @@ export function UpdateButton() {
 
             <Show when={startable().length > 1}>
               <div class="mt-3.5 flex justify-end border-t border-line pt-3">
-                <Btn small kind="primary" class="max-md:h-10" disabled={desktopBusy() || !!going()} onClick={() => void start(startable())}>
+                <Btn small kind="primary" class="max-md:h-10" disabled={updating()} onClick={() => void start(startable())}>
                   Update all
                 </Btn>
               </div>

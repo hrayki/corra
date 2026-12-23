@@ -37,11 +37,13 @@ const exactSize = (size: string) => {
   return { cpu, memory_gb }
 }
 
+export const USUAL_SIZE = '4x8'
+
 export function parseSize(size: string) {
   return exactSize(size) ?? { cpu: 4, memory_gb: 8 }
 }
 
-export function fitSize(limits: SizeLimits, want: string) {
+export function fitSize(limits: SizeLimits, want = limits.default_size ?? USUAL_SIZE) {
   const wanted = parseSize(want)
   const shapes = (limits.sizes ?? [])
     .flatMap((size) => {

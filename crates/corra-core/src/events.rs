@@ -393,6 +393,19 @@ pub fn turn_back(
     ))
 }
 
+pub fn turns_back_to(
+    c: &Connection,
+    thread: ThreadId,
+    skip: Option<String>,
+    seq: i64,
+) -> rusqlite::Result<i64> {
+    c.query_row(
+        &format!("SELECT COUNT(*) + 1 FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq > ?3 AND NOT {COMPACT_TURN}"),
+        params![thread.to_string(), skip, seq],
+        |r| r.get(0),
+    )
+}
+
 pub fn steps_between(
     c: &Connection,
     thread: ThreadId,

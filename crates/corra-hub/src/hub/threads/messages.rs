@@ -194,6 +194,11 @@ pub struct Delivery {
     pub approved: Option<Approved>,
 }
 
+pub(super) enum By {
+    User,
+    Thread(Option<Approved>),
+}
+
 pub(super) enum Accepted {
     Duplicate(bool),
     Queued(Vec<Queued>),
@@ -205,6 +210,7 @@ impl Delivery {
         self,
         tx: &rusqlite::Transaction,
         client_id: Option<String>,
+        by_thread: bool,
         hold: bool,
         waits_for: Option<MachineId>,
     ) -> rusqlite::Result<Accepted> {
@@ -225,10 +231,16 @@ impl Delivery {
         }
         if hold {
             let id = client_id.unwrap_or_else(|| new_id().to_string());
+            if by_thread {
+                note_sent_by_thread(tx, thread, &id)?;
+            }
             self.store_queued(tx, &id, waits_for)?;
             Ok(Accepted::Queued(queue_of(tx, thread)?))
         } else {
             let id = message_id(client_id.as_deref());
+            if by_thread {
+                note_sent_by_thread(tx, thread, &id)?;
+            }
             Self::store_delivery(tx, &id, thread, &self.input, self.approved.as_ref())?;
             Ok(Accepted::Now(id, self, client_id))
         }
@@ -264,6 +276,18 @@ impl Delivery {
         params![self.thread.to_string(), id, json(&self.input), self.at, self.approved.as_ref().map(json), waits_for.map(|m|m.to_string())])?;
         Ok(())
     }
+}
+
+fn note_sent_by_thread(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    message: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO sent_by_threads (thread, message) VALUES (?1, ?2)",
+        params![thread.to_string(), message],
+    )?;
+    Ok(())
 }
 
 fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {

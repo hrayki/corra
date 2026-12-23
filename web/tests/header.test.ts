@@ -172,7 +172,7 @@ test('the command palette offers every action for the open thread when the sideb
     await page.evaluate(() => window.headerFixture.openPalette())
     const palette = page.locator('[data-ui="command-palette"]')
     await palette.waitFor()
-    const labels = (await palette.getByRole('button').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim())
+    const labels = (await palette.getByRole('option').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim())
     for (const action of ACTIONS)
       assert.ok(
         labels.some((l) => l.startsWith(action)),

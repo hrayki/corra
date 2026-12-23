@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Search from 'lucide-solid/icons/search'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -7,8 +7,9 @@ import SettingsIcon from 'lucide-solid/icons/settings'
 import Folder from 'lucide-solid/icons/folder'
 import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
-import { liveStatus, state } from '../lib/state'
-import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
+import Trash from 'lucide-solid/icons/trash'
+import { liveStatus, state, threadHarness } from '../lib/state'
+import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
 import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
@@ -18,8 +19,11 @@ import { choice, putOn, setChoice, takeOffTheme, theme, themes, type ThemeChoice
 import { StatusMark } from './status'
 import { threadActions } from './actions'
 import { pushToast } from '../lib/toast'
+import { createMessageSearch, markedWords, setPassage } from '../lib/search'
 import { ProjectIcon } from './icons'
 import type { Project } from '../proto/Project'
+import type { SearchHit } from '../proto/SearchHit'
+import type { Thread } from '../proto/Thread'
 import { escapeCloses, keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
@@ -31,24 +35,38 @@ type PaletteEntry = {
   icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   project?: Project
   disabled?: boolean
+  message?: { thread: Thread; hit: SearchHit; first: boolean }
   run: () => void
 }
 
+const optionId = (id: string) => `palette-${id}`
+
+const speaker = (thread: Thread, hit: SearchHit) => {
+  if (hit.who === 'user') return 'You'
+  return hit.who === 'thread' ? 'Another thread' : threadHarness(thread.id).name
+}
+
 export function CommandPalette() {
-  const [query, setQuery] = createSignal('')
-  const [selected, setSelected] = createSignal(0)
+  const [query, setQuery] = createSignal(takePaletteQuery())
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const [entering, setEntering] = createSignal<{ row: string | null } | null>(null)
+  const { messages, answered, search } = createMessageSearch()
   let inputRef: HTMLInputElement | undefined
+  let list: HTMLDivElement | undefined
 
   escapeCloses(paletteOpen, () => setPaletteOpen(false), 'dialog')
-
-  createEffect(() => {
-    if (!paletteOpen()) return
-    setQuery('')
-    setSelected(0)
-    queueMicrotask(() => inputRef?.focus())
+  createEffect(() => search(query()))
+  queueMicrotask(() => {
+    inputRef?.focus()
+    inputRef?.setSelectionRange(query().length, query().length)
   })
 
-  const entries = createMemo<PaletteEntry[]>(() => {
+  const [seen, setSeen] = createSignal(window.visualViewport?.height)
+  const measure = () => setSeen(window.visualViewport?.height)
+  window.visualViewport?.addEventListener('resize', measure)
+  onCleanup(() => window.visualViewport?.removeEventListener('resize', measure))
+
+  const named = createMemo<PaletteEntry[]>(() => {
     const q = query().trim().toLowerCase()
     const matches = (...parts: (string | undefined)[]) => {
       const hay = parts.filter(Boolean).join(' ').toLowerCase()
@@ -200,33 +218,94 @@ export function CommandPalette() {
     return out
   })
 
-  createEffect(() => {
-    const len = entries().length
-    if (selected() >= len) setSelected(Math.max(0, len - 1))
+  const said = createMemo<PaletteEntry[]>(() => {
+    const found = messages()
+    if (found.state !== 'found') return []
+    return found.threads.flatMap(({ thread: id, hits }) => {
+      const thread = state.threads[id]
+      if (!thread) return []
+      return hits.map((hit, i) => ({
+        id: `m:${id}:${hit.seq}`,
+        section: 'Messages',
+        label: thread.title,
+        message: { thread, hit, first: i === 0 },
+        run: () => {
+          setPassage({ thread: id, seq: hit.seq, words: markedWords(hit.context) })
+          go({ kind: 'thread', id })
+        },
+      }))
+    })
   })
 
-  const runSelected = (item?: PaletteEntry) => {
-    const target = item ?? entries()[selected()]
+  const entries = createMemo(() => new Map([...named(), ...said()].map((e) => [e.id, e])))
+  const ids = createMemo(() => [...entries().keys()])
+  const selected = () => {
+    const id = picked()
+    return id !== null && entries().has(id) ? id : ids()[0]
+  }
+
+  const runSelected = (id = selected()) => {
+    const target = entries().get(id)
     if (!target || target.disabled) return
     setPaletteOpen(false)
     target.run()
   }
 
+  const enter = () => {
+    const id = selected()
+    if (answered() || (id && !entries().get(id)?.message)) runSelected()
+    else setEntering({ row: picked() })
+  }
+  createEffect(() => {
+    const waiting = entering()
+    if (!waiting || !answered()) return
+    setEntering(null)
+    untrack(() => {
+      const row = waiting.row ?? ids()[0]
+      if (row && entries().has(row)) runSelected(row)
+    })
+  })
+
+  const move = (by: 1 | -1) => {
+    setEntering(null)
+    const all = ids()
+    if (!all.length) return
+    const id = all[(all.indexOf(selected()) + by + all.length) % all.length]
+    setPicked(id)
+    const el = list?.querySelector(`[data-entry="${CSS.escape(id)}"]`)
+    if (id === all[0]) list?.scrollTo({ top: 0 })
+    else el?.scrollIntoView({ block: 'nearest' })
+  }
+
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing) return
     if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
       setPaletteOpen(false)
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setSelected((i) => (entries().length ? (i + 1) % entries().length : 0))
+      move(1)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setSelected((i) => (entries().length ? (i - 1 + entries().length) % entries().length : 0))
+      move(-1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      runSelected()
+      enter()
     }
+  }
+
+  const note = () => {
+    const m = messages()
+    if (m.state === 'failed') return `Couldn't search messages: ${m.why}`
+    if (m.state === 'found' && m.indexed !== undefined) return `Still reading older messages, ${m.indexed}% done`
+    return ''
+  }
+  const empty = () => {
+    const m = messages()
+    if (m.state === 'waiting') return 'Searching messages…'
+    if (m.state === 'failed') return 'No titles match.'
+    return note() ? 'Nothing matches yet.' : 'Nothing matches.'
   }
 
   const renderIcon = (e: PaletteEntry) => {
@@ -250,18 +329,89 @@ export function CommandPalette() {
     }
   }
 
+  const row = 'flex w-full rounded-lg px-2.5 text-left text-[13px] disabled:opacity-40'
+  const tint = (id: string) => ({
+    'bg-ink/[0.07] text-ink': selected() === id,
+    'text-ink/85': selected() !== id,
+  })
+
+  const Named = (props: { entry: PaletteEntry }) => (
+    <button
+      data-ui="button"
+      type="button"
+      role="option"
+      id={optionId(props.entry.id)}
+      aria-selected={selected() === props.entry.id}
+      data-entry={props.entry.id}
+      class={`${row} items-center gap-2.5 py-2 max-md:py-3`}
+      classList={tint(props.entry.id)}
+      disabled={props.entry.disabled}
+      onPointerMove={() => setPicked(props.entry.id)}
+      onClick={() => runSelected(props.entry.id)}
+    >
+      {renderIcon(props.entry)}
+      <span class="min-w-0 flex-1 truncate font-medium">{props.entry.label}</span>
+      <Show when={props.entry.hint}>
+        <span class="shrink-0 truncate text-[12px] text-mute">{props.entry.hint}</span>
+      </Show>
+    </button>
+  )
+
+  const Said = (props: { id: string; message: NonNullable<PaletteEntry['message']> }) => {
+    const thread = () => props.message.thread
+    const hit = () => props.message.hit
+    const shown = () => shownStatus(liveStatus(thread()), unread(thread()), false, !!thread().settled_at)
+    return (
+      <button
+        data-ui="button"
+        type="button"
+        role="option"
+        id={optionId(props.id)}
+        aria-selected={selected() === props.id}
+        data-entry={props.id}
+        class={`${row} flex-col gap-0.5 pb-1 max-md:py-2.5`}
+        classList={{ ...tint(props.id), 'pt-1.5': props.message.first, 'pt-1': !props.message.first }}
+        onPointerMove={() => setPicked(props.id)}
+        onClick={() => runSelected(props.id)}
+      >
+        <Show when={props.message.first}>
+          <span class="flex w-full items-center gap-2.5">
+            <Show when={thread().hidden_at} fallback={<StatusMark status={shown()} />}>
+              <Trash size={13} class="w-3.5 shrink-0 text-faint" aria-label="In the trash" />
+            </Show>
+            <span dir="auto" class="min-w-0 flex-1 truncate text-start font-medium">
+              {thread().title}
+            </span>
+            <span class="max-w-2/5 shrink-0 truncate text-[12px] text-mute">{state.projects[thread().project]?.name}</span>
+          </span>
+        </Show>
+        <span class="flex w-full items-baseline gap-2.5 pl-6 text-[12.5px] leading-[1.45] text-mute">
+          <span
+            dir="auto"
+            class={`min-w-0 flex-1 text-start wrap-anywhere ${props.message.first ? 'line-clamp-2' : 'line-clamp-1 max-sm:line-clamp-2'}`}
+          >
+            <bdi class="font-medium text-ink/75">{speaker(thread(), hit())}: </bdi>
+            <For each={hit().context}>{(p) => (p.marked ? <mark class="rounded-[3px] bg-warn/25 text-ink">{p.text}</mark> : p.text)}</For>
+          </span>
+          <span class="num shrink-0 text-[12px] text-faint">{ago(hit().ts)}</span>
+        </span>
+      </button>
+    )
+  }
+
   return (
     <Show when={paletteOpen()}>
       <Portal>
         <div
-          class="fixed inset-0 z-50 flex items-start justify-center bg-scrim px-4 pt-[12vh] backdrop-blur-[1px]"
+          class="fixed inset-0 z-50 flex items-start justify-center bg-scrim px-4 pt-[12vh] backdrop-blur-[1px] max-sm:px-2 max-sm:pt-2"
           onClick={() => setPaletteOpen(false)}
         >
           <div
             role="dialog"
             aria-label="Quick switcher"
             data-ui="command-palette"
-            class="flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line shadow-[var(--shadow)]"
+            class="flex h-[76vh] max-h-[36rem] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line shadow-[var(--shadow)] max-sm:h-[calc(var(--seen)-1rem)] max-sm:max-h-none"
+            style={{ '--seen': `${seen() ?? window.innerHeight}px` }}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onKeyDown}
           >
@@ -270,49 +420,57 @@ export function CommandPalette() {
               <input
                 data-ui="input"
                 ref={inputRef}
-                class="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint"
-                placeholder="Jump to a thread, project, or action…"
+                class="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint max-md:text-[16px]"
+                placeholder="Find a thread, message, project or action"
+                role="combobox"
+                aria-label="Find a thread, message, project or action"
+                aria-expanded="true"
+                aria-controls="palette-list"
+                aria-activedescendant={selected() ? optionId(selected()) : undefined}
+                autocomplete="off"
+                spellcheck={false}
+                enterkeyhint="go"
                 value={query()}
                 onInput={(e) => {
                   setQuery(e.currentTarget.value)
-                  setSelected(0)
+                  setPicked(null)
+                  setEntering(null)
+                  list?.scrollTo({ top: 0 })
                 }}
               />
-              <kbd class="rounded-sm border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint">Esc</kbd>
+              <kbd class="rounded-sm border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint max-sm:hidden">Esc</kbd>
             </label>
-            <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
-              <For each={entries()} fallback={<div class="px-3 py-6 text-center text-[13px] text-faint">Nothing matches.</div>}>
-                {(item, idx) => {
-                  const showHeading = () => idx() === 0 || entries()[idx() - 1]?.section !== item.section
+            <div ref={list} id="palette-list" role="listbox" aria-label="Results" class="relative min-h-0 flex-1 overflow-y-auto p-1.5">
+              <For
+                each={ids()}
+                fallback={
+                  <div class="px-3 py-6 text-center text-[13px] text-mute" classList={{ 'appear-late': messages().state === 'waiting' }}>
+                    {empty()}
+                  </div>
+                }
+              >
+                {(id, at) => {
+                  const entry = createMemo<PaletteEntry>((was) => entries().get(id) ?? was!)
+                  const heading = () => at() === 0 || entries().get(ids()[at() - 1])?.section !== entry().section
                   return (
                     <>
-                      <Show when={showHeading()}>
-                        <div class="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">{item.section}</div>
+                      <Show when={heading()}>
+                        <div class="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">{entry().section}</div>
                       </Show>
-                      <button
-                        data-ui="button"
-                        type="button"
-                        class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] disabled:opacity-40"
-                        classList={{
-                          'bg-ink/[0.07] text-ink': selected() === idx(),
-                          'text-ink/85 hover:bg-ink/[0.04]': selected() !== idx(),
-                        }}
-                        disabled={item.disabled}
-                        onMouseEnter={() => setSelected(idx())}
-                        onClick={() => runSelected(item)}
-                      >
-                        {renderIcon(item)}
-                        <span class="min-w-0 flex-1 truncate font-medium">{item.label}</span>
-                        <Show when={item.hint}>
-                          <span class="shrink-0 truncate text-[12px] text-mute">{item.hint}</span>
-                        </Show>
-                      </button>
+                      <Show when={entry().message} fallback={<Named entry={entry()} />}>
+                        {(m) => <Said id={id} message={m()} />}
+                      </Show>
                     </>
                   )
                 }}
               </For>
             </div>
-            <div class="border-t border-line px-3.5 py-2 text-[11.5px] text-faint max-sm:hidden">↑↓ navigate · Enter open</div>
+            <div class="flex gap-3 border-t border-line px-3.5 py-2 text-[11.5px] text-faint" classList={{ 'max-sm:hidden': !note() }}>
+              <span class="max-sm:hidden">↑↓ navigate · Enter open</span>
+              <span role="status" class="ml-auto min-w-0 truncate text-mute" title={note()}>
+                {note()}
+              </span>
+            </div>
           </div>
         </div>
       </Portal>

@@ -60,7 +60,7 @@ Open the address, sign in with the key, and in Settings add:
   sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B,
-  and `agent37.key` for Agent37 machines and the phone.
+  `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 
 ## A machine of your own

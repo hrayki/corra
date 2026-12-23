@@ -119,6 +119,26 @@ pub const AGENT37_PERFORMANCE_COMPUTE: Factor = Factor {
 };
 pub const AGENT37_MINUTES_PER_MONTH: f64 = 730.0 * 60.0;
 
+const SAIL_PRICE: Source = Source {
+    url: "https://docs.sailresearch.com/sailboxes-pricing",
+    date: "2026-12-23",
+};
+pub const SAIL_CPU: Rate = Rate {
+    usd: 0.015,
+    unit: "vcpu-hour",
+    source: SAIL_PRICE,
+};
+pub const SAIL_MEMORY: Rate = Rate {
+    usd: 0.008,
+    unit: "gib-hour",
+    source: SAIL_PRICE,
+};
+pub const SAIL_DISK: Rate = Rate {
+    usd: 0.0007,
+    unit: "gib-hour",
+    source: SAIL_PRICE,
+};
+
 fn seconds(ms: i64) -> f64 {
     ms.max(0) as f64 / 1000.0
 }
@@ -162,7 +182,7 @@ pub fn shape(provider: &str, size: &str, info: Option<&MachineInfo>) -> String {
 }
 
 pub fn bills_use(provider: &str) -> bool {
-    matches!(provider, "modal" | "sprites" | "daytona")
+    matches!(provider, "modal" | "sprites" | "daytona" | "sail")
 }
 
 pub fn daytona_cores(cpu: f64) -> f64 {
@@ -176,6 +196,7 @@ pub fn label(provider: &str) -> Option<&'static str> {
         "daytona" => Some("Daytona"),
         "e2b" => Some("E2B"),
         "agent37" => Some("Agent37"),
+        "sail" => Some("Sail"),
         _ => None,
     }
 }
@@ -187,6 +208,7 @@ pub fn source(provider: &str) -> Option<Source> {
         "daytona" => Some(DAYTONA_PRICE),
         "e2b" => Some(E2B_PRICE),
         "agent37" => Some(AGENT37_PRICE),
+        "sail" => Some(SAIL_PRICE),
         _ => None,
     }
 }
@@ -242,6 +264,15 @@ pub fn machine_cost(
         } else {
             seconds(duration_ms) * (cpu * E2B_CPU.usd + memory * E2B_MEMORY.usd)
         }),
+        "sail" => {
+            let disk = f64::from(disk_gb.unwrap_or(crate::providers::sail::DEFAULT_DISK_GB));
+            Some(if asleep {
+                0.0
+            } else {
+                hours(duration_ms)
+                    * (cpu * SAIL_CPU.usd + memory * SAIL_MEMORY.usd + disk * SAIL_DISK.usd)
+            })
+        }
         "agent37" => {
             let memory_u32 = memory as u32;
             let compute = cpu * AGENT37_CPU.usd + memory * AGENT37_MEMORY.usd;

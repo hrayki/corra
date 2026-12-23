@@ -12,8 +12,8 @@ own, and they carry on when you close the laptop.
 - **Keeps every thread in one place.** You host a hub that stays on. The desktop app, your phone and any browser show
   the same threads, and a notification tells you when an agent needs you.
 - **Gives every project a machine.** The machine has the project's repos, tools and setup. It wakes when you send a
-  message and sleeps when the work is done, with its disk as you left it. Machines run on Modal, Sprites, Daytona, E2B
-  or Agent37, or on any Linux computer you pair.
+  message and sleeps when the work is done, with its disk as you left it. Machines run on Modal, Sail, Sprites, Daytona,
+  E2B or Agent37, or on any Linux computer you pair.
 - **Runs the agents you already use.** Sign in with the plans you have, or add API keys. Each thread has its own agent,
   model and permission mode, and an agent can start threads of its own.
 - **Asks before it touches main.** Agents reach GitHub through the hub, and only the repos you give the project. Pushing

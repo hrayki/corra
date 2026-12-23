@@ -453,8 +453,8 @@ fn status_from(v: &Value) -> Result<ProviderStatus> {
         "running" | "starting" | "restarting" | "updating" | "provisioning" | "waking" => {
             ProviderStatus::Running
         }
-        "stopping" | "stopped" | "sleeping" => ProviderStatus::Stopped,
-        "deleted" | "deleting" | "failed" => ProviderStatus::Gone,
+        "stopping" | "stopped" | "sleeping" | "failed" => ProviderStatus::Stopped,
+        "deleted" | "deleting" => ProviderStatus::Gone,
         other => bail!("Agent37 sent an instance status Corra doesn't know: {other:?}"),
     })
 }
@@ -486,6 +486,7 @@ impl Provider for Agent37 {
                         cpus: VM_CPUS,
                         memory_gb: VM_MEMORY_GB,
                         sizes: VM_SHAPES,
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: VM_DISK_SHAPES,
                     }),
@@ -501,6 +502,7 @@ impl Provider for Agent37 {
                         cpus: PERFORMANCE_CPUS,
                         memory_gb: PERFORMANCE_MEMORY_GB,
                         sizes: PERFORMANCE_SHAPES,
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: PERFORMANCE_DISK_SHAPES,
                     }),
@@ -516,6 +518,7 @@ impl Provider for Agent37 {
                         cpus: CONTAINER_CPUS,
                         memory_gb: CONTAINER_MEMORY_GB,
                         sizes: CONTAINER_SHAPES,
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: CONTAINER_DISK_SHAPES,
                     }),
@@ -956,14 +959,14 @@ mod tests {
                 "{status}"
             );
         }
-        for status in ["stopping", "stopped", "sleeping"] {
+        for status in ["stopping", "stopped", "sleeping", "failed"] {
             assert_eq!(
                 status_from(&json!({ "status": status })).unwrap(),
                 ProviderStatus::Stopped,
                 "{status}"
             );
         }
-        for status in ["deleting", "deleted", "failed"] {
+        for status in ["deleting", "deleted"] {
             assert_eq!(
                 status_from(&json!({ "status": status })).unwrap(),
                 ProviderStatus::Gone,

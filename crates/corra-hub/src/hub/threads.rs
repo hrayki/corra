@@ -15,6 +15,7 @@ use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
 use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, opt_uuid, uuid};
+use messages::By;
 
 mod fitting;
 mod landing;
@@ -717,7 +718,7 @@ impl Hub {
                     .filter(|d| !d.input.is_empty())
                     .map(|d| {
                         let id = d.thread.to_string();
-                        d.accept(tx, Some(id), waits_for.is_some(), waits_for)
+                        d.accept(tx, Some(id), false, waits_for.is_some(), waits_for)
                     })
                     .transpose()
             })
@@ -769,7 +770,7 @@ impl Hub {
         };
         let saved = self
             .db
-            .write(move |tx| d.accept(tx, None, waits_for.is_some(), waits_for))
+            .write(move |tx| d.accept(tx, None, true, waits_for.is_some(), waits_for))
             .await?;
         if self.accepted(thread, saved) {
             self.set_thread_status(thread, ThreadStatus::Idle).await?;
@@ -875,6 +876,20 @@ impl Hub {
 
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
         self.take_queued(thread, Some(id)).await
+    }
+
+    pub async fn send_queued_now(self: &Arc<Self>, thread: ThreadId, id: &str) -> Result<bool> {
+        let Some(queued) = self.unqueue(thread, id).await? else {
+            return Ok(false);
+        };
+        let by = if self.db.sent_by_thread(thread, id).await? {
+            By::Thread(None)
+        } else {
+            By::User
+        };
+        self.send_inner(thread, queued.input, None, false, None, by)
+            .await?;
+        Ok(true)
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
@@ -998,7 +1013,7 @@ impl Hub {
         queue: bool,
         approved: Option<Approved>,
     ) -> Result<()> {
-        self.send_inner(thread, input, None, queue, None, approved)
+        self.send_inner(thread, input, None, queue, None, By::Thread(approved))
             .await
             .map(|_| ())
     }
@@ -1011,7 +1026,7 @@ impl Hub {
         queue: bool,
         client_id: Option<String>,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
-        self.send_inner(thread, input, settings, queue, client_id, None)
+        self.send_inner(thread, input, settings, queue, client_id, By::User)
     }
 
     fn send_inner(
@@ -1021,8 +1036,12 @@ impl Hub {
         settings: Option<AgentSettings>,
         queue: bool,
         client_id: Option<String>,
-        approved: Option<Approved>,
+        by: By,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
+        let (by_thread, approved) = match by {
+            By::User => (false, None),
+            By::Thread(approved) => (true, approved),
+        };
         Box::pin(async move {
             let _guard = thread_lock(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
@@ -1061,7 +1080,7 @@ impl Hub {
             };
             let saved = self
                 .db
-                .write(move |tx| d.accept(tx, client_id, hold, waits_for))
+                .write(move |tx| d.accept(tx, client_id, by_thread, hold, waits_for))
                 .await?;
             Ok(self.accepted(thread, saved))
         })
@@ -1540,6 +1559,9 @@ impl Hub {
             }
             MachineStatus::Connected | MachineStatus::Offline => {
                 bail!("This thread's machine isn't answering. Try again in a moment.")
+            }
+            MachineStatus::Failed if !self.machine_gone(&machine).await? => {
+                bail!("This thread's machine didn't wake. Send a message to try again.")
             }
             MachineStatus::Destroying | MachineStatus::Destroyed | MachineStatus::Failed => {
                 bail!("This thread's machine is gone. Send a message to carry on on a new one.")

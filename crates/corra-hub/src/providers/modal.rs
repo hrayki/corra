@@ -249,6 +249,7 @@ impl Provider for Modal {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                         sizes: &[],
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: &[],
                     }),
@@ -264,6 +265,7 @@ impl Provider for Modal {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                         sizes: &[],
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: &[],
                     }),
@@ -390,10 +392,10 @@ impl Provider for Modal {
                 },
             )
             .await?;
-        Ok(if v.status == "running" {
-            ProviderStatus::Running
-        } else {
-            ProviderStatus::Gone
+        Ok(match v.status.as_str() {
+            "running" => ProviderStatus::Running,
+            "asleep" => ProviderStatus::Stopped,
+            _ => ProviderStatus::Gone,
         })
     }
 }

@@ -532,6 +532,12 @@ async fn make_the_schema_fixture() {
     .await
     .unwrap();
     assert_eq!(hub.queued(away.id).await[0].waits_for, Some(laptop.id));
+    let from_lead = vec![InputPart::Text {
+        text: "and then tell me".into(),
+    }];
+    hub.send_checked(away.id, from_lead, false, None)
+        .await
+        .unwrap();
     fixture_machine_records(&hub, &p, &laptop, &lead).await;
     fixture_field_clocks_and_gone(&hub, p.id, Some(laptop.id)).await;
     fixture_hub_records(&hub).await;

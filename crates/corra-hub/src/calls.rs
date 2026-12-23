@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{AppCall, Found, HubSettings, SkillDetails, UsageReport};
+use corra_proto::app::{AppCall, Found, HubSettings, Searched, SkillDetails, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -210,6 +210,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
         c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
+        c @ AppCall::Search { .. } => to(search_call(hub, c), |r| r.search),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
         c @ AppCall::RemoveRepo { .. } => to(remove_repo(hub, c), |r| r.remove_repo),
@@ -420,6 +421,13 @@ async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {
         return Err(misrouted());
     };
     hub.find(thread, &query).await
+}
+
+async fn search_call(hub: &HubRef, call: AppCall) -> Result<Searched> {
+    let AppCall::Search { query } = call else {
+        return Err(misrouted());
+    };
+    hub.search(query).await
 }
 
 async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
@@ -679,12 +687,13 @@ async fn unqueue(hub: &HubRef, call: AppCall) -> Result<()> {
             m.name
         );
     }
-    let queued = hub
-        .unqueue(thread, &item)
-        .await?
-        .ok_or_else(|| anyhow!("that message already went"))?;
-    if send {
-        hub.send(thread, queued.input, None, false).await?;
+    let there = if send {
+        hub.send_queued_now(thread, &item).await?
+    } else {
+        hub.unqueue(thread, &item).await?.is_some()
+    };
+    if !there {
+        bail!("that message already went");
     }
     Ok(())
 }

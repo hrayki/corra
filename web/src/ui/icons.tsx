@@ -243,7 +243,18 @@ export function Agent37Icon(props: MarkProps) {
   )
 }
 
-export type Provider = 'modal' | 'agent37' | 'daytona' | 'e2b' | 'sprites' | 'existing'
+const SAIL =
+  'M165.371 0.267C158.86 13.343 119.423 89.947 61.288 148.046C60.972 148.361 61.195 148.902 61.642 148.902H165.824C166.1 148.902 166.324 148.678 166.324 148.402V0.528C166.324 -0.004 165.608 -0.209 165.371 0.528ZM87.497 49.707C81.025 58.66 40.157 114.303 0.178 148.022C-0.179 148.323 0.037 148.902 0.505 148.902H87.933C88.209 148.902 88.383 148.678 88.383 148.402L88.383 50.041C88.383 49.554 87.782 49.313 87.497 49.707Z'
+
+export function SailIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="-3.3 -11.5 172 172">
+      <path d={SAIL} fill={props.mono ? 'currentColor' : INK} />
+    </Mark>
+  )
+}
+
+export type Provider = 'modal' | 'agent37' | 'daytona' | 'e2b' | 'sprites' | 'sail' | 'existing'
 
 const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => JSX.Element> = {
   modal: ModalIcon,
@@ -251,6 +262,7 @@ const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => J
   sprites: SpritesIcon,
   daytona: DaytonaIcon,
   e2b: E2BIcon,
+  sail: SailIcon,
 }
 
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {

@@ -304,6 +304,7 @@ impl Provider for Daytona {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                         sizes: &[],
+                        default_size: None,
                         disk_gb: None,
                         disk_shapes: &[],
                     }),

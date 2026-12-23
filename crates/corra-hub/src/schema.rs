@@ -179,6 +179,8 @@ const MIGRATIONS: &[Migration] = &[
     drop_limit_history,
     agent_choices,
     agent_updates,
+    message_search,
+    chosen_sizes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2200,6 +2202,50 @@ fn agent_updates(tx: &Transaction) -> Result<()> {
            PRIMARY KEY (machine, agent)
          ) WITHOUT ROWID;
          UPDATE agent_choices SET at = 0;",
+    )?;
+    Ok(())
+}
+
+fn message_search(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE search_threads (
+           n INTEGER PRIMARY KEY,
+           thread TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+           indexed_to INTEGER
+         );
+         CREATE VIRTUAL TABLE search_words USING fts5(
+           words, content = '', contentless_delete = 1, detail = none, tokenize = 'ascii'
+         );
+         CREATE VIRTUAL TABLE search_vocab USING fts5vocab(search_words, row);
+         CREATE TRIGGER search_thread_gone AFTER DELETE ON search_threads BEGIN
+           DELETE FROM search_words WHERE rowid >= old.n << 34 AND rowid < (old.n + 1) << 34;
+           UPDATE hub SET search_to_tidy = 1 WHERE id = 1;
+         END;
+         ALTER TABLE hub ADD COLUMN search_to_tidy INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE sent_by_threads (
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           message TEXT NOT NULL,
+           PRIMARY KEY (thread, message)
+         ) WITHOUT ROWID;
+         INSERT INTO sent_by_threads (thread, message)
+           SELECT id, message FROM (
+             SELECT t.id, (SELECT CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.turn') END
+                             FROM events e INDEXED BY events_by_kind
+                            WHERE e.thread = t.id AND e.kind = 'turn_started' ORDER BY e.seq LIMIT 1) AS message
+               FROM threads t WHERE t.started_by IS NOT NULL)
+            WHERE message IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+fn chosen_sizes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE projects ADD COLUMN size_chosen INTEGER NOT NULL DEFAULT 0;
+         UPDATE projects SET size_chosen = 1 WHERE size <> '4x8';
+         INSERT INTO changes(kind, id, n)
+           SELECT 'project', id, (SELECT COALESCE(MAX(n), 0) FROM changes) + ROW_NUMBER() OVER (ORDER BY id)
+             FROM projects WHERE size_chosen = 1
+           ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n;",
     )?;
     Ok(())
 }

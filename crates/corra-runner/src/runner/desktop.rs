@@ -156,6 +156,7 @@ impl Runner {
             provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),
+            size_chosen: false,
             disk_gb: None,
             settings: AgentSettings::default(),
             path: Some("~".into()),

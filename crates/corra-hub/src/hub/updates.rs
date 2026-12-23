@@ -19,7 +19,10 @@ const NOTHING_NEWER: &str = "it has no update to install; restarting it tries ag
 const NOT_CONNECTED: &str = "This machine isn't connected right now. Try again once it's back.";
 
 #[derive(Default)]
-pub(super) struct Updates(Mutex<HashMap<MachineId, Update>>);
+pub(super) struct Updates {
+    machines: Mutex<HashMap<MachineId, Update>>,
+    asked: tokio::sync::Mutex<()>,
+}
 
 #[derive(Default)]
 struct Update {
@@ -39,7 +42,7 @@ enum Driving {
 
 impl Updates {
     fn of<T>(&self, machine: MachineId, f: impl FnOnce(&mut Update) -> T) -> T {
-        f(self.0.lock().unwrap().entry(machine).or_default())
+        f(self.machines.lock().unwrap().entry(machine).or_default())
     }
 
     fn start(&self, machine: MachineId) -> bool {
@@ -63,7 +66,7 @@ impl Updates {
     }
 
     pub(super) fn decorate(&self, m: &mut Machine) {
-        if let Some(u) = self.0.lock().unwrap().get(&m.id) {
+        if let Some(u) = self.machines.lock().unwrap().get(&m.id) {
             m.updating.clone_from(&u.step);
             m.agents_wanted.clone_from(&u.agents);
         }
@@ -141,6 +144,7 @@ impl Hub {
     }
 
     async fn want_agent(&self, machine: MachineId, agent: AgentKind) -> Result<()> {
+        let _asked = self.updates.asked.lock().await;
         self.db
             .write(move |c| {
                 c.execute(
@@ -158,6 +162,7 @@ impl Hub {
     }
 
     async fn unwant_agent(&self, machine: MachineId, agent: AgentKind) -> Result<()> {
+        let asked = self.updates.asked.lock().await;
         self.db
             .write(move |c| {
                 c.execute(
@@ -168,11 +173,13 @@ impl Hub {
             .await?;
         self.updates
             .of(machine, |u| u.agents.retain(|a| *a != agent));
+        drop(asked);
         self.publish_machine(machine).await;
         Ok(())
     }
 
     async fn recall_wanted(&self, machine: MachineId) -> Result<()> {
+        let _asked = self.updates.asked.lock().await;
         let agents = self
             .db
             .read(move |c| {

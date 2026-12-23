@@ -372,6 +372,14 @@ input:focus-visible,
     opacity: 0.35;
   }
 }
+.appear-late {
+  animation: appear 0s 400ms both;
+}
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
 .pulse {
   animation: pulse-soft 1.6s ease-in-out infinite;
 }

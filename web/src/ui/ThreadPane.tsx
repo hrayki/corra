@@ -318,7 +318,15 @@ export function ThreadPane(props: { id: string }) {
   )
 
   const [error, setError] = createSignal('')
-  const find = createFind({ thread: props.id, scroller: () => scroller, unstick: () => setStick(false) })
+  const find = createFind({
+    thread: props.id,
+    scroller: () => scroller,
+    unstick: () => {
+      setStick(false)
+      pending = null
+      cancelAnimationFrame(restoreFrame)
+    },
+  })
   const [background, setBackground] = createSignal(false)
   createEffect(() => {
     const at = state.live[props.id]?.background ?? 0

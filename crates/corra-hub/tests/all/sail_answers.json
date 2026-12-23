@@ -1,0 +1,305 @@
+{
+  "app": {
+    "status": 200,
+    "body": {
+      "id": "app_00000001-0000-4000-8000-000000000000",
+      "name": "corra-test",
+      "created_at": 1767225600
+    }
+  },
+  "app_missing": {
+    "status": 404,
+    "body": {
+      "error": {
+        "message": "app not found",
+        "type": "not_found_error",
+        "param": null,
+        "code": null
+      }
+    }
+  },
+  "created": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000002-0000-4000-8000-000000000000",
+      "created": true,
+      "external_id": "corra-DEBIAN",
+      "name": "corra-debian",
+      "egress_ip_id": null,
+      "status": "running",
+      "state": "running",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:13:05.436Z",
+      "auto_sleep": {
+        "automatic": false
+      },
+      "expires_at": "2026-01-01T05:13:04Z"
+    }
+  },
+  "not_built": {
+    "status": 409,
+    "body": {
+      "error": {
+        "message": "resolve image: image sha256:0000000000000000000000000000000000000000000000000000000000000000 has not been built",
+        "type": "conflict_error",
+        "param": null,
+        "code": "failed_precondition"
+      }
+    }
+  },
+  "sailbox": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000004-0000-4000-8000-000000000000",
+      "app_id": "app_00000001-0000-4000-8000-000000000000",
+      "app_name": "corra-test",
+      "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "image_building_started_at": "2026-01-01T02:38:44Z",
+      "image_ready_at": "2026-01-01T02:39:02Z",
+      "name": "corra-df-systemd",
+      "status": "paused",
+      "state": "paused",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:15:52.696Z",
+      "memory_mib": 4096,
+      "vcpu_count": 2,
+      "state_disk_size_gib": 16,
+      "size": "",
+      "external_id": "corra-df-systemd",
+      "egress_ip_id": null,
+      "limits_pending": false,
+      "cpu_requested_vcpu": 2,
+      "cpu_used_vcpu": 0,
+      "memory_requested_bytes": 4294967296,
+      "memory_used_bytes": 0,
+      "disk_requested_bytes": 17179869184,
+      "disk_used_bytes": 0,
+      "network_rx_bytes_per_second": 0,
+      "network_tx_bytes_per_second": 0,
+      "network_rx_packets_per_second": 0,
+      "network_tx_packets_per_second": 0,
+      "architecture": "amd64",
+      "volume_mounts": [],
+      "guest_schema_version": 792,
+      "deprecation": null,
+      "error_message": null,
+      "checkpoint_generation": 1,
+      "started_at": "2026-01-01T03:14:28Z",
+      "last_checkpointed_at": "2026-01-01T03:15:52Z",
+      "created_at": "2026-01-01T03:14:19Z",
+      "expires_at": "2026-01-01T04:14:19Z",
+      "created_by_user_id": "user_1",
+      "visibility": null,
+      "auto_sleep": {
+        "automatic": false
+      },
+      "terminate_after_idle_seconds": null,
+      "egress_policy": {
+        "policy_id": null,
+        "name": null,
+        "document": {},
+        "secrets": []
+      },
+      "env": {
+        "DEBIAN_FRONTEND": "noninteractive",
+        "DISABLE_AUTOUPDATER": "1",
+        "IS_SANDBOX": "1",
+        "LANG": "C.UTF-8",
+        "PATH": "/root/.local/bin:/root/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "updated_at": "2026-01-01T03:15:52.849Z",
+      "can_pause": false,
+      "can_sleep": true,
+      "can_resume": true,
+      "can_terminate": true
+    }
+  },
+  "paused": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000004-0000-4000-8000-000000000000",
+      "name": "corra-df-systemd",
+      "egress_ip_id": null,
+      "status": "paused",
+      "state": "paused",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:15:52.696Z"
+    }
+  },
+  "limits": {
+    "status": 200,
+    "body": {
+      "sailbox_id": "sb_00000005-0000-4000-8000-000000000000",
+      "applied": true,
+      "restarted": false,
+      "size": "l",
+      "vcpu_count": 8,
+      "memory_mib": 16384,
+      "state_disk_size_gib": 100,
+      "memory_in_use_mib": null,
+      "name": "corra-heredoc",
+      "egress_ip_id": null,
+      "status": "running",
+      "state": "running",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:20:13.838Z"
+    }
+  },
+  "resumed": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000004-0000-4000-8000-000000000000",
+      "resume_state": "running",
+      "name": "corra-df-systemd",
+      "egress_ip_id": null,
+      "status": "running",
+      "state": "running",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:16:19.233Z"
+    }
+  },
+  "cannot_resume": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000004-0000-4000-8000-000000000000",
+      "resume_state": "terminal_unavailable",
+      "error_message": "sailbox sb_00000004-0000-4000-8000-000000000000 is terminated and cannot be resumed",
+      "name": "corra-df-systemd",
+      "egress_ip_id": null,
+      "status": "terminated",
+      "state": "terminated",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:20:35.209Z"
+    }
+  },
+  "terminated": {
+    "status": 200,
+    "body": {
+      "region": "us-east",
+      "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+      "sailbox_id": "sb_00000004-0000-4000-8000-000000000000",
+      "name": "corra-df-systemd",
+      "egress_ip_id": null,
+      "status": "terminated",
+      "state": "terminated",
+      "reason": "user_request",
+      "initiated_by": "user",
+      "status_changed_at": "2026-01-01T03:20:35.209Z"
+    }
+  },
+  "missing": {
+    "status": 404,
+    "body": {
+      "error": {
+        "message": "sailbox not found",
+        "type": "not_found_error",
+        "param": null,
+        "code": "not_found"
+      }
+    }
+  },
+  "bad_key": {
+    "status": 401,
+    "body": {
+      "error": {
+        "message": "Invalid API key",
+        "type": "authentication_error",
+        "param": null,
+        "code": "invalid_api_key"
+      }
+    }
+  },
+  "list": {
+    "status": 200,
+    "body": {
+      "data": [
+        {
+          "region": "us-east",
+          "sailbox_api_url": "https://sailbox-api.us-east.sailresearch.com",
+          "sailbox_id": "sb_00000005-0000-4000-8000-000000000000",
+          "app_id": "app_00000001-0000-4000-8000-000000000000",
+          "app_name": "corra-test",
+          "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "image_building_started_at": "2026-01-01T03:17:02Z",
+          "image_ready_at": "2026-01-01T03:18:04Z",
+          "name": "corra-heredoc",
+          "status": "running",
+          "state": "running",
+          "reason": "user_request",
+          "initiated_by": "user",
+          "status_changed_at": "2026-01-01T03:20:22.375Z",
+          "memory_mib": 4096,
+          "vcpu_count": 2,
+          "state_disk_size_gib": 100,
+          "size": "",
+          "external_id": "corra-heredoc",
+          "egress_ip_id": null,
+          "limits_pending": false,
+          "cpu_requested_vcpu": 2,
+          "cpu_used_vcpu": 0.021840016089152363,
+          "memory_requested_bytes": 4294967296,
+          "memory_used_bytes": 1022227916,
+          "disk_requested_bytes": 107374182400,
+          "disk_used_bytes": 2239141978,
+          "network_rx_bytes_per_second": 0,
+          "network_tx_bytes_per_second": 247.94532592925347,
+          "network_rx_packets_per_second": 0,
+          "network_tx_packets_per_second": 2.975343911151042,
+          "architecture": "amd64",
+          "volume_mounts": [],
+          "guest_schema_version": 792,
+          "deprecation": null,
+          "error_message": null,
+          "checkpoint_generation": 4,
+          "started_at": "2026-01-01T03:18:09Z",
+          "last_checkpointed_at": "2026-01-01T03:20:23Z",
+          "created_at": "2026-01-01T03:18:05Z",
+          "expires_at": "2026-01-01T04:18:05Z",
+          "created_by_user_id": "user_1",
+          "visibility": null,
+          "auto_sleep": {
+            "automatic": false
+          },
+          "terminate_after_idle_seconds": null,
+          "egress_policy": {
+            "policy_id": null,
+            "name": null,
+            "document": {}
+          },
+          "env": {
+            "DEBIAN_FRONTEND": "noninteractive",
+            "DISABLE_AUTOUPDATER": "1",
+            "IS_SANDBOX": "1",
+            "LANG": "C.UTF-8",
+            "PATH": "/root/.local/bin:/root/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          },
+          "updated_at": "2026-01-01T03:20:23.798Z",
+          "can_pause": true,
+          "can_sleep": true,
+          "can_resume": false,
+          "can_terminate": true
+        }
+      ],
+      "limit": 100,
+      "offset": 0,
+      "total": 5,
+      "has_more": false
+    }
+  }
+}

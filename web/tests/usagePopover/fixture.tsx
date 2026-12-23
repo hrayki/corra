@@ -25,6 +25,8 @@ const thread: Thread = {
 }
 
 const signedOut = new URLSearchParams(location.search).get('chatgpt') === 'signed_out'
+const HOUR = 3_600_000
+const timed = new URLSearchParams(location.search).has('timed')
 
 setState({
   hubLoaded: true,
@@ -37,6 +39,20 @@ setState({
   ],
   threads: { t1: thread },
   usage: {
+    ...(timed
+      ? {
+          claude: {
+            agent: 'claude' as const,
+            updated_at: Date.now(),
+            windows: [
+              { key: 'five_hour', label: '5-hour', used_pct: 40, resets_at: Date.now() + HOUR, blocked: false },
+              { key: 'seven_day', label: 'Weekly', used_pct: 10, resets_at: Date.now() + 84 * HOUR, blocked: false },
+            ],
+            refreshable: false,
+            complete: true,
+          },
+        }
+      : {}),
     antigravity: {
       agent: 'antigravity',
       updated_at: Date.now(),

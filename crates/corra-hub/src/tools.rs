@@ -9,6 +9,7 @@ const ASK_UNLESS_MAIN_ALLOWED: &str = "github.pr.merge";
 const TOOL_ACTIONS: &[&str] = &[
     "threads.list",
     "threads.read",
+    "threads.search",
     "threads.start",
     "threads.send",
     "threads.stop",
@@ -74,6 +75,18 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
                 "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1, the default, is the last." }
             }),
             &["thread"],
+        ),
+        tool(
+            "threads.search",
+            "Search what was said in every thread, open, settled or in the trash: the user's messages and the agents' replies, not tool output. Word order, word endings and small typos don't matter. Threads come best match first, each with its closest messages; read around one with threads.read and the turn it gives.",
+            json!({
+                "query": { "type": "string", "description": "A few words you'd expect in the messages." },
+                "project": { "type": "string", "description": "Only this project's threads." },
+                "since": { "type": "string", "description": "Only messages from this date or time on, like 2026-12-06 or 2026-12-06T15:30:00Z." },
+                "until": { "type": "string", "description": "Only messages up to this date, that day included, or before this time." },
+                "page": { "type": "integer", "description": "Which page of 10 threads, from 1." }
+            }),
+            &["query"],
         ),
         tool(
             "threads.start",

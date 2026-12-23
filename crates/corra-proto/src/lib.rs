@@ -746,6 +746,9 @@ pub struct Project {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub kind: Option<String>,
     pub size: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
+    pub size_chosen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub disk_gb: Option<u32>,
@@ -1199,6 +1202,9 @@ pub struct SizeLimits {
     pub sizes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub default_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub disk_gb: Option<DiskLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1473,6 +1479,7 @@ mod tests {
             provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),
+            size_chosen: false,
             disk_gb: None,
             settings: AgentSettings::default(),
             path: None,

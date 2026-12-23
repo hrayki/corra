@@ -11,10 +11,14 @@ pub struct ApiError {
     pub status: u16,
     pub code: Option<String>,
     pub message: String,
+    pub plain: Option<String>,
 }
 
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(plain) = &self.plain {
+            return f.write_str(plain);
+        }
         write!(f, "{} answered {}", self.provider, self.status)?;
         if !self.message.is_empty() {
             write!(f, ": {}", self.message)?;
@@ -47,6 +51,7 @@ pub fn api_error(provider: &'static str, status: u16, body: &str) -> ApiError {
         status,
         code,
         message,
+        plain: None,
     }
 }
 
@@ -67,6 +72,7 @@ pub struct Api {
     provider: &'static str,
     retry_every: Duration,
     client: Option<reqwest::Client>,
+    repeats: bool,
 }
 
 const TRIES: u32 = 6;
@@ -77,7 +83,27 @@ impl Api {
             provider,
             retry_every,
             client: None,
+            repeats: false,
         }
+    }
+
+    pub fn repeating(mut self) -> Api {
+        self.repeats = true;
+        self
+    }
+
+    fn passes(&self, status: Option<u16>) -> bool {
+        match status {
+            Some(502 | 503) => true,
+            Some(429 | 504) => self.repeats,
+            _ => false,
+        }
+    }
+
+    fn missed(&self, e: &anyhow::Error) -> bool {
+        self.repeats
+            && e.downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect)
     }
 
     pub fn through(mut self, client: reqwest::Client) -> Api {
@@ -98,9 +124,9 @@ impl Api {
         loop {
             let (client, req) = build(self.client(shared)).build_split();
             let req = req?;
-            let again = req.method().is_idempotent() && tries < TRIES;
+            let again = (self.repeats || req.method().is_idempotent()) && tries < TRIES;
             match self.once(&client, req).await {
-                Err(e) if again && matches!(status_of(&e), Some(502 | 503)) => {
+                Err(e) if again && (self.passes(status_of(&e)) || self.missed(&e)) => {
                     tries += 1;
                     tokio::time::sleep(self.retry_every).await;
                 }

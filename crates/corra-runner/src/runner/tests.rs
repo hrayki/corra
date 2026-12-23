@@ -23,6 +23,31 @@ fn a_session_with_background_work_never_counts_as_settled() {
     assert!(!settled((0, 0), None, wait));
 }
 
+#[test]
+fn a_machine_that_was_frozen_is_told_from_one_that_was_only_slow() {
+    let wall = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let steady = std::time::Instant::now();
+    let after = |wall_ms: u64, steady_ms: u64| hub::Clocks {
+        wall: wall + Duration::from_millis(wall_ms),
+        steady: steady + Duration::from_millis(steady_ms),
+    };
+    let mut clocks = after(0, 0);
+    assert!(!clocks.frozen_until(after(1_000, 1_000)));
+    assert!(
+        !clocks.frozen_until(after(31_000, 31_000)),
+        "a busy machine that took 30 seconds to look"
+    );
+    assert!(
+        clocks.frozen_until(after(600_000, 31_500)),
+        "ten minutes asleep"
+    );
+    assert!(!clocks.frozen_until(after(601_000, 32_500)), "only once");
+    assert!(
+        !clocks.frozen_until(after(500_000, 33_500)),
+        "a clock set back"
+    );
+}
+
 fn test_runner(dir: &std::path::Path) -> Runner {
     runner_with(EventLog::open(Some(dir), true, None).unwrap())
 }

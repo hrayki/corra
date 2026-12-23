@@ -1984,3 +1984,33 @@ async fn a_hub_from_before_the_change_log_lists_everything_it_had_for_laptop_cop
         .unwrap();
     assert_eq!(rows, numbers, "each change has its own number");
 }
+
+#[tokio::test]
+async fn a_size_from_before_corra_kept_who_chose_it_counts_as_chosen_unless_it_was_the_usual_one() {
+    let dir = fixture_of("corra-v66.db");
+    let path = dir.path().join("corra.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE projects SET size = '8x16' WHERE name = 'fixture-disk';
+             DELETE FROM changes WHERE kind = 'project';",
+        )
+        .unwrap();
+    let hub = migrate(dir.path()).await;
+    let chosen = async |name: &str| {
+        let p = hub.db().project_by_name(name).await.unwrap().unwrap();
+        (p.size, p.size_chosen)
+    };
+    assert_eq!(chosen("fixture-disk").await, ("8x16".into(), true));
+    assert_eq!(chosen("fixture").await, ("4x8".into(), false));
+    let told: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM changes c JOIN projects p ON p.id = c.id
+              WHERE c.kind = 'project' AND p.name = 'fixture-disk' AND c.n > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(told, 1, "laptops' copies never hear of it");
+}

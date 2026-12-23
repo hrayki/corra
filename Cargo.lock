@@ -616,6 +616,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hkdf",
+ "icu_normalizer",
  "jiff",
  "libc",
  "mime_guess",

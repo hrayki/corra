@@ -8,6 +8,7 @@ mod moving;
 mod projects;
 mod requests;
 mod runner;
+mod search;
 mod sessions;
 pub mod threads;
 mod updates;

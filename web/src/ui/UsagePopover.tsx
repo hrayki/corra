@@ -225,17 +225,27 @@ function Cell(props: { head: string; window?: UsageWindow; now: number }) {
       {(w) => {
         const tone = () => limitTone(w(), props.now)
         const known = () => w().blocked || w().used_pct !== undefined
+        const passed = () => windowPace(w(), props.now)?.elapsedPct
+        const passedText = () => (passed() === undefined ? undefined : `${passed()}% of the time has passed`)
         return (
-          <span class="block">
+          <span class="block" title={passedText()}>
             <span class="sr-only">{props.head} </span>
             <span
               class={`num block text-right text-[13px] leading-5 font-medium ${tone() === 'plain' && windowPct(w()) === 0 ? 'text-mute' : TEXT_TONE[tone()]}`}
             >
               {known() ? `${windowPct(w())}%` : '—'}
             </span>
-            <span class="mt-0.5 block h-[3px] rounded-full bg-ink/[0.09]" aria-hidden="true">
+            <span class="relative mt-1 block h-[3px] rounded-full bg-ink/[0.09]" aria-hidden="true">
               <span class={`block h-full rounded-full ${BAR_TONE[tone()]}`} style={{ width: `${windowPct(w())}%` }} />
+              <Show when={passed() !== undefined}>
+                <span
+                  data-passed
+                  class="absolute -top-[3px] h-[9px] w-[2px] -translate-x-1/2 rounded-full bg-ink shadow-[0_0_0_1.5px_var(--surface)]"
+                  style={{ left: `${passed()}%` }}
+                />
+              </Show>
             </span>
+            <span class="sr-only">{passedText()}</span>
           </span>
         )
       }}

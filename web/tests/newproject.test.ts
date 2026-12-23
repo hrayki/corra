@@ -175,3 +175,30 @@ test('rules, tools and env vars added to a new project are created with it', asy
     await context.close()
   }
 })
+
+test('moving a project off its cloud machine says what is lost and waits for a yes', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  const page = await context.newPage()
+  const updates = () => page.evaluate(() => window.newProjectCalls.filter((c) => c.op === 'update_project'))
+  try {
+    await page.goto(`${base}tests/newproject/index.html?projects&project=p3&open`)
+    await page.getByRole('button', { name: /^Modal/ }).click()
+    await choose(page, 'Runs on', 'Agent37')
+    const asked = page.getByRole('group', { name: 'Move to Agent37' })
+    assert.match(await asked.innerText(), /new Agent37 machine with 4 CPUs and 8 GB.*open thread stays on the Modal one.*not pushed/s)
+    assert.deepEqual(await updates(), [])
+    await asked.getByRole('button', { name: 'Move to Agent37' }).click()
+    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'update_project'))
+    assert.equal((await updates())[0].provider, 'agent37')
+
+    await page.goto(`${base}tests/newproject/index.html?projects&project=p3&chosen`)
+    await page.getByRole('button', { name: /^Modal/ }).click()
+    await choose(page, 'Runs on', 'Agent37')
+    assert.match(
+      await page.getByRole('group', { name: 'Move to Agent37' }).innerText(),
+      /with 8 CPUs and 32 GB, and the Modal one is deleted now/,
+    )
+  } finally {
+    await context.close()
+  }
+})

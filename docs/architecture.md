@@ -98,7 +98,8 @@ each of its threads fails as it would alone and starts a fresh one at its next t
 every shell command. The runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is
 in WAL mode with a five-second busy timeout, and a command that still meets "database is locked" is tried again a few
 times. A runner that has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects
-again, which a machine frozen asleep or a laptop waking from suspend needs.
+again. One whose machine was frozen asleep or suspended doesn't wait that long: every second it compares the wall clock
+with the monotonic one, which stops while the machine does, and connects again when they come apart by over a second.
 
 ## Inside the app
 
@@ -142,7 +143,7 @@ repos through it and applies the project's setup, streaming each stage to open a
 Settings › Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), an hour while an app shows
 the thread or a question waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with
 a time limit it also sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
-aren't kept, except on E2B and Agent37, which keep a machine's memory. When the hub puts a machine to sleep, it drops
+aren't kept, except on E2B, Agent37 and Sail, which keep a machine's memory. When the hub puts a machine to sleep, it drops
 that machine's runner connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A
 machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
 to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
@@ -156,21 +157,24 @@ deleted, or its time limit runs out. Settings › Machines limits temporary mach
 default (each 1 to 100), and a start that would go over either fails.
 
 A thread stays on the machine it was placed on: its next message wakes that machine, and never runs anywhere else while
-the machine exists. A thread whose machine is gone, such as a fresh machine that was deleted, failed or ran out of time,
-continues on its project's machine at its next message, in the project's folder, with its whole conversation. Its
-session files come from the hub; what it left uncommitted on the old machine is gone with it. OpenCode keeps its
-sessions in a database rather than files, so its session files are exports (`opencode session export`, or
-`opencode export` before OpenCode 2): the session's own, and one for each subagent session it started, found by the
-child session IDs in its messages and checked against the child's parent ID. Each export goes to its own temporary
-file and replaces the last one only once it reads back. Each OpenCode command gets two minutes and a whole save six;
-past that it fails, and everything the command started is stopped. A thread's exports, their upload and the runner
-clearing them before a restore run one at a time. A session OpenCode doesn't have, or OpenCode not being installed, leaves
-nothing to save. A failed export leaves the hub's copy as it was and keeps the machine, and the thread gets a notice the
-first time it fails. Before reopening a session the runner takes the exports from the hub again and imports them into
-the thread's folder, the session first and each subagent after its parent, which adds what the machine's own copy
-lacks and removes nothing. When a project changes
-provider or kind, its new threads go to a machine of the new kind, and the old machine stays for the threads still open
-on it; the hub deletes it once they are all settled.
+the machine exists. A machine is gone only once it was deleted or its provider says so: one whose wake failed and that
+can't be put back to sleep shows as failed but keeps its threads, their next message wakes it again, and the hub puts it
+to sleep as soon as its provider answers. A thread whose machine is gone, such as a fresh machine that was deleted,
+failed or ran out of time, continues on its project's machine at its next message, in the project's folder, with its
+whole conversation. Its session files come from the hub; what it left uncommitted on the old machine is gone with it.
+OpenCode keeps its sessions in a database rather than files, so its session files are exports (`opencode session
+export`, or `opencode export` before OpenCode 2): the session's own, and one for each subagent session it started, found
+by the child session IDs in its messages and checked against the child's parent ID. Each export goes to its own
+temporary file and replaces the last one only once it reads back. Each OpenCode command gets two minutes and a whole
+save six; past that it fails, and everything the command started is stopped. A thread's exports, their upload and the
+runner clearing them before a restore run one at a time. A session OpenCode doesn't have, or OpenCode not being
+installed, leaves nothing to save. A failed export leaves the hub's copy as it was and keeps the machine, and the thread
+gets a notice the first time it fails. Before reopening a session the runner takes the exports from the hub again and
+imports them into the thread's folder, the session first and each subagent after its parent, which adds what the
+machine's own copy lacks and removes nothing. When a project changes provider or kind, its new threads go to a machine
+of the new kind, and the old machine stays for the threads still open on it; the hub deletes it, with anything not
+pushed, once they are all settled, or at once when none is open. The project page says so and asks before it changes
+provider. A size someone chose moves with the project; otherwise the project gets the new provider's usual one.
 
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Pairing the same computer again
@@ -611,7 +615,8 @@ settings as they are at that moment, so a mode picked while a machine wakes or a
 confirmed message still counts as on its way until the thread's status next changes or its session ends, for at most 10
 seconds, so a message queued meanwhile waits for the turn the first one starts instead of slipping into it. The runner
 keeps each event until the hub acks it and sends it again when it reconnects, even after a restart, so events from
-before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as stopped.
+before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as stopped. The hub keeps the ids
+of messages another thread sent in `sent_by_threads`, so search can tell them from the user's.
 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
@@ -665,7 +670,7 @@ The Usage page also shows what Corra spends beside the agents, as estimates from
 makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size, disk and project; a
 change of size, kind or disk starts a new span, and spans survive a hub restart. A span is priced from the provider's
 list prices in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider
-bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona) is priced at
+bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona, Sail) is priced at
 the machine's full size and shown as "up to". Paired computers cost nothing and don't show, and a machine with no
 project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in `exa_calls` with
 its thread, project and list price.
@@ -707,10 +712,12 @@ once the thread is idle.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
 settle threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
-threads, or settled ones on request, latest activity first and 30 to a page. Every form of
-`threads.start` passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`,
-which keeps manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session
-and a fork pass `admit_thread` too.
+threads, or settled ones on request, latest activity first and 30 to a page. Every form of `threads.start` passes the
+same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps manager threads
+and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork pass `admit_thread`
+too. `threads.search` finds what was said in any thread the caller may read. `readable` in `manage.rs` lists those
+threads for both `threads.read` and `threads.search`, and a search looks at nothing else, so no other thread shows in
+its results, order or page count.
 
 `files.list` and `files.fetch` reach the machine of any thread the caller may control, under the same rules as
 `threads.send`. They call the hub functions the app's Files panel and download button call: `list_dir` lists a folder,
@@ -770,6 +777,22 @@ the thread in its own window, the bar also names the project, and the machine's 
 or code block spreads into the space beside the chat.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
+
+Ctrl+K also finds what was said in any thread, settled ones and the trash included, below the titles that match. Enter
+opens the thread at that message with the words marked. The hub answers it, and `threads.search`, from a full-text index
+in its own database (`crates/corra-hub/src/search/`). The index covers the user's messages and the agents' replies. It
+leaves out tool calls, thoughts, subagents' messages, the notes the hub writes, and turns that run the compact command.
+`words.rs` splits messages and searches alike: it drops case and accents, splits a name like `loadProfile` or
+`load_profile` into its parts and keeps the whole, and cuts scripts written without spaces into pairs of characters. The
+index keeps only which message holds which word, about 2% of the database. Other forms of a word, longer words it begins
+and typos are looked up among the indexed words when someone searches. The best messages are then read from the log and
+ranked by how many of the words they hold and how rare those are, how close together they stand, how recent the message
+is and whether the user wrote it.
+
+A message is indexed in the transaction that adds it, and a rewind takes messages out the same way. Threads from before
+the index, imports and forks are read in the background, in short steps with a rest as long as each step, and until
+that's done results say how far it is. Deleting a thread takes it out of every result at once; within about ten minutes
+the hub rewrites the index without its words.
 
 An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
 unless it's pinned. Settings changes both or turns them off.

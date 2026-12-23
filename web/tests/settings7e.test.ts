@@ -116,11 +116,11 @@ test('the command palette finds settings sections and goes to them', async () =>
   const { context, page } = await fixturePage()
   try {
     await page.evaluate(() => window.palette7e.open())
-    const box = page.getByPlaceholder(/Jump to/)
+    const box = page.getByRole('combobox', { name: 'Find a thread, message, project or action' })
     await box.waitFor({ timeout: 3000 })
     await box.fill('machines')
     await page
-      .getByRole('button', { name: /Machines/ })
+      .getByRole('option', { name: /Machines/ })
       .first()
       .click()
     await page.waitForFunction(() => location.hash === '#/settings/machines', undefined, { timeout: 3000 })
@@ -128,14 +128,14 @@ test('the command palette finds settings sections and goes to them', async () =>
     await box.waitFor({ timeout: 3000 })
     await box.fill('settings skills')
     await page
-      .getByRole('button', { name: /Skills/ })
+      .getByRole('option', { name: /Skills/ })
       .first()
       .click()
     await page.waitForFunction(() => location.hash === '#/settings/agents', undefined, { timeout: 3000 })
     await page.evaluate(() => window.palette7e.open())
     await box.waitFor({ timeout: 3000 })
     await box.fill('usage')
-    await page.getByRole('button', { name: /Usage/ }).first().click()
+    await page.getByRole('option', { name: /Usage/ }).first().click()
     await page.waitForFunction(() => location.hash === '#/usage', undefined, { timeout: 3000 })
   } finally {
     await context.close()

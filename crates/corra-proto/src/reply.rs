@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::app::{Found, HubSettings, SkillDetails, UsageReport};
+use crate::app::{Found, HubSettings, Searched, SkillDetails, UsageReport};
 use crate::{
     AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock, GithubSignIn,
     HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
@@ -313,6 +313,7 @@ pub struct AppReplies {
     pub subscribe: Subscribed,
     pub earlier: History,
     pub find: Found,
+    pub search: Searched,
     pub event_detail: StoredEvent,
     pub fold_events: Vec<StoredEvent>,
     pub unsubscribe: (),

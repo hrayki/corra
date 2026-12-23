@@ -79,7 +79,8 @@ impl Hub {
             computer: machine.filter(|_| n.computer),
             provider: provider.clone(),
             kind: None,
-            size: "4x8".into(),
+            size: String::new(),
+            size_chosen: false,
             disk_gb: None,
             settings: AgentSettings {
                 permission_mode: n.permission_mode,
@@ -275,6 +276,7 @@ impl Hub {
             p.provider.clone(),
             self.providers.disk_kind(&p.provider, p.kind.as_deref()),
         );
+        let was = (p.provider.clone(), p.kind.clone());
         if let Some(pr) = provider {
             if self.providers.get(&pr).is_none() {
                 bail!("unknown provider {pr}");
@@ -313,12 +315,15 @@ impl Hub {
             if let Some(l) = limits {
                 crate::providers::check_limits(l, sz.trim())?;
             }
+            p.size_chosen = true;
             match limits {
                 Some(l) => crate::providers::fit_limits(l, sz.trim()),
                 None => sz.trim().to_string(),
             }
         } else {
+            let moves = p.size.is_empty() || was != (p.provider.clone(), p.kind.clone());
             match limits {
+                _ if moves && !p.size_chosen => crate::providers::usual_size(limits),
                 Some(l) => crate::providers::fit_limits(l, &p.size),
                 None => p.size.clone(),
             }

@@ -1,14 +1,16 @@
-import { Show, batch, createEffect, createSignal, on, onCleanup } from 'solid-js'
+import { Show, batch, createEffect, createSignal, on, onCleanup, untrack } from 'solid-js'
 import Search from 'lucide-solid/icons/search'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import X from 'lucide-solid/icons/x'
 import { ensureEvent, eventsOf, findIn, loadEarlier, loadingEarlier } from '../lib/feed'
 import { state } from '../lib/state'
-import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
+import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, together, total } from '../lib/find'
+import { passage, setPassage } from '../lib/search'
 import type { FindHit } from '../proto/FindHit'
 import { IconBtn } from './controls'
-import { bind, pressed } from '../lib/keymap'
+import { bind, pressed, watchKeys } from '../lib/keymap'
+import { pushToast } from '../lib/toast'
 
 export const [findTarget, setFindTarget] = createSignal<{ thread: string; item: string } | null>(null, { equals: false })
 
@@ -17,7 +19,7 @@ const NOW = 'corra-find-now'
 const painting = typeof Highlight !== 'undefined' && !!CSS.highlights
 const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 
-function rangesIn(el: Element, query: string): Range[] {
+function rangesIn(el: Element, find: (text: string) => [number, number][]): Range[] {
   const nodes: Text[] = []
   const starts: number[] = []
   let text = ''
@@ -39,7 +41,7 @@ function rangesIn(el: Element, query: string): Range[] {
     }
     return [nodes[lo], at - starts[lo]] as const
   }
-  return occurrences(text, query).map(([a, b]) => {
+  return find(text).map(([a, b]) => {
     const r = document.createRange()
     r.setStart(...node(a, false))
     r.setEnd(...node(b, true))
@@ -57,6 +59,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   const [query, setQuery] = createSignal('')
   const [result, setResult] = createSignal<{ query: string; hits: FindHit[]; capped: boolean } | null>(null)
   const [index, setIndex] = createSignal(-1)
+  const [visited, setVisited] = createSignal<{ item: string; words: string[] } | null>(null)
   let input: HTMLInputElement | undefined
   let moves = 0
 
@@ -70,13 +73,33 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     return at ? { ...at, at: s.at } : null
   }
 
+  const visitedEl = () => {
+    const v = visited()
+    const sc = opts.scroller()
+    return v && sc ? messageEl(sc, v.item) : null
+  }
+
+  const visitedRanges = () => {
+    const el = visitedEl()
+    return el ? rangesIn(el, (text) => together(text, visited()?.words ?? [])) : []
+  }
+
+  const visitedStart = () => {
+    const el = visitedEl()
+    if (!el) return null
+    const all = document.createRange()
+    all.selectNodeContents(el)
+    return visitedRanges()[0] ?? all
+  }
+
   const currentRange = () => {
+    if (visited()) return visitedStart()
     const sc = opts.scroller()
     const r = result()
     const s = spot()
     if (!sc || !r || !s) return null
     const el = messageEl(sc, s.item)
-    const ranges = el ? rangesIn(el, r.query) : []
+    const ranges = el ? rangesIn(el, (text) => occurrences(text, r.query)) : []
     return ranges[Math.min(s.at, ranges.length - 1)] ?? null
   }
 
@@ -89,9 +112,15 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   const paint = () => {
     const sc = opts.scroller()
     const r = result()
+    if (painting && visited()) {
+      clear()
+      CSS.highlights.set(NOW, new Highlight(...visitedRanges()))
+      return
+    }
     if (!painting || !open() || !sc || !r || !r.hits.length) return clear()
     const all = new Highlight()
-    for (const el of sc.querySelectorAll('[data-find]')) for (const range of rangesIn(el, r.query)) all.add(range)
+    for (const el of sc.querySelectorAll('[data-find]'))
+      for (const range of rangesIn(el, (text) => occurrences(text, r.query))) all.add(range)
     CSS.highlights.set(ALL, all)
     const now = currentRange()
     if (now) {
@@ -154,33 +183,31 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     }
   }
 
-  const go = async () => {
-    const g = ++moves
-    const r = result()
-    const s = r && spotAt(r.hits, index())
-    if (!r || !s) return paint()
-    const seq = r.hits[s.hit].seq
+  const reach = async (g: number, seq: number) => {
     let at = itemAt(eventsOf(thread), seq)
     if (!at) {
       await ensureEvent(thread, seq).catch(() => {})
-      if (g !== moves) return
+      if (g !== moves) return undefined
       at = itemAt(eventsOf(thread), seq)
     }
     if ((!at || !shows(state.views[thread], at.item)) && state.earlier[thread] != null) {
       opts.unstick()
       await loadEarlier(thread, seq).catch(() => {})
-      if (g !== moves) return
+      if (g !== moves) return undefined
       at = itemAt(eventsOf(thread), seq)
       if (!at) {
         await ensureEvent(thread, seq).catch(() => {})
-        if (g !== moves) return
+        if (g !== moves) return undefined
         at = itemAt(eventsOf(thread), seq)
       }
     }
-    if (!at) return paint()
+    return at
+  }
+
+  const land = async (g: number, item: string) => {
     const sc = opts.scroller()
-    if (sc && !messageEl(sc, at.item)) opts.unstick()
-    setFindTarget({ thread, item: at.item })
+    if (sc && !messageEl(sc, item)) opts.unstick()
+    setFindTarget({ thread, item })
     await frame()
     if (g !== moves) return
     const range = currentRange()
@@ -193,6 +220,36 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     }
     paint()
     await bring(g)
+  }
+
+  const go = async () => {
+    const g = ++moves
+    const r = result()
+    const s = r && spotAt(r.hits, index())
+    if (!r || !s) return paint()
+    const at = await reach(g, r.hits[s.hit].seq)
+    if (g !== moves) return
+    if (!at) return paint()
+    await land(g, at.item)
+  }
+
+  const visit = async (seq: number, words: string[]) => {
+    close()
+    opts.unstick()
+    const g = ++moves
+    const at = await reach(g, seq)
+    if (g !== moves) return
+    if (!at) return pushToast("That message isn't in this thread anymore.")
+    setVisited({ item: at.item, words })
+    await land(g, at.item)
+  }
+
+  const leave = () => {
+    if (!visited()) return
+    moves++
+    setVisited(null)
+    setFindTarget(null)
+    clear()
   }
 
   let next: { q: string; jump: boolean } | null = null
@@ -249,6 +306,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
 
   const show = () => {
     const was = open()
+    leave()
     setOpen(true)
     queueMicrotask(() => {
       input?.focus()
@@ -258,6 +316,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   }
 
   const close = () => {
+    leave()
     next = null
     moves++
     clearTimeout(typing)
@@ -277,6 +336,23 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     },
     { yields: true },
   )
+
+  createEffect(() => {
+    const p = passage()
+    if (p?.thread !== thread || !state.views[thread] || state.loading[thread]) return
+    setPassage(null)
+    untrack(() => void visit(p.seq, p.words))
+  })
+
+  createEffect(() => {
+    if (!visited()) return
+    const done = (e: Event) => {
+      if (!(e instanceof KeyboardEvent) || !['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) leave()
+    }
+    window.addEventListener('click', done)
+    onCleanup(() => window.removeEventListener('click', done))
+    onCleanup(watchKeys(done))
+  })
 
   let seen = 0
   let refresh: number | undefined
@@ -306,7 +382,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
 
   createEffect(() => {
     const sc = opts.scroller()
-    if (!open() || !sc) return
+    if (!(open() || visited()) || !sc) return
     const watch = new MutationObserver(paintSoon)
     watch.observe(sc, { childList: true, subtree: true, characterData: true })
     onCleanup(() => watch.disconnect())

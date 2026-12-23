@@ -68,3 +68,23 @@ test('the usage popover prompts for ChatGPT sign-in only once it knows Codex is 
     await context.close()
   }
 })
+
+test('each usage bar marks how much of its time has passed', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/usagePopover/index.html?timed`)
+    await page.getByRole('button', { name: 'Usage limits', exact: true }).click()
+    const marks = page.getByRole('dialog', { name: 'Usage limits' }).locator('[data-passed]')
+    await marks.nth(1).waitFor()
+    const places = await marks.evaluateAll((els) =>
+      els.map((el) => {
+        const [mark, bar] = [el.getBoundingClientRect(), el.parentElement!.getBoundingClientRect()]
+        return Math.round(((mark.x + mark.width / 2 - bar.x) / bar.width) * 100)
+      }),
+    )
+    assert.deepEqual(places, [80, 50])
+  } finally {
+    await context.close()
+  }
+})

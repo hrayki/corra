@@ -27,6 +27,7 @@ flate2 = "1.1.11"
 futures-util = "0.3.34"
 heifer = { version = "1.5.0", default-features = false, features = ["heic", "avif"] }
 hkdf = "0.13"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 jiff = { version = "1.0.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }

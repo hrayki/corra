@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use corra_hub::hub::HubRef;
-use corra_proto::runner::HubMsg;
+use corra_proto::app::Speaker;
+use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use tokio::sync::mpsc;
 
@@ -310,21 +311,16 @@ async fn an_older_apps_new_thread_with_an_inline_image_keeps_it_on_the_hub() {
     assert_eq!(hub.blob(&sha).await.unwrap(), picture);
 }
 
-async fn report(hub: &HubRef, machine: MachineId, msg: corra_proto::runner::RunnerMsg) {
+async fn report(hub: &HubRef, machine: MachineId, msg: RunnerMsg) {
     let (tx, _rx) = mpsc::unbounded_channel();
     hub.from_runner(machine, &tx, msg).await.unwrap();
 }
 
-fn status(thread: ThreadId, status: ThreadStatus) -> corra_proto::runner::RunnerMsg {
-    corra_proto::runner::RunnerMsg::ThreadStatus { thread, status }
+fn status(thread: ThreadId, status: ThreadStatus) -> RunnerMsg {
+    RunnerMsg::ThreadStatus { thread, status }
 }
 
-fn turn_event(
-    thread: ThreadId,
-    turn: &str,
-    seq: i64,
-    outcome: Option<TurnOutcome>,
-) -> corra_proto::runner::RunnerMsg {
+fn turn_event(thread: ThreadId, turn: &str, seq: i64, outcome: Option<TurnOutcome>) -> RunnerMsg {
     let event = match outcome {
         None => Event::TurnStarted {
             turn: turn.into(),
@@ -343,7 +339,7 @@ fn turn_event(
             session_lost: false,
         },
     };
-    corra_proto::runner::RunnerMsg::Event {
+    RunnerMsg::Event {
         thread,
         seq,
         ts: now_ms(),
@@ -603,7 +599,7 @@ async fn a_message_added_to_a_running_turn_is_kept_until_the_runner_shows_it() {
     );
     let second = delivery_of(&got(&mut rx).await).expect("no delivery id");
     assert_eq!(hub.deliveries().await[0].0, second);
-    let shown = corra_proto::runner::RunnerMsg::Event {
+    let shown = RunnerMsg::Event {
         thread,
         seq: 2,
         ts: now_ms(),
@@ -792,7 +788,7 @@ async fn resolving_a_post_turn_request_clears_stopping() {
     report(
         &hub,
         machine,
-        corra_proto::runner::RunnerMsg::Event {
+        RunnerMsg::Event {
             thread,
             seq: 1,
             ts: now_ms(),
@@ -816,7 +812,7 @@ async fn resolving_a_post_turn_request_clears_stopping() {
     report(
         &hub,
         machine,
-        corra_proto::runner::RunnerMsg::Event {
+        RunnerMsg::Event {
             thread,
             seq: 2,
             ts: now_ms(),
@@ -858,7 +854,7 @@ async fn a_sessions_limits_show_under_the_login_the_hub_gave_it() {
         &hub,
         machine,
         &tx,
-        corra_proto::runner::RunnerMsg::AgentUsage {
+        RunnerMsg::AgentUsage {
             usage: AgentUsage {
                 source: None,
                 account,
@@ -892,4 +888,149 @@ async fn a_sessions_limits_show_under_the_login_the_hub_gave_it() {
     .await
     .unwrap();
     assert_eq!(read[0]["windows"][0]["used_pct"], 34.0, "{read}");
+}
+
+fn started_with(thread: ThreadId, turn: &str, seq: i64, s: &str) -> RunnerMsg {
+    RunnerMsg::Event {
+        thread,
+        seq,
+        ts: now_ms(),
+        event: Event::TurnStarted {
+            turn: turn.into(),
+            input: text(s),
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    }
+}
+
+async fn who_said(hub: &HubRef, thread: ThreadId, words: &str) -> Vec<Speaker> {
+    let found = hub.search(words.into()).await.unwrap();
+    let of = found.threads.iter().find(|t| t.thread == thread);
+    of.map_or_else(Vec::new, |t| t.hits.iter().map(|h| h.who).collect())
+}
+
+#[tokio::test]
+async fn search_tells_what_another_thread_sent_from_what_the_user_did() {
+    for (through, who) in [
+        (Through::App, Speaker::User),
+        (Through::ThreadsSend, Speaker::Thread),
+    ] {
+        for (queue, now) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+            hub.send(thread, text("hello"), None, false).await.unwrap();
+            let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+            report(&hub, machine, turn_event(thread, &first, 1, None)).await;
+            let queued = send_via(&hub, thread, "count the pelicans", queue, through).await;
+            assert_eq!(queued, queue);
+            if now {
+                let item = hub.queued(thread).await[0].id.clone();
+                let call = corra_proto::app::AppCall::Unqueue {
+                    thread,
+                    item,
+                    send: true,
+                };
+                corra_hub::calls::exec_call(&hub, call).await.unwrap();
+            } else {
+                let done = turn_event(thread, &first, 2, Some(TurnOutcome::Completed));
+                report(&hub, machine, done).await;
+            }
+            let turn = delivery_of(&got(&mut rx).await).expect("no delivery id");
+            let read_mid_turn = RunnerMsg::Event {
+                thread,
+                seq: 3,
+                ts: now_ms(),
+                event: Event::ItemCompleted {
+                    turn: first.clone(),
+                    item: Item {
+                        id: format!("{turn}:input"),
+                        parent: None,
+                        body: ItemBody::UserMessage {
+                            content: text("count the pelicans"),
+                        },
+                    },
+                },
+            };
+            report(&hub, machine, read_mid_turn).await;
+            let what = format!("queued: {queue}, sent now: {now}");
+            assert_eq!(who_said(&hub, thread, "pelicans").await, [who], "{what}");
+            let own = started_with(thread, &turn, 4, "count the pelicans");
+            report(&hub, machine, own).await;
+            assert_eq!(
+                who_said(&hub, thread, "pelicans").await,
+                [who],
+                "{what}, in its own turn"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_fork_and_a_rewind_keep_who_sent_each_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    let t = hub.db().thread(thread).await.unwrap().unwrap();
+    hub.db().set_started_by(thread, thread).await.unwrap();
+    hub.start_thread(&t, text("count the pelicans"), None)
+        .await
+        .unwrap();
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    report(
+        &hub,
+        machine,
+        started_with(thread, &first, 1, "count the pelicans"),
+    )
+    .await;
+    let done = turn_event(thread, &first, 2, Some(TurnOutcome::Completed));
+    report(&hub, machine, done).await;
+    hub.send(thread, text("the pelicans again"), None, false)
+        .await
+        .unwrap();
+    let second = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    report(
+        &hub,
+        machine,
+        started_with(thread, &second, 3, "the pelicans again"),
+    )
+    .await;
+
+    let fork = Thread {
+        id: new_id(),
+        session_id: None,
+        started_by: None,
+        ..t.clone()
+    };
+    hub.db().insert_thread(&fork).await.unwrap();
+    hub.db().copy_events(thread, fork.id, 9).await.unwrap();
+    hub.index_messages().await.unwrap();
+    for id in [thread, fork.id] {
+        assert_eq!(
+            who_said(&hub, id, "count pelicans").await[0],
+            Speaker::Thread
+        );
+        assert_eq!(who_said(&hub, id, "pelicans again").await[0], Speaker::User);
+    }
+
+    hub.db().delete_events_after(thread, 0).await.unwrap();
+    report(
+        &hub,
+        machine,
+        turn_event(thread, &second, 4, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    hub.send(thread, text("feed the pelicans"), None, false)
+        .await
+        .unwrap();
+    let own = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    report(
+        &hub,
+        machine,
+        started_with(thread, &own, 5, "feed the pelicans"),
+    )
+    .await;
+    assert_eq!(
+        who_said(&hub, thread, "feed pelicans").await,
+        [Speaker::User]
+    );
 }

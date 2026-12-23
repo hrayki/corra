@@ -2,4 +2,4 @@
 import type { DiskLimits } from "./DiskLimits";
 import type { DiskShape } from "./DiskShape";
 
-export type SizeLimits = { cpus: Array<number>, memory_gb: Array<number>, sizes?: Array<string>, disk_gb?: DiskLimits, disk_shapes?: Array<DiskShape>, };
+export type SizeLimits = { cpus: Array<number>, memory_gb: Array<number>, sizes?: Array<string>, default_size?: string, disk_gb?: DiskLimits, disk_shapes?: Array<DiskShape>, };

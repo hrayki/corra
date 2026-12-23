@@ -204,9 +204,11 @@ mod all {
     mod restart;
     mod retention;
     mod runtime_context;
-    mod sandboxes;
+    mod sail;
+    pub(crate) mod sandboxes;
     mod schema;
     mod schema_fixture;
+    mod search;
     mod secret;
     mod security;
     mod seen;
@@ -227,7 +229,7 @@ mod all {
     mod update;
     mod uploads;
     mod usage;
-    mod wake;
+    pub(crate) mod wake;
     mod window;
 }
 

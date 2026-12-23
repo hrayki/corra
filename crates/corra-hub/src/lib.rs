@@ -28,6 +28,7 @@ pub mod providers;
 pub mod reminders;
 pub mod schedule;
 pub mod schema;
+pub mod search;
 pub mod secrets;
 pub mod session_files;
 pub mod shrink;

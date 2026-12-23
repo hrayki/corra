@@ -12,6 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 
 use crate::held_images::{count_held_images, held_images_of, hold_images, recount_held_images};
 pub use crate::schema::{NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of};
+use crate::search::index;
 
 pub struct StoredSkillFile {
     pub skill: String,
@@ -39,6 +40,7 @@ pub struct Db {
     settings: Arc<RwLock<HubSettings>>,
     clock: Clock,
     usage_cache: Arc<Mutex<crate::usage_stats::Cache>>,
+    behind: Arc<tokio::sync::Notify>,
 }
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
@@ -309,6 +311,7 @@ impl Db {
             settings: Arc::new(RwLock::new(settings)),
             clock: Clock::new("hub"),
             usage_cache: Arc::new(Mutex::new(crate::usage_stats::Cache::default())),
+            behind: Arc::default(),
         })
     }
 
@@ -530,7 +533,7 @@ impl Db {
         let id = p.id;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -551,7 +554,8 @@ impl Db {
                     json(&p.packages),
                     p.script,
                     p.computer.map(|m| m.to_string()),
-                    p.disk_gb
+                    p.disk_gb,
+                    p.size_chosen
                 ],
             )?;
             changes::note(c, ChangeKind::Project, id)?;
@@ -579,7 +583,7 @@ impl Db {
                 return Ok(None);
             };
             c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18 WHERE id = ?1",
+                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18, size_chosen = ?19 WHERE id = ?1",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -598,7 +602,8 @@ impl Db {
                     json(&p.packages),
                     p.script,
                     p.icon,
-                    p.disk_gb
+                    p.disk_gb,
+                    p.size_chosen
                 ],
             )?;
             changes::note(c, ChangeKind::Project, p.id)?;
@@ -1115,6 +1120,20 @@ impl Db {
         .await
     }
 
+    pub async fn forget_machine_refs(&self, id: MachineId) -> Result<()> {
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
+                "UPDATE machines SET provider_ref = NULL, sleep_ref = NULL WHERE id = ?1",
+                [id.to_string()],
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn activate_machine(&self, id: MachineId, r: &str, at: i64) -> Result<bool> {
         let r = r.to_string();
         self.write(move |c| -> rusqlite::Result<bool> {
@@ -1401,6 +1420,7 @@ impl Db {
                         t.agent.name()
                     );
                 }
+                index::begin(c, t.id)?;
                 Ok(save(c)?)
             })
             .await;
@@ -1515,6 +1535,7 @@ impl Db {
             link_blobs(tx, thread, appended.seq, &event)?;
             hold_images(tx, thread, appended.agent, &event)?;
             crate::usage_stats::record_usage(tx, thread, appended.seq, ts, &event);
+            index::follow(tx, thread, appended.seq, &event)?;
             event.explain(appended.agent);
             anyhow::Ok(Some(StoredEvent {
                 seq: appended.seq,
@@ -1530,30 +1551,71 @@ impl Db {
         thread: ThreadId,
         events: Vec<StoredEvent>,
     ) -> Result<Vec<StoredEvent>> {
-        self.write(move |tx| {
-            let imported = corra_core::events::insert_imported_events(tx, thread, events)?;
-            let mut fresh = Vec::with_capacity(imported.len());
-            for item in imported {
-                if item.inserted {
-                    link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
+        let fresh = self
+            .write(move |tx| {
+                index::catch_up_from(tx, thread, events.first().map_or(0, |e| e.seq - 1))?;
+                let imported = corra_core::events::insert_imported_events(tx, thread, events)?;
+                let mut fresh = Vec::with_capacity(imported.len());
+                for item in imported {
+                    if item.inserted {
+                        link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
+                    }
+                    crate::usage_stats::record_usage(
+                        tx,
+                        thread,
+                        item.stored.seq,
+                        item.stored.ts,
+                        &item.stored.event,
+                    );
+                    fresh.push(item.stored);
                 }
-                crate::usage_stats::record_usage(
-                    tx,
-                    thread,
-                    item.stored.seq,
-                    item.stored.ts,
-                    &item.stored.event,
-                );
-                fresh.push(item.stored);
-            }
-            anyhow::Ok(fresh)
-        })
-        .await
+                anyhow::Ok(fresh)
+            })
+            .await?;
+        self.behind.notify_one();
+        Ok(fresh)
     }
 
     pub async fn delete_events_after(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        self.write(move |c| corra_core::events::delete_events_after(c, thread, seq))
+        self.write(move |tx| {
+            index::forget_after(tx, thread, seq)?;
+            corra_core::events::delete_events_after(tx, thread, seq)
+        })
+        .await?;
+        self.behind.notify_one();
+        Ok(())
+    }
+
+    pub(crate) async fn sent_by_thread(&self, thread: ThreadId, message: &str) -> Result<bool> {
+        let message = message.to_string();
+        self.read(move |c| index::sent_by_thread(c, &thread.to_string(), Some(&message)))
             .await
+    }
+
+    pub(crate) async fn search_behind(&self) {
+        self.behind.notified().await;
+    }
+
+    pub(crate) async fn index_some(&self) -> Result<bool> {
+        let batches = self.read(index::next_batches).await?;
+        if batches.is_empty() {
+            return Ok(false);
+        }
+        self.write(move |tx| {
+            batches
+                .iter()
+                .try_for_each(|b| index::keep(tx, b).map(drop))
+        })
+        .await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn search_untidy(&self) -> Result<bool> {
+        self.read(index::untidy).await
+    }
+
+    pub(crate) async fn tidy_search(&self, first: bool) -> Result<bool> {
+        self.write(move |tx| index::tidy(tx, first)).await
     }
 
     pub async fn note_reply(&self, thread: ThreadId, seq: i64) -> Result<()> {
@@ -1646,12 +1708,21 @@ impl Db {
     }
 
     pub async fn copy_events(&self, from: ThreadId, to: ThreadId, up_to: i64) -> Result<i64> {
-        self.write(move |c| -> rusqlite::Result<_> {
-            let n = corra_core::events::copy_events(c, from, to, up_to)?;
-            recount_held_images(c, to, Default::default())?;
-            Ok(n)
-        })
-        .await
+        let copied = self
+            .write(move |c| -> rusqlite::Result<_> {
+                index::catch_up_from(c, to, 0)?;
+                let n = corra_core::events::copy_events(c, from, to, up_to)?;
+                c.execute(
+                    "INSERT OR IGNORE INTO sent_by_threads (thread, message)
+                     SELECT ?2, message FROM sent_by_threads WHERE thread = ?1",
+                    params![from.to_string(), to.to_string()],
+                )?;
+                recount_held_images(c, to, Default::default())?;
+                Ok(n)
+            })
+            .await?;
+        self.behind.notify_one();
+        Ok(copied)
     }
 
     pub(crate) async fn apply_thread_change(
@@ -1791,6 +1862,16 @@ impl Db {
             .await
     }
 
+    pub async fn turns_back_to(
+        &self,
+        thread: ThreadId,
+        skip: Option<String>,
+        seq: i64,
+    ) -> Result<i64> {
+        self.read(move |c| corra_core::events::turns_back_to(c, thread, skip, seq))
+            .await
+    }
+
     pub async fn steps_between(&self, thread: ThreadId, after: i64, before: i64) -> Result<i64> {
         self.read(move |c| corra_core::events::steps_between(c, thread, after, before))
             .await
@@ -1912,7 +1993,7 @@ impl Db {
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb, size_chosen";
 
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup, disk_gb FROM machines";
 
@@ -1956,6 +2037,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         kind: r.get(14)?,
         created_at: r.get(8)?,
         disk_gb: r.get(19)?,
+        size_chosen: r.get(20)?,
     })
 }
 

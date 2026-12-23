@@ -9,6 +9,7 @@ use crate::hub::{Approved, HubRef};
 pub mod files;
 pub mod machines;
 pub mod read;
+pub mod search;
 pub mod start;
 
 pub fn agent_names() -> Vec<&'static str> {
@@ -95,7 +96,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "create": { "type": "boolean", "description": "True to create it." },
-                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines." },
+                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines. Changing it deletes the old machine, with anything not pushed, once its threads are settled, or at once when none is open." },
                 "kind": kind,
                 "size": size,
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
@@ -173,7 +174,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "machines.sleep",
-            "Put a machine to sleep, like Sleep now on its project's page: its disk stays, its programs stop. A message to its threads or machines.wake wakes it.",
+            "Put a machine to sleep, like Sleep now on its project's page: its disk stays; its programs stop, or freeze until it wakes, depending on its provider. A message to its threads or machines.wake wakes it.",
             json!({ "machine": { "type": "string" } }),
             &["machine"],
         ),
@@ -254,6 +255,10 @@ pub enum Reach<'a> {
     Control(&'a Thread),
 }
 
+pub(crate) async fn readable(hub: &HubRef) -> Result<Vec<Thread>> {
+    hub.db().threads().await
+}
+
 pub async fn find_thread_scoped(
     hub: &HubRef,
     key: &str,
@@ -269,7 +274,7 @@ async fn find_checked(
     from: &Project,
     reach: Reach<'_>,
 ) -> Result<(Thread, Option<Approved>)> {
-    let threads = hub.db().threads().await?;
+    let threads = readable(hub).await?;
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
@@ -509,6 +514,7 @@ pub async fn run_thread_tool(
     match action {
         "threads.list" => list_threads(hub, caller, input).await,
         "threads.read" => read::run(hub, caller, from, input).await,
+        "threads.search" => search::run(hub, caller, input).await,
         "threads.start" => start::run(hub, caller, from, input).await,
         "threads.send" => {
             let queue = input["queue"].as_bool().unwrap_or(false);

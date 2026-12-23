@@ -30,6 +30,29 @@ export function occurrences(text: string, query: string): [number, number][] {
   return out
 }
 
+type Spotted = { i: number; from: number; to: number }
+
+const reaches = (run: Spotted[]) => (run.at(-1)?.to ?? 0) - (run[0]?.from ?? 0)
+
+export function together(text: string, words: string[]): [number, number][] {
+  const spots = words
+    .flatMap((word, i): Spotted[] => occurrences(text, word).map(([from, to]) => ({ i, from, to })))
+    .sort((a, b) => a.from - b.from || a.i - b.i)
+  let best: Spotted[] = []
+  for (let start = 0; start < spots.length; start++) {
+    const run: Spotted[] = []
+    let next = spots[start].i
+    if (words.length - next < best.length) continue
+    for (let k = start; k < spots.length && next < words.length; k++) {
+      if (spots[k].i !== next || spots[k].from < (run.at(-1)?.to ?? 0)) continue
+      run.push(spots[k])
+      next++
+    }
+    if (run.length > best.length || (run.length === best.length && reaches(run) < reaches(best))) best = run
+  }
+  return best.map(({ from, to }) => [from, to])
+}
+
 export const total = (hits: FindHit[]) => hits.reduce((n, h) => n + h.n, 0)
 
 export function spotAt(hits: FindHit[], index: number): Spot | null {

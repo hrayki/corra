@@ -14,32 +14,32 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
-struct Req {
-    method: Method,
-    path: String,
-    query: HashMap<String, String>,
-    headers: HeaderMap,
-    body: Bytes,
+pub(crate) struct Req {
+    pub(crate) method: Method,
+    pub(crate) path: String,
+    pub(crate) query: HashMap<String, String>,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
 }
 
 impl Req {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
     }
-    fn header(&self, name: &str) -> &str {
+    pub(crate) fn header(&self, name: &str) -> &str {
         self.headers
             .get(name)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("")
     }
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!("{} {}", self.method, self.path)
     }
 }
 
-type Log = Arc<Mutex<Vec<Req>>>;
+pub(crate) type Log = Arc<Mutex<Vec<Req>>>;
 
-async fn fake<F>(answer: F) -> (String, Log)
+pub(crate) async fn fake<F>(answer: F) -> (String, Log)
 where
     F: Fn(&Req) -> Response + Send + Sync + 'static,
 {
@@ -77,23 +77,23 @@ where
     (url, log)
 }
 
-fn take(log: &Log) -> Vec<Req> {
+pub(crate) fn take(log: &Log) -> Vec<Req> {
     std::mem::take(&mut *log.lock().unwrap())
 }
 
-fn lines(reqs: &[Req]) -> Vec<String> {
+pub(crate) fn lines(reqs: &[Req]) -> Vec<String> {
     reqs.iter().map(Req::line).collect()
 }
 
-fn ok(v: Value) -> Response {
+pub(crate) fn ok(v: Value) -> Response {
     (StatusCode::OK, axum::Json(v)).into_response()
 }
 
-fn status(code: u16, v: Value) -> Response {
+pub(crate) fn status(code: u16, v: Value) -> Response {
     (StatusCode::from_u16(code).unwrap(), axum::Json(v)).into_response()
 }
 
-async fn hub(dir: &std::path::Path, secrets: &[(&str, &str)]) -> HubRef {
+pub(crate) async fn hub(dir: &std::path::Path, secrets: &[(&str, &str)]) -> HubRef {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),

@@ -16,6 +16,13 @@ export async function scrollThread(page: Page, part: number, settle: number) {
 export const showHoverControls = (page: Page) =>
   page.addStyleTag({ content: '[data-ui="timeline"] * { opacity: 1 !important; transition: none !important }' })
 
+const painted = async (page: Page) => {
+  for (let frame = 0; frame < 3; frame++) {
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done))))
+    await page.screenshot({ clip: { x: 0, y: 0, width: 1, height: 1 } })
+  }
+}
+
 export const textOnScreen = (page: Page) =>
   page.evaluate(() => {
     const root = getComputedStyle(document.documentElement)
@@ -62,8 +69,10 @@ export const unreadable = async (page: Page, seen: Seen[]) => {
   const hide = await page.addStyleTag({
     content: '*, *::placeholder { color: transparent !important; transition: none !important } svg { visibility: hidden !important }',
   })
+  await painted(page)
   const shot = (await page.screenshot()).toString('base64')
   await hide.evaluate((el) => el.parentNode!.removeChild(el))
+  await painted(page)
   return page.evaluate(
     async ({ shot, seen }) => {
       const img = new Image()

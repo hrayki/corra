@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use corra_proto::runner::{
@@ -27,6 +27,9 @@ const REPLAY_BATCH: usize = 256;
 const UNREACHABLE: &str = "Corra's hub is unreachable right now";
 const HUB_SILENCE_MARGIN: Duration = HUB_PING_INTERVAL;
 
+const LOOK_AT_CLOCKS: Duration = Duration::from_secs(1);
+const FROZEN_FOR: Duration = Duration::from_secs(1);
+
 const UNKNOWN_REQUEST: &str =
     "The machine's runner doesn't know how to do that. Update it and try again.";
 
@@ -35,6 +38,33 @@ struct Asked {
     id: u64,
     #[serde(rename = "body")]
     _body: serde::de::IgnoredAny,
+}
+
+pub(super) struct Clocks {
+    pub(super) wall: SystemTime,
+    pub(super) steady: Instant,
+}
+
+impl Clocks {
+    fn now() -> Clocks {
+        Clocks {
+            wall: SystemTime::now(),
+            steady: Instant::now(),
+        }
+    }
+
+    pub(super) fn frozen_until(&mut self, now: Clocks) -> bool {
+        let wall = now.wall.duration_since(self.wall).unwrap_or_default();
+        let steady = now.steady.duration_since(self.steady);
+        *self = now;
+        wall > steady + FROZEN_FOR
+    }
+}
+
+enum Served {
+    Never,
+    Lost,
+    Frozen,
 }
 
 pub(super) enum Frame {
@@ -94,8 +124,13 @@ impl Runner {
             let connected = self
                 .offline(connect(&url, &token), inbox, UNREACHABLE)
                 .await;
-            if self.session_with(connected, &url, inbox).await {
-                backoff = self.first_retry;
+            match self.session_with(connected, &url, inbox).await {
+                Served::Never => {}
+                Served::Lost => backoff = self.first_retry,
+                Served::Frozen => {
+                    backoff = self.first_retry;
+                    continue;
+                }
             }
             self.offline(tokio::time::sleep(backoff), inbox, UNREACHABLE)
                 .await;
@@ -103,20 +138,29 @@ impl Runner {
         }
     }
 
-    async fn session_with(&mut self, connected: Result<Ws>, url: &str, inbox: &mut Inbox) -> bool {
+    async fn session_with(
+        &mut self,
+        connected: Result<Ws>,
+        url: &str,
+        inbox: &mut Inbox,
+    ) -> Served {
         let ws = match connected {
             Ok(ws) => ws,
             Err(e) => {
                 tracing::warn!("can't reach the hub: {e:#}");
-                return false;
+                return Served::Never;
             }
         };
         tracing::info!("connected to {url}");
-        if let Err(e) = self.serve(ws, inbox).await {
-            tracing::warn!("connection lost: {e:#}");
-        }
+        let served = match self.serve(ws, inbox).await {
+            Ok(served) => served,
+            Err(e) => {
+                tracing::warn!("connection lost: {e:#}");
+                Served::Lost
+            }
+        };
         self.leave_connection();
-        true
+        served
     }
 
     pub(super) fn leave_connection(&mut self) {
@@ -154,7 +198,7 @@ impl Runner {
         })
     }
 
-    async fn serve(&mut self, ws: Ws, inbox: &mut Inbox) -> Result<()> {
+    async fn serve(&mut self, ws: Ws, inbox: &mut Inbox) -> Result<Served> {
         let (mut sink, mut stream) = ws.split();
         let hello = self.hello().await?;
         sink.send(Message::Text(serde_json::to_string(&hello)?.into()))
@@ -173,6 +217,8 @@ impl Runner {
         });
         let mut welcomed = false;
         let mut last_frame = tokio::time::Instant::now();
+        let mut clocks = Clocks::now();
+        let mut look = tokio::time::interval(LOOK_AT_CLOCKS);
         let result = loop {
             let live = welcomed.then_some(&out);
             let (switch_at, agents_due) = (self.upgrade.switch_at(), self.agents.due());
@@ -181,12 +227,18 @@ impl Runner {
                     last_frame = tokio::time::Instant::now();
                     match self.on_frame(frame, &out) {
                         Frame::Welcomed => welcomed = true,
-                        Frame::Ended(r) => break r,
+                        Frame::Ended(r) => break r.map(|()| Served::Lost),
                         Frame::Handled => {}
                     }
                 }
                 _ = tokio::time::sleep_until(last_frame + HUB_PING_INTERVAL + HUB_SILENCE_MARGIN) => {
                     break Err(anyhow!("the hub sent nothing for too long"));
+                }
+                _ = look.tick() => {
+                    if clocks.frozen_until(Clocks::now()) {
+                        tracing::info!("this machine was asleep, so its old connection to the hub is dropped");
+                        break Ok(Served::Frozen);
+                    }
                 }
                 input = inbox.channels.next() => {
                     if let Some(c) = self.take(input, live) {
