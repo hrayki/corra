@@ -433,7 +433,7 @@ files. While the access lasts only the asking thread can read it with `threads.r
 the thread stays, but it reaches no other thread anywhere, and the asking thread neither hears from it nor can read it.
 A fork of it has the same limits.
 
-**It ends** when its time is up; when the user presses End now, on the card or behind the key in the thread's top bar;
+**It ends** when its time is up; when the user presses End now, on the card or behind the key under the message box;
 when the env var is removed or gets another label, variable or value, before the new one is saved; when the computer is
 removed, or the one the thread runs on; and when the thread is settled, trashed, deleted or rewound. The hub refuses
 from then on, cancels the pushes and merges to a lent repo that wait for a yes and forgets the yeses it gave, and tells
@@ -953,11 +953,13 @@ sends; a thread with none counts from when it started.
 Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
 its project's threads and opens a menu of them.
 
-A thread has one bar above its chat: its status and title, then the branch, pull request, context, cost and line
-changes. As the chat narrows, the context meter goes first, then the branch, the pull request, the context and the cost,
-so the title keeps its room. Clicking the title opens a card with every detail and action. With the sidebar closed or
-the thread in its own window, the bar also names the project, and the machine's state when it isn't awake. A wide table
-or code block spreads into the space beside the chat.
+One line under the message box holds a thread's permissions, borrowed access, branch, line changes and pull request, then
+its cost and context. The box above it is one line until the text needs more. Resting the pointer on a thread in the
+sidebar opens a card with every detail and action. Its facts load first, so nothing in it moves, and asking for them
+never wakes a machine. With the sidebar closed or the thread in its own window, the chat's top left corner names the
+project, the thread and a machine that isn't awake, and the name opens the card. Where the chat is too narrow to leave
+its corners empty, its first lines fade behind them. A phone has a bar with the way back, the name and the line changes
+instead. A wide table or code block spreads into the space beside the chat.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

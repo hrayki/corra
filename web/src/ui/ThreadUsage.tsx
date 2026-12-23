@@ -5,6 +5,7 @@ import { tokens } from '../lib/format'
 import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
 import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
+import { endOf } from '../lib/popover'
 
 function threadCost(thread: () => string) {
   const finished = createMemo(() => {
@@ -34,27 +35,14 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
     return t ? harnessOf(t.agent).name : undefined
   }
   const [open, setOpen] = createSignal(false)
-  const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
+  const [at, setAt] = createSignal(new DOMRect())
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
   escapeCloses(open, close)
   const toggle = () => {
     if (open()) return close()
-    const r = btn.getBoundingClientRect()
-    setPos({ x: r.right, y: r.top, h: r.height })
+    setAt(btn.getBoundingClientRect())
     setOpen(true)
-  }
-  const style = (): JSX.CSSProperties => {
-    const p = pos()
-    const vw = window.innerWidth
-    const width = Math.min(340, vw - 16)
-    return {
-      position: 'fixed',
-      top: `${p.y + p.h + 6}px`,
-      left: `${Math.max(8, Math.min(p.x - width, vw - width - 8))}px`,
-      width: `${width}px`,
-      'max-height': `min(80vh, ${window.innerHeight - p.y - p.h - 14}px)`,
-    }
   }
   return (
     <Show when={label()}>
@@ -80,7 +68,7 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
               role="dialog"
               aria-label="Usage of this thread"
               data-ui="dialog"
-              style={style()}
+              style={endOf(at(), 340)}
               class="z-50 overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
               <AgentCost totals={r().totals} by={by()} size="small" />

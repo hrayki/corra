@@ -17,8 +17,11 @@ export function PanelToggle(props: { children?: JSX.Element }) {
       type="button"
       ref={(el) => {
         if (!takesFocus) return
-        takesFocus = false
-        queueMicrotask(() => el.focus({ preventScroll: true }))
+        queueMicrotask(() => {
+          if (!takesFocus || !el.checkVisibility()) return
+          takesFocus = false
+          el.focus({ preventScroll: true })
+        })
       }}
       class="flex h-[26px] shrink-0 items-center gap-2 rounded-md px-1.5 text-mute hover:bg-ink/5 hover:text-ink max-md:h-11 max-md:px-3.5"
       classList={{ 'bg-ink/5 text-ink': !!panel() }}

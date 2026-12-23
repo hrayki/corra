@@ -144,11 +144,12 @@ markup changes, so select on these, not on class names:
 | `project-icon` | a project's icon |
 | `chat`, `timeline` | a thread's page, and its messages |
 | `content` | everything written on a thread or the New thread page, so a scene knows where the empty space is |
-| `header` | the bar at the top of a thread, always solid |
-| `thread-card` | the thread's details, which open from its name in the bar |
+| `header` | the bar at the top of a thread on a phone, always solid |
+| `thread-card` | the thread's details, which open beside the sidebar and from the thread's name |
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
 | `composer` | the box you type in |
+| `facts` | the line under it with permissions, branch, changes, cost and context, straight on the picture |
 | `side-panel`, `changes-panel`, `files-panel`, `terminal-panel` | the panel beside a thread and its three tabs |
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |

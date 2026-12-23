@@ -11,6 +11,7 @@ import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { StartedPanel } from './panel/StartedPanel'
+import { poppedOut } from '../lib/layout'
 import { Changed, PanelToggle } from './PanelToggle'
 import { IconBtn, LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
@@ -112,7 +113,9 @@ export function SidePanel(props: { thread: string }) {
           </IconBtn>
         </Show>
         <PanelToggle>
-          <Changed thread={props.thread} />
+          <span class="flex" classList={{ 'md:hidden': !poppedOut(), hidden: poppedOut() }}>
+            <Changed thread={props.thread} />
+          </span>
         </PanelToggle>
       </div>
       <div

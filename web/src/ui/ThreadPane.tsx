@@ -16,10 +16,11 @@ import { RequestsOutOfView, askedFor } from './Requests'
 import { cardsOutOfView } from '../lib/access'
 import { LazyPane } from './controls'
 import { Gutter } from './Gutter'
-import { ThreadHeader } from './ThreadHeader'
+import { PhoneHeader, ThreadCorners, clearsCorners } from './ThreadHeader'
 import { RunningTasks } from './Agents'
 import { refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
+import { poppedOut } from '../lib/layout'
 import { href } from '../lib/route'
 import { prefs, type ThreadPlace } from '../lib/prefs'
 
@@ -402,7 +403,9 @@ export function ThreadPane(props: { id: string }) {
           class="flex min-w-0 flex-1 flex-col"
           classList={{ 'max-md:hidden': !!panel() }}
         >
-          <ThreadHeader facts={facts} onFind={find.show} onError={setError} />
+          <Show when={!poppedOut()}>
+            <PhoneHeader facts={facts} onFind={find.show} onError={setError} />
+          </Show>
           <Show when={find.open()}>
             <FindBar find={find} />
           </Show>
@@ -424,7 +427,8 @@ export function ThreadPane(props: { id: string }) {
               <span class="font-medium underline underline-offset-2">View setup log</span>
             </a>
           </Show>
-          <div data-ui="timeline" class="relative min-h-0 flex-1">
+          <div data-ui="timeline" class="@container/thread relative min-h-0 flex-1">
+            <ThreadCorners facts={facts} onFind={find.show} onError={setError} />
             <div
               ref={scroller}
               onScroll={onScroll}
@@ -432,9 +436,9 @@ export function ThreadPane(props: { id: string }) {
               onTouchMove={touched}
               onPointerDown={touched}
               onKeyDown={touched}
-              class="h-full overflow-y-auto [container:chat/size]"
+              class={`h-full overflow-y-auto [container:chat/size] ${clearsCorners().fade}`}
             >
-              <div ref={pin} data-ui="content" class="mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6">
+              <div ref={pin} data-ui="content" class={`mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6 ${clearsCorners().room}`}>
                 <Show when={earlier()}>
                   <div class="pb-7 text-center">
                     <button

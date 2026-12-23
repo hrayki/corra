@@ -1,9 +1,10 @@
-import { For, Show, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import KeyRound from 'lucide-solid/icons/key-round'
 import { allowedNow, nameOf } from '../lib/access'
 import { clock } from '../lib/format'
 import { escapeCloses } from '../lib/keymap'
+import { endOf } from '../lib/popover'
 import { state } from '../lib/state'
 import type { AccessAsk } from '../proto/AccessAsk'
 import { EndNow, FileStays, Things } from './AccessCard'
@@ -36,7 +37,7 @@ export function AccessMark(props: { thread: string; class: string }) {
       .flatMap((c) => c.ask.things.map(nameOf))
       .join(', ')}`
   const [open, setOpen] = createSignal(false)
-  const [at, setAt] = createSignal({ right: 0, bottom: 0 })
+  const [at, setAt] = createSignal(new DOMRect())
   let button!: HTMLButtonElement
   const close = () => setOpen(false)
   escapeCloses(open, close)
@@ -45,19 +46,8 @@ export function AccessMark(props: { thread: string; class: string }) {
   })
   const toggle = () => {
     if (open()) return close()
-    const r = button.getBoundingClientRect()
-    setAt({ right: r.right, bottom: r.bottom })
+    setAt(button.getBoundingClientRect())
     setOpen(true)
-  }
-  const style = (): JSX.CSSProperties => {
-    const width = Math.min(340, window.innerWidth - 16)
-    return {
-      position: 'fixed',
-      top: `${at().bottom + 6}px`,
-      left: `${Math.max(8, Math.min(at().right - width, window.innerWidth - width - 8))}px`,
-      width: `${width}px`,
-      'max-height': `min(80vh, ${window.innerHeight - at().bottom - 14}px)`,
-    }
   }
   return (
     <Show when={allowed().length}>
@@ -84,7 +74,7 @@ export function AccessMark(props: { thread: string; class: string }) {
             aria-label="What this thread may use for now"
             data-ui="dialog"
             data-safe
-            style={style()}
+            style={endOf(at(), 340)}
             class="z-50 overflow-y-auto rounded-xl border border-line text-[13px] shadow-[var(--shadow)]"
           >
             <ul>

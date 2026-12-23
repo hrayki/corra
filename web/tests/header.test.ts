@@ -70,50 +70,47 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   }
 }
 
-test('as the bar narrows its details leave in order, and the title keeps a useful width', async () => {
+test('as the chat narrows the line under the message box never spills, and keeps the context longest', async () => {
   const details = {
-    meter: '[aria-label*="tokens of context"] .overflow-hidden',
+    changes: '[aria-label*="lines added"] .text-ok',
     branch: '[aria-label^="Branch "]',
     'pull request': 'a[href="https://example.com/pull/12034"]',
-    context: '[aria-label*="tokens of context"]',
     cost: '[aria-label="Usage of this thread: $13.40"]',
+    context: '[aria-label*="tokens of context"]',
+    permissions: '[aria-label="Permissions"]',
   }
-  const names = Object.keys(details)
   await withPage({ width: 1300, height: 700 }, '?popout=1#/t/c', async (page) => {
-    const bar = page.locator('[data-ui="header"]')
-    for (const selector of Object.values(details)) await bar.locator(selector).waitFor()
-    const seen: string[] = []
-    for (let width = 1300; width >= 400; width -= 20) {
+    const facts = page.locator('[data-ui="facts"]')
+    for (const selector of Object.values(details)) await facts.locator(selector).waitFor()
+    for (let width = 1300; width >= 320; width -= 20) {
       await page.setViewportSize({ width, height: 700 })
-      const { shown, title, spills } = await bar.evaluate((el, details) => {
+      const { shown, spills } = await facts.evaluate((el, details) => {
         const box = (at: Element) => at.getBoundingClientRect()
+        const seen = (at: Element) => box(at).width > 0
         return {
-          shown: Object.keys(details).filter((name) => box(el.querySelector(details[name as keyof typeof details])!).width > 0),
-          title: box(el.querySelector('h1 button')!).width,
-          spills: [...el.querySelectorAll('*')].some((at) => box(at).right > box(el).right + 0.5),
+          shown: Object.keys(details).filter((name) => seen(el.querySelector(details[name as keyof typeof details])!)),
+          spills: [...el.children].filter((at) => seen(at) && box(at).right > box(el).right + 0.5).map((at) => at.textContent),
         }
       }, details)
-      assert.deepEqual(shown, names.slice(names.length - shown.length), `the wrong detail left at ${width} px`)
-      assert.ok(title >= 160, `the title has ${title} px at ${width} px`)
-      assert.equal(spills, false, `the bar spills at ${width} px`)
-      if (seen.at(-1) !== shown.join()) seen.push(shown.join())
+      assert.deepEqual(spills, [], `the line spills at ${width} px`)
+      for (const name of ['context', 'permissions']) assert.ok(shown.includes(name), `the ${name} left at ${width} px`)
+      if (width >= 700) assert.equal(shown.length, 6, `only ${shown.join(', ')} at ${width} px`)
     }
-    assert.equal(seen.length, 6, `it went ${seen.join(' then ')}`)
   })
 })
 
 test('the title opens the thread card, and Escape, a click outside and Back close it', async () => {
-  for (const viewport of [
-    { width: 1300, height: 700 },
-    { width: 390, height: 844 },
-  ])
-    await withPage(viewport, '#/t/a', async (page) => {
+  for (const [viewport, route] of [
+    [{ width: 1300, height: 700 }, '?popout=1#/t/a'],
+    [{ width: 390, height: 844 }, '#/t/a'],
+  ] as const)
+    await withPage(viewport, route, async (page) => {
       const title = page.getByRole('heading', { level: 1 }).getByRole('button')
       const card = page.getByRole('dialog', { name: 'Thread details' })
       const closed = () => card.waitFor({ state: 'detached' })
       await title.click()
       await card.getByRole('button', { name: 'Rename' }).waitFor()
-      const [under, over] = [(await page.locator('[data-ui="header"]').boundingBox())!, (await card.boundingBox())!]
+      const [under, over] = [(await title.boundingBox())!, (await card.boundingBox())!]
       assert.ok(over.y >= under.y + under.height && over.x >= 0 && over.x + over.width <= viewport.width)
       await page.keyboard.press('Escape')
       await closed()
@@ -132,7 +129,7 @@ test('the title opens the thread card, and Escape, a click outside and Back clos
 })
 
 test('a reload with the thread card open stays on the thread', async () => {
-  await withPage({ width: 1300, height: 700 }, '#/t/b', async (page) => {
+  await withPage({ width: 1300, height: 700 }, '?popout=1#/t/b', async (page) => {
     await page.evaluate(() => (location.hash = '#/t/a'))
     await page.reload()
     await page.getByRole('heading', { name: 'Thread a' }).getByRole('button').click()
@@ -144,20 +141,62 @@ test('a reload with the thread card open stays on the thread', async () => {
   })
 })
 
-test('the bar names the project and a machine that is not awake only where the sidebar does not', async () => {
+test('the corner names the project and a machine that is not awake only where the sidebar does not', async () => {
   for (const [route, project, machine] of [
     ['?popout=1#/t/d', 1, 1],
     ['?popout=1#/t/c', 1, 0],
     ['#/t/d', 0, 0],
   ] as const)
     await withPage({ width: 1300, height: 700 }, route, async (page) => {
-      const bar = page.locator('[data-ui="header"]')
+      const corner = page.locator('[data-ui="timeline"] > header')
       assert.deepEqual(
-        [await bar.getByText('project', { exact: true }).count(), await bar.getByText('Asleep').count()],
+        [await corner.getByText('project', { exact: true }).count(), await corner.getByText('Asleep').count()],
         [project, machine],
         route,
       )
     })
+})
+
+test('resting on a thread in the sidebar opens its card, and a click or leaving puts it away', async () => {
+  await withPage({ width: 1300, height: 800 }, '#/t/a', async (page) => {
+    const row = page.locator('a[href="#/t/c"]')
+    const card = page.getByRole('dialog', { name: 'Thread details' })
+    await row.hover()
+    await card.getByText('river-levels-with-flood-warnings').waitFor()
+    const [from, at] = [(await row.boundingBox())!, (await card.boundingBox())!]
+    assert.ok(at.x >= from.x + from.width && at.y >= 0 && at.y + at.height <= 800, 'the card covers the sidebar or leaves the window')
+    await card.getByRole('button', { name: 'Pin' }).hover()
+    assert.ok(await card.isVisible())
+    await page.mouse.move(1000, 700)
+    await card.waitFor({ state: 'detached' })
+    await row.hover()
+    await card.waitFor()
+    await card.getByRole('button', { name: 'Changes' }).click()
+    await page.getByRole('button', { name: 'Close panel' }).waitFor()
+    assert.match(page.url(), /#\/t\/c$/)
+    assert.equal(await card.count(), 0)
+  })
+})
+
+test('the message box is one line until its text needs more, also when the chat narrows', async () => {
+  await withPage({ width: 1300, height: 800 }, '?popout=1#/t/a', async (page) => {
+    const box = page.locator('[data-ui="composer"]')
+    const field = page.locator('[data-composer]')
+    const tall = async () => Math.round((await box.boundingBox())!.height)
+    const line = await tall()
+    await field.fill('Show the river levels on the map, and warn about floods early')
+    assert.equal(await tall(), line)
+    await page.setViewportSize({ width: 420, height: 800 })
+    await page.waitForFunction((line) => {
+      const field = document.querySelector('[data-composer]')!
+      return document.querySelector('[data-ui="composer"]')!.clientHeight > line && field.scrollHeight <= field.clientHeight
+    }, line)
+    await page.setViewportSize({ width: 1300, height: 800 })
+    await field.fill('')
+    assert.equal(await tall(), line)
+    await field.fill('one\ntwo')
+    assert.ok((await tall()) > line)
+  })
 })
 
 test('the thread actions open by right-click in the sidebar', async () => {

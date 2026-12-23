@@ -9,11 +9,11 @@ import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { Machine } from '../proto/Machine'
 import { Menu } from './menus'
 
-const pill =
-  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-line px-2 text-[12.5px] text-mute hover:border-faint hover:text-ink max-md:h-9'
+const quiet =
+  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-9'
 
-const bypassPill =
-  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-warn/40 bg-warn/10 px-2 text-[12.5px] font-medium text-warn hover:border-warn/70 max-md:h-9'
+const bypass =
+  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12.5px] font-medium text-warn hover:bg-warn/10 max-md:h-9'
 
 export function SettingsPickers(props: {
   settings: AgentSettings
@@ -46,7 +46,7 @@ export function SettingsPickers(props: {
       <Menu
         label="Permissions"
         side="top"
-        class={st().mode.id === 'bypassPermissions' ? bypassPill : pill}
+        class={`${st().mode.id === 'bypassPermissions' ? bypass : quiet} shrink-0`}
         items={st().modes.map((m) => ({
           label: m.name,
           detail: m.hint,
@@ -66,7 +66,7 @@ export function SettingsPickers(props: {
         label="Model and effort"
         side="top"
         align="end"
-        class={`${pill} min-w-0`}
+        class={`${quiet} min-w-0`}
         items={[
           { heading: 'Model' },
           ...(!models().length
