@@ -319,7 +319,8 @@ Machines reach GitHub only through the hub: the runner proxies local git HTTP tr
 channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or
 delete any branch but the default one. Pushing to the default branch or a tag, and merging, wait for my yes in the
 thread unless the project allows them. A yes covers the exact commits it showed, and a merge merges only the head commit
-I saw. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
+I saw into the base branch I saw: the hub reads the base again right before it merges, and no agent's change of a base in
+that repo goes to GitHub between the two. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
 lost connection. A workflow that runs on any branch runs that branch's code with the repo's secrets, so secrets belong
 in workflows that run only on the default branch or tags.
 

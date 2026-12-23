@@ -181,6 +181,7 @@ const MIGRATIONS: &[Migration] = &[
     agent_updates,
     message_search,
     chosen_sizes,
+    merge_bases,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2246,6 +2247,14 @@ fn chosen_sizes(tx: &Transaction) -> Result<()> {
            SELECT 'project', id, (SELECT COALESCE(MAX(n), 0) FROM changes) + ROW_NUMBER() OVER (ORDER BY id)
              FROM projects WHERE size_chosen = 1
            ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n;",
+    )?;
+    Ok(())
+}
+
+fn merge_bases(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM approvals WHERE action = 'github.pr.merge' AND json_extract(input, '$.base') IS NULL",
+        [],
     )?;
     Ok(())
 }

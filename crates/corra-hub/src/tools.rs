@@ -438,19 +438,14 @@ pub async fn call_routed(
     if action == "files.download" {
         return share_download(hub, machine, &t, turn, &input).await;
     }
-    let mut input = input;
-    if let Some(obj) = input.as_object_mut() {
-        obj.remove("sha");
-    }
     if asks(action) && !p.allow_main && !p.trusted {
-        let shown = crate::github::merge_request(hub, &p, &input).await?;
-        for k in ["repo", "sha", "method"] {
-            input[k] = shown[k].clone();
-        }
+        let asked = crate::github::merge_request(hub, &p, &input).await?;
+        let shown = serde_json::to_value(&asked)?;
         allowed(
-            hub.ask_with(thread, turn, action, &shown, input.clone(), route)
+            hub.ask_with(thread, turn, action, &shown, shown.clone(), route)
                 .await?,
         )?;
+        return crate::github::merge_allowed(hub, &p, &asked).await;
     }
     run(hub, &t, &p, action, input).await
 }
@@ -489,7 +484,7 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
                 .project(t.project)
                 .await?
                 .ok_or_else(|| anyhow!("no such project"))?;
-            crate::github::run(hub, &p, &a.action, &a.input).await
+            crate::github::merge_allowed(hub, &p, &serde_json::from_value(a.input)?).await
         }
     }
 }

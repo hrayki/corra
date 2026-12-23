@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
@@ -271,7 +272,44 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
-pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Result<Value> {
+#[derive(Serialize, Deserialize)]
+pub struct MergeAsked {
+    repo: String,
+    number: u64,
+    title: String,
+    head: String,
+    sha: String,
+    base: String,
+    method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_title: Option<String>,
+}
+
+impl MergeAsked {
+    fn body(&self) -> Value {
+        let mut body = merge_body(&self.method, self.commit_title.as_deref());
+        body["sha"] = json!(self.sha);
+        body
+    }
+}
+
+fn merge_method(input: &Value) -> &str {
+    input["method"].as_str().unwrap_or("squash")
+}
+
+fn merge_body(method: &str, commit_title: Option<&str>) -> Value {
+    let mut body = json!({ "merge_method": method });
+    if let Some(t) = commit_title {
+        body["commit_title"] = json!(t);
+    }
+    body
+}
+
+fn merged(r: &Value) -> Value {
+    json!({ "merged": r["merged"], "sha": r["sha"], "message": r["message"] })
+}
+
+pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Result<MergeAsked> {
     let gh = Gh::new(hub, project, input).await?;
     let n = num(input, "number")?;
     let pr = gh.get(&format!("/pulls/{n}")).await?;
@@ -281,18 +319,43 @@ pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Re
     if pr["state"] != "open" {
         bail!("pull request #{n} is closed");
     }
-    let sha = pr["head"]["sha"]
-        .as_str()
-        .ok_or_else(|| anyhow!("GitHub didn't say which commit pull request #{n} is at"))?;
-    Ok(json!({
-        "repo": gh.repo(),
-        "number": n,
-        "title": pr["title"],
-        "head": pr["head"]["ref"],
-        "base": pr["base"]["ref"],
-        "sha": sha,
-        "method": input["method"].as_str().unwrap_or("squash"),
-    }))
+    let said = |v: &Value, what: &str| {
+        v.as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow!("GitHub didn't say {what} pull request #{n}"))
+    };
+    Ok(MergeAsked {
+        repo: gh.repo().to_string(),
+        number: n,
+        title: said(&pr["title"], "the title of")?,
+        head: said(&pr["head"]["ref"], "the branch of")?,
+        sha: said(&pr["head"]["sha"], "the newest commit of")?,
+        base: said(&pr["base"]["ref"], "the base branch of")?,
+        method: merge_method(input).to_string(),
+        commit_title: input["title"].as_str().map(String::from),
+    })
+}
+
+pub async fn merge_allowed(hub: &HubRef, project: &Project, asked: &MergeAsked) -> Result<Value> {
+    let gh = Gh::new(hub, project, &json!({ "repo": asked.repo })).await?;
+    let n = asked.number;
+    let _bases = hub.bases_of(gh.repo()).await;
+    let pr = gh.get(&format!("/pulls/{n}")).await?;
+    let base = pr["base"]["ref"].as_str().unwrap_or_default();
+    if base != asked.base {
+        bail!(
+            "Not merged: the pull request goes into {base} now, and the user allowed merging it into {}. Ask again so they see where it would go.",
+            asked.base
+        );
+    }
+    match gh.put(&format!("/pulls/{n}/merge"), asked.body()).await {
+        Ok(r) => Ok(merged(&r)),
+        Err(e) if e.to_string().contains("answered 409") => bail!(
+            "Not merged: the pull request's branch has new commits since the user allowed the merge of {}. Ask again so they see what would merge now.",
+            short(&asked.sha)
+        ),
+        Err(e) => Err(e),
+    }
 }
 
 fn pr_brief(p: &Value) -> Value {
@@ -452,6 +515,7 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
             if body.is_empty() {
                 bail!("nothing to change");
             }
+            let _bases = hub.bases_of(gh.repo()).await;
             Ok(pr_brief(
                 &gh.patch(&format!("/pulls/{n}"), Value::Object(body))
                     .await?,
@@ -469,26 +533,8 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
         }
         "github.pr.merge" => {
             let n = num(input, "number")?;
-            let method = input["method"].as_str().unwrap_or("squash");
-            let mut body = json!({ "merge_method": method });
-            if let Some(t) = input["title"].as_str() {
-                body["commit_title"] = json!(t);
-            }
-            let approved = input["sha"].as_str();
-            if let Some(sha) = approved {
-                body["sha"] = json!(sha);
-            }
-            let r = match gh.put(&format!("/pulls/{n}/merge"), body).await {
-                Ok(r) => r,
-                Err(e) if approved.is_some() && e.to_string().contains("answered 409") => {
-                    bail!(
-                        "Not merged: the pull request's branch has new commits since the user allowed the merge of {}. Ask again so they see what would merge now.",
-                        short(approved.unwrap())
-                    )
-                }
-                Err(e) => return Err(e),
-            };
-            Ok(json!({ "merged": r["merged"], "sha": r["sha"], "message": r["message"] }))
+            let body = merge_body(merge_method(input), input["title"].as_str());
+            Ok(merged(&gh.put(&format!("/pulls/{n}/merge"), body).await?))
         }
         "github.checks" => {
             let r = match input["ref"].as_str() {

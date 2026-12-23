@@ -61,11 +61,11 @@ impl Drop for Hurry<'_> {
 
 impl Hub {
     pub(super) async fn files_lock(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
-        thread_lock(&self.session_locks, thread).await
+        lock_of(&self.session_locks, thread).await
     }
 
     async fn ready_lock(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
-        thread_lock(&self.readying, thread).await
+        lock_of(&self.readying, thread).await
     }
 
     pub async fn move_old_data(&self) -> Result<bool> {
@@ -392,10 +392,10 @@ impl Hub {
     }
 }
 
-pub(super) async fn thread_lock(
-    locks: &std::sync::Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
-    thread: ThreadId,
+pub(super) async fn lock_of<K: Eq + std::hash::Hash>(
+    locks: &std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+    key: K,
 ) -> OwnedMutexGuard<()> {
-    let lock = locks.lock().unwrap().entry(thread).or_default().clone();
+    let lock = locks.lock().unwrap().entry(key).or_default().clone();
     lock.lock_owned().await
 }

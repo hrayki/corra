@@ -2014,3 +2014,27 @@ async fn a_size_from_before_corra_kept_who_chose_it_counts_as_chosen_unless_it_w
         .unwrap();
     assert_eq!(told, 1, "laptops' copies never hear of it");
 }
+
+#[tokio::test]
+async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
+    let dir = fixture_of("corra-v68.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let thread: String = c
+        .query_row("SELECT id FROM threads LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let id = format!("hub-{}", new_id());
+    c.execute(
+        "INSERT INTO approvals (id, thread, machine, turn, action, input, call)
+         VALUES (?1, ?2, NULL, 'turn', 'github.pr.merge', ?3, 1)",
+        rusqlite::params![
+            id,
+            thread,
+            json!({ "repo": "o/r", "number": 7, "sha": "a", "method": "squash" }).to_string()
+        ],
+    )
+    .unwrap();
+    drop(c);
+    let hub = migrate(dir.path()).await;
+    assert!(hub.approval(&id).await.is_none());
+}

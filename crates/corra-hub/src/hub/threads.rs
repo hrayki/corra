@@ -9,7 +9,7 @@ use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::moving::thread_lock;
+use super::moving::lock_of;
 use super::runner::Session;
 use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
@@ -760,7 +760,7 @@ impl Hub {
         approved: Option<Approved>,
     ) -> Result<()> {
         let thread = t.id;
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
         let d = Delivery {
             thread,
@@ -855,7 +855,7 @@ impl Hub {
     }
 
     async fn promote_queued(self: &Arc<Self>, thread: ThreadId, id: Option<&str>) -> Result<()> {
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         if self.offline_computer(thread).await?.is_some()
             || self.removed_computer(thread).await?.is_some()
             || self.busy(thread).await
@@ -901,7 +901,7 @@ impl Hub {
     }
 
     pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         let t = self
             .db
             .thread(thread)
@@ -1043,7 +1043,7 @@ impl Hub {
             By::Thread(approved) => (true, approved),
         };
         Box::pin(async move {
-            let _guard = thread_lock(&self.sends, thread).await;
+            let _guard = lock_of(&self.sends, thread).await;
             if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
                 && let Some(m) = self.machine_of(thread).await
             {
@@ -1326,7 +1326,7 @@ impl Hub {
         delivery: String,
         approved: Option<Approved>,
     ) -> Result<bool> {
-        let guard = thread_lock(&self.sends, thread).await;
+        let guard = lock_of(&self.sends, thread).await;
         if !self.pending_delivery(&delivery).await? {
             return Ok(false);
         }
@@ -1339,7 +1339,7 @@ impl Hub {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
             self.wait_for_sleep(m).await;
-            let _guard = thread_lock(&self.sends, thread).await;
+            let _guard = lock_of(&self.sends, thread).await;
             if !self.still_delivering(thread, &delivery).await? {
                 return Ok(false);
             }
@@ -1355,7 +1355,7 @@ impl Hub {
             ready = self.clone().machine_for_delivery(t, approved) => ready??,
             taken_back = self.taken_back(&delivery) => {
                 taken_back?;
-                let _guard = thread_lock(&self.sends, thread).await;
+                let _guard = lock_of(&self.sends, thread).await;
                 self.still_delivering(thread, &delivery).await?;
                 return Ok(false);
             }
@@ -1370,7 +1370,7 @@ impl Hub {
             ).await;
         }
         let mut spec = self.build_start_spec(thread, machine, &t).await?;
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await? {
             return Ok(false);
         }
@@ -1442,7 +1442,7 @@ impl Hub {
         }
         let settings = c.settings.take();
         if c.title.is_some() || c.pinned.is_some() || c.settled.is_some() || c.hidden.is_some() {
-            let guard = thread_lock(&self.sends, thread).await;
+            let guard = lock_of(&self.sends, thread).await;
             let t = match self.db.apply_thread_change(thread, &c, at.clone()).await? {
                 Applied::Changed { thread: t, fields } => Some((t, fields)),
                 Applied::Unchanged(_) => None,
@@ -1501,7 +1501,7 @@ impl Hub {
         settings: AgentSettings,
         at: Option<Hlc>,
     ) -> Result<()> {
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         self.save_settings(thread, &settings, at).await
     }
 

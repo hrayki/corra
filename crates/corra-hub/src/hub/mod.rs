@@ -151,6 +151,7 @@ pub struct Hub {
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
+    base_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     project_stages: Mutex<HashMap<ProjectId, String>>,
     project_icons: tokio::sync::Mutex<()>,
     machine_log: machine_log::MachineLogs,
@@ -273,6 +274,7 @@ impl Hub {
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
+            base_locks: Mutex::default(),
             project_stages: Mutex::new(HashMap::new()),
             project_icons: tokio::sync::Mutex::new(()),
             machine_log: machine_log::MachineLogs::default(),
@@ -581,6 +583,10 @@ impl Hub {
 
     pub(crate) fn uploads(&self) -> &crate::uploads::Uploads {
         &self.uploads
+    }
+
+    pub(crate) async fn bases_of(&self, repo: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        moving::lock_of(&self.base_locks, repo.to_lowercase()).await
     }
 
     pub fn github_api(&self) -> String {
