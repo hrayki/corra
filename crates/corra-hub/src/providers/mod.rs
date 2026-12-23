@@ -1092,6 +1092,9 @@ impl Providers {
                     m.id,
                     format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
                 );
+                if !woke {
+                    Self::delete_half_made(hub, provider.as_ref(), m).await;
+                }
                 let parked = match sleep_ref.as_deref().filter(|_| woke) {
                     None => None,
                     Some(_) if e.is::<MachineGone>() => Some(Parked::Gone),
@@ -1169,6 +1172,16 @@ impl Providers {
         }
         Self::wait_and_prepare(hub, &provider, p, m, &r, woke).await?;
         Ok(m.id)
+    }
+
+    async fn delete_half_made(hub: &Hub, provider: &dyn Provider, m: &Machine) {
+        match provider.find(hub, m).await {
+            Ok(Some(made)) => provider.destroy_unstarted(hub, &made).await,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(machine = %m.name, "couldn't check whether a failed start left a machine: {e:#}");
+            }
+        }
     }
 
     async fn clear_cut_short(

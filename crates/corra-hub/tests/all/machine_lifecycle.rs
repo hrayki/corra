@@ -37,7 +37,8 @@ impl Provider for OrphanFake {
         Ok(vec!["ref-live".into()])
     }
     async fn find(&self, _hub: &Hub, m: &Machine) -> Result<Option<String>> {
-        Ok((m.name == "cut-short").then(|| "ref-live".into()))
+        let there = m.name == "cut-short" && self.destroyed.lock().unwrap().is_empty();
+        Ok(there.then(|| "ref-live".into()))
     }
     async fn destroy(&self, _hub: &Hub, provider_ref: &str) -> Result<()> {
         self.destroyed.lock().unwrap().push(provider_ref.into());
@@ -395,6 +396,16 @@ async fn starting_a_machine_again_after_a_restart_deletes_what_the_first_start_l
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
     let (fake, m) = cut_short(&hub).await;
+    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
+}
+
+#[tokio::test]
+async fn a_machine_a_provider_made_and_then_failed_is_deleted_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (fake, m) = cut_short(&hub).await;
+    hub.db().set_machine_starting(m.id, now_ms()).await.unwrap();
     assert!(hub.providers().start_machine(&hub, &m).await.is_err());
     assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
 }
