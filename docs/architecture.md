@@ -918,18 +918,21 @@ its project's folder on that project's machine; it can instead get its own git w
 folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
 stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
-is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
-open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
-hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
-default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
-default for several); or not at all. A thread started with others that starts a new turn after they all reported is
-reported on its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. A thread deleted before
-it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's
-own compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't
-notify you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh
-machine also shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub
-stops them and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its
-branch.
+is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed,
+while both are open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested
+under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
+thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
+the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
+others that starts a new turn after they all reported is reported on its own. The hub keeps who waits on which threads
+in its database, so a wait survives a restart. The end of a turn is saved in one transaction with a mark that nobody was
+told of it yet (`untold`), and what the waiting thread hears is saved as one of the hub's notes in one transaction with
+taking that mark away (`hub/news.rs`), so a hub that dies in between tells it once when it is back. A thread deleted
+before it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's own
+compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't notify
+you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh machine also
+shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub stops them
+and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its branch. A
+worktree on a machine that can't be reached then stays there; nothing removes it later.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.

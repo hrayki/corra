@@ -1449,6 +1449,53 @@ async fn a_message_to_a_machine_without_the_agent_ends_the_turn_left_open() {
 }
 
 #[tokio::test]
+async fn a_hub_that_dies_as_a_turn_ends_tells_who_waits_for_it_once_it_is_back() {
+    for waits in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine, _rx) = idle_and_connected(dir.path()).await;
+        let boss = Thread {
+            id: new_id(),
+            ..hub.db().thread(thread).await.unwrap().unwrap()
+        };
+        hub.db().insert_thread(&boss).await.unwrap();
+        if waits {
+            hub.wait_on(boss.id, vec![thread]).await.unwrap();
+        } else {
+            hub.set_follower(thread, Some(boss.id)).await;
+        }
+        report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+        let c = crate::db_file(dir.path());
+        c.execute_batch("CREATE TRIGGER dies BEFORE INSERT ON hub_notes BEGIN SELECT RAISE(ABORT, 'gone'); END;")
+            .unwrap();
+        let done = turn_event(thread, "a", 2, Some(TurnOutcome::Completed));
+        report(&hub, machine, done).await;
+        c.execute_batch("DROP TRIGGER dies").unwrap();
+        drop(hub);
+
+        for restart in 1..=2 {
+            let hub = open(dir.path()).await;
+            let mut rx = connect(&hub, machine, &[boss.id]).await;
+            hub.redeliver_to(machine).await;
+            let HubMsg::Prompt { spec, input, .. } = got(&mut rx).await else {
+                panic!("nobody was told");
+            };
+            assert_eq!(spec.thread, boss.id);
+            let said = corra_hub::hub::input_text(&input);
+            assert!(said.contains("finished its turn"), "{said}");
+            let count = |table: &str| -> i64 {
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                    .unwrap()
+            };
+            assert_eq!(
+                (count("hub_notes"), count("untold")),
+                (1, 0),
+                "restart {restart}, waits: {waits}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;

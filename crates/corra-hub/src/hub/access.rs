@@ -171,6 +171,7 @@ impl Happened {
         };
         let now = now_ms();
         if let Some(stored) = append_in(c, thread, None, now, event)? {
+            super::news::to_tell(c, thread, stored.seq, &stored.event)?;
             let followed = follow_event(c, thread, &stored, false, &self.clock.now(now))?;
             self.events.push((thread, stored, followed));
         }

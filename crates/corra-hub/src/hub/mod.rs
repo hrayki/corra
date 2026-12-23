@@ -6,6 +6,7 @@ mod choices;
 mod env;
 pub mod machine_log;
 mod moving;
+mod news;
 pub(crate) mod notes;
 mod projects;
 mod requests;

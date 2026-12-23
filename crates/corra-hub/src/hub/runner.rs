@@ -289,17 +289,21 @@ impl Hub {
     ) -> Result<Option<i64>> {
         let mut event = event;
         self.confirm_images(&mut event).await?;
+        let quiet = crate::schedule::is_quiet_turn(self, thread);
         let replied = matches!(
             &event,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
             }
-        ) && !crate::schedule::is_quiet_turn(self, thread);
+        ) && !quiet;
         let at = self.db.clock().now(ts);
         let appended = self
             .db
             .append_event_with(thread, runner_seq, ts, &event, move |tx, stored| {
+                if !quiet {
+                    super::news::to_tell(tx, thread, stored.seq, &stored.event)?;
+                }
                 follow_event(tx, thread, stored, replied, &at)
             })
             .await?;
@@ -321,7 +325,7 @@ impl Hub {
         changed: Followed,
     ) -> Result<()> {
         let ts = stored.ts;
-        let event = stored.event.clone();
+        let (seq, event) = (stored.seq, stored.event.clone());
         if let Ok(Some(t)) = self.db.thread(thread).await {
             if let Some(m) = t.machine {
                 self.touch_machine(m);
@@ -351,12 +355,12 @@ impl Hub {
                 events: vec![stored],
             },
         ));
-        self.pass_on(thread, &event, drain).await?;
+        self.pass_on(thread, seq, &event, drain).await?;
         self.after_turn(thread, &event).await;
         Ok(())
     }
 
-    async fn pass_on(&self, thread: ThreadId, event: &Event, drain: bool) -> Result<()> {
+    async fn pass_on(&self, thread: ThreadId, seq: i64, event: &Event, drain: bool) -> Result<()> {
         if matches!(event, Event::TurnStarted { .. }) {
             self.drop_held_finish(thread).await;
         }
@@ -370,10 +374,10 @@ impl Hub {
                 ..
             }
         ) && self.working(thread) > 0
-            && self.hold_finish(thread, event).await.is_ok();
+            && self.hold_finish(thread, seq, event).await.is_ok();
         if !held {
             crate::notify::on_event(self, thread, event).await;
-            self.tell_follower(thread, event).await;
+            self.tell_follower(thread, seq, event).await;
         }
         if matches!(event, Event::TurnCompleted { .. }) {
             self.waiting_from_now(thread).await;
@@ -784,7 +788,7 @@ impl Hub {
         }
     }
 
-    async fn hold_finish(&self, thread: ThreadId, event: &Event) -> Result<()> {
+    async fn hold_finish(&self, thread: ThreadId, seq: i64, event: &Event) -> Result<()> {
         let held = json(event);
         self.db
             .write(move |c| -> rusqlite::Result<()> {
@@ -792,6 +796,7 @@ impl Hub {
                     "UPDATE threads SET held_finish = ?2 WHERE id = ?1",
                     params![thread.to_string(), held],
                 )?;
+                super::news::told_of(c, thread, seq)?;
                 if n > 0 {
                     corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
                 }
@@ -844,7 +849,7 @@ impl Hub {
         }
         let taken = self
             .db
-            .write(move |tx| {
+            .write(move |tx| -> rusqlite::Result<Option<(i64, Event)>> {
                 let held: Option<String> = tx
                     .query_row(
                         "SELECT held_finish FROM threads WHERE id = ?1",
@@ -860,11 +865,20 @@ impl Hub {
                 if n > 0 {
                     corra_core::changes::note(tx, corra_core::changes::ChangeKind::Thread, thread)?;
                 }
-                held.map(|s| from_json::<Event>(0, s)).transpose()
+                let Some(event) = held.map(|s| from_json::<Event>(0, s)).transpose()? else {
+                    return Ok(None);
+                };
+                let seq: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed'",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )?;
+                super::news::to_tell(tx, thread, seq, &event)?;
+                Ok(Some((seq, event)))
             })
             .await;
-        let event = match taken {
-            Ok(Some(event)) => event,
+        let (seq, event) = match taken {
+            Ok(Some(held)) => held,
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(%thread, "couldn't take a held finish: {e:#}");
@@ -872,7 +886,7 @@ impl Hub {
             }
         };
         crate::notify::on_event(self, thread, &event).await;
-        self.tell_follower(thread, &event).await;
+        self.tell_follower(thread, seq, &event).await;
     }
 
     pub async fn restore_held_finishes(&self) {

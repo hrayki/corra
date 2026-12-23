@@ -107,113 +107,6 @@ impl Hub {
         self.stop_waiting(thread, follower).await;
     }
 
-    async fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
-        let follower = self.follower(thread).await.filter(|f| *f != thread)?;
-        let t = self.db.thread(thread).await.ok()??;
-        let project = self.db.project(t.project).await.ok()??.name;
-        Some((follower, t, project))
-    }
-
-    pub async fn tell_follower(&self, thread: ThreadId, event: &Event) {
-        if let Some((waiter, text)) = self.waiter_news(thread, event).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if !matches!(event, Event::TurnCompleted { .. } | Event::Request { .. }) {
-            return;
-        }
-        let Some((follower, t, project)) = self.followed(thread).await else {
-            return;
-        };
-        let same_project = self
-            .db
-            .thread(follower)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|f| f.project == t.project);
-        if let Event::TurnCompleted { outcome, turn, .. } = event {
-            if crate::schedule::take_quiet_turn(self, thread) {
-                return;
-            }
-            let command = t.agent.harness().compaction.command;
-            if self
-                .db
-                .compact_turn(thread, command, turn)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(%thread, "couldn't tell whether the turn compacted: {e:#}");
-                    false
-                })
-            {
-                return;
-            }
-            let asked = self.quiet_stops.lock().unwrap().remove(&thread);
-            if *outcome == TurnOutcome::Interrupted
-                && asked.is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-            {
-                return;
-            }
-        }
-        let text = if same_project {
-            let last = match event {
-                Event::TurnCompleted { turn, .. } => self
-                    .db
-                    .events_tail(thread, 200)
-                    .await
-                    .ok()
-                    .and_then(|tail| crate::follow::last_message(&tail, turn)),
-                _ => None,
-            };
-            crate::follow::note(&t, &project, event, last.as_deref())
-        } else {
-            crate::follow::status_note(&t, &project, event)
-        };
-        if let Some(text) = text {
-            self.say_to(thread, follower, text).await;
-        }
-    }
-
-    pub async fn tell_follower_text(&self, thread: ThreadId, what: &str) {
-        if let Some((waiter, text)) = self.waiter_news_failed(thread, what).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if let Some((follower, t, project)) = self.followed(thread).await {
-            self.say_to(thread, follower, crate::follow::line(&t, &project, what))
-                .await;
-        }
-    }
-
-    async fn tell_never_started(&self, thread: ThreadId) {
-        if let Some((waiter, text)) = self.stopped_unstarted(thread).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if self.quiet_stops.lock().unwrap().remove(&thread).is_some() {
-            return;
-        }
-        if let Some((follower, t, project)) = self.followed(thread).await {
-            let text = crate::follow::line(&t, &project, "was stopped before it started");
-            self.say_to(thread, follower, text).await;
-        }
-    }
-
-    pub(crate) async fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
-        match self.db.thread(follower).await {
-            Ok(Some(f)) if f.hidden_at.is_none() => {}
-            _ => {
-                self.unfollow(thread, follower).await;
-                return;
-            }
-        }
-        let Some(hub) = self.me.upgrade() else {
-            return;
-        };
-        tokio::spawn(async move {
-            if let Err(e) = hub.say(follower, text, false).await {
-                tracing::warn!(%thread, %follower, "couldn't tell the follower: {e:#}");
-            }
-        });
-    }
-
     pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
             || self.delivery_recorded(thread).await
@@ -1876,9 +1769,7 @@ impl Hub {
     }
 
     async fn remove_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
-        if let Some((waiter, text)) = self.member_deleted(thread).await {
-            self.say_to(thread, waiter, text).await;
-        }
+        self.tell_deleted(thread).await;
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.clear_stopping(thread);

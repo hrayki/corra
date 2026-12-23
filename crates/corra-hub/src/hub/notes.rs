@@ -149,7 +149,15 @@ impl Hub {
         let note = Note::that_reopens(thread, text);
         let kept = note.clone();
         self.db.write(move |c| kept.keep(c, When::Now)).await?;
-        let sent = self.send_note(&note, queue).await;
+        self.send_or_drop(&note, queue).await
+    }
+
+    pub(super) async fn send_kept(self: &Arc<Self>, note: &Note) -> Result<()> {
+        self.send_or_drop(note, false).await
+    }
+
+    async fn send_or_drop(self: &Arc<Self>, note: &Note, queue: bool) -> Result<()> {
+        let sent = self.send_note(note, queue).await;
         if sent.is_err() {
             self.drop_note(&note.id).await?;
         }
