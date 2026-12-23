@@ -3,7 +3,7 @@ import path from 'node:path'
 import { chromium, type Page } from 'playwright'
 import { createServer } from 'vite'
 import { pack, place, shelf, type Packed, type Swatch } from './pack.ts'
-import { scrollThread, showHoverControls, textOnScreen, unreadable } from './readable.ts'
+import { answersReady, scrollThread, showHoverControls, textOnScreen, unreadable } from './readable.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 
@@ -72,6 +72,7 @@ async function open(mode: string, view: (typeof VIEWS)[0], still: boolean) {
 async function readable(page: Page, where: string, scrolled: number[]) {
   for (const part of scrolled) {
     await scrollThread(page, part, scene ? 600 : 120)
+    await answersReady(page)
     const bad = await unreadable(page, await textOnScreen(page))
     problems.push(...bad.map((p) => `${where}: ${p}`))
   }

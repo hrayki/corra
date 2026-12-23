@@ -13,6 +13,22 @@ export async function scrollThread(page: Page, part: number, settle: number) {
   await page.waitForTimeout(settle)
 }
 
+export async function answersReady(page: Page) {
+  await page
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll('[data-request] [data-waits]')].every((button) => {
+          const r = button.getBoundingClientRect()
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+          return !top || !button.contains(top)
+        }),
+      undefined,
+      { timeout: 3000 },
+    )
+    .catch(() => console.warn('a request still waits to be read'))
+  await page.waitForTimeout(200)
+}
+
 export const showHoverControls = (page: Page) =>
   page.addStyleTag({ content: '[data-ui="timeline"] * { opacity: 1 !important; transition: none !important }' })
 
