@@ -93,7 +93,7 @@ async function nudge(w: World, nudged: Map<string, number>) {
     })),
     all(
       db,
-      "SELECT q.thread, min(q.seq) AS seq, q.id FROM queue q JOIN threads t ON t.id = q.thread WHERE t.status IN ('error', 'idle') GROUP BY q.thread",
+      "SELECT q.thread, min(q.seq) AS seq, q.id FROM queue q JOIN threads t ON t.id = q.thread WHERE t.status IN ('error', 'idle') AND q.waits_for IS NULL AND q.thread NOT IN (SELECT thread FROM deliveries) GROUP BY q.thread",
     ),
   ]);
   const once = async (key: string, act: () => Promise<unknown>) => {
@@ -121,7 +121,17 @@ async function nudge(w: World, nudged: Map<string, number>) {
         (last && JSON.parse(last.data).outcome === "failed")
       );
     });
-    if (!failed) continue;
+    if (!failed) {
+      const key = `idle ${q.thread} ${q.id}`;
+      const since = nudged.get(key) ?? Date.now();
+      nudged.set(key, since);
+      if (Date.now() - since > 25_000)
+        w.fail(
+          "a queue",
+          `message ${q.id} waited over 25 s behind nothing in ${q.thread}`,
+        );
+      continue;
+    }
     const m = w.ledger.messages.find((x) => x.id === q.id);
     if (m) m.moved = true;
     await once(`queue ${q.thread}`, () =>
