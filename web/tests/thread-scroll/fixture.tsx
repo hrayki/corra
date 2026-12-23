@@ -19,7 +19,6 @@ declare global {
       unloadBefore(id: string, turn: string): void
       sendPending(id: string, text: string): void
       step(id: string, status: 'running' | 'completed'): void
-      wakes(id: string): void
       answerEarly(id: string, text: string): void
       startPending(id: string): void
       steerPending(id: string): void
@@ -183,9 +182,6 @@ window.threadFixture = {
     const pid = ++pendingSerial
     const p = { id: pid, parts: [{ type: 'text' as const, text }], queued: false, client: `sent-${pid}`, at: Date.now() }
     setState('pending', id, (l) => [...(l ?? []), p])
-  },
-  wakes(id) {
-    setState('threads', id, 'status', 'starting')
   },
   step(id, status) {
     const turn = state.views[id].turns.at(-1)!.id

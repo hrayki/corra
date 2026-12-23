@@ -165,14 +165,11 @@ test('an answer that beats the news of its turn leaves the message in place', ()
     assert.equal(await below(), sent)
   }))
 
-test('a scrolled-up reader stays where they were and still sees what happens to a sent message', () =>
+test('confirming a sent message leaves a scrolled-up reader where they were', () =>
   withPage(async (page) => {
     await scrollMessageTo(page, 'Reply a 4', 40)
     const before = await messageTop(page, 'Reply a 4')
     await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
-    await page.getByRole('button', { name: 'Sending' }).waitFor()
-    await page.evaluate(() => window.threadFixture.wakes('a'))
-    await page.getByRole('button', { name: /^Sent\. (Starting|Waking)/ }).waitFor()
     await page.evaluate(() => window.threadFixture.confirmPending('a', 'ping'))
     await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))

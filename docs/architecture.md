@@ -977,9 +977,6 @@ project, the thread and a machine that isn't awake, and the name opens the card.
 its corners empty, its first lines fade behind them. A phone has a bar with the way back, the name and the line changes
 instead. A wide table or code block spreads into the space beside the chat.
 
-Sending never moves the chat. When you've scrolled up, the button that jumps to the latest message says instead what
-happens to the one you sent, like that its machine is waking.
-
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 
 Ctrl+K also finds what was said in any thread, settled ones and the trash included, below the titles that match. Enter
