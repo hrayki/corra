@@ -152,10 +152,11 @@ that machine's runner connection at once, so a wake right after doesn't mistake 
 machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
 to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
 dead. One sent to a machine that slept or died before taking it wakes that machine, or goes on to the next. A machine
-the hub was still starting when it restarted is looked up with its provider: one that connects goes on
-working, and one that hasn't is deleted before another is made. Delete machine on the project page or in Settings deletes the machine and its disk. The sidebar shows a project
-only while it has threads; New thread starts one in any of them, in the project's folder or any other folder on its
-machine. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
+the hub was still starting when it restarted is looked up with its provider: one that connects goes on working, and one
+that hasn't is deleted before another is made. Delete machine on the project page or in Settings deletes the machine and
+its disk. The sidebar shows a project only while it has threads; New thread starts one in any of them, in the project's
+folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its providers that it
+doesn't know.
 
 New thread starts with the agent used last. The first time, it's one with a login saved on the hub (the app's snapshot
 names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
