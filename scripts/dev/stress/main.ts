@@ -11,7 +11,7 @@ import { MARK, World } from "./world.ts";
 
 const REPO = path.resolve(import.meta.dirname, "../../..");
 const USAGE = `usage: scripts/stress [--seed SEED]... [--seeds N] [--jobs N] [--rounds N] [--steps N]
-                      [--minutes N] [--apps N] [--keep] [--no-build]
+                      [--minutes N] [--apps N] [--hub-stays] [--keep] [--no-build]
 
 Runs a hub, machines and apps, and makes trouble. Each round acts, ends the
 trouble, waits for calm and checks everything.
@@ -22,6 +22,7 @@ trouble, waits for calm and checks everything.
   --steps N     steps per round (default 150)
   --minutes N   go on starting new seeds for this long
   --apps N      browser apps per seed (default 4)
+  --hub-stays   never restart the hub, to see what grows in it
   --keep        keep the state folder of a seed that passes
   --no-build    use what's built`;
 
@@ -32,6 +33,7 @@ type Args = {
   steps: number;
   minutes: number;
   apps: number;
+  hubStays: boolean;
   keep: boolean;
   build: boolean;
   one: boolean;
@@ -49,6 +51,7 @@ function parse(argv: string[]): Args {
     steps: 150,
     minutes: 0,
     apps: 4,
+    hubStays: false,
     keep: false,
     build: true,
     one: false,
@@ -87,6 +90,9 @@ function parse(argv: string[]): Args {
         break;
       case "--apps":
         a.apps = number();
+        break;
+      case "--hub-stays":
+        a.hubStays = true;
         break;
       case "--keep":
         a.keep = true;
@@ -145,6 +151,9 @@ function build(wanted: boolean): string {
 async function round(w: World, n: number, a: Args, growth: Growth) {
   const running = new Map<Promise<void>, string>();
   const base = w.random.fork(`round ${n}`);
+  const troubles = TROUBLES.filter(
+    ([, [name]]) => !a.hubStays || name !== "hub goes",
+  );
   const began = Date.now();
   for (let i = 1; i <= a.steps; i++) {
     const r = base.fork(i);
@@ -165,7 +174,7 @@ async function round(w: World, n: number, a: Args, growth: Growth) {
       w.watch.threads().length < 6 && r.chance(0.5)
         ? ACTIONS[0][1]
         : isTrouble
-          ? r.weighted(TROUBLES)
+          ? r.weighted(troubles)
           : r.weighted(ACTIONS);
     if (isTrouble) w.troubles++;
     else w.actions++;
@@ -281,6 +290,7 @@ async function runAll(a: Args): Promise<number> {
         await killAll(() => withEnv(MARK, state));
         console.log(`stopped the seed in ${state}`);
       }
+      fs.rmSync(bins, { recursive: true, force: true });
       process.exit(130);
     });
   const worker = async () => {
@@ -309,6 +319,7 @@ async function runAll(a: Args): Promise<number> {
           String(a.steps),
           "--apps",
           String(a.apps),
+          ...(a.hubStays ? ["--hub-stays"] : []),
         ],
         { stdio: "inherit" },
       );
@@ -331,7 +342,7 @@ async function runAll(a: Args): Promise<number> {
       if (code) {
         failed.push(seed);
         console.log(
-          `${seed} FAILED; replay it with scripts/stress --seed ${seed} --rounds ${a.rounds} --steps ${a.steps} --apps ${a.apps}; its logs and database are in ${state}`,
+          `${seed} FAILED; replay it with scripts/stress --seed ${seed} --rounds ${a.rounds} --steps ${a.steps} --apps ${a.apps}${a.hubStays ? " --hub-stays" : ""}; its logs and database are in ${state}`,
         );
       } else {
         console.log(`${seed} passed`);

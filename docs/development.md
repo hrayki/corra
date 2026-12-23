@@ -65,6 +65,7 @@ describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts t
     scripts/stress                          # one new seed, three rounds
     scripts/stress --seed abc --rounds 5    # a given seed, longer
     scripts/stress --minutes 120 --jobs 4   # new seeds for two hours, four at a time
+    scripts/stress --hub-stays --rounds 12  # one hub that never restarts, to see what grows
 
 `scripts/stress` runs the real hub and real runners with the scripted Claude, and acts like several people at once while
 things go wrong around them. Its parts are in `scripts/dev/stress`. Machines come from a stand-in for Daytona's API
