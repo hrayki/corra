@@ -194,6 +194,7 @@ impl Hub {
     }
 
     pub async fn took(&self, delivery: &str) {
+        self.handed.lock().unwrap().remove(delivery);
         let id = delivery.to_string();
         let taken = self
             .db
@@ -300,7 +301,9 @@ impl Hub {
 
     pub async fn redeliver_left(self: &Arc<Self>) {
         for (id, d) in self.deliveries().await {
-            if !self.unhanded.lock().unwrap().contains_key(&id) {
+            let going = self.unhanded.lock().unwrap().contains_key(&id);
+            let handed = self.handed.lock().unwrap().contains(&id);
+            if !going && !handed {
                 self.redeliver(id, d);
             }
         }
@@ -1403,14 +1406,19 @@ impl Hub {
             .version_for(spec.agent, spec.settings.model.as_ref())
             .await;
         drop(unhanded);
-        self.send_runner(
+        self.handed.lock().unwrap().insert(delivery.clone());
+        let sent = self.send_runner(
             machine,
             HubMsg::Prompt {
                 spec: Box::new(spec),
                 input,
-                delivery,
+                delivery: delivery.clone(),
             },
-        )?;
+        );
+        if sent.is_err() {
+            self.handed.lock().unwrap().remove(&delivery);
+        }
+        sent?;
         self.now_live(machine, thread);
         if let Some(hub) = self.me() {
             hub.tell_running(thread).await?;

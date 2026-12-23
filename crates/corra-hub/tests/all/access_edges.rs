@@ -757,6 +757,36 @@ async fn an_answer_whose_machine_drops_as_it_goes_out_is_told_once() {
 }
 
 #[tokio::test]
+async fn an_answer_on_its_way_to_a_connected_machine_is_not_sent_again_after_a_restart() {
+    let mut r = rig().await;
+    turn_ends(&r.hub, r.asker.id, "t1").await;
+    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
+    loop {
+        let msg = raw(&mut r).await;
+        if let HubMsg::Request { id, .. } = msg {
+            r.hub.resolve_pending(r.cloud, id, Ok(json!({})));
+        } else if let HubMsg::Prompt { input, .. } = msg {
+            assert!(text_of(&input).contains("&& command )"));
+            break;
+        }
+    }
+    r.hub.redeliver_left().await;
+    crate::all_quiet().await;
+    let mut again = 0;
+    while let Ok(msg) = r.runner.try_recv() {
+        again += i32::from(matches!(
+            msg,
+            HubMsg::Prompt { .. }
+                | HubMsg::Request {
+                    body: RunnerRequest::GiveAccess { .. },
+                    ..
+                }
+        ));
+    }
+    assert_eq!(again, 0, "the answer went out twice");
+}
+
+#[tokio::test]
 async fn compacting_wakes_nobody_and_stale_news_is_dropped() {
     let mut r = rig().await;
     let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
