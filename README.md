@@ -30,19 +30,25 @@ On Linux x64:
 curl -fsSL https://github.com/hrayki/corra/releases/latest/download/install-desktop.sh | bash
 ```
 
-It needs no `sudo`, checks its downloads and updates from the **Update** button. You can use it without a hub, with the
-agents and logins already on your computer.
+It checks its downloads and updates from the **Update** button. It needs no `sudo`, except on Ubuntu 23.10 and newer,
+which asks for your password once to let the app open. You can use it without a hub, with the agents and logins already
+on your computer.
 
-On macOS and Windows, use Corra in the browser.
+On macOS and Windows, open your hub in the browser. Agents need Linux, so they run on cloud machines or a Linux computer
+you pair.
 
 ## Run a hub
 
-The hub is one container. The [self-hosting guide](docs/self-hosting.md) covers its settings, storage and sign-ins. Open
-its address in any browser to use it, and add it to your phone's home screen to get it as an app.
+The hub is one container. The [quick start](docs/quickstart.md) takes about ten minutes: a few commands to paste on a
+small Linux server, then one line on the computer your agents will work on. Open its address in any browser to use it,
+and add it to your phone's home screen to get it as an app.
 
 ## Docs
 
-- [Self-hosting](docs/self-hosting.md): run the hub, pair your own computers and set up projects.
+- [Quick start](docs/quickstart.md): from nothing to a first answer.
+- [Your own computer](docs/own-computer.md): what changes on a computer you pair.
+- [Security and privacy](docs/security.md): what connects where, and where your keys go.
+- [Self-hosting](docs/self-hosting.md): every setting of the hub, storage and projects.
 - [Providers](docs/providers.md): the agents and sandboxes Corra supports.
 - [Themes](docs/themes.md): make a theme.
 - [Architecture](docs/architecture.md): how Corra fits together and what it protects.

@@ -33,8 +33,8 @@ Agents connect to their model providers and anywhere else they choose.
 ## Telemetry
 
 Corra collects no usage data or crash reports. In your threads it also turns off telemetry in Claude Code, Codex and
-Antigravity, unless you turn it on in **Settings › Agents**. Antigravity's own usage check has no such switch, and neither
-has OpenCode.
+Antigravity, unless you turn it on in **Settings › Agents**. Antigravity's own usage check has no such switch, and
+neither has OpenCode.
 
 ## Keys and logins
 

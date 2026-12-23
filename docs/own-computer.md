@@ -31,9 +31,9 @@ hub". If it says "not paired with this hub", press **Pair this computer**.
    curl -fsSL https://corra.example.com/pair/ABCD2345 | sh
    ```
 
-It downloads `corra-runner` from your hub to `~/.local/bin`, pairs the computer and runs it in the background as a systemd
-user service, which also starts after a restart without anyone logging in. **Settings › Machines** then shows the
-computer as **Awake**. Open the address in a browser first if you want to read the script.
+It downloads `corra-runner` from your hub to `~/.local/bin`, pairs the computer and runs it in the background as a
+systemd user service, which also starts after a restart without anyone logging in. **Settings › Machines** then shows
+the computer as **Awake**. Open the address in a browser first if you want to read the script.
 
 To check on it, run `~/.local/bin/corra-runner service status`, or `journalctl --user -u corra-runner` for its log. On a
 system without systemd the runner starts too, but only until you log out or restart.
@@ -106,8 +106,8 @@ to one hub at a time, so pairing with another hub moves the computer there.
 1. Push or copy any work you want from `~/.corra/worktrees/`.
 2. In **Settings › Machines**, open the computer and press **Remove from Corra**. This stops its agents and revokes
    its token. Its threads keep their history but take no new messages, and its projects need another place to run.
-3. If you use Desktop on this computer, stop here, because Desktop needs the runner. Otherwise stop the runner, which would
-   keep trying to connect:
+3. If you use Desktop on this computer, stop here, because Desktop needs the runner. Otherwise stop the runner, which
+   would keep trying to connect:
 
    ```bash
    ~/.local/bin/corra-runner unpair
