@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 
 use crate::db::Db;
-use crate::hub::{Background, Hub, hash_token, new_token};
+use crate::hub::{Hub, hash_token, new_token};
 
 fn idle_ms(minutes: u32) -> i64 {
     let minutes = std::env::var("CORRA_IDLE_MINUTES")
@@ -19,7 +19,6 @@ pub(crate) const LOST_AFTER_MS: i64 = 90 * 1000;
 pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
-const LEFT_RUNNING_MS: i64 = 3 * 60 * 60 * 1000;
 
 pub fn on_chatgpt_login(me: std::sync::Weak<Hub>) {
     if let Some(hub) = me.upgrade() {
@@ -237,11 +236,6 @@ async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn keeps_awake(work: Background, now: i64) -> bool {
-    let lately = work.since.is_none_or(|since| now - since < LEFT_RUNNING_MS);
-    work.agents > 0 || (work.commands > 0 && lately)
-}
-
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     if let Err(e) = crate::phone::reconcile(hub).await {
         tracing::warn!("couldn't clean up a disabled phone: {e:#}");
@@ -306,10 +300,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
             .iter()
-            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting))
-            || on_machine
-                .iter()
-                .any(|t| keeps_awake(hub.background(t.id), now));
+            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
         let watched_panel = phone == Some(m.id) && hub.phone_panel_watched();
         let watched = hub.watched(&on_machine) || watched_panel;
@@ -1113,31 +1104,5 @@ pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {
                 tracing::warn!(machine = %m.name, "couldn't retire an old machine: {e:#}");
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_forgotten_command_keeps_its_machine_awake_only_for_so_long() {
-        let left = |agents, commands, since| Background {
-            agents,
-            commands,
-            since,
-        };
-        let now = 10 * LEFT_RUNNING_MS;
-        let recent = Some(now - LEFT_RUNNING_MS + 1);
-        let old = Some(now - LEFT_RUNNING_MS);
-        for (work, awake) in [
-            (left(0, 0, None), false),
-            (left(0, 1, None), true),
-            (left(0, 1, recent), true),
-            (left(0, 1, old), false),
-            (left(1, 1, old), true),
-        ] {
-            assert_eq!(keeps_awake(work, now), awake, "{work:?}");
-        }
     }
 }

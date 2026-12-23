@@ -1130,29 +1130,6 @@ async fn the_last_event_retries_without_more_output_before_the_session_ends() {
 }
 
 #[tokio::test]
-async fn an_agent_that_ends_with_work_in_the_background_says_the_work_ended_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut r = test_runner(dir.path());
-    let thread = new_id();
-    let (cmds, _sent) = mpsc::unbounded_channel();
-    let mut s = closing_session(thread, cmds);
-    s.background = (1, 1);
-    s.ending = Some(Ending::Restarting);
-    r.sessions.insert(thread, s);
-    let (tx, mut out) = mpsc::unbounded_channel();
-    let error = Some("killed".to_string());
-    r.on_agent(thread, AgentOut::Exited { error }, Some(&OutTx(tx)));
-    let RunnerMsg::Status { thread: of, status } = out.try_recv().unwrap().0 else {
-        panic!("the hub still counts the work of an agent that's gone");
-    };
-    assert_eq!(of, thread);
-    assert_eq!(
-        (&status["working"], &status["commands"], &status["work"]),
-        (&0.into(), &0.into(), &serde_json::json!([]))
-    );
-}
-
-#[tokio::test]
 async fn an_idle_session_accepts_a_held_prompt_after_storage_recovers_and_can_be_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");

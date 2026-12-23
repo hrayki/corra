@@ -39,8 +39,8 @@ And if you need them:
 - `CORRA_DATA`: the data folder. Default `./data`; the image uses `/data`.
   The hub makes it readable only by the user it runs as.
 - `CORRA_IDLE_MINUTES`: overrides the idle sleep time in Settings › Machines (default 15 minutes, 1 to 1440). A machine
-  whose threads someone has open, or that waits on an answer, stays an hour; one awake only to compact, 2 minutes. One
-  whose agents left a command running isn't idle until that ends, or for 3 hours after the thread's last turn.
+  whose threads someone has open, or that waits on an answer, stays an hour; one awake only to compact, 2 minutes. A
+  command an agent left running in the background doesn't keep it awake.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
 - `CORRA_RELEASES`: the address to fetch releases from, laid out like GitHub's (`<address>/latest/download/VERSION` and
