@@ -245,6 +245,12 @@ export function restoreDraft(s: State, thread: string, parts: InputPart[][], rep
   s.restore[thread] = replace || !prev ? { parts: clean, replace } : { parts: [...prev.parts, ...clean], replace: prev.replace }
 }
 
+export function turnToStop(s: State, thread: string): string | undefined {
+  const open = s.views[thread]?.turns.at(-1)
+  if (open && !open.outcome) return open.id
+  return s.pending[thread]?.find((p) => !p.queued)?.client
+}
+
 export function takeBack(s: State, thread: string, unsent: Queued[]) {
   const back = new Set(unsent.map((q) => q.id))
   s.pending[thread] = (s.pending[thread] ?? []).filter((p) => !back.has(p.client))

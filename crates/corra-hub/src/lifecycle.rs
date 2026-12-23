@@ -300,7 +300,8 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
             .iter()
-            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
+            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting))
+            || hub.any_background(&on_machine);
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
         let watched_panel = phone == Some(m.id) && hub.phone_panel_watched();
         let watched = hub.watched(&on_machine) || watched_panel;
@@ -748,7 +749,12 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
     }
     hub.end_sleep(m.id).await;
     if !hub.runner_connected(m.id) {
-        hub.redeliver_untaken(m.id).await;
+        let now = hub.db().machine(m.id).await.ok().flatten();
+        if now.is_some_and(|m| m.status == MachineStatus::Offline) {
+            hub.redeliver_untaken(m.id).await;
+        } else {
+            hub.redeliver_after_loss(m.id).await;
+        }
     }
     true
 }

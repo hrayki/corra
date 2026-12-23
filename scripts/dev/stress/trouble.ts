@@ -145,6 +145,7 @@ const reload: Trouble = async (w, r) => {
   const next = await w.newApp("web");
   w.apps[at] = next;
   for (const t of old.opened) next.open(t);
+  w.ledger.returned.push(...old.given());
   old.close();
   return `${old.name} was closed and ${next.name} opened`;
 };

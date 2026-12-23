@@ -21,7 +21,7 @@ pub struct History {
     pub folds: Option<Vec<FoldBlock>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Subscribed {
@@ -29,6 +29,17 @@ pub struct Subscribed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sending: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<GivenBack>>"))]
+    pub given_back: Vec<GivenBack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct GivenBack {
+    pub stop: String,
+    pub messages: Vec<Queued>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +371,7 @@ pub struct AppReplies {
     pub delete_thread: (),
     pub unqueue: (),
     pub interrupt: Interrupted,
+    pub took_back: (),
     pub mark_seen: (),
     pub mark_unread: (),
     pub set_resume: (),

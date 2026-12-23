@@ -121,7 +121,8 @@ refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent thread
 with a lightweight metadata index to avoid full-store scans on write) so reloads
 paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_ts` on subscribe, and
 cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting subscribed threads
-and in-flight fold loads; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
+and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what it has or
+start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
 (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load lazily behind an inline
 retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
 until pending calls settle). `conn.ts` treats any received frame as proof the socket is alive, reconnects once with no
@@ -143,20 +144,25 @@ keys, the kinds of machine it makes, their sizes, disk choices and how they slee
 descriptions, so nothing outside a provider's own file names it.
 
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
-repos through it and applies the project's setup, streaming each stage to open apps. After the idle time set in
-Settings › Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), an hour while an app shows
-the thread or a question waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with
-a time limit it also sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
-aren't kept, except on E2B, Agent37 and Sail, which keep a machine's memory. When the hub puts a machine to sleep, it drops
-that machine's runner connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A
-machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
-to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
-dead. One sent to a machine that slept or died before taking it wakes that machine, or goes on to the next. A machine
-the hub was still starting when it restarted is looked up with its provider: one that connects goes on working, and one
-that hasn't is deleted before another is made. Delete machine on the project page or in Settings deletes the machine and
-its disk. The sidebar shows a project only while it has threads; New thread starts one in any of them, in the project's
-folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its providers that it
-doesn't know.
+repos through it and applies the project's setup, streaming each stage to open apps. A machine is idle while no thread
+on it runs a turn and no agent's command or subagent runs in the background; when that work ends with its agent, even
+one that crashed, the runner says so. After the idle time set in Settings › Machines (15 minutes by default, 1 to 1440;
+`CORRA_IDLE_MINUTES` overrides it), an hour while an app shows the thread or a question waits, or 2 minutes when it woke
+only to compact, the hub puts it to sleep; on a provider with a time limit it also sleeps once it's idle within 30
+minutes of the limit, and in any case 5 minutes before it. A command left running, like a dev server, keeps its machine
+awake until then, or until someone stops it or puts the machine to sleep. The next
+message wakes it with its disk as it was; running programs aren't kept, except on E2B, Agent37 and Sail, which keep a
+machine's memory. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake
+right after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
+its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits for it; after
+ten minutes, or once its provider says it's gone, it counts as dead. One sent to a machine that slept or died before
+taking it wakes that machine, or goes on to the next. After it has cost 3 machines that died before the agent took it,
+the hub stops, gives it back like any message that can't be sent, and says so in the thread; the count is saved with the
+message. A machine the hub was still starting when it restarted is looked up with its provider: one that connects goes
+on working, and one that hasn't is deleted before another is made. Delete machine on the project page or in Settings
+deletes the machine and its disk. The sidebar shows a project only while it has threads; New thread starts one in any of
+them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
+providers that it doesn't know.
 
 New thread starts with the agent used last. The first time, it's one with a login saved on the hub (the app's snapshot
 names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
@@ -798,7 +804,13 @@ search can tell them from the user's.
 
 An app shows a message as being sent until its event arrives. Each app with the thread open hears when a Stop or a
 settle takes such a message back (`taken_back`). A subscribe answers with the messages still on their way, and one that
-is neither there nor in the thread goes back to the composer of the app that sent it.
+is neither there nor in the thread goes back to the composer of the app that sent it. A Stop names the turn it is for,
+which for a message on its way is the message's id, and one for a turn that already ended stops nothing: neither the hub
+nor the runner lets it reach the next turn. A Stop without a turn, from an older app or hub, means the current one. A
+Stop also has an id of its own. The hub moves what it takes back into `given_back` in one transaction, answers a
+repeated Stop with the same messages, and keeps them until the app says it has them (`took_back`). An app repeats a Stop
+whose answer was lost with its connection. If it never comes back, the next app that opens the thread a minute later
+gets the messages in its composer.
 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
@@ -919,18 +931,21 @@ its project's folder on that project's machine; it can instead get its own git w
 folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
 stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
-is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
-open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
-hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
-default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
-default for several); or not at all. A thread started with others that starts a new turn after they all reported is
-reported on its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. A thread deleted before
-it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's
-own compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't
-notify you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh
-machine also shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub
-stops them and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its
-branch.
+is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed,
+while both are open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested
+under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
+thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
+the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
+others that starts a new turn after they all reported is reported on its own. The hub keeps who waits on which threads
+in its database, so a wait survives a restart. The end of a turn is saved in one transaction with a mark that nobody was
+told of it yet (`untold`), and what the waiting thread hears is saved as one of the hub's notes in one transaction with
+taking that mark away (`hub/news.rs`), so a hub that dies in between tells it once when it is back. A thread deleted
+before it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's own
+compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't notify
+you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh machine also
+shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub stops them
+and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its branch. A
+worktree on a machine that can't be reached then stays there; nothing removes it later.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.

@@ -526,7 +526,9 @@ impl Runner {
                     Some(out),
                 );
             }
-            HubMsg::Interrupt { thread } => self.interrupt(thread, Some(out)),
+            HubMsg::Interrupt { thread, turn } => {
+                self.interrupt(thread, turn.as_deref(), Some(out));
+            }
             HubMsg::StopTask { thread, tool } => self.cmd(thread, SessionCmd::StopTask { tool }),
             HubMsg::SignIn {
                 thread,

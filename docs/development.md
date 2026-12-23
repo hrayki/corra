@@ -65,6 +65,7 @@ describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts t
     scripts/stress                          # one new seed, three rounds
     scripts/stress --seed abc --rounds 5    # a given seed, longer
     scripts/stress --minutes 120 --jobs 4   # new seeds for two hours, four at a time
+    scripts/stress --minutes 120 --until-failure  # the same, but stop everything once a seed fails
     scripts/stress --hub-stays --rounds 12  # one hub that never restarts, to see what grows
 
 `scripts/stress` runs the real hub and real runners with the scripted Claude, and acts like several people at once while
@@ -78,8 +79,8 @@ through a link (`link.ts`) that can be cut on both sides or one, stalled without
 Each round does `--steps` random things (`actions.ts` and `trouble.ts`), then ends the trouble, answers what still
 asks, waits until nothing moves, and checks (`checks.ts`):
 
-- every message the hub took is in its thread once, in order, with its whole answer, or was given back, unless a Stop,
-  a settle or a delete whose own answer was lost may have taken it;
+- every message the hub took is in its thread once, in order, with its whole answer, or was given back, unless a settle
+  or a delete whose own answer was lost may have taken it;
 - no thread works, waits or starts with nothing behind it, and every machine is what the hub says it is;
 - every app, a fresh app and the computer's copy show the same threads and events as the database;
 - a message taken back while its app was without the hub never reaches an agent;
@@ -87,6 +88,9 @@ asks, waits until nothing moves, and checks (`checks.ts`):
   file its thread may no longer read, or lacks one it may (`access.ts`);
 - the database is sound, usage matches the turns, and every waiting thread and reminder was heard;
 - no panic or error line, and memory, open files and temporary files don't grow from round to round.
+
+Then it restarts the hub while two agents, one of them on the computer, have waited an hour for an answer by the hub's
+books: both questions must still be open, and answering them must finish their turns (`survives.ts`).
 
 At the end it deletes everything and checks that nothing is left. A check that fails prints the seed and the step, and
 keeps the seed's folder: `logs/steps.log` holds every action with its result, beside each process's log, and

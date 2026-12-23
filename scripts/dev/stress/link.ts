@@ -116,6 +116,10 @@ export class Link {
     return `http://127.0.0.1:${this.port}`;
   }
 
+  get halfCut(): boolean {
+    return [...this.pairs].some((p) => p.deaf);
+  }
+
   private take(near: net.Socket) {
     near.on("error", () => {});
     if (this.refuses) {

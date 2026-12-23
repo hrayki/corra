@@ -152,6 +152,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     hub.set_follower(worker.id, Some(manager.id)).await;
     hub.tell_follower(
         worker.id,
+        0,
         &Event::TurnCompleted {
             turn: "turn-1".into(),
             outcome: TurnOutcome::Completed,
@@ -166,6 +167,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     .await;
     hub.tell_follower(
         worker.id,
+        0,
         &Event::TurnCompleted {
             turn: "turn-2".into(),
             outcome: TurnOutcome::Failed,
@@ -180,6 +182,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     .await;
     hub.tell_follower(
         worker.id,
+        0,
         &Event::TurnCompleted {
             turn: "turn-3".into(),
             outcome: TurnOutcome::Interrupted,
@@ -194,6 +197,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     .await;
     hub.tell_follower(
         worker.id,
+        0,
         &Event::Request {
             turn: "turn-4".into(),
             id: "req-1".into(),
@@ -239,6 +243,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     hub.set_follower(worker.id, Some(peer.id)).await;
     hub.tell_follower(
         worker.id,
+        0,
         &Event::TurnCompleted {
             turn: "turn-1".into(),
             outcome: TurnOutcome::Completed,
@@ -322,6 +327,7 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
         }
         hub.tell_follower(
             worker.id,
+            0,
             &Event::TurnCompleted {
                 turn: turn.into(),
                 outcome: TurnOutcome::Completed,

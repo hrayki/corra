@@ -623,7 +623,10 @@ async fn make_the_schema_fixture() {
          INSERT INTO access_wrote (thread, nth) SELECT thread, 2 FROM access_grants;
          INSERT INTO access_threads (thread, request) SELECT thread, request FROM access_grants;
          INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)
-           SELECT 'note-fixture', thread, '[corra] a note', 1764000000000, 0, 0, 'held' FROM access_grants;",
+           SELECT 'note-fixture', thread, '[corra] a note', 1764000000000, 0, 0, 'held' FROM access_grants;
+         INSERT INTO given_back (id, stop, thread, input, at, nth, kept_at)
+           SELECT 'given-back-fixture', 'stop-fixture', thread, '[{\"type\":\"text\",\"text\":\"taken back\"}]', 1764000000000, 0, 1764000000000 FROM access_grants;
+         INSERT INTO untold (thread, seq) SELECT thread, MAX(seq) FROM events WHERE kind = 'turn_completed' GROUP BY thread LIMIT 1;",
     )
     .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
@@ -638,6 +641,19 @@ async fn an_older_database_gets_the_default_sleep_and_temporary_limits() {
     assert_eq!(settings.idle_minutes, 15);
     assert_eq!(settings.max_temporary_machines_per_project, 3);
     assert_eq!(settings.max_temporary_machines_total, 6);
+}
+
+#[tokio::test]
+async fn what_a_stop_took_back_is_offered_after_an_update() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let threads = hub.db().threads().await.unwrap();
+    let mut offered = vec![];
+    for t in threads {
+        offered.extend(hub.left_behind(t.id, now_ms()).await.unwrap());
+    }
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].messages[0].id, "given-back-fixture");
 }
 
 #[tokio::test]

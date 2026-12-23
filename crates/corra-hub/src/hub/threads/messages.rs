@@ -79,21 +79,6 @@ impl Hub {
         self.publish(Outbound::Thread(thread, HubToApp::Queue { thread, items }));
     }
 
-    pub(crate) async fn take_queue(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let items = self
-            .db
-            .write(move |tx| -> rusqlite::Result<_> {
-                let items = queue_of(tx, thread)?;
-                tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
-                Ok(items)
-            })
-            .await?;
-        if !items.is_empty() {
-            self.publish_queue(thread).await;
-        }
-        Ok(items)
-    }
-
     pub(super) async fn take_queued(
         &self,
         thread: ThreadId,
@@ -311,7 +296,10 @@ fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
     })
 }
 
-fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<Queued>> {
+pub(super) fn queue_of(
+    c: &rusqlite::Connection,
+    thread: ThreadId,
+) -> rusqlite::Result<Vec<Queued>> {
     c.prepare("SELECT id, input, at, waits_for FROM queue WHERE thread = ?1 ORDER BY seq")?
         .query_map([thread.to_string()], row_queued)?
         .readable("a thread's queue")

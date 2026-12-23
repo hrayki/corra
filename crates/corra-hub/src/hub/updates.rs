@@ -316,8 +316,11 @@ impl Hub {
 
     async fn works_in_background(&self, machine: MachineId) -> bool {
         let threads = self.db.threads_on_machine(machine).await;
+        self.any_background(&threads.unwrap_or_default().iter().collect::<Vec<_>>())
+    }
+
+    pub(crate) fn any_background(&self, threads: &[&Thread]) -> bool {
         threads
-            .unwrap_or_default()
             .iter()
             .any(|t| self.background(t.id) != Background::default())
     }

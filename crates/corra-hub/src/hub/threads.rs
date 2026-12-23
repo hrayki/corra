@@ -20,6 +20,7 @@ use messages::{By, Take};
 mod fitting;
 mod landing;
 mod messages;
+mod stopping;
 mod titles;
 mod window;
 
@@ -27,9 +28,13 @@ pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
 use messages::Accepted;
 pub use messages::Delivery;
+pub use stopping::Press;
+pub(crate) use stopping::Pressed;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
+const MACHINES_PER_MESSAGE: i64 = 3;
+pub(super) const AGENT_GONE: &str = "The machine restarted; the agent stopped mid-turn.";
 
 pub enum Cwd {
     Project,
@@ -103,113 +108,6 @@ impl Hub {
         self.stop_waiting(thread, follower).await;
     }
 
-    async fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
-        let follower = self.follower(thread).await.filter(|f| *f != thread)?;
-        let t = self.db.thread(thread).await.ok()??;
-        let project = self.db.project(t.project).await.ok()??.name;
-        Some((follower, t, project))
-    }
-
-    pub async fn tell_follower(&self, thread: ThreadId, event: &Event) {
-        if let Some((waiter, text)) = self.waiter_news(thread, event).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if !matches!(event, Event::TurnCompleted { .. } | Event::Request { .. }) {
-            return;
-        }
-        let Some((follower, t, project)) = self.followed(thread).await else {
-            return;
-        };
-        let same_project = self
-            .db
-            .thread(follower)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|f| f.project == t.project);
-        if let Event::TurnCompleted { outcome, turn, .. } = event {
-            if crate::schedule::take_quiet_turn(self, thread) {
-                return;
-            }
-            let command = t.agent.harness().compaction.command;
-            if self
-                .db
-                .compact_turn(thread, command, turn)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(%thread, "couldn't tell whether the turn compacted: {e:#}");
-                    false
-                })
-            {
-                return;
-            }
-            let asked = self.quiet_stops.lock().unwrap().remove(&thread);
-            if *outcome == TurnOutcome::Interrupted
-                && asked.is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-            {
-                return;
-            }
-        }
-        let text = if same_project {
-            let last = match event {
-                Event::TurnCompleted { turn, .. } => self
-                    .db
-                    .events_tail(thread, 200)
-                    .await
-                    .ok()
-                    .and_then(|tail| crate::follow::last_message(&tail, turn)),
-                _ => None,
-            };
-            crate::follow::note(&t, &project, event, last.as_deref())
-        } else {
-            crate::follow::status_note(&t, &project, event)
-        };
-        if let Some(text) = text {
-            self.say_to(thread, follower, text).await;
-        }
-    }
-
-    pub async fn tell_follower_text(&self, thread: ThreadId, what: &str) {
-        if let Some((waiter, text)) = self.waiter_news_failed(thread, what).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if let Some((follower, t, project)) = self.followed(thread).await {
-            self.say_to(thread, follower, crate::follow::line(&t, &project, what))
-                .await;
-        }
-    }
-
-    async fn tell_never_started(&self, thread: ThreadId) {
-        if let Some((waiter, text)) = self.stopped_unstarted(thread).await {
-            self.say_to(thread, waiter, text).await;
-        }
-        if self.quiet_stops.lock().unwrap().remove(&thread).is_some() {
-            return;
-        }
-        if let Some((follower, t, project)) = self.followed(thread).await {
-            let text = crate::follow::line(&t, &project, "was stopped before it started");
-            self.say_to(thread, follower, text).await;
-        }
-    }
-
-    pub(crate) async fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
-        match self.db.thread(follower).await {
-            Ok(Some(f)) if f.hidden_at.is_none() => {}
-            _ => {
-                self.unfollow(thread, follower).await;
-                return;
-            }
-        }
-        let Some(hub) = self.me.upgrade() else {
-            return;
-        };
-        tokio::spawn(async move {
-            if let Err(e) = hub.say(follower, text, false).await {
-                tracing::warn!(%thread, %follower, "couldn't tell the follower: {e:#}");
-            }
-        });
-    }
-
     pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
             || self.delivery_recorded(thread).await
@@ -248,28 +146,6 @@ impl Hub {
                 tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
                 true
             })
-    }
-
-    pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().contains_key(&thread)
-    }
-
-    pub(crate) fn clear_stopping(&self, thread: ThreadId) {
-        self.stopping.lock().unwrap().remove(&thread);
-    }
-
-    pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().remove(&thread).is_some()
-    }
-
-    pub(super) fn stop_was_before(&self, thread: ThreadId, conn: u64) -> bool {
-        match self.stopping.lock().unwrap().get_mut(&thread) {
-            Some(sent_on) if *sent_on != conn => {
-                *sent_on = conn;
-                true
-            }
-            _ => false,
-        }
     }
 
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -362,13 +238,64 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn redeliver_untaken(self: &Arc<Self>, machine: MachineId) {
+    async fn untaken_on(&self, machine: MachineId) -> Vec<(String, Delivery)> {
+        let mut untaken = vec![];
         for (id, d) in self.deliveries().await {
             let going = self.unhanded.lock().unwrap().contains_key(&id);
             if !going && self.machine_of(d.thread).await == Some(machine) {
-                self.redeliver(id, d);
+                untaken.push((id, d));
             }
         }
+        untaken
+    }
+
+    pub(crate) async fn redeliver_untaken(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.untaken_on(machine).await {
+            self.redeliver(id, d);
+        }
+    }
+
+    pub(crate) async fn redeliver_after_loss(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.untaken_on(machine).await {
+            match self.cost_a_machine(&id).await {
+                Ok(true) => {
+                    let e = anyhow!(
+                        "{MACHINES_PER_MESSAGE} machines in a row stopped before the agent took this message, so Corra won't start another for it. Send it again to try once more."
+                    );
+                    self.give_up(id, d, &e).await;
+                }
+                Ok(false) => self.redeliver(id, d),
+                Err(e) => {
+                    tracing::warn!(thread = %d.thread, "couldn't count what a message cost, so it waits: {e:#}");
+                }
+            }
+        }
+    }
+
+    async fn cost_a_machine(&self, id: &str) -> Result<bool> {
+        let id = id.to_string();
+        self.db
+            .write(move |c| -> rusqlite::Result<bool> {
+                let lost: Option<i64> = c
+                    .query_row(
+                        "UPDATE deliveries SET machines_lost = machines_lost + 1 WHERE id = ?1 RETURNING machines_lost",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let spent = lost.is_some_and(|n| n >= MACHINES_PER_MESSAGE);
+                if spent {
+                    c.execute("DELETE FROM deliveries WHERE id = ?1", [&id])?;
+                }
+                Ok(spent)
+            })
+            .await
+    }
+
+    async fn give_up(&self, id: String, d: Delivery, e: &anyhow::Error) {
+        let from_app = !self.sent_by_thread(d.thread, &id).await;
+        self.not_delivered(d.thread, from_app.then_some(id), d.input, e)
+            .await;
     }
 
     pub async fn redeliver_left(self: &Arc<Self>) {
@@ -391,11 +318,8 @@ impl Hub {
     fn redeliver(self: &Arc<Self>, id: String, d: Delivery) {
         let hub = self.clone();
         tokio::spawn(async move {
-            let (thread, input) = (d.thread, d.input.clone());
-            if let Err(e) = hub.deliver_tracked(id.clone(), d).await {
-                let from_app = !hub.sent_by_thread(thread, &id).await;
-                hub.not_delivered(thread, from_app.then_some(id), input, &e)
-                    .await;
+            if let Err(e) = hub.deliver_tracked(id.clone(), d.clone()).await {
+                hub.give_up(id, d, &e).await;
             }
         });
     }
@@ -772,6 +696,7 @@ impl Hub {
                     {
                         tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
                     }
+                    self.publish_machine(m).await;
                 }
                 return Err(e);
             }
@@ -984,93 +909,6 @@ impl Hub {
             self.send_next_queued(thread).await;
         }
         Ok(())
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let _guard = lock_of(&self.sends, thread).await;
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let unhanded = self.unhanded_of(thread);
-        let open = self.db.open_turn(thread).await?.is_some();
-        let active = matches!(
-            t.status,
-            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-        ) || self.delivering(thread).await
-            || open;
-        if active {
-            let conn = t.machine.and_then(|m| self.runner_conn(m));
-            let conn = conn.unwrap_or_default();
-            self.stopping.lock().unwrap().insert(thread, conn);
-        }
-        let reached = match t.machine {
-            Some(m) => self.send_runner(m, HubMsg::Interrupt { thread }),
-            None => Err(anyhow!("thread has no machine")),
-        };
-        if let Err(e) = &reached {
-            if active {
-                self.stopping.lock().unwrap().remove(&thread);
-            }
-            if unhanded.is_empty() || open {
-                return Err(anyhow!("{e:#}"));
-            }
-        }
-        let mut unsent = self.take_unhanded(unhanded).await?;
-        self.publish_taken_back(thread, unsent.iter().map(|q| q.id.clone()).collect());
-        if !unsent.is_empty() && !open {
-            self.tell_never_started(thread).await;
-        }
-        if reached.is_err() && !self.delivering(thread).await {
-            self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
-                .await?;
-        }
-        unsent.extend(self.take_queue(thread).await?);
-        self.keep_notes_back(unsent).await
-    }
-
-    fn unhanded_of(&self, thread: ThreadId) -> Vec<String> {
-        self.unhanded
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, t)| **t == thread)
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    async fn take_unhanded(&self, ids: Vec<String>) -> Result<Vec<Queued>> {
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let taken = self
-            .db
-            .write(move |tx| -> rusqlite::Result<Vec<Queued>> {
-                let mut taken = vec![];
-                for id in ids {
-                    let row: Option<(String, i64)> = tx
-                        .query_row(
-                            "DELETE FROM deliveries WHERE id = ?1 RETURNING input, at",
-                            [&id],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )
-                        .optional()?;
-                    if let Some((input, at)) = row {
-                        taken.push(Queued {
-                            id,
-                            input: from_json(0, input)?,
-                            at,
-                            waits_for: None,
-                        });
-                    }
-                }
-                taken.sort_by_key(|q| q.at);
-                Ok(taken)
-            })
-            .await?;
-        self.taken_back.notify_waiters();
-        Ok(taken)
     }
 
     async fn taken_back(&self, delivery: &str) -> Result<()> {
@@ -1477,6 +1315,12 @@ impl Hub {
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
         let t = self.reopen_to_deliver(thread).await?;
+        let left_open = match t.status {
+            ThreadStatus::Running | ThreadStatus::Waiting => None,
+            ThreadStatus::Starting | ThreadStatus::Idle | ThreadStatus::Error => {
+                self.db.open_turn(thread).await?
+            }
+        };
         drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1519,6 +1363,14 @@ impl Hub {
             Some(text) => vec![InputPart::Text { text }],
             None => input,
         };
+        if left_open.is_some()
+            && self.session_on(machine, thread) == Session::Gone
+            && self.db.open_turn(thread).await? == left_open
+            && self.end_turn(thread, false).await?
+        {
+            self.hub_notice(thread, NoticeLevel::Warning, AGENT_GONE)
+                .await;
+        }
         let mut spec = self.build_start_spec(thread, machine, &t).await?;
         let _guard = lock_of(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await?
@@ -1973,9 +1825,7 @@ impl Hub {
     }
 
     async fn remove_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
-        if let Some((waiter, text)) = self.member_deleted(thread).await {
-            self.say_to(thread, waiter, text).await;
-        }
+        self.tell_deleted(thread).await;
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.clear_stopping(thread);

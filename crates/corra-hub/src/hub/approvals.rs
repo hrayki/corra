@@ -485,6 +485,7 @@ impl Hub {
             }
         }
         self.restore_notes().await?;
+        self.tell_untold().await?;
         for t in self.db.threads().await? {
             let ids = self.open_request_ids(t.id).await?;
             for (wire, id) in ids

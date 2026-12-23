@@ -332,6 +332,59 @@ async fn a_machine_sleeps_after_its_configured_idle_time_and_not_before() {
     );
 }
 
+async fn swept_after_an_idle_hour(hub: &HubRef, m: MachineId) -> MachineStatus {
+    hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
+    corra_hub::lifecycle::sweep(hub).await.unwrap();
+    hub.db().machine(m).await.unwrap().unwrap().status
+}
+
+#[tokio::test]
+async fn a_machine_stays_awake_while_work_runs_in_the_background_and_idles_from_its_end() {
+    for work in ["commands", "working"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, p, m) = flaky_hub(dir.path(), snapshots()).await;
+        let t = super::wake::thread(&hub, &p, m).await;
+        hub.set_live_status(t, serde_json::json!({ work: 1 })).await;
+        assert_eq!(
+            swept_after_an_idle_hour(&hub, m).await,
+            MachineStatus::Connected,
+            "slept under background {work}"
+        );
+
+        hub.set_live_status(t, serde_json::json!({ work: 0 })).await;
+        corra_hub::lifecycle::sweep(&hub).await.unwrap();
+        assert_eq!(
+            hub.db().machine(m).await.unwrap().unwrap().status,
+            MachineStatus::Connected,
+            "slept as soon as background {work} ended"
+        );
+        assert_eq!(
+            swept_after_an_idle_hour(&hub, m).await,
+            MachineStatus::Asleep
+        );
+    }
+}
+
+#[tokio::test]
+async fn background_work_ends_with_the_agent_that_ran_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, p, m) = flaky_hub(dir.path(), snapshots()).await;
+    let t = super::wake::thread(&hub, &p, m).await;
+    hub.set_live_status(t, serde_json::json!({ "commands": 1 }))
+        .await;
+    let (tx, _heard) = tokio::sync::mpsc::unbounded_channel();
+    let ended = corra_proto::runner::RunnerMsg::ThreadEnded {
+        thread: t,
+        error: Some("killed".into()),
+    };
+    hub.from_runner(m, &tx, ended).await.unwrap();
+    assert_eq!(hub.background(t), Default::default());
+    assert_eq!(
+        swept_after_an_idle_hour(&hub, m).await,
+        MachineStatus::Asleep
+    );
+}
+
 #[tokio::test]
 async fn changing_the_idle_time_applies_to_machines_already_awake() {
     let dir = tempfile::tempdir().unwrap();

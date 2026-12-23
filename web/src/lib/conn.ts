@@ -73,6 +73,8 @@ export type ConnState = 'connecting' | 'open' | 'closed'
 
 const OPEN = 1
 
+const repeats = (body: AppCall) => !!messageId(body) || (body.op === 'interrupt' && !!body.stop) || body.op === 'took_back'
+
 const messageId = (body?: AppCall) => (body?.op === 'send' || body?.op === 'create_thread' ? body.client_id : undefined)
 
 export interface ConnSocket {
@@ -510,7 +512,7 @@ export class Conn {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
     const message = messageId(body)
-    const again = !!message
+    const again = repeats(body)
     const p: Pending = { body, resolve, reject, text, sent: false, tried, again }
     if (this.ws?.readyState === OPEN) {
       this.pending.set(id, p)

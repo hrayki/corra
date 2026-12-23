@@ -7,12 +7,13 @@ import { ACTIONS, remove } from "./actions.ts";
 import { calm, checkAll, checkNothingLeft, Growth } from "./checks.ts";
 import { warnings } from "./logs.ts";
 import { freeMemory, killAll, sleep, why, withEnv } from "./processes.ts";
+import { questionsSurvive } from "./survives.ts";
 import { hubBack, TROUBLES } from "./trouble.ts";
 import { MARK, World } from "./world.ts";
 
 const REPO = path.resolve(import.meta.dirname, "../../..");
 const USAGE = `usage: scripts/stress [--seed SEED]... [--seeds N] [--jobs N] [--rounds N] [--steps N]
-                      [--minutes N] [--apps N] [--hub-stays] [--keep] [--no-build]
+                      [--minutes N] [--apps N] [--hub-stays] [--until-failure] [--keep] [--no-build]
 
 Runs a hub, machines and apps, and makes trouble. Each round acts, ends the
 trouble, waits for calm and checks everything.
@@ -24,6 +25,7 @@ trouble, waits for calm and checks everything.
   --minutes N   go on starting new seeds for this long
   --apps N      browser apps per seed (default 4)
   --hub-stays   never restart the hub, to see what grows in it
+  --until-failure  stop every seed once one fails
   --keep        keep the state folder of a seed that passes
   --no-build    use what's built`;
 
@@ -35,6 +37,7 @@ type Args = {
   minutes: number;
   apps: number;
   hubStays: boolean;
+  untilFailure: boolean;
   keep: boolean;
   build: boolean;
   one: boolean;
@@ -53,6 +56,7 @@ function parse(argv: string[]): Args {
     minutes: 0,
     apps: 4,
     hubStays: false,
+    untilFailure: false,
     keep: false,
     build: true,
     one: false,
@@ -94,6 +98,9 @@ function parse(argv: string[]): Args {
         break;
       case "--hub-stays":
         a.hubStays = true;
+        break;
+      case "--until-failure":
+        a.untilFailure = true;
         break;
       case "--keep":
         a.keep = true;
@@ -208,6 +215,7 @@ async function round(w: World, n: number, a: Args, growth: Growth) {
   const settled = await calm(w, () => [...running.values()]);
   if (settled) await checkAll(w);
   w.ledger.endExcuses();
+  if (!w.violations.length && !a.hubStays) await questionsSurvive(w);
   const size = growth.sample(w);
   console.log(
     `${a.seeds[0]} round ${n}: acted ${Math.round(acted / 1000)} s, settled and checked in ${Math.round((Date.now() - began - acted) / 1000)} s; ${w.watch.threads().length} threads, ${w.cloud.live().length} machines; ${size}; ${freeMemory()} MB free`,
@@ -286,18 +294,24 @@ async function runAll(a: Args): Promise<number> {
   let [ran, actions, troubles, restarts] = [0, 0, 0, 0];
   const children = new Map<ReturnType<typeof spawn>, string>();
   let stopped = false;
+  const totals = () =>
+    console.log(
+      `${ran} seeds, ${failed.length} failed${failed.length ? ` (${failed.join(", ")})` : ""}; ${actions} actions, ${troubles} troubles, ${restarts} hub restarts in ${Math.round((Date.now() - began) / 60_000)} minutes`,
+    );
+  const stopAll = async (code: number) => {
+    stopped = true;
+    const states = [...children.values()];
+    for (const c of children.keys()) c.kill("SIGKILL");
+    for (const state of states) {
+      await killAll(() => withEnv(MARK, state));
+      console.log(`stopped the seed in ${state}`);
+    }
+    fs.rmSync(bins, { recursive: true, force: true });
+    totals();
+    process.exit(code);
+  };
   for (const sig of ["SIGINT", "SIGTERM"] as const)
-    process.on(sig, async () => {
-      stopped = true;
-      const states = [...children.values()];
-      for (const c of children.keys()) c.kill("SIGKILL");
-      for (const state of states) {
-        await killAll(() => withEnv(MARK, state));
-        console.log(`stopped the seed in ${state}`);
-      }
-      fs.rmSync(bins, { recursive: true, force: true });
-      process.exit(130);
-    });
+    process.on(sig, () => void stopAll(130));
   const worker = async () => {
     for (;;) {
       const more = Date.now() - began < a.minutes * 60_000;
@@ -350,6 +364,7 @@ async function runAll(a: Args): Promise<number> {
         console.log(
           `${seed} FAILED; replay it with scripts/stress --seed ${seed} --rounds ${a.rounds} --steps ${a.steps} --apps ${a.apps}${a.hubStays ? " --hub-stays" : ""}; its logs and database are in ${state}`,
         );
+        if (a.untilFailure) await stopAll(1);
       } else {
         console.log(`${seed} passed`);
         if (!a.keep) fs.rmSync(state, { recursive: true, force: true });
@@ -358,9 +373,7 @@ async function runAll(a: Args): Promise<number> {
   };
   await Promise.all(Array.from({ length: a.jobs }, worker));
   fs.rmSync(bins, { recursive: true, force: true });
-  console.log(
-    `${ran} seeds, ${failed.length} failed${failed.length ? ` (${failed.join(", ")})` : ""}; ${actions} actions, ${troubles} troubles, ${restarts} hub restarts in ${Math.round((Date.now() - began) / 60_000)} minutes`,
-  );
+  totals();
   return failed.length ? 1 : 0;
 }
 

@@ -244,6 +244,7 @@ impl Runner {
         client.answer(Ok(Subscribed {
             last_seq: after,
             sending: None,
+            given_back: vec![],
         }));
     }
 
@@ -367,13 +368,13 @@ impl Runner {
     }
 
     fn offline_interrupt(&mut self, client: &Client, call: AppCall) {
-        let AppCall::Interrupt { thread } = call else {
+        let AppCall::Interrupt { thread, .. } = &call else {
             return;
         };
-        if !self.is_own_thread(thread) {
+        if !self.is_own_thread(*thread) {
             return needs_hub(client);
         }
-        self.thread_call(client, AppCall::Interrupt { thread });
+        self.thread_call(client, call);
     }
 
     fn offline_stop_agent(&mut self, client: &Client, call: AppCall) {
