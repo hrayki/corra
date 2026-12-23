@@ -15,13 +15,13 @@ REACH = [
     (r"web/csp(-scene)?\.json", ("web", "desktop", *RUST)),
     (r"web/tests/.*|web/\.[^/]+|web/tsconfig[^/]*\.json", ("web",)),
     (r"web/.*", ("web", "desktop", "rust-test")),
-    (r"desktop/src/shared/.*", ("desktop", "web")),
+    (r"desktop/src/(shared/.*|main/local(Pipe|Socket)\.ts)", ("desktop", "web")),
     (r"desktop/.*", ("desktop",)),
     (r"scripts/dev/.*", ("web", "scripts")),
     (r"scripts/(guard|ratchets\.json)", ("rust-lint", "web", "desktop", "scripts")),
     (r"scripts/bundle-budget", ("web", "scripts")),
     (r"scripts/install-desktop\.sh", ("desktop", "scripts")),
-    (r"scripts/(tests/.*|build|ci-tools|dev-hub|release|release-version|shots)", ("scripts",)),
+    (r"scripts/(tests/.*|build|ci-tools|dev-hub|release|release-version|shots|stress)", ("scripts",)),
     (r"(\.github|\.githooks)/.*|\.shellcheckrc", ("scripts",)),
 ]
 

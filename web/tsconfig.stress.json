@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.scripts.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.stress.tsbuildinfo",
+    "strict": true
+  },
+  "include": [
+    "../scripts/dev/stress",
+    "../desktop/src/shared/bridge.ts",
+    "../desktop/src/main/localPipe.ts",
+    "../desktop/src/main/localSocket.ts",
+    "src/lib/conn.ts",
+    "src/lib/model.ts",
+    "src/lib/reply.ts",
+    "src/lib/timeline.ts",
+    "src/proto"
+  ]
+}

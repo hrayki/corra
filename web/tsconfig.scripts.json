@@ -17,5 +17,6 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["../scripts/dev", "src/proto"]
+  "include": ["../scripts/dev", "src/proto"],
+  "exclude": ["../scripts/dev/stress"]
 }

@@ -60,6 +60,40 @@ pane, so one shot holds every pane whole. `--wait MS` sets how long each page se
 the pages in the theme with that id. `scripts/theme DIR OUT` checks a theme and packs it, as [themes.md](themes.md)
 describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded machines back.
 
+## The stress test
+
+    scripts/stress                          # one new seed, three rounds
+    scripts/stress --seed abc --rounds 5    # a given seed, longer
+    scripts/stress --minutes 120 --jobs 4   # new seeds for two hours, four at a time
+
+`scripts/stress` runs the real hub and real runners with the scripted Claude, and acts like several people at once while
+things go wrong around them. Its parts are in `scripts/dev/stress`. Machines come from a stand-in for Daytona's API
+(`cloud.ts`) whose sandboxes are local processes with a home folder each: asleep they are stopped or frozen, deleted
+they are gone. It can answer late, fail, do what it was asked and still fail, or have no room. A paired computer goes
+offline and comes back with its own threads. The apps run the app's own `web/src/lib`, each with its own copy of the
+modules and its own connection, one of them through the computer's runner as Desktop does. Every connection goes
+through a link (`link.ts`) that can be cut on both sides or one, stalled without closing, slowed or refused.
+
+Each round does `--steps` random things (`actions.ts` and `trouble.ts`), then ends the trouble, answers what still
+asks, waits until nothing moves, and checks (`checks.ts`):
+
+- every message the hub took is in its thread once, in order, with its whole answer, or was given back;
+- no thread works, waits or starts with nothing behind it, and every machine is what the hub says it is;
+- every app, a fresh app and the computer's copy show the same threads and events as the database;
+- the database is sound, usage matches the turns, and every waiting thread and reminder was heard;
+- no panic or error line, and memory, open files and temporary files don't grow from round to round.
+
+At the end it deletes everything and checks that nothing is left. A check that fails prints the seed and the step, and
+keeps the seed's folder: `logs/steps.log` holds every action with its result, beside each process's log, and
+`hub/data/corra.db` is the database. Run the printed command to replay the seed. The same seed makes the same choices
+at the same pace, but the processes still race, so a rare failure can take several replays. A passing seed's folder is
+deleted unless you pass `--keep`.
+
+A round takes two to four minutes, mostly waiting for what the hub does on its own time. A seed uses one to two GB of
+memory.
+
+## Scrolling and HTTP clients
+
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
 `relative`, so absolutely positioned children such as `sr-only` labels stay inside it.
 
