@@ -75,6 +75,10 @@ export function ThreadPane(props: { id: string }) {
     const stage = state.projectStatus[thread()!.project]?.stage
     return stage ?? (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')
   }
+  const below = () => {
+    if (thread()?.status === 'starting') return `Sent. ${doing()}`
+    return sending().length ? 'Sending' : 'Jump to latest'
+  }
   const saysDoing = () => {
     const last = view()?.turns.at(-1)
     return !!starts() || (!!last && unanswered(last))
@@ -540,7 +544,7 @@ export function ThreadPane(props: { id: string }) {
             <div class="pointer-events-none relative h-0">
               <button
                 data-ui="button"
-                class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] text-mute shadow-[var(--shadow)] hover:text-ink"
+                class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] whitespace-nowrap text-mute shadow-[var(--shadow)] hover:text-ink"
                 onClick={() => {
                   held = undefined
                   setStick(true)
@@ -548,7 +552,7 @@ export function ThreadPane(props: { id: string }) {
                 }}
               >
                 <ArrowDown size={13} />
-                Jump to latest
+                <span aria-live="polite">{below()}</span>
               </button>
             </div>
           </Show>
