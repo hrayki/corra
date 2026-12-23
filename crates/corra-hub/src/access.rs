@@ -470,8 +470,10 @@ fn file_line(vars: &[&str], file: &str) -> String {
 }
 
 fn missing_line(vars: &[&str], why: &anyhow::Error) -> String {
+    let why = format!("{why:#}");
+    let why = why.trim_end_matches('.');
     format!(
-        "{}: the file with {} isn't on this machine yet ({why:#}). Corra tries again and a message tells you when it's there.",
+        "{}: the file with {} isn't on this machine yet ({why}). Corra tries again and a message tells you when it's there.",
         vars.join(", "),
         it(vars)
     )

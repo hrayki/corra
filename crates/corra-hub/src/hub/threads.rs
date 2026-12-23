@@ -431,19 +431,7 @@ impl Hub {
                         Some(Session::Live | Session::Unknown) => false,
                         Some(Session::Gone) => true,
                         Some(Session::NoRunner) | None => {
-                            if t.status == ThreadStatus::Starting {
-                                true
-                            } else if let Some(machine) = t.machine {
-                                match self.db.machine(machine).await? {
-                                    Some(machine) => self
-                                        .providers
-                                        .get(&machine.provider)
-                                        .is_some_and(|p| !p.creates_machines()),
-                                    None => false,
-                                }
-                            } else {
-                                false
-                            }
+                            t.status == ThreadStatus::Starting || self.computer_removed(&t).await?
                         }
                     };
                     if gone {
@@ -456,6 +444,21 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    async fn computer_removed(&self, t: &Thread) -> Result<bool> {
+        let machine = match t.machine {
+            Some(m) => self.db.machine(m).await?,
+            None => None,
+        };
+        let Some(computer) = machine.filter(|m| {
+            let provider = self.providers.get(&m.provider);
+            provider.is_some_and(|p| !p.creates_machines())
+        }) else {
+            return Ok(false);
+        };
+        crate::phone::turn_ended(self, t.id).await;
+        Ok(computer.status == MachineStatus::Destroyed)
     }
 
     pub async fn change_status_from(

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::hub::HubRef;
+use corra_proto::runner::HubMsg;
 use corra_proto::*;
 
 fn text(s: &str) -> Vec<InputPart> {
@@ -72,7 +73,7 @@ async fn connect(
     hub: &HubRef,
     machine: MachineId,
     live: &[ThreadId],
-) -> tokio::sync::mpsc::UnboundedReceiver<corra_proto::runner::HubMsg> {
+) -> tokio::sync::mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, live.iter().copied().collect())
         .await;
@@ -257,12 +258,52 @@ async fn a_thread_left_starting_with_nothing_on_the_way_goes_idle() {
 }
 
 #[tokio::test]
-async fn a_running_thread_whose_paired_computer_is_gone_releases_the_phone_lease() {
+async fn a_turn_on_a_paired_computer_outlives_a_hub_that_restarts() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, _machine) = setup(dir.path()).await;
+    let (hub, thread, machine) = setup(dir.path()).await;
     started(&hub, thread, "a").await;
+    let request = Event::Request {
+        id: "perm-1".into(),
+        turn: "a".into(),
+        request: AgentRequest::ToolApproval {
+            tool: "Bash".into(),
+            input: serde_json::json!({}),
+            reason: None,
+            tool_call: None,
+        },
+    };
+    hub.append(thread, Some(1), now_ms(), request)
+        .await
+        .unwrap();
     hub.db().claim_phone(thread).await.unwrap().unwrap();
+
+    hub.settle_strays(later()).await.unwrap();
+    assert_eq!(hub.db().phone_holder().await.unwrap(), (None, false));
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Waiting);
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.respond(
+        thread,
+        "perm-1".into(),
+        RequestResponse::Allow { always: false },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rx.recv().await,
+        Some(HubMsg::Respond { request, .. }) if request == "perm-1"
+    ));
+    assert_eq!(notices(&hub, thread).await, 0);
+}
+
+#[tokio::test]
+async fn a_turn_on_a_removed_computer_is_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    started(&hub, thread, "a").await;
+    hub.db()
+        .move_machine(machine, MachineStatus::Destroyed)
+        .await
+        .unwrap();
     hub.settle_strays(later()).await.unwrap();
     assert_eq!(status(&hub, thread).await, ThreadStatus::Idle);
-    assert_eq!(hub.db().phone_holder().await.unwrap(), (None, false));
 }
