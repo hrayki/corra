@@ -26,6 +26,7 @@ struct Fake {
     asked: std::sync::atomic::AtomicUsize,
     fail_wake: Mutex<bool>,
     unreachable: Mutex<bool>,
+    undeletable: Mutex<bool>,
     keeps_machine: Mutex<bool>,
     require_wake: Mutex<bool>,
     wake_calls: std::sync::atomic::AtomicUsize,
@@ -133,6 +134,9 @@ impl Provider for Fake {
             .lock()
             .unwrap()
             .push(format!("destroy {provider_ref}"));
+        if *self.undeletable.lock().unwrap() {
+            anyhow::bail!("not now");
+        }
         Ok(())
     }
     async fn status(&self, _hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
@@ -182,6 +186,7 @@ async fn faked(dir: &std::path::Path, status: ProviderStatus) -> (corra_hub::Bui
         asked: Default::default(),
         fail_wake: Mutex::new(false),
         unreachable: Mutex::new(false),
+        undeletable: Mutex::new(false),
         keeps_machine: Mutex::new(false),
         require_wake: Mutex::new(false),
         wake_calls: Default::default(),
@@ -758,6 +763,36 @@ async fn a_message_for_a_machine_that_died_before_it_ever_slept_gets_a_new_one()
     assert_ne!(hub.db().thread(t).await.unwrap().unwrap().machine, Some(m));
     assert_eq!(machines(&hub).await, 1);
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_message_for_a_running_turn_whose_machine_died_ends_that_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.undeletable.lock().unwrap() = true;
+    fake.gone.lock().unwrap().push("box-0".into());
+    let m = machine(&hub, &p, MachineStatus::Offline, &new_token("cm")).await;
+    let t = thread(&hub, &p, m).await;
+    let turn = Event::TurnStarted {
+        turn: "a".into(),
+        input: text("look around"),
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    hub.append(t, None, now_ms(), turn).await.unwrap();
+    assert_eq!(thread_status(&hub, t).await, ThreadStatus::Running);
+    hub.send(t, text("hello"), None, false).await.unwrap();
+
+    crate::until(&hub, "the new machine", || async {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("hello"));
+    assert_ne!(hub.db().thread(t).await.unwrap().unwrap().machine, Some(m));
+    assert_eq!(hub.db().open_turn(t).await.unwrap(), None);
 }
 
 struct Answering {

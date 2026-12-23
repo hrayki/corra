@@ -1336,11 +1336,14 @@ impl Hub {
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
         let t = self.reopen_to_deliver(thread).await?;
+        let here = t.machine.is_some_and(|m| self.runner_connected(m));
         let left_open = match t.status {
-            ThreadStatus::Running | ThreadStatus::Waiting => None,
-            ThreadStatus::Starting | ThreadStatus::Idle | ThreadStatus::Error => {
-                self.db.open_turn(thread).await?
-            }
+            ThreadStatus::Running | ThreadStatus::Waiting if here => None,
+            ThreadStatus::Running
+            | ThreadStatus::Waiting
+            | ThreadStatus::Starting
+            | ThreadStatus::Idle
+            | ThreadStatus::Error => self.db.open_turn(thread).await?,
         };
         drop(guard);
         if let Some(m) = t.machine
