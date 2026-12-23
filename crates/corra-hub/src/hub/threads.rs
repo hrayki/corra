@@ -76,21 +76,14 @@ impl NewThread {
 impl Hub {
     pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
         if self.db.mark_seen(thread, seq).await? {
-            self.publish_read(thread).await?;
+            self.publish_thread(thread).await;
         }
         Ok(())
     }
 
     pub async fn mark_unread(&self, thread: ThreadId) -> Result<()> {
         if self.db.mark_unread(thread).await? {
-            self.publish_read(thread).await?;
-        }
-        Ok(())
-    }
-
-    async fn publish_read(&self, thread: ThreadId) -> Result<()> {
-        if let Some(t) = self.db.thread(thread).await? {
-            self.publish_thread(&t);
+            self.publish_thread(thread).await;
         }
         Ok(())
     }
@@ -477,7 +470,7 @@ impl Hub {
             if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
                 self.clear_stopping(thread);
             }
-            self.publish_thread(&t);
+            self.publish_thread(t.id).await;
         }
         Ok(())
     }
@@ -498,7 +491,7 @@ impl Hub {
             if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
                 self.clear_stopping(thread);
             }
-            self.publish_thread(&t);
+            self.publish_thread(t.id).await;
         }
         Ok(())
     }
@@ -771,11 +764,11 @@ impl Hub {
                 return Err(e);
             }
         };
-        self.publish_thread(&t);
+        self.publish_thread(t.id).await;
         match saved {
             Some(Accepted::Now(id, d, _)) => self.dispatch(id, d, None),
-            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued(_))) => {
-                self.accepted(t.id, saved);
+            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued)) => {
+                self.accepted(t.id, saved).await;
             }
             None => {}
         }
@@ -802,7 +795,7 @@ impl Hub {
             .db
             .write(move |tx| d.accept(tx, None, true, waits_for.is_some(), waits_for))
             .await?;
-        if self.accepted(thread, saved) {
+        if self.accepted(thread, saved).await {
             self.set_thread_status(thread, ThreadStatus::Idle).await?;
         }
         Ok(())
@@ -857,7 +850,7 @@ impl Hub {
         match self.stop_waiting_for(machine).await {
             Ok(threads) => {
                 for thread in threads {
-                    self.publish_queue(thread, self.queued(thread).await);
+                    self.publish_queue(thread).await;
                 }
             }
             Err(e) => {
@@ -1160,7 +1153,10 @@ impl Hub {
                         .map(Some)
                 })
                 .await?;
-            Ok(saved.is_some_and(|saved| self.accepted(thread, saved)))
+            Ok(match saved {
+                Some(saved) => self.accepted(thread, saved).await,
+                None => false,
+            })
         })
     }
 
@@ -1179,11 +1175,11 @@ impl Hub {
             .map(|_| ())
     }
 
-    fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {
+    async fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {
         match saved {
             Accepted::Duplicate(queued) => queued,
-            Accepted::Queued(items) => {
-                self.publish_queue(thread, items);
+            Accepted::Queued => {
+                self.publish_queue(thread).await;
                 true
             }
             Accepted::Now(id, d, client_id) => {
@@ -1330,7 +1326,7 @@ impl Hub {
             .await?;
         match changed {
             Some(t) => {
-                self.publish_thread(&t);
+                self.publish_thread(t.id).await;
                 Ok(t)
             }
             None => self
@@ -1606,7 +1602,7 @@ impl Hub {
                 && c.settled == Some(true)
                 && fields.iter().any(|s| s == "settled")
             {
-                self.publish_queue(thread, vec![]);
+                self.publish_queue(thread).await;
                 self.publish_taken_back(thread, dropped);
             }
             drop(guard);
@@ -1631,7 +1627,7 @@ impl Hub {
         if changed("hidden") && c.hidden == Some(true) {
             crate::reminders::clear_thread(self, thread).await;
         }
-        self.publish_thread(t);
+        self.publish_thread(t.id).await;
         if changed("settled") || changed("hidden") {
             self.github_recheck().await;
         }
@@ -1680,7 +1676,7 @@ impl Hub {
             Applied::Unchanged(_) => return Ok(()),
             Applied::Gone | Applied::Missing => bail!("no such thread"),
         };
-        self.publish_thread(&t);
+        self.publish_thread(t.id).await;
         self.tell_fitted(thread, &notices).await;
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
@@ -1902,7 +1898,7 @@ impl Hub {
                     .await?
             {
                 self.close_term(&t);
-                self.publish_thread(&t);
+                self.publish_thread(t.id).await;
                 if let Some(hub) = self.me() {
                     hub.drop_access(t.id).await?;
                 }
@@ -1930,7 +1926,7 @@ impl Hub {
         self.db.delete_thread_at(thread, at).await?;
         self.forget_live(thread).await;
         self.sends.lock().unwrap().remove(&thread);
-        self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
+        self.publish_gone(HubToApp::ThreadRemoved { thread }).await;
         self.github_recheck().await;
         Ok(())
     }
@@ -2012,7 +2008,7 @@ impl Hub {
             .thread(n.id)
             .await?
             .ok_or_else(|| anyhow!("fork failed"))?;
-        self.publish_thread(&n);
+        self.publish_thread(n.id).await;
         Ok(n)
     }
 
@@ -2084,9 +2080,7 @@ impl Hub {
                     .await?;
             }
         }
-        if let Some(t2) = self.db.thread(thread).await? {
-            self.publish_thread(&t2);
-        }
+        self.publish_thread(thread).await;
         self.publish(Outbound::All(HubToApp::Reset { thread }));
         Ok(())
     }

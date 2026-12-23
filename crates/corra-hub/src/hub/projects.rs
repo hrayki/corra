@@ -101,7 +101,7 @@ impl Hub {
         };
         self.place_project(&mut p, Some(provider), n.kind, n.size, n.disk_gb)?;
         self.db.insert_project(&p).await?;
-        self.publish_project(&p);
+        self.publish_project(p.id).await;
         Ok(p)
     }
 
@@ -164,7 +164,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such project"))?;
         self.drop_lost_access().await?;
         crate::lifecycle::retire_replaced(self, p.id).await;
-        self.publish_project(&p);
+        self.publish_project(p.id).await;
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
             self.reapply_setup(p.id).await;
         }
@@ -491,6 +491,7 @@ impl Hub {
     }
 
     pub async fn publish_project_status(&self, project: ProjectId) {
+        let _newest_last = self.publishing.lock().await;
         self.publish(Outbound::All(HubToApp::ProjectStatus {
             project,
             stage: self.project_stage(project),
@@ -569,7 +570,7 @@ impl Hub {
             .await?;
         let p = match changed {
             Some((p, ())) => {
-                self.publish_project(&p);
+                self.publish_project(p.id).await;
                 p
             }
             None => self
@@ -604,7 +605,7 @@ impl Hub {
             bail!("no such repo {name}");
         }
         self.drop_lost_access().await?;
-        self.publish_project(&p);
+        self.publish_project(p.id).await;
         Ok(p)
     }
 
@@ -695,7 +696,8 @@ impl Hub {
         if let Some(icon) = before.icon {
             self.release_icon(icon).await;
         }
-        self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
+        self.publish_gone(HubToApp::ProjectRemoved { project })
+            .await;
         self.github_recheck().await;
         Ok(())
     }
@@ -718,7 +720,7 @@ impl Hub {
             })
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        self.publish_project(&p);
+        self.publish_project(p.id).await;
         if let Some(old) = before.icon.filter(|old| old != &sha) {
             self.release_icon(old).await;
         }
@@ -732,7 +734,7 @@ impl Hub {
             .change_project(project, |p| Ok(Some(p.icon.take())))
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        self.publish_project(&p);
+        self.publish_project(p.id).await;
         if let Some(old) = old {
             self.release_icon(old).await;
         }

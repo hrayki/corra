@@ -247,9 +247,7 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
     }
     let t = hub.admit_thread(t, None).await?;
     hub.db().insert_imported_events(t.id, events).await?;
-    if let Some(stored) = hub.db().thread(t.id).await? {
-        hub.publish_thread(&stored);
-    }
+    hub.publish_thread(t.id).await;
     Ok(Imported {
         thread: t.id,
         project: p.id,

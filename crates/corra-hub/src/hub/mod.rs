@@ -127,6 +127,7 @@ pub struct Hub {
     github_out: tokio::sync::Mutex<()>,
     github_due: std::sync::atomic::AtomicBool,
     apps: broadcast::Sender<Arc<Outbound>>,
+    publishing: tokio::sync::Mutex<()>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
     http: reqwest::Client,
@@ -312,6 +313,7 @@ impl Hub {
             unsaved: runner::Unsaved::default(),
             runners: Mutex::new(HashMap::new()),
             apps,
+            publishing: tokio::sync::Mutex::new(()),
             providers,
             secrets,
             http: reqwest::Client::builder()
@@ -479,9 +481,19 @@ impl Hub {
         let _ = self.apps.send(Arc::new(out));
     }
 
-    pub fn publish_thread(&self, t: &Thread) {
-        self.publish(Outbound::All(HubToApp::Thread { thread: t.clone() }));
+    pub async fn publish_thread(&self, id: ThreadId) {
+        let _newest_last = self.publishing.lock().await;
+        match self.db.thread(id).await {
+            Ok(Some(thread)) => self.publish(Outbound::All(HubToApp::Thread { thread })),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(thread = %id, "couldn't tell apps about a thread: {e:#}"),
+        }
         self.github_soon();
+    }
+
+    pub(crate) async fn publish_gone(&self, gone: HubToApp) {
+        let _newest_last = self.publishing.lock().await;
+        self.publish(Outbound::All(gone));
     }
 
     fn github_soon(&self) {
@@ -823,6 +835,7 @@ impl Hub {
     }
 
     pub async fn publish_machine(&self, id: MachineId) {
+        let _newest_last = self.publishing.lock().await;
         if let Ok(Some(mut m)) = self.db.machine(id).await {
             self.decorate_machine(&mut m);
             self.publish(Outbound::All(HubToApp::Machine { machine: m }));
@@ -833,8 +846,13 @@ impl Hub {
         self.db.projects().await
     }
 
-    pub fn publish_project(&self, p: &Project) {
-        self.publish(Outbound::All(HubToApp::Project { project: p.clone() }));
+    pub async fn publish_project(&self, id: ProjectId) {
+        let _newest_last = self.publishing.lock().await;
+        match self.db.project(id).await {
+            Ok(Some(project)) => self.publish(Outbound::All(HubToApp::Project { project })),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(project = %id, "couldn't tell apps about a project: {e:#}"),
+        }
     }
 
     pub async fn picks(&self) -> Vec<AgentPick> {
@@ -887,6 +905,7 @@ impl Hub {
                 rusqlite::params![agent.as_str(), corra_core::json(&settings)],
             )
         }).await?;
+        let _newest_last = self.publishing.lock().await;
         let picks = self.picks().await;
         self.publish(Outbound::All(HubToApp::Picks {
             picks: picks.clone(),

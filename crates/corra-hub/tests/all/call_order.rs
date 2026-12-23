@@ -184,3 +184,62 @@ async fn an_app_gets_the_snapshot_before_any_change_made_since() {
     }
     news.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_change_apps_hear_of_is_the_last_one_saved() {
+    let o = super::uploads::offline_computer().await;
+    let (hub, thread) = (o.hub, o.thread);
+    let mut apps = hub.subscribe();
+    let crowd: Vec<_> = (0..32)
+        .map(|_| {
+            tokio::spawn(async {
+                loop {
+                    std::hint::black_box((0..20_000).sum::<u64>());
+                    tokio::task::yield_now().await;
+                }
+            })
+        })
+        .collect();
+    for round in 0..50 {
+        let turn = format!("turn {round}");
+        let started = Event::TurnStarted {
+            turn: turn.clone(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        let completed = Event::TurnCompleted {
+            turn,
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+            session_lost: false,
+        };
+        let last = hub.db().thread(thread).await.unwrap().unwrap().last_seq;
+        let (reader, runner) = (hub.clone(), hub.clone());
+        let racing = [
+            tokio::spawn(async move {
+                reader.mark_seen(thread, last).await?;
+                reader.mark_unread(thread).await
+            }),
+            tokio::spawn(async move {
+                runner.append(thread, None, 1, started).await?;
+                runner.append(thread, None, 2, completed).await
+            }),
+        ];
+        for done in racing {
+            done.await.unwrap().unwrap();
+        }
+        let heard = std::iter::from_fn(|| apps.try_recv().ok())
+            .filter_map(|out| match &*out {
+                Outbound::All(HubToApp::Thread { thread }) => Some(thread.clone()),
+                _ => None,
+            })
+            .last();
+        assert_eq!(heard, hub.db().thread(thread).await.unwrap());
+    }
+    crowd.iter().for_each(|one| one.abort());
+}

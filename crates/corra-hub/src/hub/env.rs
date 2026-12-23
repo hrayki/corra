@@ -282,7 +282,7 @@ impl Hub {
                 })
                 .await?
             {
-                self.publish_project(&p);
+                self.publish_project(p.id).await;
             }
         }
         self.drop_lost_access().await

@@ -109,7 +109,7 @@ impl Hub {
             .await;
         match named {
             Ok(Some(t)) => {
-                self.publish_thread(&t);
+                self.publish_thread(t.id).await;
                 true
             }
             Ok(None) => false,

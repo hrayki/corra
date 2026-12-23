@@ -895,7 +895,7 @@ impl Hub {
             .await?;
         drop(one);
         if let Some(p) = &decided.project {
-            self.publish_project(p);
+            self.publish_project(p.id).await;
             self.reapply_setup(p.id).await;
         }
         self.carry_out(happened).await;

@@ -59,7 +59,7 @@ impl Hub {
             threads.insert(thread);
         }
         for thread in threads {
-            self.publish_queue(thread, self.queued(thread).await);
+            self.publish_queue(thread).await;
         }
     }
 
@@ -73,7 +73,9 @@ impl Hub {
             })
     }
 
-    pub(super) fn publish_queue(&self, thread: ThreadId, items: Vec<Queued>) {
+    pub(super) async fn publish_queue(&self, thread: ThreadId) {
+        let _newest_last = self.publishing.lock().await;
+        let items = self.queued(thread).await;
         self.publish(Outbound::Thread(thread, HubToApp::Queue { thread, items }));
     }
 
@@ -87,7 +89,7 @@ impl Hub {
             })
             .await?;
         if !items.is_empty() {
-            self.publish_queue(thread, vec![]);
+            self.publish_queue(thread).await;
         }
         Ok(items)
     }
@@ -122,21 +124,19 @@ impl Hub {
         let taken = self
             .db
             .write(move |tx| -> rusqlite::Result<_> {
-                let mut items = queue_of(tx, thread)?;
-                let Some(at) = items
-                    .iter()
-                    .position(|q| id.as_deref().is_none_or(|id| q.id == id))
+                let Some(item) = queue_of(tx, thread)?
+                    .into_iter()
+                    .find(|q| id.as_deref().is_none_or(|id| q.id == id))
                 else {
                     return Ok(None);
                 };
-                let item = items.remove(at);
                 let approved: Option<String> = tx.query_row(
                     "DELETE FROM queue WHERE thread = ?1 AND id = ?2 RETURNING approved",
                     params![thread.to_string(), item.id],
                     |r| r.get(0),
                 )?;
                 if take == Take::Away {
-                    return Ok(Some((item, None, items)));
+                    return Ok(Some((item, None)));
                 }
                 let approved = approved
                     .filter(|_| take == Take::ToSend)
@@ -150,13 +150,13 @@ impl Hub {
                     at: now_ms(),
                     approved,
                 };
-                Ok(Some((item, Some((delivery, d)), items)))
+                Ok(Some((item, Some((delivery, d)))))
             })
             .await?;
-        Ok(taken.map(|(item, delivery, items)| {
-            self.publish_queue(thread, items);
-            (item, delivery)
-        }))
+        if taken.is_some() {
+            self.publish_queue(thread).await;
+        }
+        Ok(taken)
     }
 
     pub async fn enqueue(
@@ -172,20 +172,19 @@ impl Hub {
             at: now_ms(),
             approved: None,
         };
-        let (item, items) = self
+        let item = self
             .db
             .write(move |tx| -> rusqlite::Result<_> {
                 d.store_queued(tx, &id, None)?;
-                let item = Queued {
+                Ok(Queued {
                     id,
                     input: d.input,
                     at: d.at,
                     waits_for: None,
-                };
-                Ok((item, queue_of(tx, thread)?))
+                })
             })
             .await?;
-        self.publish_queue(thread, items);
+        self.publish_queue(thread).await;
         Ok(item)
     }
 }
@@ -214,7 +213,7 @@ pub(super) enum Take {
 
 pub(super) enum Accepted {
     Duplicate(bool),
-    Queued(Vec<Queued>),
+    Queued,
     Now(String, Delivery, Option<String>),
 }
 
@@ -248,7 +247,7 @@ impl Delivery {
                 note_sent_by_thread(tx, thread, &id)?;
             }
             self.store_queued(tx, &id, waits_for)?;
-            Ok(Accepted::Queued(queue_of(tx, thread)?))
+            Ok(Accepted::Queued)
         } else {
             let id = message_id(client_id.as_deref());
             if by_thread {

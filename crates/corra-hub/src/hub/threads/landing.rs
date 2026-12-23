@@ -229,7 +229,7 @@ impl Hub {
                 .await?
                 .ok_or_else(|| anyhow!("no such thread"))?
                 .0;
-            self.publish_thread(&moved);
+            self.publish_thread(moved.id).await;
             *t = moved;
         }
         Ok(m)

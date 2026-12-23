@@ -127,7 +127,7 @@ impl Hub {
                     })
                     .await?
                 {
-                    self.publish_thread(&t);
+                    self.publish_thread(t.id).await;
                 }
             }
             return self.db.runner_seq(s.thread).await;
@@ -165,7 +165,7 @@ impl Hub {
             worktree: None,
         };
         self.db.insert_thread(&t).await?;
-        self.publish_thread(&t);
+        self.publish_thread(t.id).await;
         if let Some(notice) = notice {
             self.hub_notice(t.id, NoticeLevel::Info, notice).await;
         }
@@ -373,7 +373,7 @@ impl Hub {
             if moved && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Error) {
                 self.clear_stopping(thread);
             }
-            self.publish_thread(&t);
+            self.publish_thread(t.id).await;
         }
         if let Some(id) = event.message() {
             self.took(id).await;
@@ -809,12 +809,11 @@ impl Hub {
             } else {
                 w.insert(thread, after);
             }
+            if before != after {
+                self.publish(Outbound::All(working_message(thread, &after)));
+            }
             (before, after)
         };
-        if before == after {
-            return;
-        }
-        self.publish(Outbound::All(working_message(thread, &after)));
         if before.agents > 0
             && after.agents == 0
             && self.holds_finish(thread).await
