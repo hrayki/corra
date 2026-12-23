@@ -351,9 +351,16 @@ thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.
 the same limit windows as the sidebar's usage popover for the thread's agent or every agent, and Exa web search tools
 when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which keeps it a day in
 `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
-mode, picked per thread; Corra adds no approvals of its own. A thread's keys, env vars and tools are fixed when its
-process starts, and an idle thread restarts on the same session to pick up changes. A running turn that calls a tool the
-hub no longer has hears the current names instead.
+mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
+it can't check. On a machine Corra made, the runner allows it, so nothing asks there; on a paired computer it asks,
+unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's environment. A
+thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to
+pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
+
+A file an agent shares with `files.download` downloads through the hub. In a browser the browser takes it from there.
+Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
+progress and Cancel on the card. It opens only the kinds of file in its list, never a program or a shortcut, and a file
+already on that computer gets Open and Show in folder instead of Download.
 
 ### Access for a while
 
@@ -732,6 +739,7 @@ markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, sho
 styles, inline SVG, MathML, audio and video, so nothing an agent writes loads from another address. Typing, or pasting
 with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has focus goes to the composer. Paste
 follows the shortcut rather than the paste event, because a middle click on Linux also pastes the selected text.
+The margins beside the message box scroll the chat too (`Gutter.tsx`), by wheel and by middle click.
 Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking it if needed, before the
 message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths.
 The message is fixed when you send it: text and files you add while it uploads stay in the composer, and Stop during the

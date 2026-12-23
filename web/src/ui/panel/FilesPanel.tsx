@@ -7,7 +7,7 @@ import FolderIcon from 'lucide-solid/icons/folder'
 import Search from 'lucide-solid/icons/search'
 import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
-import { download, downloadStarting, startingIn, startingLabel } from '../../lib/download'
+import { cancelDownload, download, downloadStarting, progressLine, runningIn, startingIn, startingLabel } from '../../lib/download'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
@@ -42,7 +42,7 @@ function DownloadButton(props: { thread: string; path: string; name: string; lab
 
 function StartingDownloads(props: { thread: string }) {
   return (
-    <Show when={startingIn(props.thread).length}>
+    <Show when={startingIn(props.thread).length + runningIn(props.thread).length}>
       <div class="shrink-0 border-t border-line py-1.5">
         <For each={startingIn(props.thread)}>
           {(d) => (
@@ -50,6 +50,18 @@ function StartingDownloads(props: { thread: string }) {
               <Download size={13} class="pulse shrink-0 text-mute" />
               <span class="min-w-0 truncate">{d.name}</span>
               <span class="ml-auto shrink-0 text-mute">{startingLabel(props.thread)}</span>
+            </div>
+          )}
+        </For>
+        <For each={runningIn(props.thread)}>
+          {(d) => (
+            <div class="flex min-w-0 items-center gap-2 px-3 py-1 text-[12.5px]">
+              <Download size={13} class="shrink-0 text-mute" />
+              <span class="min-w-0 truncate">{d.name}</span>
+              <span class="num ml-auto shrink-0 text-mute">{progressLine(d)}</span>
+              <Btn small kind="ghost" onClick={() => cancelDownload(props.thread, d.id.slice(d.id.indexOf('\n') + 1))}>
+                Cancel
+              </Btn>
             </div>
           )}
         </For>

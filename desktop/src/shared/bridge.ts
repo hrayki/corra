@@ -63,6 +63,20 @@ export type NotifyPayload = {
   kind: "waiting" | "done" | "error";
 };
 
+export type DownloadStart = { id: string; url: string };
+
+export type Downloading = {
+  id: string;
+  status: "running" | "done" | "cancelled" | "failed" | "gone";
+  path: string;
+  name: string;
+  opens: boolean;
+  got: number;
+  size: number;
+};
+
+export type FileHere = { id: string } | { path: string };
+
 export type Invokes = {
   "corra:info": () => DesktopInfo;
   "corra:hubs:list": () => HubProfile[];
@@ -84,6 +98,12 @@ export type Invokes = {
   "corra:updates:state": () => UpdateState;
   "corra:updates:check": () => UpdateState;
   "corra:updates:install": () => UpdateState;
+  "corra:downloads:list": () => Downloading[];
+  "corra:downloads:start": (wanted: DownloadStart) => void;
+  "corra:downloads:cancel": (id: string) => void;
+  "corra:downloads:opens": (path: string) => boolean;
+  "corra:downloads:open": (file: FileHere) => string;
+  "corra:downloads:show": (file: FileHere) => string;
   "corra:windows:popout": (threadId: string) => boolean;
   "corra:windows:active-thread": (threadId: string | null) => boolean;
   "corra:windows:notify": (payload: NotifyPayload) => boolean;
@@ -96,6 +116,7 @@ export type Events = {
   "corra:local:connected": { pipe: number; up: boolean };
   "corra:local:changed": LocalState | null;
   "corra:updates:state": UpdateState;
+  "corra:downloads:changed": Downloading;
   "corra:navigate": string;
   "corra:omarchy:theme": OmarchyTheme | null;
 };
@@ -142,6 +163,15 @@ export type CorraDesktopApi = {
     check: Invoke<"corra:updates:check">;
     install: Invoke<"corra:updates:install">;
     onState: Listen<"corra:updates:state">;
+  };
+  downloads: {
+    list: Invoke<"corra:downloads:list">;
+    start: Invoke<"corra:downloads:start">;
+    cancel: Invoke<"corra:downloads:cancel">;
+    opens: Invoke<"corra:downloads:opens">;
+    open: Invoke<"corra:downloads:open">;
+    show: Invoke<"corra:downloads:show">;
+    onChanged: Listen<"corra:downloads:changed">;
   };
   windows: {
     popOutThread: Invoke<"corra:windows:popout">;
