@@ -1703,11 +1703,13 @@ impl Hub {
                                 if in_scope(&t, machine) {
                                     let clocks = corra_core::threads::clocks(c, id)?;
                                     let resume_at = corra_core::threads::resume_at(c, id)?;
+                                    let last_ts = corra_core::events::event_ts(c, id, t.last_seq)?;
                                     items.push(CopyItem::Thread {
                                         n,
                                         thread: t,
                                         clocks,
                                         resume_at,
+                                        last_ts,
                                     });
                                 } else {
                                     items.push(CopyItem::ThreadOut { n, thread: id });
@@ -1756,9 +1758,10 @@ impl Hub {
         tx: &mpsc::UnboundedSender<HubMsg>,
         thread: ThreadId,
         after: i64,
+        after_ts: Option<i64>,
     ) {
         let msg = if self.runner_copy(machine) {
-            match self.fetch(machine, thread, after).await {
+            match self.fetch(machine, thread, after, after_ts).await {
                 Ok(msg) => msg,
                 Err(e) => {
                     tracing::warn!(%machine, %thread, "couldn't fetch copied events: {e:#}");
@@ -1771,7 +1774,13 @@ impl Hub {
         tell(tx, msg);
     }
 
-    async fn fetch(&self, machine: MachineId, thread: ThreadId, after: i64) -> Result<HubMsg> {
+    async fn fetch(
+        &self,
+        machine: MachineId,
+        thread: ThreadId,
+        after: i64,
+        after_ts: Option<i64>,
+    ) -> Result<HubMsg> {
         self.db
             .read(move |c| -> rusqlite::Result<HubMsg> {
                 let Some(t) = corra_core::threads::thread(c, thread)? else {
@@ -1787,6 +1796,9 @@ impl Hub {
                         more: false,
                     });
                 }
+                let rewound = after_ts.is_some()
+                    && corra_core::events::event_ts(c, thread, after)? != after_ts;
+                let after = if rewound { 0 } else { after };
                 let start = if t.machine == Some(machine) {
                     after.saturating_add(1)
                 } else {

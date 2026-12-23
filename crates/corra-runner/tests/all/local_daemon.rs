@@ -1255,6 +1255,7 @@ async fn fetch_welcome_event(
             thread: hub_thread,
             clocks: BTreeMap::new(),
             resume_at: None,
+            last_ts: None,
         }],
         last: 1,
         more: false,

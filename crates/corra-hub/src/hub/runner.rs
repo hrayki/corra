@@ -1767,8 +1767,12 @@ impl Hub {
                 self.resolve_pending(machine, id, answer);
             }
             RunnerMsg::Pull { after } => self.copy_pull(machine, tx, after).await,
-            RunnerMsg::Fetch { thread, after } => {
-                self.copy_fetch(machine, tx, thread, after).await;
+            RunnerMsg::Fetch {
+                thread,
+                after,
+                after_ts,
+            } => {
+                self.copy_fetch(machine, tx, thread, after, after_ts).await;
             }
             RunnerMsg::Change { id, at, change } => {
                 self.copy_change(machine, tx, id, at, change).await;

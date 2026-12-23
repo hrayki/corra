@@ -32,6 +32,12 @@ impl Pending {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tail {
+    pub seq: i64,
+    pub ts: Option<i64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Pulled {
     pub seeded: Vec<ThreadId>,
@@ -253,6 +259,7 @@ fn apply_pulled_thread(
     thread: &Thread,
     clocks: &BTreeMap<String, String>,
     resume_at: Option<&str>,
+    last_ts: Option<i64>,
     out: &mut Pulled,
 ) -> rusqlite::Result<Option<Hlc>> {
     if seeded_thread(tx, thread.id)? {
@@ -268,8 +275,10 @@ fn apply_pulled_thread(
         out.seeded.push(thread.id);
     }
     let existing = corra_core::threads::thread(tx, thread.id)?;
+    let replaced = corra_core::events::event_ts(tx, thread.id, thread.last_seq)?
+        .is_some_and(|ts| last_ts.is_some_and(|last| last != ts));
     if let Some(existing) = &existing
-        && thread.last_seq < existing.last_seq
+        && (thread.last_seq < existing.last_seq || replaced)
     {
         out.rewound.push(thread.id);
     }
@@ -964,16 +973,26 @@ impl Copy {
         Ok(conn.execute("DELETE FROM outbox WHERE id = ?1", [id])? > 0)
     }
 
-    pub fn threads_needing_fetch(&self) -> Result<Vec<(ThreadId, i64)>> {
+    pub fn tail(&self, thread: ThreadId) -> Result<Tail> {
+        let conn = self.lock();
+        let seq = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )?;
+        let ts = corra_core::events::event_ts(&conn, thread, seq)?;
+        Ok(Tail { seq, ts })
+    }
+
+    pub fn threads_needing_fetch(&self) -> Result<Vec<ThreadId>> {
         let conn = self.lock();
         let rows = conn
             .prepare(
-                "SELECT t.id, COALESCE((SELECT MAX(e.seq) FROM events e WHERE e.thread = t.id), 0)
-                 FROM threads t
+                "SELECT t.id FROM threads t
                  WHERE t.last_seq > COALESCE((SELECT MAX(e.seq) FROM events e WHERE e.thread = t.id), 0)
                  ORDER BY t.updated_at, t.id",
             )?
-            .query_map([], |r| Ok((corra_core::uuid(r.get(0)?), r.get(1)?)))?
+            .query_map([], |r| Ok(corra_core::uuid(r.get(0)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -1080,9 +1099,11 @@ impl Copy {
                     thread,
                     clocks,
                     resume_at,
+                    last_ts,
                 } => {
+                    let resume_at = resume_at.as_deref();
                     if let Some(max) =
-                        apply_pulled_thread(&tx, thread, clocks, resume_at.as_deref(), &mut out)?
+                        apply_pulled_thread(&tx, thread, clocks, resume_at, *last_ts, &mut out)?
                     {
                         observed.push(max);
                     }
@@ -1156,6 +1177,9 @@ impl Copy {
         if !thread_in_copy(&tx, thread)? {
             tx.commit()?;
             return Ok(false);
+        }
+        if after == 0 || start <= after {
+            delete_events_past(&tx, thread, start - 1)?;
         }
         if start > after.saturating_add(1) {
             let id = thread.to_string();

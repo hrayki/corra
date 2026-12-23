@@ -107,6 +107,15 @@ pub fn insert_imported_events(
     Ok(fresh)
 }
 
+pub fn event_ts(c: &Connection, thread: ThreadId, seq: i64) -> rusqlite::Result<Option<i64>> {
+    c.query_row(
+        "SELECT ts FROM events WHERE thread = ?1 AND seq = ?2",
+        params![thread.to_string(), seq],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 pub fn delete_events_after(tx: &Transaction, thread: ThreadId, seq: i64) -> rusqlite::Result<()> {
     let deleted = tx.execute(
         "DELETE FROM events WHERE thread = ?1 AND seq > ?2",

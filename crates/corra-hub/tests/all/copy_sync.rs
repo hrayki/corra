@@ -178,7 +178,15 @@ async fn pull(ws: &mut Ws, after: i64) -> (Vec<CopyItem>, i64, bool) {
 }
 
 async fn fetch(ws: &mut Ws, thread: ThreadId, after: i64) -> (i64, Vec<CopiedEvent>, i64, bool) {
-    send(ws, &RunnerMsg::Fetch { thread, after }).await;
+    send(
+        ws,
+        &RunnerMsg::Fetch {
+            thread,
+            after,
+            after_ts: None,
+        },
+    )
+    .await;
     wait_for(ws, |m| {
         if let HubMsg::Fetched {
             start,

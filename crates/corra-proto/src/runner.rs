@@ -177,6 +177,8 @@ pub enum RunnerMsg {
     Fetch {
         thread: ThreadId,
         after: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_ts: Option<i64>,
     },
     Change {
         id: String,
@@ -194,6 +196,8 @@ pub enum CopyItem {
         clocks: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_ts: Option<i64>,
     },
     ThreadGone {
         n: i64,

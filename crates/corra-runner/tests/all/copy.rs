@@ -908,6 +908,12 @@ async fn random_offline_rounds_converge_on_both_sides() {
 
 #[tokio::test]
 async fn a_hub_rewind_drops_stale_copied_events_and_refetches_reused_seqs() {
+    for since in 1..=3 {
+        rewound_while_away(since).await;
+    }
+}
+
+async fn rewound_while_away(since: i64) {
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "rewound").await;
     for text in ["one", "two", "three", "four"] {
@@ -932,13 +938,24 @@ async fn a_hub_rewind_drops_stale_copied_events_and_refetches_reused_seqs() {
         .delete_events_after(thread.id, 2)
         .await
         .unwrap();
-    append_notice(&rig.hub, thread.id, "new three").await;
+    let mut said = vec!["one", "two"];
+    said.extend(
+        ["new three", "new four", "new five"]
+            .iter()
+            .take(since as usize),
+    );
+    for text in &said[2..] {
+        append_notice(&rig.hub, thread.id, text).await;
+    }
     let _ws = reconnect_round(&rig, &mut sync).await;
     let events = sync.copy().events(thread.id).unwrap();
-    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (1..=2 + since).collect::<Vec<_>>()
+    );
     assert_eq!(
         events.iter().map(|e| e.event.clone()).collect::<Vec<_>>(),
-        [notice("one"), notice("two"), notice("new three")]
+        said.iter().map(|text| notice(text)).collect::<Vec<_>>()
     );
 }
 
@@ -983,6 +1000,7 @@ fn a_rewind_drops_copied_event_blobs_past_the_new_last_seq() {
             thread: pulled,
             clocks: std::collections::BTreeMap::new(),
             resume_at: None,
+            last_ts: None,
         }],
         1,
         false,
@@ -1228,6 +1246,7 @@ fn an_ack_for_a_missing_thread_waits_until_the_copy_has_it() {
             thread: hub_thread,
             clocks: std::collections::BTreeMap::new(),
             resume_at: None,
+            last_ts: None,
         }],
         1,
         false,

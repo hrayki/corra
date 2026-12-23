@@ -6,7 +6,7 @@ use corra_core::threads::{Applied, ThreadChange};
 use corra_proto::runner::{CopiedEvent, CopyItem, RunnerMsg};
 use corra_proto::{Machine, MachineId, Project, StoredEvent, Thread, ThreadId};
 
-use super::store::{Copy, Pending, Pulled, QueuedSend};
+use super::store::{Copy, Pending, Pulled, QueuedSend, Tail};
 
 pub struct Sync {
     copy: Copy,
@@ -182,17 +182,25 @@ impl Sync {
             if self.fetching.contains_key(&thread) || !self.copy.is_thread(thread)? {
                 continue;
             }
-            self.fetching.insert(thread, 0);
-            msgs.push(RunnerMsg::Fetch { thread, after: 0 });
+            msgs.push(self.fetch(thread, Tail { seq: 0, ts: None }));
         }
-        for (thread, after) in self.copy.threads_needing_fetch()? {
+        for thread in self.copy.threads_needing_fetch()? {
             if self.fetching.contains_key(&thread) {
                 continue;
             }
-            self.fetching.insert(thread, after);
-            msgs.push(RunnerMsg::Fetch { thread, after });
+            let tail = self.copy.tail(thread)?;
+            msgs.push(self.fetch(thread, tail));
         }
         Ok(())
+    }
+
+    fn fetch(&mut self, thread: ThreadId, tail: Tail) -> RunnerMsg {
+        self.fetching.insert(thread, tail.seq);
+        RunnerMsg::Fetch {
+            thread,
+            after: tail.seq,
+            after_ts: tail.ts,
+        }
     }
 
     pub fn on_fetched(
@@ -216,12 +224,8 @@ impl Sync {
             return Ok(vec![]);
         }
         if more {
-            let next = self.copy.newest_seq(thread)?;
-            self.fetching.insert(thread, next);
-            return Ok(vec![RunnerMsg::Fetch {
-                thread,
-                after: next,
-            }]);
+            let tail = self.copy.tail(thread)?;
+            return Ok(vec![self.fetch(thread, tail)]);
         }
         self.fetching.remove(&thread);
         Ok(vec![])
