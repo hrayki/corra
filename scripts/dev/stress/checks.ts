@@ -4,6 +4,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Event } from "../../../web/src/proto/Event.ts";
 import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
 import type { InputPart } from "../../../web/src/proto/InputPart.ts";
+import type { Thread } from "../../../web/src/proto/Thread.ts";
+import type { State } from "../../../web/src/lib/model.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
 import { answerAll, openRequests, why } from "./actions.ts";
 import type { App } from "./app.ts";
@@ -683,7 +685,36 @@ function slim(e: StoredEvent): string {
   return e.kind === "session" ? e.kind : plain(e);
 }
 
+const MOVES = [
+  "turn_started",
+  "turn_completed",
+  "request",
+  "request_resolved",
+  "session",
+  "settings_changed",
+];
+
+function caughtUp(w: World, mine: State["threads"], real: Thread[]) {
+  const said = { ...mine };
+  w.db((db) => {
+    for (const t of real) {
+      const m = mine[t.id];
+      if (!m || m.last_seq >= t.last_seq) continue;
+      const later = all(
+        db,
+        "SELECT kind FROM events WHERE thread = ? AND seq > ?",
+        t.id,
+        m.last_seq,
+      );
+      if (later.length && !later.some((e) => MOVES.includes(e.kind)))
+        said[t.id] = { ...m, last_seq: t.last_seq, updated_at: t.updated_at };
+    }
+  });
+  return said;
+}
+
 function appDiffers(
+  w: World,
   app: App,
   snap: Snapshot,
   events: Map<string, StoredEvent[]>,
@@ -698,7 +729,12 @@ function appDiffers(
     ),
   );
   const out = [
-    ...differences("thread", s.threads, index(snap.threads), []),
+    ...differences(
+      "thread",
+      caughtUp(w, s.threads, snap.threads),
+      index(snap.threads),
+      [],
+    ),
     ...differences("machine", kept, index(snap.machines), LIVE),
     ...differences("project", s.projects, index(snap.projects), []),
   ];
@@ -763,7 +799,7 @@ async function checkApps(w: World) {
         ] as const;
       });
       found = apps.flatMap((a) =>
-        appDiffers(a, snap, events, queues).map((d) => `${a.name}: ${d}`),
+        appDiffers(w, a, snap, events, queues).map((d) => `${a.name}: ${d}`),
       );
       const rows = w.db((db) =>
         index(
