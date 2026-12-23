@@ -133,7 +133,7 @@ async fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> 
         ThreadStatus::Waiting
     );
     if let Some(s) = runner_said {
-        hub.runner_status(t.id, s).await.unwrap();
+        hub.set_thread_status(t.id, s).await.unwrap();
         assert_eq!(hub.db().thread(t.id).await.unwrap().unwrap().status, s);
     }
     hub.begin_shutdown();

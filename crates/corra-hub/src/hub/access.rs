@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::notes::{Note, When};
 use super::requests::RequestId;
-use super::runner::{Followed, follow_event};
+use super::runner::{Followed, NoAnswer, follow_event};
 use super::{Hub, Outbound};
 use crate::access::{Told, told};
 use crate::db::{append_in, machine_by_id, project_by_id, save_project};
@@ -1119,6 +1119,11 @@ impl Hub {
             if about_this {
                 text = Some(self.words(&g, placed.as_ref().map(drop)));
                 self.set_missed(&g.request, placed.is_err()).await?;
+                if let Err(e) = placed
+                    && matches!(e.downcast_ref(), Some(NoAnswer::Gone))
+                {
+                    return Err(e);
+                }
             } else if placed.is_ok() && g.missed {
                 self.there_now(&g, When::NextTurn).await?;
             }
