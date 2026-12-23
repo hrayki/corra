@@ -767,7 +767,7 @@ function appDiffers(
     }
     const turns = real.filter((e) => e.kind === "turn_completed").slice(-3);
     for (const t of turns)
-      if (t.seq > (mine[0]?.seq ?? 0) && !mine.some((e) => e.seq === t.seq))
+      if (!mine.some((e) => e.seq === t.seq))
         out.push(`${thread} lacks event ${t.seq}, the end of a recent turn`);
     if ((s.queues[thread]?.length ?? 0) > 0 && !queues.has(thread))
       out.push(`${thread} shows a queue that is empty`);

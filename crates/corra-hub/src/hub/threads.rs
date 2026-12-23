@@ -2073,6 +2073,7 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("fork failed"))?;
         self.publish_thread(n.id).await;
+        self.publish(Outbound::All(HubToApp::Reset { thread: n.id }));
         Ok(n)
     }
 

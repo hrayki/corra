@@ -1320,6 +1320,27 @@ async fn a_thread_with_an_open_question_waits_whatever_its_runner_says() {
 }
 
 #[tokio::test]
+async fn an_app_that_opens_a_fork_early_is_told_to_load_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, _rx) = idle_and_connected(dir.path()).await;
+    hub.db()
+        .modify_thread(thread, |t| {
+            t.session_id = Some("s1".into());
+            true
+        })
+        .await
+        .unwrap();
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    let done = turn_event(thread, "a", 2, Some(TurnOutcome::Completed));
+    report(&hub, machine, done).await;
+    let mut apps = hub.subscribe();
+    let fork = hub.fork_thread(thread, None).await.unwrap().id;
+    let told = std::iter::from_fn(|| apps.try_recv().ok())
+        .any(|out| matches!(&*out, Outbound::All(HubToApp::Reset { thread }) if *thread == fork));
+    assert!(told, "an app that opened the fork at once shows no history");
+}
+
+#[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
