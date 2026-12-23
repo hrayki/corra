@@ -110,7 +110,7 @@ function useView(get: () => HTMLElement | undefined) {
     if (!el) return
     const top = el.scrollTop
     const height = el.clientHeight
-    const cur = view()
+    const cur = untrack(view)
     if (cur.top !== top || cur.height !== height) setView({ top, height })
   }
   onMount(() => {
