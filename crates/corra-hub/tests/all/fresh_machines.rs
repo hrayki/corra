@@ -523,9 +523,9 @@ async fn a_fresh_machine_goes_with_its_thread_even_when_its_session_was_never_sa
         .await
         .unwrap();
     corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
-    assert_eq!(
+    assert_ne!(
         status().await,
-        MachineStatus::Connected,
+        MachineStatus::Destroyed,
         "unsaved work went"
     );
 

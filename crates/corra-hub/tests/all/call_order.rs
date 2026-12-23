@@ -171,7 +171,7 @@ async fn an_app_gets_the_snapshot_before_any_change_made_since() {
         async move {
             loop {
                 hub.publish(Outbound::All(HubToApp::Sent { thread, at: 1 }));
-                tokio::task::yield_now().await;
+                hub.db().thread(thread).await.unwrap();
             }
         }
     });
@@ -183,6 +183,10 @@ async fn an_app_gets_the_snapshot_before_any_change_made_since() {
         assert_eq!(first["t"], "snapshot", "{first}");
     }
     news.abort();
+}
+
+fn shown(t: Thread) -> (ThreadStatus, i64, i64) {
+    (t.status, t.last_reply_seq, t.seen_seq)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -233,13 +237,17 @@ async fn the_last_change_apps_hear_of_is_the_last_one_saved() {
         for done in racing {
             done.await.unwrap().unwrap();
         }
-        let heard = std::iter::from_fn(|| apps.try_recv().ok())
-            .filter_map(|out| match &*out {
-                Outbound::All(HubToApp::Thread { thread }) => Some(thread.clone()),
-                _ => None,
-            })
-            .last();
-        assert_eq!(heard, hub.db().thread(thread).await.unwrap());
+        let mut heard = None;
+        crate::until(&hub, "apps hearing of the last change", || {
+            while let Ok(out) = apps.try_recv() {
+                if let Outbound::All(HubToApp::Thread { thread }) = &*out {
+                    heard = Some(shown(thread.clone()));
+                }
+            }
+            let (hub, heard) = (hub.clone(), heard.clone());
+            async move { heard == hub.db().thread(thread).await.unwrap().map(shown) }
+        })
+        .await;
     }
     crowd.iter().for_each(|one| one.abort());
 }

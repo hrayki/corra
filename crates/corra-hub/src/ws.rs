@@ -308,62 +308,75 @@ fn spawn_writer(
     })
 }
 
-fn spawn_forwarder(
+struct Forwarder {
     hub: HubRef,
     client: Arc<Client>,
     subs: Arc<std::sync::Mutex<Watched>>,
     tx: AppTx,
-    mut sub: broadcast::Receiver<Arc<Outbound>>,
-    snapshot_sent: oneshot::Receiver<()>,
-) -> tokio::task::JoinHandle<bool> {
-    tokio::spawn(async move {
-        if snapshot_sent.await.is_err() {
-            return false;
-        }
-        loop {
-            match sub.recv().await {
-                Ok(out) => {
-                    let msg = match &*out {
-                        Outbound::SignedOut(s) if *s == client.session => return true,
-                        Outbound::SignedOut(_) => continue,
-                        Outbound::All(m) => m,
-                        Outbound::Notice(m) => {
-                            if !crate::notify::reaches(&hub, &client.device) {
-                                continue;
-                            }
-                            m
+}
+
+enum Passed {
+    On,
+    SignedOut,
+    Gone,
+}
+
+impl Forwarder {
+    fn spawn(
+        self,
+        mut news: broadcast::Receiver<Arc<Outbound>>,
+        mut snapshot_sent: oneshot::Receiver<()>,
+    ) -> tokio::task::JoinHandle<bool> {
+        tokio::spawn(async move {
+            let mut since = vec![];
+            loop {
+                tokio::select! {
+                    sent = &mut snapshot_sent => {
+                        if sent.is_err() {
+                            return false;
                         }
-                        Outbound::PhonePanels(m) => {
-                            if !hub.phone_panel_open_on(client.id) {
-                                continue;
-                            }
-                            m
-                        }
-                        Outbound::Session(s, m) => {
-                            if *s != client.session {
-                                continue;
-                            }
-                            m
-                        }
-                        Outbound::Thread(t, m) => {
-                            if !subs.lock().unwrap().threads.contains(t) {
-                                continue;
-                            }
-                            m
-                        }
-                    };
-                    if !tx.send(msg).await {
-                        return false;
+                        break;
                     }
-                }
-                Err(
-                    broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed,
-                ) => {
-                    return false;
+                    out = news.recv() => match out {
+                        Ok(out) => since.push(out),
+                        Err(_) => return false,
+                    },
                 }
             }
+            let mut since = since.into_iter();
+            loop {
+                let out = match since.next() {
+                    Some(out) => out,
+                    None => match news.recv().await {
+                        Ok(out) => out,
+                        Err(_) => return false,
+                    },
+                };
+                match self.pass(&out).await {
+                    Passed::On => {}
+                    Passed::SignedOut => return true,
+                    Passed::Gone => return false,
+                }
+            }
+        })
+    }
+
+    async fn pass(&self, out: &Outbound) -> Passed {
+        let (wanted, msg) = match out {
+            Outbound::SignedOut(s) if *s == self.client.session => return Passed::SignedOut,
+            Outbound::SignedOut(_) => return Passed::On,
+            Outbound::All(m) => (true, m),
+            Outbound::Notice(m) => (crate::notify::reaches(&self.hub, &self.client.device), m),
+            Outbound::PhonePanels(m) => (self.hub.phone_panel_open_on(self.client.id), m),
+            Outbound::Session(s, m) => (*s == self.client.session, m),
+            Outbound::Thread(t, m) => (self.subs.lock().unwrap().threads.contains(t), m),
+        };
+        if !wanted || self.tx.send(msg).await {
+            Passed::On
+        } else {
+            Passed::Gone
         }
-    })
+    }
 }
 
 async fn send_initial(hub: &HubRef, tx: &AppTx) -> Result<()> {
@@ -422,14 +435,13 @@ async fn app_loop(
     let subs: Arc<std::sync::Mutex<Watched>> = Default::default();
     let mut writer = spawn_writer(sink, ctrl_rx, data_rx, close_rx);
     let (snapshot_sent, after_snapshot) = oneshot::channel();
-    let mut forwarder = spawn_forwarder(
-        hub.clone(),
-        client.clone(),
-        subs.clone(),
-        tx.clone(),
-        sub,
-        after_snapshot,
-    );
+    let mut forwarder = Forwarder {
+        hub: hub.clone(),
+        client: client.clone(),
+        subs: subs.clone(),
+        tx: tx.clone(),
+    }
+    .spawn(sub, after_snapshot);
 
     let mut shutdown = hub.subscribe_shutdown();
     let mut signed_out = false;
