@@ -33,8 +33,8 @@ Agents connect to their model providers and anywhere else they choose.
 ## Telemetry
 
 Corra collects no usage data or crash reports. In your threads it also turns off telemetry in Claude Code, Codex and
-Antigravity, unless you turn it on in **Settings › Agents**. It doesn't in the short runs that title threads and list
-models, and it has no switch for OpenCode.
+Antigravity, unless you turn it on in **Settings › Agents**. Antigravity's own usage check has no such switch, and neither
+has OpenCode.
 
 ## Keys and logins
 
@@ -91,11 +91,8 @@ You can't pick fewer scopes, and `repo` covers every repo your account can reach
 Outside manager projects, a cloud machine's git goes through the hub, which allows only the repos of that machine's
 projects. Pushing to the default branch or a tag, and merging, wait for your yes unless the project's **Main and tags**
 setting allows them. Other branches, pull requests and new repos don't ask. Protect the branch on GitHub too, because
-this guard has gaps:
-
-- An agent can push a workflow to another branch. GitHub Actions may run it with the repo's secrets or let it write to
-  main.
-- After you change the default branch, the hub can guard the old one for a day.
+this guard has a gap: an agent can push a workflow to another branch, and GitHub Actions may run it with the repo's
+secrets or let it write to main.
 
 ## What an agent can reach
 
