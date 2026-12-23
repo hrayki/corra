@@ -286,7 +286,8 @@ export class App {
   }
 
   given(thread: string): string {
-    return JSON.stringify(this.state.restore[thread]?.parts ?? []);
+    const parts = (this.state.restore[thread]?.parts ?? []).flat();
+    return parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
   }
 
   close() {
