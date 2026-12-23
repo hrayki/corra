@@ -362,6 +362,15 @@ impl Hub {
         }
     }
 
+    pub(crate) async fn redeliver_untaken(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.deliveries().await {
+            let going = self.unhanded.lock().unwrap().contains_key(&id);
+            if !going && self.machine_of(d.thread).await == Some(machine) {
+                self.redeliver(id, d);
+            }
+        }
+    }
+
     pub async fn redeliver_unconnected(self: &Arc<Self>) {
         for (id, d) in self.deliveries().await {
             if !self

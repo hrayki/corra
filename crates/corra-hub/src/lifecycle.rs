@@ -478,6 +478,9 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) ->
     hub.publish_machine(m.id).await;
     let result = sleep_now(hub, m, &provider, &r, notice).await;
     hub.end_sleep(m.id).await;
+    if result.is_ok() {
+        hub.redeliver_untaken(m.id).await;
+    }
     result
 }
 
@@ -746,6 +749,9 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
         }
     }
     hub.end_sleep(m.id).await;
+    if !hub.runner_connected(m.id) {
+        hub.redeliver_untaken(m.id).await;
+    }
     true
 }
 
@@ -800,6 +806,9 @@ async fn retire_once(
     settle_threads(hub, machine, notice).await;
     hub.forget_activity(machine);
     hub.github_recheck().await;
+    if !hub.going_to_sleep(machine) {
+        hub.redeliver_untaken(machine).await;
+    }
     Ok(())
 }
 

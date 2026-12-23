@@ -870,6 +870,32 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
 }
 
 #[tokio::test]
+async fn a_message_its_machine_never_took_wakes_it_once_it_sleeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let t = thread(&hub, &p, m).await;
+    let mut dying = fresh_runner(&url, &token).await;
+    hub.send(t, text("water the plants"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(message_for(&mut dying, t).await, text("water the plants"));
+    drop(dying);
+    until("the runner gone", async || !hub.runner_connected(m)).await;
+
+    fake.nap.notify_one();
+    corra_hub::lifecycle::sleep_machine(&hub, m, None)
+        .await
+        .unwrap();
+    fake.asked_to_wake().await;
+    let token = fake.wakes().await;
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("water the plants"));
+}
+
+#[tokio::test]
 async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
