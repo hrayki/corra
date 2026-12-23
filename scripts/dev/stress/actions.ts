@@ -341,10 +341,13 @@ const unqueue: Act = async (w, r, app) => {
 const takeBack: Act = async (w, r, app, step) => {
   const t = some(app, r);
   if (!t || !app.atHub) return "no thread, or no hub to lose";
-  const link = app.desktop ? w.computer.link : app.link;
-  if (link.refuses || link.stalled.size) return "its link is in trouble";
-  link.refuses = true;
-  link.cut();
+  const links = app.desktop ? [w.computer.link, app.link] : [app.link];
+  if (links.some((l) => l.refuses || l.stalled.size))
+    return "its link is in trouble";
+  for (const l of links) {
+    l.refuses = true;
+    l.cut();
+  }
   try {
     await until("the app to lose the hub", 10_000, () => !app.atHub);
     const n = w.ledger.messages.length;
@@ -360,7 +363,7 @@ const takeBack: Act = async (w, r, app, step) => {
     w.ledger.count(`taken back in a ${app.desktop ? "window" : "browser"}`);
     return `took back ${m.mark} from ${t.id.slice(-6)}`;
   } finally {
-    link.heal();
+    for (const l of links) l.heal();
   }
 };
 

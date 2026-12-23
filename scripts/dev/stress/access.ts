@@ -225,7 +225,10 @@ export function checkAnswers(
         e.id === a.request &&
         e.response.type !== "cancelled",
     );
-    if (answers.length !== 1)
+    const rewound = w.ledger.reasons.some(
+      (x) => x.thread === a.thread && x.why === "rewound",
+    );
+    if (answers.length > 1 || (!answers.length && !rewound))
       tell(`it shows ${answers.length} answers, and one was given`);
     const kind = a.response.type === "deny" ? "deny" : "allow";
     const told = heard(events, TOLD[kind], a.label);
