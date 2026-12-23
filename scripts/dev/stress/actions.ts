@@ -180,11 +180,16 @@ const reopen: Act = async (_w, r, app) => {
 };
 
 export async function remove(w: World, app: App, thread: string) {
+  const nested = w.watch
+    .threads()
+    .filter((t) => t.nested && t.started_by === thread)
+    .map((t) => t.id);
+  for (const id of nested) w.ledger.excuse(id, "deleted with its parent");
   await excusing(w, thread, "deleted", async () => {
     await app.call({ op: "update_thread", thread, hidden: true });
     await app.call({ op: "delete_thread", thread });
   });
-  w.ledger.deleted.add(thread);
+  for (const id of [thread, ...nested]) w.ledger.deleted.add(id);
 }
 
 const erase: Act = async (w, r, app) => {
