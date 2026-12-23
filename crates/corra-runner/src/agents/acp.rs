@@ -680,9 +680,10 @@ struct State {
 
 impl State {
     fn noted(&mut self, note: Option<String>) {
-        if note.is_some() {
-            self.note = note;
-        }
+        self.note = match (self.note.take(), note) {
+            (Some(held), Some(new)) if held != new => Some(format!("{held}\n{new}")),
+            (held, new) => new.or(held),
+        };
     }
 
     fn new(ctx: &SessionCtx, agent: &'static dyn AcpAgent, servers: &[Value]) -> State {

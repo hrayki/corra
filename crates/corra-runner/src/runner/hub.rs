@@ -112,7 +112,7 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
                     .max_message_size(Some(MAX_MESSAGE))
                     .max_frame_size(Some(MAX_MESSAGE)),
             ),
-            false,
+            true,
             Some(crate::tls::hub_ws_connector()),
         ),
     )

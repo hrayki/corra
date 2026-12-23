@@ -2,6 +2,8 @@ use super::*;
 
 const LONG: Duration = Duration::from_secs(60);
 
+type Setup = fn(&Place, &Pulls);
+
 struct Place {
     dir: tempfile::TempDir,
 }
@@ -131,7 +133,6 @@ async fn a_message_finds_the_branch_moved_to_what_others_pushed() {
 
 #[tokio::test]
 async fn a_branch_corra_must_not_move_stays_and_the_agent_hears_why() {
-    type Setup = fn(&Place, &Pulls);
     let cases: [(&str, bool, Setup, &str); 8] = [
         (
             "changed",
@@ -212,20 +213,20 @@ async fn a_branch_corra_must_not_move_stays_and_the_agent_hears_why() {
 
 #[tokio::test]
 async fn nothing_moves_and_nothing_is_said_without_a_branch_behind_its_upstream() {
-    let cases: [(&str, fn(&Place)); 4] = [
-        ("detached", |p| {
+    let cases: [(&str, Setup); 4] = [
+        ("detached", |p, _| {
             sh(&p.app(), &["checkout", "-q", "--detach"]);
         }),
-        ("no upstream", |p| {
+        ("no upstream", |p, _| {
             sh(&p.app(), &["branch", "--unset-upstream"]);
         }),
-        ("a local upstream", |p| {
+        ("a local upstream", |p, _| {
             sh(
                 &p.app(),
                 &["checkout", "-q", "-b", "topic", "--track", "main"],
             );
         }),
-        ("a deleted upstream", |p| {
+        ("a deleted upstream", |p, _| {
             sh(&p.app(), &["config", "fetch.prune", "true"]);
             sh(&p.teammate(), &["push", "-q", "origin", "HEAD:topic"]);
             sh(&p.app(), &["fetch", "-q"]);
@@ -235,10 +236,10 @@ async fn nothing_moves_and_nothing_is_said_without_a_branch_behind_its_upstream(
     ];
     for (name, setup) in cases {
         let place = Place::new();
-        setup(&place);
+        let pulls = pulls();
+        setup(&place, &pulls);
         place.push("b.txt", "theirs\n");
         let before = place.head();
-        let pulls = pulls();
         let (thread, _) = place.joins(&pulls, true);
         assert_eq!(hears(&pulls, thread).await, None, "{name}");
         assert_eq!(place.head(), before, "{name}");
@@ -329,11 +330,59 @@ async fn a_fetch_that_hangs_lets_the_turn_go_and_finishes_by_itself() {
 }
 
 #[tokio::test]
+async fn a_refused_fetch_through_the_proxy_names_its_thread_and_the_turn_goes_on() {
+    let place = Place::new();
+    let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let hub = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let header = |name: &str| {
+            let value = req.headers().get(name)?;
+            Some(value.to_str().ok()?.to_string())
+        };
+        tx.send((header("x-corra-thread"), header("authorization")))
+            .unwrap();
+        async { axum::http::StatusCode::FORBIDDEN }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_url = format!("http://{}", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move { axum::serve(listener, hub).await });
+    let token = crate::git_proxy::Token::new("cg_live".to_string().into());
+    let proxy = crate::git_proxy::GitProxy::start(hub_url.clone(), token)
+        .await
+        .unwrap();
+    let origin = format!("{hub_url}/git/acme/app.git");
+    sh(&place.app(), &["remote", "set-url", "origin", &origin]);
+
+    let pulls = Pulls::new(&hub_url, Some(proxy.url()), LONG);
+    let (thread, _) = place.joins(&pulls, true);
+    assert_eq!(hears(&pulls, thread).await, None);
+    assert_eq!(
+        asked.recv().await.unwrap(),
+        (Some(thread.to_string()), Some("Bearer cg_live".to_string()))
+    );
+    served.abort();
+}
+
+#[tokio::test]
 async fn two_threads_that_start_together_share_one_pull() {
     let place = Place::new();
     place.push("b.txt", "theirs\n");
     let pulls = pulls();
     let ((a, _), (b, _)) = (place.joins(&pulls, true), place.joins(&pulls, true));
+    let (a, b) = tokio::join!(hears(&pulls, a), hears(&pulls, b));
+    assert_eq!([&a, &b].into_iter().flatten().count(), 1, "{a:?} {b:?}");
+    assert_eq!(place.read("b.txt"), "theirs\n");
+}
+
+#[tokio::test]
+async fn two_idle_threads_shown_as_running_before_their_pull_dont_hold_each_other_back() {
+    let place = Place::new();
+    place.push("b.txt", "theirs\n");
+    let pulls = pulls();
+    let ((a, _), (b, _)) = (place.joins(&pulls, true), place.joins(&pulls, true));
+    for thread in [a, b] {
+        assert!(pulls.starts_turn(thread));
+        pulls.in_turn(thread, true);
+    }
     let (a, b) = tokio::join!(hears(&pulls, a), hears(&pulls, b));
     assert_eq!([&a, &b].into_iter().flatten().count(), 1, "{a:?} {b:?}");
     assert_eq!(place.read("b.txt"), "theirs\n");

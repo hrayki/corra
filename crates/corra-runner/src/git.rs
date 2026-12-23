@@ -58,6 +58,11 @@ pub struct Standing {
 }
 
 pub async fn standing(repo: &Path) -> Option<Standing> {
+    let ahead_behind = ["rev-list", "--count", "--left-right", "HEAD...@{upstream}"];
+    let counts = git(repo, &ahead_behind, &[]).await.ok()?;
+    if counts.ends_with("\t0") {
+        return None;
+    }
     let args = [
         "status",
         "--porcelain=v2",

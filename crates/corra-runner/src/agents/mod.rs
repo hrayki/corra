@@ -614,8 +614,8 @@ async fn begin_turn(
     out: &session::Out,
 ) -> Option<String> {
     let told = pulls.begin(thread, input).await?;
-    if told.news {
-        out.notice(NoticeLevel::Info, told.text.clone());
+    if let Some(news) = told.news {
+        out.notice(NoticeLevel::Info, news);
     }
     Some(format!("{NOTE}{}", told.text))
 }

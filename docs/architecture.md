@@ -80,8 +80,9 @@ own native driver; Antigravity and OpenCode share the ACP driver in `agents/acp/
 through `AcpAgent` in their own file or folder. All three drivers report turns, approvals, background work and output
 through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks
 to the hub and `desktop.rs` to Desktop's local socket; a message from either reaches a session by one path,
-`commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup and `skills.rs` the shared skills; `paths.rs`
-names the places the runner keeps files. Every event waits in one queue (`runner/log.rs`) until the hub acks it, and the
+`commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup, `pull.rs` keeps its repos up to date and
+`skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every event waits in one
+queue (`runner/log.rs`) until the hub acks it, and the
 hub gets each event from it until then. A runner Desktop uses keeps that queue in `copy.db` (`copy/`), a copy of the
 hub's data that is the laptop's only thread store: its own threads, the last three turns of other open threads, and
 every project and machine, kept in step with the hub's change log. Each hub the laptop pairs with has its own copy,
@@ -229,6 +230,29 @@ config, and on a paired computer the user's global one, win where they name the 
 env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR` too. Tools install again when they change, and the script runs again
 when it changes or on **Run again**, so it has to be safe to run twice. The project page shows the last setup's log, and
 threads show when it failed.
+
+The runner keeps those clones up to date by itself (`crates/corra-runner/src/pull.rs`). Before a turn that a message
+starts, it runs `git fetch origin` in each of the project's repos in the thread's folder, side by side with the rest of
+the turn's start. A repo it fetched within the last minute isn't fetched again, and threads that start together share
+one fetch. The turn waits at most three seconds for a fetch; a slower one finishes by itself, and one that fails is only
+logged. The hub's own turns fetch nothing: compaction, reminders, notes about other threads and continuing after a usage
+limit (`corra_core::notes::is_message` tells them apart). A repo that left the project isn't fetched.
+
+Then the runner fast-forwards the checked-out branch, only on a machine Corra made, and only when its upstream on
+`origin` has commits it lacks and it has none of its own, no tracked file is changed, no rebase, merge, cherry-pick,
+revert or bisect is in progress, and no other thread has a turn running in the folder. It never merges, rebases, stashes
+or switches branches, runs no git hooks, leaves submodules alone, and gives up when a file git doesn't track or ignores
+is in the way. On a paired computer it only fetches. Moves happen one at a time on a machine, after the checkpoint of
+the turn before, and each idle thread in the folder gets a new checkpoint to compare its next turn with, so what Corra
+pulled never counts as an agent's change. The move is in the repo's reflog as `corra pull`. A rewind reads it there and
+keeps what was pulled: a file both the agent and a pull changed goes back to how it was after the pull.
+
+The agent hears about it in one line that starts with `[corra]`, in a text block of its own before the message: what
+moved, with the number of commits and the old and new hash, or how far a branch is behind and why Corra left it there.
+It says nothing when a branch is up to date. The timeline shows the line as a notice, once until it changes, and the
+turn's own input stays what the user wrote. Antigravity and OpenCode get the block marked for the assistant only; since
+OpenCode 1 reads a slash command from all of a prompt's text, a line for these two waits for the next message that isn't
+a command.
 
 Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
 into the home folder. The first time a runner connects, it removes what that kit left, once (`cleanup.rs`, versioned in
@@ -744,9 +768,10 @@ runner adds it to the tool call's event when the call completes, so the hub coun
 `threads.start` starts one thread, or up to 12 at once that work in parallel, each with any agent, model and effort. A
 new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in
 its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
-folder, made from the last commit on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so
-the caller's working copy stays as it was, or run on a fresh temporary machine. By default a new thread is an ordinary
-thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
+folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
+stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
+commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
+is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, while both are
 open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
 hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
 default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the

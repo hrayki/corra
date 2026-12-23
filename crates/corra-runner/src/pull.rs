@@ -23,16 +23,23 @@ pub struct Workplace {
     pub ours: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Starting,
+    InTurn,
+}
+
 struct Thread {
     at: Workplace,
-    in_turn: bool,
-    told: Option<String>,
+    phase: Phase,
+    told: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Told {
     pub text: String,
-    pub news: bool,
+    pub news: Option<String>,
 }
 
 #[derive(Clone)]
@@ -89,8 +96,8 @@ impl Pulls {
         }
         let joined = Thread {
             at,
-            in_turn: false,
-            told: None,
+            phase: Phase::Idle,
+            told: vec![],
         };
         self.threads.lock().unwrap().insert(thread, joined);
     }
@@ -107,19 +114,26 @@ impl Pulls {
 
     pub fn in_turn(&self, thread: ThreadId, now: bool) {
         if let Some(t) = self.threads.lock().unwrap().get_mut(&thread) {
-            t.in_turn = now;
+            t.phase = match (now, t.phase) {
+                (false, _) => Phase::Idle,
+                (true, Phase::Starting) => Phase::Starting,
+                (true, Phase::Idle | Phase::InTurn) => Phase::InTurn,
+            };
         }
     }
 
     pub fn starts_turn(&self, thread: ThreadId) -> bool {
-        let threads = self.threads.lock().unwrap();
-        threads.get(&thread).is_some_and(|t| !t.in_turn)
+        let mut threads = self.threads.lock().unwrap();
+        let idle = threads.get_mut(&thread).filter(|t| t.phase == Phase::Idle);
+        idle.map(|t| t.phase = Phase::Starting).is_some()
     }
 
     pub async fn begin(&self, thread: ThreadId, input: &[InputPart]) -> Option<Told> {
         let (root, repos, ours) = {
-            let threads = self.threads.lock().unwrap();
-            let at = &threads.get(&thread)?.at;
+            let mut threads = self.threads.lock().unwrap();
+            let t = threads.get_mut(&thread)?;
+            t.phase = Phase::Starting;
+            let at = &t.at;
             (at.root.clone(), at.repos.clone(), at.ours)
         };
         let found = if is_message(&typed(input)) {
@@ -139,11 +153,18 @@ impl Pulls {
         }
         let mut threads = self.threads.lock().unwrap();
         let t = threads.get_mut(&thread)?;
-        t.in_turn = true;
-        let text = (!lines.is_empty()).then(|| lines.join(" "));
-        let news = t.told != text;
-        t.told.clone_from(&text);
-        text.map(|text| Told { text, news })
+        t.phase = Phase::InTurn;
+        let new: Vec<&str> = lines
+            .iter()
+            .filter(|l| !t.told.contains(l))
+            .map(String::as_str)
+            .collect();
+        let told = (!lines.is_empty()).then(|| Told {
+            text: lines.join(" "),
+            news: (!new.is_empty()).then(|| new.join(" ")),
+        });
+        t.told = lines;
+        told
     }
 
     pub async fn refresh(&self, root: &Path, repos: &[Repo]) {
@@ -258,7 +279,7 @@ impl Pulls {
         let threads = self.threads.lock().unwrap();
         threads
             .iter()
-            .any(|(id, t)| *id != thread && t.in_turn && shares(&t.at.root, repo))
+            .any(|(id, t)| *id != thread && t.phase == Phase::InTurn && shares(&t.at.root, repo))
     }
 
     async fn baselines_of(&self, repo: &Path) -> Vec<(String, OwnedMutexGuard<Checkpoints>)> {

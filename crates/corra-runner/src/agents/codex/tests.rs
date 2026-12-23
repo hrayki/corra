@@ -855,9 +855,11 @@ async fn codex_reads_corras_note_before_the_message_and_the_turn_shows_only_the_
     let input = &logged(&log, "turn/start")[0]["params"]["input"];
     assert_eq!(input[0]["text"], "[corra] Corra pulled.");
     assert_eq!(input[1]["text"], "second");
-    let shown = events.iter().filter_map(|e| match e {
-        AgentOut::Event(Event::TurnStarted { input, .. }) => Some(corra_core::find::typed(input)),
-        _ => None,
+    let shown = events.iter().filter_map(|e| {
+        let AgentOut::Event(Event::TurnStarted { input, .. }) = e else {
+            return None;
+        };
+        Some(corra_core::find::typed(input))
     });
     assert_eq!(shown.collect::<Vec<_>>(), ["/compact", "second"]);
 }

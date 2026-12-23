@@ -212,6 +212,7 @@ function textOf(m) {
   return (c || [])
     .filter((p) => p.type === "text")
     .map((p) => p.text)
+    .filter((t, i, all) => i || all.length < 2 || !t.startsWith("[corra] "))
     .join("\n");
 }
 

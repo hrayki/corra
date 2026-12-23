@@ -570,8 +570,9 @@ async fn a_note_goes_before_the_message_as_not_the_users_and_waits_out_a_slash_c
     agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
     drain(&mut rx, ended).await;
     let note = Some("[corra] Corra pulled.".to_string());
+    let left = Some("[corra] Corra left it.".to_string());
     let mut asked = vec![];
-    for (text, note) in [("/review it", note), ("go on", None), ("more", None)] {
+    for (text, note) in [("/review it", note), ("go on", left), ("more", None)] {
         cmd.send(SessionCmd::Send {
             id: corra_proto::message_id(None),
             input: vec![InputPart::Text { text: text.into() }],
@@ -589,7 +590,7 @@ async fn a_note_goes_before_the_message_as_not_the_users_and_waits_out_a_slash_c
         [
             json!([{ "type": "text", "text": "/review it" }]),
             json!([
-                { "type": "text", "text": "[corra] Corra pulled.", "annotations": { "audience": ["assistant"] } },
+                { "type": "text", "text": "[corra] Corra pulled.\n[corra] Corra left it.", "annotations": { "audience": ["assistant"] } },
                 { "type": "text", "text": "go on" },
             ]),
             json!([{ "type": "text", "text": "more" }]),

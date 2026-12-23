@@ -119,7 +119,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
                 "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine." },
                 "model": { "type": "string" },
                 "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS },
-                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
+                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
                 "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
                 "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
                 "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
