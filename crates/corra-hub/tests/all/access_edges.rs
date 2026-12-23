@@ -372,6 +372,7 @@ async fn after_a_crash(
     let (hub, _) = serve(copy.path()).await;
     let runner = attach(&hub, r.cloud).await;
     hub.end_due_access(now_ms()).await.unwrap();
+    hub.redeliver_left().await;
     (hub, copy, runner)
 }
 
