@@ -619,7 +619,7 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute_batch(
-        "INSERT INTO access_refusals (thread, thing, nth) SELECT thread, 'env:REFUSED', 1 FROM access_grants;
+        "INSERT INTO access_refusals (project, thread, thing, nth) SELECT t.project, t.id, 'env:REFUSED', 1 FROM access_grants g JOIN threads t ON t.id = g.thread;
          INSERT INTO access_wrote (thread, nth) SELECT thread, 2 FROM access_grants;
          INSERT INTO access_threads (thread, request) SELECT thread, request FROM access_grants;
          INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)

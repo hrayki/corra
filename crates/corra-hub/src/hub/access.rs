@@ -44,7 +44,8 @@ const WAITING: &str =
     "SELECT a.id, a.thread, a.input FROM approvals a WHERE a.action = 'access.request'";
 const FAMILY: &str = "WITH RECURSIVE
    up(id) AS (SELECT ?1 UNION SELECT t.started_by FROM threads t JOIN up ON t.id = up.id WHERE t.started_by IS NOT NULL),
-   family(id) AS (SELECT id FROM up UNION SELECT t.id FROM threads t JOIN family f ON t.started_by = f.id)";
+   family(id) AS (SELECT id FROM up UNION SELECT t.id FROM threads t JOIN family f ON t.started_by = f.id),
+   own(project) AS (SELECT project FROM threads WHERE id = ?1)";
 const NEXT_NTH: &str = "(SELECT 1 + max((SELECT coalesce(max(nth), 0) FROM access_refusals), (SELECT coalesce(max(nth), 0) FROM access_wrote)))";
 const LOST_BY_PROJECT: &str = "g.always = 1 AND EXISTS (
    SELECT 1 FROM json_each(g.ask, '$.things') x JOIN projects p ON p.id = t.project
@@ -255,6 +256,18 @@ fn close_waiting(
     Ok(())
 }
 
+pub(super) fn note_user_wrote(c: &Connection, thread: ThreadId) -> rusqlite::Result<()> {
+    let thread = thread.to_string();
+    c.execute(
+        &format!(
+            "INSERT OR REPLACE INTO access_wrote (thread, nth) SELECT id, {NEXT_NTH} FROM threads WHERE id = ?1"
+        ),
+        [&thread],
+    )?;
+    c.execute("DELETE FROM access_refusals WHERE thread = ?1", [&thread])
+        .map(drop)
+}
+
 fn refuse(
     c: &mut Transaction,
     h: &mut Happened,
@@ -263,7 +276,8 @@ fn refuse(
 ) -> Result<()> {
     c.execute(
         &format!(
-            "INSERT OR REPLACE INTO access_refusals (thread, thing, nth) SELECT ?1, value, {NEXT_NTH} FROM json_each(?2)"
+            "INSERT OR REPLACE INTO access_refusals (project, thread, thing, nth)
+               SELECT t.project, t.id, x.value, {NEXT_NTH} FROM threads t, json_each(?2) x WHERE t.id = ?1"
         ),
         [
             by.to_string(),
@@ -272,10 +286,11 @@ fn refuse(
     )?;
     let waiting = c
         .prepare(&format!(
-            "{FAMILY} {WAITING} AND a.thread IN (SELECT id FROM family)"
+            "{FAMILY} {WAITING} AND (a.thread IN (SELECT id FROM family)
+               OR a.thread IN (SELECT id FROM threads WHERE project IN (SELECT project FROM own)))"
         ))?
         .query_map([by.to_string()], row_waiting)?
-        .readable("what a thread and its helpers ask for")?;
+        .readable("what a project and a thread's helpers ask for")?;
     for w in waiting {
         let no: Vec<AccessThing> = w
             .ask
@@ -536,6 +551,37 @@ impl Hub {
         Ok(lent.then_some(request))
     }
 
+    pub async fn closed_to(&self, reader: &Thread) -> Result<BTreeSet<ThreadId>> {
+        let reader = reader.clone();
+        self.db
+            .read(move |c| {
+                let lent: Vec<(ThreadId, Option<MachineId>, Option<ThreadId>, String)> = c
+                    .prepare(
+                        "SELECT t.id, t.machine, t.started_by, a.request FROM access_threads a JOIN threads t ON t.id = a.thread",
+                    )?
+                    .query_map([], |r| {
+                        Ok((uuid(r.get(0)?), opt_uuid(r.get(1)?), opt_uuid(r.get(2)?), r.get(3)?))
+                    })?
+                    .readable("the threads started on lent computers")?;
+                let visits = lent.iter().any(|(t, ..)| *t == reader.id);
+                let live: Vec<String> = live_in(c, reader.id)?
+                    .into_iter()
+                    .map(|g| g.request)
+                    .collect();
+                Ok::<_, rusqlite::Error>(
+                    lent.into_iter()
+                        .filter(|(t, machine, by, request)| {
+                            let lives_there = !visits && machine.is_some() && *machine == reader.machine;
+                            let lent_now = *by == Some(reader.id) && live.contains(request);
+                            *t != reader.id && !lives_there && !lent_now
+                        })
+                        .map(|(t, ..)| t)
+                        .collect(),
+                )
+            })
+            .await
+    }
+
     pub async fn started_under(&self, thread: ThreadId) -> Result<Option<String>> {
         self.db
             .read(move |c| {
@@ -666,17 +712,7 @@ impl Hub {
     }
 
     pub async fn user_wrote(&self, thread: ThreadId) -> Result<()> {
-        self.db
-            .write(move |c| {
-                let thread = thread.to_string();
-                c.execute(
-                    &format!("INSERT OR REPLACE INTO access_wrote (thread, nth) SELECT id, {NEXT_NTH} FROM threads WHERE id = ?1"),
-                    [&thread],
-                )?;
-                c.execute("DELETE FROM access_refusals WHERE thread = ?1", [&thread])
-                    .map(drop)
-            })
-            .await
+        self.db.write(move |c| note_user_wrote(c, thread)).await
     }
 
     async fn refused_before(
@@ -688,7 +724,8 @@ impl Hub {
             .db
             .read(move |c| {
                 c.prepare(&format!(
-                    "{FAMILY} SELECT thing FROM access_refusals WHERE thread IN (SELECT id FROM family)
+                    "{FAMILY} SELECT thing FROM access_refusals
+                      WHERE (thread IN (SELECT id FROM family) OR project IN (SELECT project FROM own))
                        AND nth > coalesce((SELECT nth FROM access_wrote WHERE thread = ?1), 0)"
                 ))?
                 .query_map([thread.to_string()], |r| r.get(0))?
@@ -869,11 +906,10 @@ impl Hub {
     }
 
     async fn carry_out(self: &Arc<Self>, h: Happened) -> Vec<tokio::task::JoinHandle<()>> {
-        if h.ended > 0 {
-            match self.access_ends().await {
-                Ok(n) => crate::storage::note_access_ends(n),
-                Err(e) => tracing::warn!("couldn't count the access that ended: {e:#}"),
-            }
+        if h.ended > 0
+            && let Err(e) = self.count_access_ends().await
+        {
+            tracing::warn!("couldn't count the access that ended: {e:#}");
         }
         let files = h
             .files
@@ -988,7 +1024,7 @@ impl Hub {
         let hub = self.me()?;
         match self.ask_runner(machine, RunnerRequest::EndAccess { file }) {
             Ok((id, deleted)) => Some(tokio::spawn(async move {
-                if tokio::time::timeout(Duration::from_secs(10), deleted)
+                if tokio::time::timeout(crate::lifecycle::REMOVAL_WAIT, deleted)
                     .await
                     .is_err()
                 {
@@ -1201,6 +1237,18 @@ impl Hub {
         Ok(())
     }
 
+    pub(super) async fn keep_visit_limits(&self, from: ThreadId, fork: ThreadId) -> Result<()> {
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO access_threads (thread, request) SELECT ?2, request FROM access_threads WHERE thread = ?1",
+                    [from.to_string(), fork.to_string()],
+                )
+                .map(drop)
+            })
+            .await
+    }
+
     pub(super) async fn leave_access_behind(&self, fork: ThreadId) -> Result<()> {
         let allowed: Vec<String> = self
             .db
@@ -1270,6 +1318,11 @@ impl Hub {
         self.db
             .read(|c| c.query_row("SELECT access_ends FROM hub", [], |r| r.get(0)))
             .await
+    }
+
+    pub async fn count_access_ends(&self) -> Result<()> {
+        self.store.note_access_ends(self.access_ends().await?);
+        Ok(())
     }
 
     pub async fn end_all_if_behind(self: &Arc<Self>, seen: i64) -> Result<bool> {

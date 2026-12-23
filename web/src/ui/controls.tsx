@@ -9,6 +9,7 @@ export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
 
 type BtnProps = {
   kind?: BtnKind
+  free?: boolean
   type?: 'button' | 'submit'
   small?: boolean
   disabled?: boolean
@@ -26,6 +27,7 @@ export function Btn(props: BtnProps) {
       type={props.type ?? 'button'}
       title={props.title}
       disabled={props.disabled}
+      data-free={props.free ? '' : undefined}
       onClick={props.onClick}
       class={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-40 ${
         props.small ? 'h-7 px-2.5 text-[12.5px]' : 'h-8 px-3 text-[13px]'

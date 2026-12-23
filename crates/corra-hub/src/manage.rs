@@ -251,13 +251,18 @@ pub fn is_manage(action: &str) -> bool {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Reach<'a> {
-    Read,
+    Read(&'a Thread),
     Control(&'a Thread),
     ControlOrLent(&'a Thread),
 }
 
-pub(crate) async fn readable(hub: &HubRef) -> Result<Vec<Thread>> {
-    hub.db().threads().await
+pub(crate) async fn readable(hub: &HubRef, reader: &Thread, from: &Project) -> Result<Vec<Thread>> {
+    let mut threads = hub.db().threads().await?;
+    if !from.trusted {
+        let closed = hub.closed_to(reader).await?;
+        threads.retain(|t| !closed.contains(&t.id));
+    }
+    Ok(threads)
 }
 
 pub async fn find_thread_scoped(
@@ -275,12 +280,20 @@ async fn find_checked(
     from: &Project,
     reach: Reach<'_>,
 ) -> Result<(Thread, Option<Approved>)> {
-    let threads = readable(hub).await?;
+    let threads = hub.db().threads().await?;
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
     let (caller, lent) = match reach {
-        Reach::Read => return Ok((t, None)),
+        Reach::Read(reader) => {
+            if !from.trusted && hub.closed_to(reader).await?.contains(&t.id) {
+                bail!(
+                    "{} was started on a computer the user lent for a while, so only the thread it was lent to can read it, and only until that ends",
+                    t.title
+                );
+            }
+            return Ok((t, None));
+        }
         Reach::Control(caller) => (caller, false),
         Reach::ControlOrLent(caller) => (caller, true),
     };
@@ -542,9 +555,9 @@ pub async fn run_thread_tool(
 ) -> Result<Value> {
     let key = || text(input, "thread");
     match action {
-        "threads.list" => list_threads(hub, caller, input).await,
+        "threads.list" => list_threads(hub, caller, from, input).await,
         "threads.read" => read::run(hub, caller, from, input).await,
-        "threads.search" => search::run(hub, caller, input).await,
+        "threads.search" => search::run(hub, caller, from, input).await,
         "threads.start" => start::run(hub, caller, from, input).await,
         "threads.send" => {
             let queue = input["queue"].as_bool().unwrap_or(false);
@@ -657,7 +670,12 @@ pub(crate) fn drop_nulls(v: &mut Value) {
 
 const THREADS_PER_PAGE: usize = 30;
 
-async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
+async fn list_threads(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    input: &Value,
+) -> Result<Value> {
     let projects = hub.db().projects().await?;
     let machines = hub.db().machines().await?;
     let want_project = match input["project"].as_str() {
@@ -666,9 +684,7 @@ async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
     };
     let want_status = input["status"].as_str();
     let settled = input["settled"].as_bool().unwrap_or(false);
-    let mut shown: Vec<Thread> = hub
-        .db()
-        .threads()
+    let mut shown: Vec<Thread> = readable(hub, caller, from)
         .await?
         .into_iter()
         .filter(|t| t.hidden_at.is_none())

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::storage::{BlobUpload, Storage};
+use crate::storage::{BlobUpload, LeaseStore, Storage};
 pub use crate::storage::{Listed, Wrote};
 
 pub const GRACE_MS: i64 = 7 * 24 * 3600 * 1000;
@@ -108,6 +108,12 @@ pub(crate) fn checksum_of(sha256: &str) -> Result<String> {
 }
 
 impl Store {
+    pub fn note_access_ends(&self, n: i64) {
+        if let Place::Bucket(storage) = self.place.as_ref() {
+            storage.ends().note(n);
+        }
+    }
+
     pub fn new(data: &Path, storage: Option<Arc<Storage>>) -> Self {
         let place = match storage {
             Some(st) => Place::Bucket(st),

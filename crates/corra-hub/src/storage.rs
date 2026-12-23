@@ -23,6 +23,7 @@ pub struct Storage {
     bucket: Bucket,
     creds: Credentials,
     http: reqwest::Client,
+    ends: AccessEnds,
 }
 
 pub struct BlobUpload {
@@ -83,6 +84,7 @@ pub enum Put {
 pub trait LeaseStore: Send + Sync {
     async fn get(&self) -> Result<Option<(Lease, String)>>;
     async fn put(&self, lease: &Lease, cond: Cond) -> Result<Put>;
+    fn ends(&self) -> &AccessEnds;
 }
 
 #[derive(Clone, Copy)]
@@ -106,23 +108,29 @@ pub enum Lost {
     Unreachable,
 }
 
-static ENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static ACCESS_ENDS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 const SEEN_ENDS: &str = "CORRA_LEASE_ACCESS_ENDS";
 
-pub fn note_access_ends(n: i64) {
-    if ACCESS_ENDS.fetch_max(n, std::sync::atomic::Ordering::SeqCst) < n {
-        ENDED.notify_one();
+#[derive(Default)]
+pub struct AccessEnds {
+    count: std::sync::atomic::AtomicI64,
+    grew: tokio::sync::Notify,
+}
+
+impl AccessEnds {
+    pub fn note(&self, n: i64) {
+        if self.count.fetch_max(n, std::sync::atomic::Ordering::SeqCst) < n {
+            self.grew.notify_one();
+        }
+    }
+
+    fn after(&self, l: &Lease) -> i64 {
+        l.access_ends
+            .max(self.count.load(std::sync::atomic::Ordering::SeqCst))
     }
 }
 
 pub fn access_ends_seen() -> Option<i64> {
     std::env::var(SEEN_ENDS).ok()?.parse().ok()
-}
-
-fn ends_after(l: &Lease) -> i64 {
-    l.access_ends
-        .max(ACCESS_ENDS.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<i64> {
@@ -175,7 +183,7 @@ async fn renew(st: &dyn LeaseStore, holder: &str) -> Result<std::result::Result<
         holder: holder.to_string(),
         at: now_ms(),
         released: false,
-        access_ends: ends_after(&l),
+        access_ends: st.ends().after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(Ok(())),
@@ -209,7 +217,7 @@ pub async fn keep(
         }
         tokio::select! {
             () = tokio::time::sleep(t.renew) => {}
-            () = ENDED.notified() => {}
+            () = st.ends().grew.notified() => {}
         }
     }
 }
@@ -242,7 +250,7 @@ pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
         holder: holder.to_string(),
         at: now_ms(),
         released: true,
-        access_ends: ends_after(&l),
+        access_ends: st.ends().after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(()),
@@ -298,6 +306,7 @@ impl Storage {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .build()?,
+            ends: AccessEnds::default(),
         }))
     }
 
@@ -513,6 +522,10 @@ impl Storage {
 
 #[async_trait::async_trait]
 impl LeaseStore for Storage {
+    fn ends(&self) -> &AccessEnds {
+        &self.ends
+    }
+
     async fn get(&self) -> Result<Option<(Lease, String)>> {
         let url = self
             .bucket

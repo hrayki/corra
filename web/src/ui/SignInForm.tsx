@@ -52,7 +52,7 @@ export function SignInForm(props: {
         <Btn kind="primary" type="submit" disabled={!code().trim() || busy() || props.disabled}>
           {busy() ? 'Signing in…' : 'Sign in'}
         </Btn>
-        <Btn kind="ghost" disabled={busy() || props.disabled} onClick={props.onCancel}>
+        <Btn free kind="ghost" disabled={busy() || props.disabled} onClick={props.onCancel}>
           Cancel
         </Btn>
       </div>

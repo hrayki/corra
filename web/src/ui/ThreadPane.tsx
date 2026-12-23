@@ -95,15 +95,41 @@ export function ThreadPane(props: { id: string }) {
   let latest: { id: string; place: ThreadPlace } | null = null
   const touched = () => (byHand = Date.now())
   const fromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-  const toBottom = () => {
-    if (!scroller || !stick()) return
+  let held: { card: HTMLElement; top: number; at: number } | undefined
+  const fromTop = (card: HTMLElement) => card.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+  const seesCard = (card: HTMLElement) => {
+    const top = fromTop(card)
+    return top + card.offsetHeight > 32 && top < scroller.clientHeight - 32
+  }
+  const holdCard = () => {
+    if (!pending && held?.card.isConnected && seesCard(held.card)) return
+    const card = pending ? undefined : [...scroller.querySelectorAll<HTMLElement>('[data-waiting]')].find(seesCard)
+    held = card && { card, top: fromTop(card), at: scroller.scrollTop }
+    scroller.style.overflowAnchor = card ? 'none' : ''
+  }
+  const keepCard = () => {
+    if (!held?.card.isConnected || pending) return false
+    const { card } = held
+    const top = held.top - (scroller.scrollTop - held.at)
+    if (Math.abs(fromTop(card) - top) > 0.5) {
+      scroller.scrollTop += fromTop(card) - top
+      lastTop = scroller.scrollTop
+    }
+    const kept = Math.abs(fromTop(card) - top) < 2
+    held = { card, top: kept ? top : fromTop(card), at: scroller.scrollTop }
+    holdCard()
+    if (held) setStick(fromBottom() < 1)
+    return !!held
+  }
+  const follow = () => {
+    if (!scroller || !stick() || keepCard()) return
     scroller.scrollTop = scroller.scrollHeight
     lastTop = scroller.scrollTop
-    requestAnimationFrame(() => {
-      if (!scroller || !stick()) return
-      scroller.scrollTop = scroller.scrollHeight
-      lastTop = scroller.scrollTop
-    })
+    holdCard()
+  }
+  const toBottom = () => {
+    follow()
+    requestAnimationFrame(follow)
   }
   const outOfView = createMemo(() => cardsOutOfView(view(), state.live[props.id]?.access))
   const asking = createMemo(() => {
@@ -131,6 +157,7 @@ export function ThreadPane(props: { id: string }) {
     const room = scroller.clientHeight - 64
     scroller.scrollTop += r.height + 16 <= room ? r.bottom - top - room : r.top - top - 16
     setStick(fromBottom() < 8)
+    holdCard()
     checkAsk()
   }
   let landed = ''
@@ -144,18 +171,31 @@ export function ThreadPane(props: { id: string }) {
       },
     ),
   )
-  createEffect(on(asking, () => requestAnimationFrame(checkAsk)))
+  createEffect(
+    on(
+      () => asking()?.id,
+      (id) => {
+        const follows = !!id && landed === props.id && stick() && !held
+        requestAnimationFrame(follows ? showAsk : checkAsk)
+      },
+    ),
+  )
   const waiting = () => {
     const ask = asking()
     if (!ask) return undefined
     return { text: accessAsk(ask.request) ? 'Asks for access.' : `Waiting for ${askedFor(ask)}.`, onShow: askSeen() ? undefined : showAsk }
   }
   const pin = (content: HTMLDivElement) => {
+    let height = 0
     const ro = new ResizeObserver(() => {
-      if (scroller && !pending && fromBottom() < 1) setStick(true)
-      if (scroller && stick()) {
-        scroller.scrollTop = scroller.scrollHeight
-        lastTop = scroller.scrollTop
+      if (!scroller) return
+      const grew = content.offsetHeight !== height
+      height = content.offsetHeight
+      if (!grew) held = undefined
+      if (!keepCard()) {
+        if (!pending && fromBottom() < 1) setStick(true)
+        follow()
+        holdCard()
       }
       checkAsk()
     })
@@ -178,7 +218,7 @@ export function ThreadPane(props: { id: string }) {
       requestAnimationFrame(() => {
         setFetching(false)
         if (!scroller) return
-        if (!stick()) scroller.scrollTop = scroller.scrollHeight - below
+        if (!stick() && !held) scroller.scrollTop = scroller.scrollHeight - below
         if (nearTop()) void more()
       })
     }
@@ -242,6 +282,7 @@ export function ThreadPane(props: { id: string }) {
   }
   const onScroll = () => {
     if (pending) return
+    if (held) keepCard()
     const top = scroller.scrollTop
     const hand = Date.now() - byHand < 400
     const near = fromBottom() < 8
@@ -249,6 +290,7 @@ export function ThreadPane(props: { id: string }) {
     else if (top > lastTop && near) setStick(true)
     else if (hand && !near) setStick(false)
     lastTop = top
+    holdCard()
     remember()
     if (nearTop()) void more()
     checkAsk()
@@ -269,6 +311,7 @@ export function ThreadPane(props: { id: string }) {
           shown = id
           cancelAnimationFrame(restoreFrame)
           pending = null
+          held = undefined
           lastTop = scroller?.scrollTop ?? 0
           const saved = prefs.threadPlaces.get()[id]
           if (saved && !('bottom' in saved)) {
@@ -490,6 +533,7 @@ export function ThreadPane(props: { id: string }) {
                 data-ui="button"
                 class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] text-mute shadow-[var(--shadow)] hover:text-ink"
                 onClick={() => {
+                  held = undefined
                   setStick(true)
                   toBottom()
                 }}

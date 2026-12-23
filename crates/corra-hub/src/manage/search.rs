@@ -55,13 +55,13 @@ async fn shown(hub: &HubRef, t: &Thread, hit: SearchHit) -> Result<Value> {
     }))
 }
 
-pub async fn run(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
+pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
     let query = text(input, "query")?;
     if query.trim().is_empty() {
         bail!("query is required: a few words about what was said");
     }
     let projects = hub.db().projects().await?;
-    let mut among = readable(hub).await?;
+    let mut among = readable(hub, caller, from).await?;
     if let Some(name) = input["project"].as_str() {
         let only = find_project(hub, name).await?.id;
         among.retain(|t| t.project == only);

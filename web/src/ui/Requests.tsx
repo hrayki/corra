@@ -132,7 +132,6 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   onCleanup(() => clearTimeout(stuck))
   let card: HTMLDivElement | undefined
   let still: Still | undefined
-  const openedHere = pending()
   const tookThemeOff = () => {
     if (!card || !hiddenByTheme(card)) return false
     takeOffTheme()
@@ -167,8 +166,9 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       const allows = e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)
       const denies = e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)
       if (!allows && !denies) return false
-      if (still?.ready()) respond(allows ? { type: 'allow', always: false } : { type: 'deny' })
-      else card?.scrollIntoView({ block: 'nearest' })
+      if (denies) respond({ type: 'deny' })
+      else if (still?.ready()) respond({ type: 'allow', always: false })
+      else if (!still?.showNames()) card?.scrollIntoView({ block: 'nearest' })
       return true
     },
     { when: allowEscape },
@@ -178,7 +178,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       when={pending()}
       fallback={
         <Show when={access()} fallback={<Answered r={props.r} cwd={props.cwd} />}>
-          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} justAnswered={openedHere} />}
+          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}
         </Show>
       }
     >
@@ -186,6 +186,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         ref={card}
         data-safe
         data-request={props.r.id}
+        data-waiting=""
         data-approval={allowEscape() ? '' : undefined}
         class="rounded-2xl border border-warn/50 bg-[color-mix(in_oklab,var(--warn)_6%,var(--raised))] p-4"
       >
@@ -214,7 +215,9 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                     }
                   >
                     <div class="mt-1 mb-2 font-mono text-[12px] text-mute">{s.detail}</div>
-                    <ToolDetail name={x.tool} input={x.input} />
+                    <div data-free>
+                      <ToolDetail name={x.tool} input={x.input} />
+                    </div>
                   </Show>
                   <Show when={x.reason}>
                     <div class="mt-1.5 text-[12.5px] text-mute">{x.reason}</div>
@@ -226,7 +229,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                     <Btn disabled={sending()} onClick={() => respond({ type: 'allow', always: true })}>
                       Allow for this session
                     </Btn>
-                    <Btn kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
+                    <Btn free kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
                       Deny
                     </Btn>
                     <span class="self-center text-[12px] text-mute max-md:hidden">Enter allows once, Esc denies</span>
@@ -248,12 +251,15 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
             {(r) => (
               <>
                 <div class="mb-2 text-[12.5px] font-medium text-mute">Plan</div>
-                <Markdown text={(r() as { plan: string }).plan} />
+                <div data-free>
+                  <Markdown text={(r() as { plan: string }).plan} />
+                </div>
                 <div class="mt-4 flex flex-wrap gap-2">
                   <Btn kind="primary" disabled={sending()} onClick={() => respond({ type: 'allow', always: false })}>
                     Approve and start
                   </Btn>
                   <Btn
+                    free
                     kind="ghost"
                     disabled={sending()}
                     onClick={() => respond({ type: 'deny', message: 'The user wants to keep planning. Wait for their feedback.' })}
@@ -353,14 +359,18 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         </div>
         <div class="mt-2.5 space-y-2 rounded-xl border border-line bg-bg/70 px-3.5 py-2.5 text-[13px]">
           <Show when={title}>
-            <div class="font-medium text-ink">{title}</div>
+            <div data-names="title" class="font-medium text-ink">
+              {title}
+            </div>
           </Show>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-mute">
             <Show when={repo}>
-              <span class="font-mono text-ink/85">{repo}</span>
+              <span data-names="repo" class="font-mono text-ink/85">
+                {repo}
+              </span>
             </Show>
             <Show when={head && base}>
-              <span class="inline-flex items-center gap-1 font-mono">
+              <span data-names="branches" class="inline-flex items-center gap-1 font-mono">
                 <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{head}</span>
                 <span>→</span>
                 <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{base}</span>
@@ -376,7 +386,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
           <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
             Merge PR
           </Btn>
-          <Btn kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
+          <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
             Deny
           </Btn>
           <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
@@ -402,7 +412,9 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         </div>
         <div class="mt-2.5 space-y-2 rounded-xl border border-line bg-bg/70 px-3.5 py-2.5 text-[13px]">
           <Show when={repo}>
-            <div class="font-mono text-[12.5px] font-medium text-ink">{repo}</div>
+            <div data-names="repo" class="font-mono text-[12.5px] font-medium text-ink">
+              {repo}
+            </div>
           </Show>
           <Show when={refs.length}>
             <div class="flex flex-wrap gap-1.5">
@@ -410,7 +422,10 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
                 {(r) => {
                   const info = formatRef(r)
                   return (
-                    <span class="inline-flex items-center gap-1 rounded-md bg-ink/[0.06] px-2 py-0.5 font-mono text-[12px] text-ink">
+                    <span
+                      data-names={r}
+                      class="inline-flex items-center gap-1 rounded-md bg-ink/[0.06] px-2 py-0.5 font-mono text-[12px] text-ink"
+                    >
                       <GitBranch size={11} class="text-mute" />
                       <span class="text-faint">{info.kind}</span>
                       <span>{info.name}</span>
@@ -425,7 +440,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
           <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
             Allow push
           </Btn>
-          <Btn kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
+          <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
             Deny
           </Btn>
           <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
@@ -453,7 +468,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
           Allow
         </Btn>
-        <Btn kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
+        <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
           Deny
         </Btn>
         <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
@@ -508,7 +523,7 @@ function SecretForm(props: {
         <Btn kind="primary" type="submit" disabled={!value() || busy() || props.disabled}>
           Send
         </Btn>
-        <Btn kind="ghost" disabled={busy() || props.disabled} onClick={props.onDecline}>
+        <Btn free kind="ghost" disabled={busy() || props.disabled} onClick={props.onDecline}>
           Decline
         </Btn>
       </div>

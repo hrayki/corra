@@ -102,9 +102,10 @@ GitHub Actions may run it with the repo's secrets or let it write to main.
 - **What you allow it for a while:** an agent can ask for an env var, a repo or a paired computer. The card is about
   what no project the agent can reach has. It isn't a wall between projects: without a card, an agent can still start a
   thread in another ordinary project, which has that project's keys. Any agent on the same machine can read an env var
-  you allowed, and one that was hijacked can keep a copy after the access ends. On a paired computer it can start
-  threads, which ask before they act, and message or stop only those. A no, or **End now**, holds for the thread, the
-  ones it started and the one that started it, until you write in the one that asked.
+  you allowed, and one that was hijacked can keep a copy after the access ends. On a paired computer it can start agents
+  that read every file you can, without asking, and tell it what they find. They ask before they change anything, and it
+  can message, stop and read only those, until the access ends. A no, or **End now**, holds for the whole project and
+  for the threads that one started or was started by, until you write in it or in the one that asks.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
   The push guard doesn't cover your own credentials.
 - **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It

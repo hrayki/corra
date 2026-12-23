@@ -119,7 +119,7 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
     if let Some(seen) = storage::access_ends_seen() {
         hub.end_all_if_behind(seen).await?;
     }
-    storage::note_access_ends(hub.access_ends().await?);
+    hub.count_access_ends().await?;
     hub.restore_held_finishes().await;
     starting.phase("starting the hub's jobs");
     lifecycle::spawn(hub.clone()).await;

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import KeyRound from 'lucide-solid/icons/key-round'
 import { allowedNow, nameOf } from '../lib/access'
@@ -10,9 +10,7 @@ import { EndNow, FileStays, Things } from './AccessCard'
 
 type Allowed = { request: string; ask: AccessAsk; until: number }
 
-const SETTLES_MS = 1000
-
-function Row(props: { thread: string; card: Allowed; moved: boolean }) {
+function Row(props: { thread: string; card: Allowed }) {
   const [error, setError] = createSignal('')
   return (
     <li class="flex items-center gap-3 border-t border-line px-4 py-3 first:border-t-0">
@@ -24,7 +22,7 @@ function Row(props: { thread: string; card: Allowed; moved: boolean }) {
           <div class="mt-1.5 text-[12.5px] text-bad">{error()}</div>
         </Show>
       </div>
-      <EndNow small thread={props.thread} request={props.card.request} ask={props.card.ask} disabled={props.moved} onError={setError} />
+      <EndNow small thread={props.thread} request={props.card.request} ask={props.card.ask} onError={setError} />
     </li>
   )
 }
@@ -39,19 +37,6 @@ export function AccessMark(props: { thread: string; class: string }) {
       .join(', ')}`
   const [open, setOpen] = createSignal(false)
   const [at, setAt] = createSignal({ right: 0, bottom: 0 })
-  const [moved, setMoved] = createSignal(false)
-  const order = createMemo(() => ids().join())
-  createEffect(
-    on(
-      order,
-      () => {
-        setMoved(true)
-        const settles = setTimeout(() => setMoved(false), SETTLES_MS)
-        onCleanup(() => clearTimeout(settles))
-      },
-      { defer: true },
-    ),
-  )
   let button!: HTMLButtonElement
   const close = () => setOpen(false)
   escapeCloses(open, close)
@@ -105,9 +90,7 @@ export function AccessMark(props: { thread: string; class: string }) {
             <ul>
               <For each={ids()}>
                 {(id) => (
-                  <Show when={allowed().find((c) => c.request === id)}>
-                    {(card) => <Row thread={props.thread} card={card()} moved={moved()} />}
-                  </Show>
+                  <Show when={allowed().find((c) => c.request === id)}>{(card) => <Row thread={props.thread} card={card()} />}</Show>
                 )}
               </For>
             </ul>

@@ -274,6 +274,44 @@ test('an approval names the subagent that asks, and answering it leaves nothing 
     await page.getByRole('button', { name: 'Jump to latest' }).waitFor({ state: 'detached', timeout: 2000 })
   }))
 
+for (const where of ['in the turn', 'at the end'] as const)
+  test(`a waiting card ${where} stays put and takes an answer while the agent writes`, () =>
+    withPage(async (page) => {
+      await page.evaluate((where) => window.threadFixture.askAccess('a', where), where)
+      const allow = page.getByRole('button', { name: 'Allow for 2 hours' })
+      await allow.waitFor()
+      await page.evaluate(() => window.threadFixture.write('a'))
+      await page.waitForFunction(() => window.threadFixture.wrote > 20)
+      const top = () => page.evaluate(() => document.querySelector('[data-request="hub-1"]')!.getBoundingClientRect().top)
+      const before = await top()
+      await page.waitForFunction(() => window.threadFixture.wrote > 120)
+      assert.ok(Math.abs((await top()) - before) <= 1.5, `the card moved from ${before} to ${await top()}`)
+      const box = (await allow.boundingBox())!
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      await page.getByText("The hub isn't connected").waitFor({ timeout: 3000 })
+    }))
+
+test('a thread follows its newest line again once the waiting card is out of view', () =>
+  withPage(async (page) => {
+    await page.evaluate(() => window.threadFixture.askAccess('a', 'in the turn'))
+    await page.getByRole('button', { name: 'Allow for 2 hours' }).waitFor()
+    await page.evaluate(() => window.threadFixture.write('a'))
+    await page.waitForFunction(() => window.threadFixture.wrote > 200)
+    assert.ok((await fromBottom(page)) > 8, 'the thread still followed its newest line')
+    await page.locator('.overflow-y-auto').first().hover()
+    const past = () =>
+      page.evaluate(() => {
+        const el = document.querySelector('.overflow-y-auto')!
+        const card = document.querySelector('[data-request="hub-1"]')!.getBoundingClientRect()
+        return card.bottom < el.getBoundingClientRect().top && el.scrollHeight - el.scrollTop - el.clientHeight < 2
+      })
+    await page.waitForFunction(() => window.threadFixture.wrote > 500)
+    while (!(await past())) await page.mouse.wheel(0, 2000)
+    const wrote = await page.evaluate(() => window.threadFixture.wrote)
+    await page.waitForFunction((n) => window.threadFixture.wrote > n + 60, wrote)
+    assert.ok((await fromBottom(page)) < 40, 'the thread stopped following')
+  }))
+
 test('wide tables and code spread evenly beside the text and never past the chat', async () => {
   for (const width of [1600, 1068, 800, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 800 } })

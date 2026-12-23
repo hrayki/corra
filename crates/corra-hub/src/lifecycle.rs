@@ -742,6 +742,19 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
 }
 
 pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
+    let stopped = async {
+        stop_sessions(hub, machine).await;
+        Ok(())
+    };
+    retire_once(hub, machine, notice, stopped).await
+}
+
+async fn retire_once(
+    hub: &Arc<Hub>,
+    machine: MachineId,
+    notice: Option<&str>,
+    stopped: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
     let Some(_retiring) = hub.providers().begin_retiring(machine) else {
         return Ok(());
     };
@@ -753,7 +766,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     if m.status == MachineStatus::Destroyed {
         return Ok(());
     }
-    stop_sessions(hub, machine).await;
+    stopped.await?;
     if let Some(provider) = hub
         .providers()
         .get(&m.provider)
@@ -802,6 +815,8 @@ pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
     }
 }
 
+pub(crate) const REMOVAL_WAIT: Duration = Duration::from_secs(10);
+
 pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
         .db()
@@ -821,11 +836,19 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     {
         anyhow::bail!("{} isn't a paired machine", m.name);
     }
-    hub.computer_gone(machine).await?;
-    retire(
+    let cleared = async {
+        let stopping = tokio::time::timeout(REMOVAL_WAIT, stop_sessions(hub, machine));
+        let (gone, stopped) = tokio::join!(hub.computer_gone(machine), stopping);
+        if stopped.is_err() {
+            tracing::warn!(machine = %m.name, "a removed computer didn't say its agents stopped");
+        }
+        gone
+    };
+    retire_once(
         hub,
         machine,
         Some("Its machine was removed from Corra, so the agent stopped."),
+        cleared,
     )
     .await?;
     hub.computer_gone(machine).await?;

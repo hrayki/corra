@@ -13,7 +13,7 @@ pub mod turn_error;
 
 pub use access::*;
 pub use event::*;
-pub use paths::ACCESS_DIR;
+pub use paths::{ACCESS_DIR, VISITS_DIR};
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]

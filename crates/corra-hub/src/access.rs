@@ -7,7 +7,7 @@ use crate::hub::access::Asked;
 
 const DEFAULT_HOURS: u32 = 2;
 const MAX_HOURS: u32 = 24;
-const MAX_THINGS: usize = 10;
+const MAX_THINGS: usize = 5;
 const MAX_WHY_CHARS: usize = 300;
 const CLOSE_NAMES: usize = 3;
 const MARKS_IN_A_ROW: usize = 2;
@@ -18,13 +18,13 @@ pub fn def() -> ToolDef {
         |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
     ToolDef {
         action: ACCESS_REQUEST.into(),
-        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, a GitHub repo, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. A no, or the user ending it early, holds for this thread, the ones it started and the one that started it: don't ask for the same thing again unless the user writes to you.".into(),
+        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, a GitHub repo, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together, at most 5 things. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. A no, or the user ending it early, holds for the whole project and every thread this one started or was started by: don't ask for the same thing again unless the user writes to you.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "env": names("Saved env vars, each by its label or its variable, like CLOUD_API_TOKEN."),
                 "repos": names("GitHub repos as exact owner/name, to fetch, push branches to where the hub's account can, and use with the github tools."),
-                "computers": names("Paired computers by name, to start threads on and to message and stop those threads, and no others there. They ask before they act."),
+                "computers": names("Paired computers by name, to start threads on and to message, stop and read those threads, and no others there. They start in an empty folder, read files without asking and ask before they change anything. Once the access ends you can't read them."),
                 "why": { "type": "string", "description": "One line the user sees as your words: what you'll do with it." },
                 "hours": { "type": "integer", "description": "How long you need it, 1 to 24. Defaults to 2." }
             },
@@ -232,7 +232,14 @@ async fn env_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing>
     })
 }
 
-async fn repos_named(hub: &HubRef, p: &Project, names: &[String]) -> Result<Vec<AccessThing>> {
+const NOT_ALL: &str = "At least one of these repos can't be asked for: the hub's GitHub sign-in doesn't reach it under that name, the project has it, or the user said no to it. Give each exactly, as owner/name.";
+
+async fn repos_named(
+    hub: &HubRef,
+    t: &Thread,
+    p: &Project,
+    names: &[String],
+) -> Result<Vec<AccessThing>> {
     let mut found = vec![];
     let mut failed = false;
     for name in names {
@@ -249,9 +256,7 @@ async fn repos_named(hub: &HubRef, p: &Project, names: &[String]) -> Result<Vec<
     }
     if found.len() < names.len() {
         let [name] = names else {
-            bail!(
-                "The hub's GitHub sign-in doesn't reach all of these repos. Give each exactly, as owner/name."
-            );
+            bail!(NOT_ALL);
         };
         let repos = crate::github::list_repos(hub).await?;
         let public = repos.into_iter().filter(|r| !r.private);
@@ -263,16 +268,22 @@ async fn repos_named(hub: &HubRef, p: &Project, names: &[String]) -> Result<Vec<
             "The hub's GitHub sign-in reaches no repo called {name}; give it exactly, as owner/name.{near}"
         );
     }
-    for r in &found {
-        not_own(p, &r.repo)?;
-    }
-    Ok(found
+    let found: Vec<AccessThing> = found
         .into_iter()
         .map(|r| AccessThing::Repo {
             repo: r.repo,
             push: r.push,
         })
-        .collect())
+        .collect();
+    let mut free = found.iter().try_for_each(|r| not_own(p, r.named()));
+    if free.is_ok() {
+        free = hub.may_ask_for(t.id, &found).await;
+    }
+    match free {
+        Err(_) if names.len() > 1 => bail!(NOT_ALL),
+        Err(e) => Err(e),
+        Ok(()) => Ok(found),
+    }
 }
 
 fn not_own(p: &Project, repo: &str) -> Result<()> {
@@ -403,7 +414,7 @@ pub async fn request(
         known.push(AccessThing::Repo { repo, push: false });
     }
     hub.may_ask_for(t.id, &known).await?;
-    for repo in repos_named(hub, p, &repos).await? {
+    for repo in repos_named(hub, t, p, &repos).await? {
         if !things.contains(&repo) {
             things.push(repo);
         }
@@ -476,7 +487,7 @@ fn other_lines(ask: &AccessAsk, hub_url: &str) -> Vec<String> {
             "{repo}: clone it from {hub_url}/git/{repo}.git and name it as repo in the github tools. The hub's GitHub account can't push to it."
         )),
         AccessThing::Computer { name, .. } => Some(format!(
-            "{name}: threads.start with on: \"{name}\", and threads.send and threads.stop on the threads you start there, no others. They ask before they act."
+            "{name}: threads.start with on: \"{name}\", and threads.send, threads.stop and threads.read on the threads you start there, no others. They start in an empty folder and ask before they change anything. Once this ends you can't read them."
         )),
     };
     ask.things.iter().filter_map(line).collect()
@@ -621,7 +632,7 @@ pub fn told(ask: &AccessAsk, what: Told) -> String {
                 .iter()
                 .any(|t| matches!(t, AccessThing::Computer { .. }));
             let quiet = if lent && why != AccessEnd::Fork {
-                " You no longer hear from the threads you started there."
+                " You no longer hear from the threads you started there, and can't read them."
             } else {
                 ""
             };

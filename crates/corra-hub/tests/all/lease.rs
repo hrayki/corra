@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use corra_hub::storage::{
-    Cond, Lease, LeaseStore, Lost, Put, Timing, holding, keep, release, take,
+    AccessEnds, Cond, Lease, LeaseStore, Lost, Put, Timing, holding, keep, release, take,
 };
 
 #[derive(Default)]
@@ -13,6 +13,7 @@ struct Bucket {
     object: Mutex<Option<(Lease, String)>>,
     down: AtomicBool,
     puts: tokio::sync::watch::Sender<usize>,
+    ends: AccessEnds,
 }
 
 fn content_tag(lease: &Lease) -> String {
@@ -24,6 +25,10 @@ fn content_tag(lease: &Lease) -> String {
 
 #[async_trait::async_trait]
 impl LeaseStore for Bucket {
+    fn ends(&self) -> &AccessEnds {
+        &self.ends
+    }
+
     async fn get(&self) -> Result<Option<(Lease, String)>> {
         if self.down.load(Ordering::SeqCst) {
             bail!("unreachable");
@@ -218,9 +223,12 @@ async fn a_hub_cant_release_a_lease_it_lost() {
 #[tokio::test(start_paused = true)]
 async fn take_backs_off_on_repeated_conflicts_instead_of_spinning() {
     use std::sync::atomic::AtomicUsize;
-    struct AlwaysConflict(AtomicUsize);
+    struct AlwaysConflict(AtomicUsize, AccessEnds);
     #[async_trait::async_trait]
     impl LeaseStore for AlwaysConflict {
+        fn ends(&self) -> &AccessEnds {
+            &self.1
+        }
         async fn get(&self) -> Result<Option<(Lease, String)>> {
             Ok(None)
         }
@@ -229,7 +237,7 @@ async fn take_backs_off_on_repeated_conflicts_instead_of_spinning() {
             Ok(Put::Conflict)
         }
     }
-    let store = Arc::new(AlwaysConflict(AtomicUsize::new(0)));
+    let store = Arc::new(AlwaysConflict(AtomicUsize::new(0), AccessEnds::default()));
     let _ =
         tokio::time::timeout(Duration::from_millis(75), take(store.as_ref(), "one", FAST)).await;
     let tries = store.0.load(Ordering::SeqCst);
@@ -330,7 +338,7 @@ async fn ended_access_reaches_the_lease_at_once_and_not_at_the_next_renewal() {
         keep(kept.as_ref(), "one", slow, &never).await
     });
     puts.wait_for(|n| *n >= 2).await.unwrap();
-    corra_hub::storage::note_access_ends(9);
+    st.ends().note(9);
     tokio::time::timeout(Duration::from_secs(5), puts.wait_for(|n| *n >= 3))
         .await
         .expect("the lease waited for its next renewal")

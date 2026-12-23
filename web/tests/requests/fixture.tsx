@@ -1,3 +1,4 @@
+import '../../src/index.css'
 import { Show, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { RequestCard, RequestsOutOfView } from '../../src/ui/Requests'
@@ -15,6 +16,18 @@ const ASK: AccessAsk = {
   why: 'Deploy the shop to staging',
   hours: 2,
   always: true,
+}
+
+const LONG: AccessAsk = {
+  ...ASK,
+  things: ['Production key', 'Cloud token', 'Billing token', 'Mail password', 'Search key'].map((label, i) => ({
+    kind: 'env',
+    key: `k${i}`,
+    label,
+    var: `SECRET_${i}`,
+  })),
+  why: 'Read what the last deploy left behind and compare it with the notes of the release before that. '.repeat(3).trim(),
+  hours: 24,
 }
 
 const access = (id: string): RequestView => ({ id, request: { type: 'hub_action', action: 'access.request', input: structuredClone(ASK) } })
@@ -69,12 +82,26 @@ function Access() {
   )
 }
 
+function Long() {
+  return (
+    <div data-scroller style={{ height: '440px', 'overflow-y': 'auto' }}>
+      <div style={{ height: '900px' }} />
+      <RequestCard thread="t1" r={{ id: 'hub-2', request: { type: 'hub_action', action: 'access.request', input: LONG } }} />
+      <div style={{ height: '20px' }} />
+    </div>
+  )
+}
+
 const asks = new URLSearchParams(location.search).has('access')
+
+const long = new URLSearchParams(location.search).has('long')
 
 render(
   () => (
-    <Show when={asks} fallback={<Fixture />}>
-      <Access />
+    <Show when={!long} fallback={<Long />}>
+      <Show when={asks} fallback={<Fixture />}>
+        <Access />
+      </Show>
     </Show>
   ),
   document.getElementById('root')!,

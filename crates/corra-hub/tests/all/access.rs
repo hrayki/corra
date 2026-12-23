@@ -20,7 +20,9 @@ pub(super) const VALUE: &str = "cloud-value-7f3a9c";
 type Merged = Arc<Mutex<Vec<String>>>;
 
 async fn repo(Path((owner, name)): Path<(String, String)>) -> Result<Json<Value>, StatusCode> {
-    let full = format!("{owner}/{name}").to_lowercase();
+    let full = format!("{owner}/{name}")
+        .to_lowercase()
+        .replace("/old-", "/");
     if ["acme/api", "acme/site", "acme/docs", "other/site"].contains(&full.as_str()) {
         Ok(Json(json!({
             "full_name": full,
@@ -176,6 +178,18 @@ pub(super) async fn turn_ends(hub: &HubRef, thread: ThreadId, turn: &str) {
         resets_at: None,
         summary: None,
         session_lost: false,
+    };
+    hub.append(thread, None, now_ms(), event).await.unwrap();
+}
+
+pub(super) async fn turn_says(hub: &HubRef, thread: ThreadId, turn: &str, text: &str) {
+    let event = Event::ItemCompleted {
+        turn: turn.into(),
+        item: Item {
+            id: format!("{turn}-said"),
+            parent: None,
+            body: ItemBody::AgentMessage { text: text.into() },
+        },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();
 }

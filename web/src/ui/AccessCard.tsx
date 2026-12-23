@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Show, createSignal, onCleanup, onMount, type JSX } from 'solid-js'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import KeyRound from 'lucide-solid/icons/key-round'
 import Laptop from 'lucide-solid/icons/laptop'
@@ -18,11 +18,19 @@ const ICONS = { env: KeyRound, repo: GitBranch, computer: Laptop }
 
 const REPO_READS = 'Fetch it, and work with its issues, pull requests and workflow runs.'
 
-function lets(things: AccessThing[]): string {
+function lets(things: AccessThing[]): JSX.Element {
   const [first] = things
   if (first.kind === 'env') return things.length === 1 ? 'Use its value in commands' : 'Use their values in commands'
   if (first.kind === 'computer')
-    return 'Start threads there, which run as you and ask before they act, and message or stop those. No other thread there. They stay when the access ends.'
+    return (
+      <>
+        <p class="text-ink">Agents there can read every file you can, without asking, and send what they find to this thread.</p>
+        <p class="mt-1">
+          They start in an empty folder of their own and ask before they change anything. This thread can message, stop and read only those
+          agents, and only until the access ends. They stay after that.
+        </p>
+      </>
+    )
   return first.push
     ? `${REPO_READS} Push branches, which can run workflows with the repo's secrets. The default branch, tags and merges still ask you.`
     : `${REPO_READS} Corra's GitHub account can't push to it.`
@@ -55,9 +63,11 @@ function Variable(props: { name: string }) {
   )
 }
 
+const idOf = (t: AccessThing) => `${t.kind} ${t.kind === 'env' ? t.key : t.kind === 'repo' ? t.repo : t.machine}`
+
 function Name(props: { thing: AccessThing; past?: boolean }) {
   return (
-    <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-words">
+    <span data-names={idOf(props.thing)} class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-words">
       <bdi class="min-w-0 font-medium" classList={{ 'text-ink': !props.past, 'text-mute': props.past }}>
         {nameOf(props.thing)}
       </bdi>
@@ -89,6 +99,64 @@ function grouped(things: AccessThing[]): AccessThing[][] {
   return [...new Set(things.map(kind))].map((k) => things.filter((t) => kind(t) === k))
 }
 
+const SHORT = 3
+const EDGE_PX = 12
+
+function scrollerOf(el: Element): Element {
+  for (let up = el.parentElement; up; up = up.parentElement) if (/auto|scroll/.test(getComputedStyle(up).overflowY)) return up
+  return document.documentElement
+}
+
+function NamesAgain(props: { things: AccessThing[]; list: () => HTMLElement; buttons: () => HTMLElement }) {
+  const [tall, setTall] = createSignal(false)
+  let line: HTMLParagraphElement | undefined
+  onMount(() => {
+    const [list, buttons] = [props.list(), props.buttons()]
+    const scroller = scrollerOf(list)
+    const measure = () => {
+      const own = line?.isConnected ? buttons.getBoundingClientRect().top - line.getBoundingClientRect().top : 0
+      const all = buttons.getBoundingClientRect().bottom - list.getBoundingClientRect().top - own
+      setTall(all + 2 * EDGE_PX > scroller.clientHeight)
+    }
+    const sizes = new ResizeObserver(measure)
+    for (const el of [list.parentElement!, scroller]) sizes.observe(el)
+    onCleanup(() => sizes.disconnect())
+    measure()
+  })
+  const named = () => (props.things.length > SHORT ? props.things.slice(0, SHORT - 1) : props.things)
+  const more = () => props.things.length - named().length
+  const joint = (i: number) => (i === 0 ? '' : i === props.things.length - 1 ? ' and ' : ', ')
+  return (
+    <Show when={tall()}>
+      <p ref={line} class="mt-4 text-[13px] break-words">
+        Allow{' '}
+        <For each={named()}>
+          {(t, i) => (
+            <>
+              {joint(i())}
+              <bdi data-names={idOf(t)} class="font-medium">
+                {nameOf(t)}
+              </bdi>
+            </>
+          )}
+        </For>
+        <Show when={more()}>
+          {' and '}
+          <button
+            type="button"
+            data-ui="button"
+            data-free
+            class="-mx-1 -my-3 px-1 py-3 font-medium underline decoration-ink/30 underline-offset-2 hover:decoration-ink"
+            onClick={() => props.list().scrollIntoView({ block: 'center' })}
+          >
+            {more()} more
+          </button>
+        </Show>
+      </p>
+    </Show>
+  )
+}
+
 type Answering = { ask: AccessAsk; sending: boolean; onRespond: (r: RequestResponse) => void }
 
 export function AccessQuestion(props: Answering) {
@@ -106,10 +174,12 @@ export function AccessQuestion(props: Answering) {
 }
 
 function ForAWhile(props: Answering & { alwaysRef: (el: HTMLDivElement) => void; onAlways: () => void }) {
+  let list!: HTMLUListElement
+  let buttons!: HTMLDivElement
   return (
     <>
       <div class="text-[14px] font-medium break-words">{props.ask.project} asks for access</div>
-      <ul class="mt-2.5 space-y-2.5 rounded-xl border border-line bg-bg/70 px-3.5 py-3 text-[13px]">
+      <ul ref={list} class="mt-2.5 space-y-2.5 rounded-xl border border-line bg-bg/70 px-3.5 py-3 text-[13px]">
         <For each={grouped(props.ask.things)}>
           {(things) => {
             const Icon = ICONS[things[0].kind]
@@ -131,18 +201,19 @@ function ForAWhile(props: Answering & { alwaysRef: (el: HTMLDivElement) => void;
           “<bdi>{props.ask.why}</bdi>”
         </blockquote>
       </figure>
-      <div class="mt-4 flex flex-wrap gap-2 max-md:flex-col">
+      <NamesAgain things={props.ask.things} list={() => list} buttons={() => buttons} />
+      <div ref={buttons} class="mt-4 flex flex-wrap gap-2 max-md:flex-col">
         <Btn kind="primary" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
           Allow for {hoursText(props.ask.hours)}
         </Btn>
         <Show when={props.ask.always}>
           <div class="contents" ref={props.alwaysRef}>
-            <Btn class="max-md:h-11" disabled={props.sending} onClick={props.onAlways}>
+            <Btn free class="max-md:h-11" disabled={props.sending} onClick={props.onAlways}>
               Always for this project
             </Btn>
           </div>
         </Show>
-        <Btn kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
+        <Btn free kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
           No
         </Btn>
       </div>
@@ -157,8 +228,11 @@ function ForGood(props: Answering & { onBack: () => void }) {
   return (
     <>
       <h3 ref={heading} tabindex="-1" class="text-[14px] font-medium break-words outline-none">
-        Attach <bdi>{one() ? nameOf(props.ask.things[0]) : `these ${props.ask.things.length}`}</bdi> to <bdi>{props.ask.project}</bdi> for
-        good?
+        Attach{' '}
+        <bdi data-names={one() ? idOf(props.ask.things[0]) : undefined}>
+          {one() ? nameOf(props.ask.things[0]) : `these ${props.ask.things.length}`}
+        </bdi>{' '}
+        to <bdi>{props.ask.project}</bdi> for good?
       </h3>
       <Show when={!one()}>
         <Things things={props.ask.things} />
@@ -171,7 +245,7 @@ function ForGood(props: Answering & { onBack: () => void }) {
         <Btn kind="primary" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: true })}>
           Attach for good
         </Btn>
-        <Btn kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={props.onBack}>
+        <Btn free kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={props.onBack}>
           Back
         </Btn>
       </div>
@@ -201,14 +275,7 @@ function awayMachine(thread: string) {
   return m && m.status !== 'connected' && m.status !== 'destroyed' ? m : undefined
 }
 
-export function EndNow(props: {
-  thread: string
-  request: string
-  ask: AccessAsk
-  small?: boolean
-  disabled?: boolean
-  onError: (text: string) => void
-}) {
+export function EndNow(props: { thread: string; request: string; ask: AccessAsk; small?: boolean; onError: (text: string) => void }) {
   const [ending, setEnding] = createSignal(false)
   const end = () => {
     setEnding(true)
@@ -218,7 +285,7 @@ export function EndNow(props: {
       .finally(() => setEnding(false))
   }
   return (
-    <Btn small={props.small} class="max-md:h-11" disabled={props.disabled || ending()} onClick={end}>
+    <Btn small={props.small} class="max-md:h-11" disabled={ending()} onClick={end}>
       End now
     </Btn>
   )
@@ -242,13 +309,8 @@ export function FileStays(props: { thread: string; ask: AccessAsk; endedAt?: num
   )
 }
 
-export function AccessAnswer(props: { thread: string; r: RequestView; ask: AccessAsk; justAnswered: boolean }) {
+export function AccessAnswer(props: { thread: string; r: RequestView; ask: AccessAsk }) {
   const [error, setError] = createSignal('')
-  const [fresh, setFresh] = createSignal(props.justAnswered)
-  onMount(() => {
-    const settles = setTimeout(() => setFresh(false), 1000)
-    onCleanup(() => clearTimeout(settles))
-  })
   const state = () => accessState(props.r, props.ask)
   const text = () => says(state(), props.ask.project)
   const holds = () => state().is === 'allowed' || state().is === 'always'
@@ -277,7 +339,7 @@ export function AccessAnswer(props: { thread: string; r: RequestView; ask: Acces
         </Show>
       </div>
       <Show when={state().is === 'allowed'}>
-        <EndNow thread={props.thread} request={props.r.id} ask={props.ask} disabled={fresh()} onError={setError} />
+        <EndNow thread={props.thread} request={props.r.id} ask={props.ask} onError={setError} />
       </Show>
     </div>
   )

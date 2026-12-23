@@ -717,6 +717,7 @@ impl Hub {
                 initial
                     .filter(|d| !d.input.is_empty())
                     .map(|d| {
+                        super::access::note_user_wrote(tx, d.thread)?;
                         let id = d.thread.to_string();
                         d.accept(tx, Some(id), false, waits_for.is_some(), waits_for)
                     })
@@ -1912,6 +1913,7 @@ impl Hub {
         };
         self.thread_ready(thread).await?;
         let n = self.admit_thread(n, None).await?;
+        self.keep_visit_limits(thread, n.id).await?;
         self.db.copy_events(thread, n.id, seq).await?;
         self.leave_access_behind(n.id).await?;
         let fork_id = n.id;

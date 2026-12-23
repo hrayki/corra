@@ -137,7 +137,7 @@ test('a second tap never lands on what a new card put under the finger', () =>
       const finger = await middle(button(page, 'Allow once'))
       await page.touchscreen.tap(finger.x, finger.y)
       await page.evaluate(() => window.showAccess())
-      for (const name of ['Always for this project', 'Allow for 2 hours']) {
+      for (const name of ['Allow for 2 hours', 'Always for this project']) {
         const there = await middle(button(page, name))
         await page.evaluate((by) => window.push(document.querySelector('[data-space]')!.clientHeight + by), finger.y - there.y)
         await page.touchscreen.tap(finger.x, finger.y)
@@ -188,6 +188,48 @@ test('a card that keeps moving, or was just uncovered, takes no answer', () =>
     { access: true },
   ))
 
+test('a long card is allowed only once every name in it was on screen, and says so beside the buttons', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 660 }, hasTouch: true })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/requests/index.html?long`)
+    const allow = button(page, 'Allow for 24 hours')
+    await allow.waitFor()
+    const toEnd = () => page.locator('[data-scroller]').evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await toEnd()
+    await page.getByText('Allow Production key, Cloud token and 3 more').waitFor()
+    const opened = await page.evaluate(() => performance.now())
+    await page.waitForFunction((from) => performance.now() > from + 1500, opened)
+    await tap(page, 'Allow for 24 hours')
+    assert.deepEqual(await sent(page), [])
+    await page.getByText('SECRET_4').waitFor()
+    await page.waitForFunction(() => {
+      const r = [...document.querySelectorAll('li')].find((l) => l.textContent?.includes('SECRET_4'))!.getBoundingClientRect()
+      return r.top >= 0 && r.bottom < 440
+    })
+    const shown = await page.evaluate(() => performance.now())
+    await page.waitForFunction((from) => performance.now() > from + 700, shown)
+    await toEnd()
+    await active(page)
+    await tap(page, 'Allow for 24 hours')
+    assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+  } finally {
+    await context.close()
+  }
+})
+
+test('No and the first step of Always work at once', () =>
+  withPage(
+    async (page) => {
+      await page.evaluate(() => window.showAccess())
+      await tap(page, 'Always for this project')
+      await tap(page, 'Back')
+      await tap(page, 'No')
+      assert.deepEqual(await sent(page), [{ type: 'deny' }])
+    },
+    { access: true },
+  ))
+
 test('attaching something for good is asked once more, with a way back', () =>
   withPage(
     async (page) => {
@@ -215,10 +257,10 @@ test('a flood of statuses leaves End now and a waiting card where they are', () 
         window.showAccess()
         window.flood()
       })
-      await tap(page, 'Allowed for now')
-      await active(page)
       await button(page, 'Always for this project').waitFor()
-      await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'End now' && !b.disabled))
+      await active(page)
+      await tap(page, 'Allowed for now')
+      await button(page, 'End now').waitFor()
       const { x, y } = await middle(button(page, 'End now'))
       await page.mouse.move(x, y)
       await page.mouse.down()

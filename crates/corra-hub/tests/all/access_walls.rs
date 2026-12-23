@@ -1,6 +1,8 @@
 use std::time::Duration;
 
+use corra_hub::calls::exec_call;
 use corra_hub::hub::{HubRef, ProjectChange};
+use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -112,7 +114,18 @@ async fn a_no_holds_in_the_whole_family_until_the_user_writes_to_who_asked_or_as
         let refused = tries(&r, from, key.clone()).await.unwrap_err();
         assert!(refused.contains("said no to Cloud token"), "{refused}");
     }
-    assert!(tries(&r, &stranger, key.clone()).await.is_ok());
+    let elsewhere = r
+        .hub
+        .create_project(corra_hub::hub::NewProject {
+            name: "elsewhere".into(),
+            machine: Some(r.cloud),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let apart = thread(&r.hub, elsewhere.id, r.cloud, "apart").await;
+    assert!(tries(&r, &apart, key.clone()).await.is_ok());
+    assert!(tries(&r, &stranger, key.clone()).await.is_err());
 
     user_says(&r.hub, parent.id, "you may ask").await;
     assert!(tries(&r, &parent, key.clone()).await.is_ok());
@@ -298,6 +311,8 @@ async fn asking_again_never_points_at_a_file_that_is_not_there() {
 #[tokio::test]
 async fn an_error_about_several_guesses_never_says_which_was_right() {
     let r = rig().await;
+    let refused = ask(&r, json!({ "repos": ["acme/api"] })).await;
+    respond(&r.hub, r.asker.id, &refused, no()).await.unwrap();
     let guess = async |what: Value| tries(&r, &r.asker, what).await.unwrap_err();
     let (right, wrong) = ("other/site", "acme/ghost");
     let ghosts = guess(json!({ "repos": [wrong, "acme/ghost-2"] })).await;
@@ -311,6 +326,10 @@ async fn an_error_about_several_guesses_never_says_which_was_right() {
         !ghosts.contains("ghost") && !ghosts.contains("site"),
         "{ghosts}"
     );
+    for renamed in ["acme/old-site", "acme/old-api"] {
+        assert_eq!(guess(json!({ "repos": [renamed, right] })).await, ghosts);
+        assert_eq!(guess(json!({ "repos": [renamed, wrong] })).await, ghosts);
+    }
     for beside in [
         json!({ "computers": ["nowhere"] }),
         json!({ "env": ["NOTHING_LIKE_IT"] }),
@@ -325,10 +344,8 @@ async fn an_error_about_several_guesses_never_says_which_was_right() {
         };
         assert_eq!(guess(with(right)).await, guess(with(wrong)).await);
     }
-    for repo in ["acme/api", "acme/docs"] {
-        ask(&r, json!({ "repos": [repo] })).await;
-    }
-    for n in 0..3 {
+    ask(&r, json!({ "repos": ["acme/docs"] })).await;
+    for n in 0..4 {
         r.hub
             .save_env(None, &format!("Key {n}"), &format!("KEY_{n}"), Some("v"))
             .await
@@ -572,4 +589,158 @@ async fn access_that_holds_opens_no_card_past_the_most_that_wait() {
     }
     let longer = tries(&r, &r.asker, json!({ "env": ["CLOUD_TOKEN"], "hours": 9 })).await;
     assert!(longer.unwrap_err().contains("already wait"));
+}
+
+#[tokio::test]
+async fn a_no_holds_in_the_project_after_its_thread_is_gone() {
+    let r = rig().await;
+    let key = json!({ "env": ["CLOUD_TOKEN"] });
+    let second = thread(&r.hub, r.project.id, r.cloud, "second").await;
+    let waits = tries(&r, &second, key.clone()).await.unwrap();
+    let waits = waits["request"].as_str().unwrap();
+    let request = ask(&r, key.clone()).await;
+    respond(&r.hub, r.asker.id, &request, no()).await.unwrap();
+    assert!(!request_waits(&r.hub, second.id, waits).await);
+    assert!(tries(&r, &second, key.clone()).await.is_err());
+    r.hub.remove_thread(r.asker.id).await.unwrap();
+    let third = thread(&r.hub, r.project.id, r.cloud, "third").await;
+    for from in [&second, &third] {
+        let refused = tries(&r, from, key.clone()).await.unwrap_err();
+        assert!(refused.contains("said no to Cloud token"), "{refused}");
+    }
+    user_says(&r.hub, second.id, "you may ask").await;
+    assert!(tries(&r, &second, key.clone()).await.is_ok());
+    assert!(tries(&r, &third, key.clone()).await.is_err());
+
+    let made = exec_call(
+        &r.hub,
+        AppCall::CreateThread {
+            project: r.project.id,
+            agent: AgentKind::Claude,
+            machine: Some(r.cloud),
+            cwd: None,
+            settings: AgentSettings::default(),
+            input: vec![InputPart::Text {
+                text: "use the token".into(),
+            }],
+            fresh: None,
+            max_hours: None,
+            client_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let made: Thread = serde_json::from_value(made).unwrap();
+    assert!(tries(&r, &made, key).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_thread_on_a_lent_computer_starts_in_an_empty_folder_and_closes_to_the_asker() {
+    let r = rig().await;
+    let (laptop, home, _runner) = laptop_of(&r).await;
+    let request = lend(&r, json!({ "computers": ["laptop"] })).await;
+    let start = json!({ "project": home.name, "prompt": "look", "wake": "never" });
+    let ours = started(&r, &r.asker, start.clone()).await;
+    let beside = started(&r, &r.asker, start).await;
+    assert_ne!(ours.cwd, beside.cwd);
+    assert!(ours.cwd.ends_with(&ours.id.to_string()), "{}", ours.cwd);
+    turn_starts(&r.hub, ours.id, "o1").await;
+    turn_says(&r.hub, ours.id, "o1", "the tax return says 4711").await;
+    turn_ends(&r.hub, ours.id, "o1").await;
+
+    let helper = thread(&r.hub, r.project.id, r.cloud, "helper").await;
+    let local = thread(&r.hub, home.id, laptop.id, "local work").await;
+    let finds = async |from: &Thread| {
+        let read = json!({ "thread": ours.id.to_string() });
+        let last = json!({ "thread": ours.id.to_string(), "final": true });
+        let mut found = vec![];
+        for (action, what) in [
+            ("threads.read", read),
+            ("threads.read", last),
+            ("threads.search", json!({ "query": "tax return" })),
+            ("threads.list", json!({ "project": home.name })),
+        ] {
+            let said = call(&r.hub, from, action, what).await;
+            found.push(said.is_ok_and(|v| {
+                let v = v.to_string();
+                v.contains("4711") || (action == "threads.list" && v.contains(&ours.id.to_string()))
+            }));
+        }
+        found
+    };
+    assert_eq!(finds(&r.asker).await, [true; 4]);
+    assert_eq!(finds(&helper).await, [false; 4]);
+    end_now(&r, &request).await.unwrap();
+    assert_eq!(finds(&r.asker).await, [false; 4]);
+    assert_eq!(finds(&helper).await, [false; 4]);
+    assert_eq!(finds(&local).await, [true; 4]);
+}
+
+#[tokio::test]
+async fn a_fork_of_a_thread_on_a_lent_computer_keeps_its_limits() {
+    let r = rig().await;
+    let (laptop, home, _runner) = laptop_of(&r).await;
+    let mine = thread(&r.hub, home.id, laptop.id, "the user's own").await;
+    let request = lend(&r, json!({ "computers": ["laptop"] })).await;
+    let start = json!({ "project": home.name, "prompt": "look", "wake": "never" });
+    let ours = started(&r, &r.asker, start).await;
+    turn_starts(&r.hub, ours.id, "o1").await;
+    turn_ends(&r.hub, ours.id, "o1").await;
+    crate::db_file(r.dir.path())
+        .execute(
+            "UPDATE threads SET session_id = 'session-ours' WHERE id = ?1",
+            [ours.id.to_string()],
+        )
+        .unwrap();
+    let fork = r.hub.fork_thread(ours.id, None).await.unwrap();
+    let to = |t: &Thread| json!({ "thread": t.id.to_string(), "message": "hi" });
+    let refused = reads(call(&r.hub, &fork, "threads.send", to(&mine)).await);
+    assert!(refused.contains("only manager threads"), "{refused}");
+    end_now(&r, &request).await.unwrap();
+    let refused = reads(call(&r.hub, &fork, "threads.send", to(&r.asker)).await);
+    assert!(refused.contains("has ended"), "{refused}");
+}
+
+#[tokio::test]
+async fn removing_a_silent_computer_waits_for_it_once() {
+    let r = rig().await;
+    let (laptop, home, mut runner) = laptop_of(&r).await;
+    let local = thread(&r.hub, home.id, laptop.id, "local work").await;
+    turn_starts(&r.hub, local.id, "l1").await;
+    let asked = tries(&r, &local, json!({ "env": ["CLOUD_TOKEN"] }))
+        .await
+        .unwrap();
+    let request = asked["request"].as_str().unwrap();
+    respond(&r.hub, local.id, request, yes()).await.unwrap();
+    while !matches!(
+        next(&r.hub, laptop.id, &mut runner).await,
+        HubMsg::Prompt { .. }
+    ) {}
+    tokio::time::pause();
+    let removing = corra_hub::lifecycle::remove_paired(&r.hub, laptop.id);
+    tokio::time::timeout(Duration::from_secs(11), removing)
+        .await
+        .expect("it was waited for more than once")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn one_request_holds_at_most_five_things() {
+    let r = rig().await;
+    let mut names = vec![];
+    for n in 0..6 {
+        names.push(format!("KEY_{n}"));
+        let label = format!("Key {n}");
+        r.hub
+            .save_env(None, &label, &names[n], Some("v"))
+            .await
+            .unwrap();
+    }
+    let six = tries(&r, &r.asker, json!({ "env": names })).await;
+    assert!(six.unwrap_err().contains("at most 5"));
+    assert!(
+        tries(&r, &r.asker, json!({ "env": names[1..] }))
+            .await
+            .is_ok()
+    );
 }

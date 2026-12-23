@@ -2274,7 +2274,8 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX access_grants_by_thread ON access_grants(thread);
          CREATE TABLE access_refusals (
-           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+           thread TEXT NOT NULL,
            thing TEXT NOT NULL,
            nth INTEGER NOT NULL,
            PRIMARY KEY (thread, thing)

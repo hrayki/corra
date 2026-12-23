@@ -2,45 +2,81 @@ import { onCleanup } from 'solid-js'
 import { watchKeys } from './keymap'
 
 const STILL_MS = 1000
+const READ_MS = 500
 const LOOK_MS = 100
 const MISSED_MS = 500
+const MOVED_PX = 1.5
 
-const FREE = '[aria-pressed], [aria-expanded]'
+const FREE = '[data-free] *, [data-free], [aria-pressed], [aria-expanded]'
+const NAMED = '[data-names]'
 
-type Seen = { looks: string; since: number }
+type Place = { text: string; at: number[]; since: number }
 
-export type Still = { ready: () => boolean }
+export type Still = { ready: () => boolean; showNames: () => boolean }
+
+const spot = (el: Element) => {
+  const r = el.getBoundingClientRect()
+  return [r.x, r.y, r.width, r.height]
+}
+
+const onTop = (el: Element, x: number, y: number) => {
+  const top = document.elementFromPoint(x, y)
+  return !!top && el.contains(top)
+}
+
+function inView(el: Element): boolean {
+  const text = document.createRange()
+  text.selectNodeContents(el)
+  const lines = [...text.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+  return (
+    lines.length > 0 &&
+    lines.every((r) => [r.left + 1, r.left + r.width / 2, r.right - 1].every((x) => onTop(el, x, r.top + 1) && onTop(el, x, r.bottom - 1)))
+  )
+}
 
 export function answersOnlyWhenStill(card: HTMLElement): Still {
-  const seen = new Map<HTMLButtonElement, Seen>()
+  const placed = new Map<HTMLButtonElement, Place>()
+  const read = new Set<string>()
+  const reading = new Map<string, number>()
   let looked = performance.now()
   let press: { button: Element; counts: boolean } | undefined
 
   const buttons = () => [...card.querySelectorAll('button')].filter((b) => !b.matches(FREE))
+  const names = () => [...card.querySelectorAll<HTMLElement>(NAMED)]
+  const unread = () => names().filter((n) => !read.has(n.dataset.names!))
   const guarded = (e: Event) => {
     const button = e.target instanceof Element ? e.target.closest('button') : null
     return button && card.contains(button) && !button.matches(FREE) ? button : null
   }
 
-  const looksOf = (button: HTMLButtonElement, around: string) => {
-    const r = button.getBoundingClientRect()
-    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
-    if (document.hidden || !top || !button.contains(top)) return ''
-    return `${around} ${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.width)} ${Math.round(r.height)} ${button.textContent}`
+  const readNames = (now: number, missed: boolean) => {
+    const left = unread()
+    const shown = new Set(document.hidden ? [] : left.filter(inView).map((n) => n.dataset.names!))
+    for (const name of new Set(left.map((n) => n.dataset.names!))) {
+      if (!shown.has(name) || missed) reading.delete(name)
+      if (!shown.has(name)) continue
+      const from = reading.get(name) ?? now
+      reading.set(name, from)
+      if (now - from >= READ_MS) read.add(name)
+    }
   }
 
   const look = () => {
     const now = performance.now()
     const missed = now - looked > MISSED_MS
     looked = now
-    const r = card.getBoundingClientRect()
-    const around = `${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.width)} ${Math.round(r.height)} ${card.textContent}`
+    readNames(now, missed)
     const there = buttons()
-    for (const gone of [...seen.keys()].filter((b) => !there.includes(b))) seen.delete(gone)
+    for (const gone of [...placed.keys()].filter((b) => !there.includes(b))) placed.delete(gone)
+    const around = spot(card)
     for (const button of there) {
-      const looks = looksOf(button, around)
-      const before = seen.get(button)
-      if (missed || !before || before.looks !== looks) seen.set(button, { looks, since: now })
+      const at = [...around, ...spot(button)]
+      const [x, y, width, height] = at.slice(4)
+      const seen = !document.hidden && onTop(button, x + width / 2, y + height / 2)
+      const text = seen ? `${card.textContent}\n${button.textContent}` : ''
+      const before = placed.get(button)
+      const moved = !before || before.text !== text || before.at.some((n, i) => Math.abs(n - at[i]) > MOVED_PX)
+      if (missed || moved) placed.set(button, { text, at, since: now })
       const waits = !active(button)
       if (button.hasAttribute('data-waits') === waits) continue
       button.toggleAttribute('data-waits', waits)
@@ -50,13 +86,19 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
   }
 
   const active = (button: HTMLButtonElement) => {
-    const s = seen.get(button)
-    return !!s?.looks && performance.now() - s.since >= STILL_MS
+    const p = placed.get(button)
+    return !!p?.text && performance.now() - p.since >= STILL_MS && unread().length === 0
   }
 
   const counts = (button: HTMLButtonElement) => {
     look()
     return active(button)
+  }
+
+  const showNames = () => {
+    const [first] = unread()
+    first?.scrollIntoView({ block: 'center' })
+    return !!first
   }
 
   const began = (e: Event) => {
@@ -75,6 +117,7 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
     if (started && counts(button)) return
     e.preventDefault()
     e.stopImmediatePropagation()
+    showNames()
   }
 
   card.addEventListener('pointerdown', began, true)
@@ -94,9 +137,10 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
   look()
 
   return {
+    showNames,
     ready: () => {
       look()
-      const visible = buttons().filter((b) => seen.get(b)?.looks)
+      const visible = buttons().filter((b) => placed.get(b)?.text)
       return visible.length > 0 && visible.every(active)
     },
   }

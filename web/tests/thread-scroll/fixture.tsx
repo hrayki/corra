@@ -25,6 +25,9 @@ declare global {
       confirmPending(id: string, text: string): void
       askApproval(id: string): void
       answerApproval(id: string): void
+      askAccess(id: string, where: 'in the turn' | 'at the end'): void
+      write(id: string): void
+      wrote: number
     }
   }
 }
@@ -222,6 +225,27 @@ window.threadFixture = {
       },
     )
     publish(id)
+  },
+  askAccess(id, where) {
+    const turn = `writing-${id}`
+    take(id, { ...next(), kind: 'turn_started', turn, input: [{ type: 'text', text: 'Deploy it' }], settings: {} })
+    const ask = {
+      project: 'project',
+      things: [{ kind: 'env' as const, key: 'k1', label: 'Cloud token', var: 'CLOUD_API_TOKEN' }],
+      why: 'Deploy the shop',
+      hours: 2,
+      always: true,
+    }
+    if (where === 'at the end') setState('live', id, { access: [{ request: 'hub-1', ask }] })
+    else take(id, { ...next(), kind: 'request', id: 'hub-1', turn, request: { type: 'hub_action', action: 'access.request', input: ask } })
+  },
+  wrote: 0,
+  write(id) {
+    this.wrote++
+    setState(
+      produce((s) => applyDelta(s.views[id], `writing-${id}`, 'words', undefined, { type: 'text', text: ' another word of the reply' })),
+    )
+    requestAnimationFrame(() => this.write(id))
   },
   answerApproval(id) {
     events[id].push({ ...next(), kind: 'request_resolved', id: 'ask-1', response: { type: 'allow', always: false } })

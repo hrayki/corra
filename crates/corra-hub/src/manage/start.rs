@@ -275,7 +275,9 @@ async fn start_one(
         }
         Workspace::Folder => {
             n.machine = batch.on;
-            if batch.shares_folder {
+            if batch.access.is_some() {
+                n.cwd = Cwd::Picked(format!("{VISITS_DIR}/{}", n.id));
+            } else if batch.shares_folder {
                 n.cwd = Cwd::Picked(caller.cwd.clone());
             }
         }

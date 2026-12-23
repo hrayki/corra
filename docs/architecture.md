@@ -352,7 +352,7 @@ hub no longer has hears the current names instead.
 ### Access for a while
 
 An agent that lacks something calls `access.request`: a saved env var, a GitHub repo the hub's sign-in reaches, or a
-paired computer, several on one card, for 1 to 24 hours (2 unless it says). The user allows it for that long, always for
+paired computer, up to 5 on one card, for 1 to 24 hours (2 unless it says). The user allows it for that long, always for
 the project, or not at all. Every thread has the tool but a manager's. The code is `crates/corra-hub/src/access.rs` (the
 tool and its words), `hub/access.rs` (who may use what) and `hub/notes.rs` (what the agent is told).
 
@@ -361,28 +361,34 @@ project can start threads in other ordinary projects without asking, and those t
 repos. To keep a key from an agent, attach it to no ordinary project.
 
 **Asking.** The hub looks every name up before it asks. A wrong one is refused with at most three close names of the
-same kind, never the name of a private repo. When one of several repos is out of reach, the error doesn't say which, and
-everything else about the request is checked before GitHub is asked, so an error never confirms a guess. The request
+same kind, never the name of a private repo. When one of several repos can't be asked for, because it is out of reach,
+the project has it under a new name or the user refused it, one error covers all of that and doesn't say which.
+Everything else about the request is checked before GitHub is asked, so an error never confirms a guess. The request
 waits in `approvals` and holds nothing up: the thread keeps its real status, takes messages and turns, settles and
 compacts as if there were no card, and shows Asks for access only while it is idle. The card outlives its turn, a
 restart and a lost runner. A thread has at most 5 waiting. Asking again for something waiting, or allowed for about as
 long as asked (a quarter of the hours less, at most half an hour), returns that request; asking for longer opens a new
 card, and allowing it ends the shorter one. A settled or trashed thread can't ask, and its cards are cancelled.
 
-**A no holds.** Refusing a card refuses each thing on it, and End now counts as a no. The hub then cancels every waiting
-card that holds one of those things, and refuses to ask for them again, in the thread that asked and its whole family:
-the thread that started it, the ones it started, and so on up and down. It holds until the user writes in the thread
-they said no in, which lifts it for all, or in the one that asks, which lifts it there. Notes and messages from other
-threads lift nothing. Access that was already allowed to another thread of the family stays until it ends.
+**A no holds.** Refusing a card refuses each thing on it, and End now counts as a no. It belongs to the project, and to
+the family of the thread that asked: the one that started it, the ones it started, and so on up and down, in whatever
+project. In all of them the hub cancels every waiting card that holds one of those things and refuses to ask for them
+again. Writing in the thread the user said no in lifts it for all; writing in another thread, or starting one with a
+message, lifts it there. Notes and messages from other threads lift nothing, and the no outlives its thread. Access that
+was already allowed to another thread stays until it ends.
 
 **What the card shows is what the hub does.**
 
 - Only an app answers, and with its answer it sends back all the card showed. The hub compares that with the stored
   request and refuses any difference, so an app that can't show the card can't answer it.
-- A press counts only on a card that was in view and still for a second before the press began. This goes for every card
-  that asks for a yes, by pointer or by key: `RequestCard` in `web/src/ui/Requests.tsx` has it from
-  `web/src/lib/still.ts`. The buttons are outlined until then. Always asks once more, naming what is attached to which
-  project.
+- A press that grants something counts only once the card has been in view and still for a second before the press
+  began, and every name it asks for has been on screen for half a second. This goes for every card that asks for a yes,
+  by pointer or by key: `RequestCard` in `web/src/ui/Requests.tsx` has it from `web/src/lib/still.ts`. Until then that
+  button is pale, and pressing it scrolls to the first name not seen yet. When the list doesn't fit in the view with the
+  buttons, a line above them names it again. What grants nothing works at once: No, Back, End now, and Always, which
+  asks once more and names what is attached to which project.
+- While a waiting card is in view, the thread doesn't follow its newest line, so the card stays where it is while the
+  agent writes.
 - A machine can't draw on it. The hub drops a request or an answer from a machine that carries one of the hub's ids or
   one of its actions, takes only what a machine can know from its status messages, and builds the list of cards from its
   own database. It passes a thread's status on at most four times a second, the newest last.
@@ -397,7 +403,7 @@ whether the thread is settled at every use. Forks and threads the thread starts 
 | --- | --- | --- |
 | Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
 | Repo | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that |
-| Computer | start threads there, and message and stop the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
+| Computer | start threads there, and message, stop and read the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
 
 The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
 they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
@@ -405,20 +411,24 @@ the runner is too old or the disk is full, the message says so and another follo
 again before the hub names it. A lent repo's request is checked again right before the hub forwards it, and its upload
 may take 10 minutes.
 
-A thread started on a lent computer starts in its agent's mode that asks first, whatever the asking thread's mode, and
-an agent without one is refused. For Corra's tools it counts as a visitor there: it can't start, message or stop threads
-on that computer, nor touch their files. It stays when the access ends, but from then on it reaches no other thread
-anywhere, and the asking thread stops hearing from it.
+A thread started on a lent computer runs in its agent's mode that asks first, whatever the asking thread's mode, and an
+agent without one is refused. Such a mode still reads without asking: the agent can read every file the user can and
+tell the asking thread, and the card says so. It starts in an empty folder of its own, `~/.corra/visits/<thread>`. For
+Corra's tools it counts as a visitor there: it can't start, message or stop threads on that computer, nor touch their
+files. While the access lasts only the asking thread can read it with `threads.read`, `threads.search` and
+`threads.list`; other threads can't, except those that live on that computer and managers' threads. When the access ends
+the thread stays, but it reaches no other thread anywhere, and the asking thread neither hears from it nor can read it.
+A fork of it has the same limits.
 
 **It ends** when its time is up; when the user presses End now, on the card or behind the key in the thread's top bar;
 when the env var is removed or gets another label, variable or value, before the new one is saved; when the computer is
 removed, or the one the thread runs on; and when the thread is settled, trashed, deleted or rewound. The hub refuses
 from then on, cancels the pushes and merges to a lent repo that wait for a yes and forgets the yeses it gave, and tells
 the runner to delete the file, also when it was being placed at that moment or the thread has moved to another machine.
-A computer is removed only after it deleted its files or 10 seconds passed. A machine that was away gets the list of
-files that still hold when it reconnects, and deletes the others before it takes a message; one the hub no longer knows
-deletes them all. The runner also deletes a file by itself: it gets the time left, not a clock time, and counts it on a
-clock that runs on during sleep and that nobody can set. After a reboot it deletes them all.
+A computer is removed once it has deleted its files and stopped its agents, or after 10 seconds. A machine that was away
+gets the list of files that still hold when it reconnects, and deletes the others before it takes a message; one the hub
+no longer knows deletes them all. The runner also deletes a file by itself: it gets the time left, not a clock time, and
+counts it on a clock that runs on during sleep and that nobody can set. After a reboot it deletes them all.
 
 **Always for this project** attaches the env vars and adds the repos as the project page does. A running turn gets the
 env vars in a file until it ends, or until the project loses one of them. It isn't offered for a computer, for a repo
