@@ -384,7 +384,8 @@ export class Cloud {
 
   async lose(box: Box) {
     this.set(box, "lost");
-    await this.erase(box);
+    await this.end(box);
+    this.erase(box);
   }
 
   frozen(box: Box): boolean {
