@@ -11,6 +11,7 @@ import {
   usageProviders,
   windowDurationMs,
   windowPace,
+  within,
 } from '../src/lib/usage.ts'
 import type { AgentKind } from '../src/proto/AgentKind.ts'
 import type { UsageHarness, UsageThread } from '../src/lib/usage.ts'
@@ -79,6 +80,12 @@ test('every reset says how long and at what time', () => {
   assert.match(formatReset(now + 24 * 60_000, now), /^Resets in 24m · \S/)
   assert.match(formatReset(now + 2 * 3600_000 + 15 * 60_000, now), /^Resets in 2h 15m · \S/)
   assert.match(formatReset(now + 3 * 86_400_000 + 6 * 3600_000, now), /^Resets in 3d 6h · \S/)
+})
+
+test('the last minute before an hour reads as an hour', () => {
+  assert.equal(within(59 * 60_000), '59m')
+  assert.equal(within(59 * 60_000 + 30_000), '1h')
+  assert.equal(within(60 * 60_000), '1h')
 })
 
 test('the pace says where a window is heading in plain words', () => {

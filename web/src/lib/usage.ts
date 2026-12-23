@@ -67,6 +67,7 @@ function monthBefore(ms: number): number {
 export function within(ms: number): string {
   const mins = Math.ceil(ms / 60_000)
   if (mins < 60) return `${mins}m`
+  if (ms < HOUR_MS) return '1h'
   if (ms < DAY_MS) {
     const h = Math.floor(ms / HOUR_MS)
     const m = Math.floor((ms % HOUR_MS) / 60_000)
