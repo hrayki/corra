@@ -392,17 +392,12 @@ function checkTools(w: World, db: DatabaseSync) {
         texts.get(mark)!.push(at);
     }
   }
-  const forks = new Set(
-    all(db, "SELECT id FROM threads WHERE title LIKE '%(fork)'").map(
-      (t) => t.id,
-    ),
-  );
   for (const c of w.ledger.children) {
-    const ran = (texts.get(c.mark) ?? []).filter((x) => !forks.has(x.thread));
-    if (ran.length > 1)
+    const ran = new Set((texts.get(c.mark) ?? []).map((x) => x.turn));
+    if (ran.size > 1)
       w.fail(
         "a started thread",
-        `step ${c.step}: ${c.mark} ran ${ran.length} times`,
+        `step ${c.step}: ${c.mark} ran ${ran.size} times`,
       );
   }
   for (const r of w.ledger.reminders) {
