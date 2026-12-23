@@ -144,13 +144,10 @@ keys, the kinds of machine it makes, their sizes, disk choices and how they slee
 descriptions, so nothing outside a provider's own file names it.
 
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
-repos through it and applies the project's setup, streaming each stage to open apps. A machine is idle while no thread
-on it runs a turn and no agent's command or subagent runs in the background; when that work ends with its agent, even
-one that crashed, the runner says so. After the idle time set in Settings › Machines (15 minutes by default, 1 to 1440;
-`CORRA_IDLE_MINUTES` overrides it), an hour while an app shows the thread or a question waits, or 2 minutes when it woke
-only to compact, the hub puts it to sleep; on a provider with a time limit it also sleeps once it's idle within 30
-minutes of the limit, and in any case 5 minutes before it. A command left running, like a dev server, keeps its machine
-awake until then, or until someone stops it or puts the machine to sleep. The next
+repos through it and applies the project's setup, streaming each stage to open apps. After the idle time set in Settings
+› Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), an hour while an app shows the thread
+or a question waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with a time
+limit it also sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. The next
 message wakes it with its disk as it was; running programs aren't kept, except on E2B, Agent37 and Sail, which keep a
 machine's memory. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake
 right after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
