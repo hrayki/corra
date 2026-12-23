@@ -244,16 +244,6 @@ impl Hub {
             .await
     }
 
-    pub(super) async fn keep_notes_back(&self, taken: Vec<Queued>) -> Result<Vec<Queued>> {
-        let mut own = vec![];
-        for q in taken {
-            if !self.hold_note(&q.id).await? {
-                own.push(q);
-            }
-        }
-        Ok(own)
-    }
-
     pub(super) async fn send_all_due_notes(self: &Arc<Self>) -> Result<()> {
         let threads: BTreeSet<ThreadId> = self
             .db

@@ -355,6 +355,8 @@ pub enum HubMsg {
     },
     Interrupt {
         thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<String>,
     },
     StopTask {
         thread: ThreadId,

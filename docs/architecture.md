@@ -791,7 +791,13 @@ search can tell them from the user's.
 
 An app shows a message as being sent until its event arrives. Each app with the thread open hears when a Stop or a
 settle takes such a message back (`taken_back`). A subscribe answers with the messages still on their way, and one that
-is neither there nor in the thread goes back to the composer of the app that sent it.
+is neither there nor in the thread goes back to the composer of the app that sent it. A Stop names the turn it is for,
+which for a message on its way is the message's id, and one for a turn that already ended stops nothing: neither the hub
+nor the runner lets it reach the next turn. A Stop without a turn, from an older app or hub, means the current one. A
+Stop also has an id of its own. The hub moves what it takes back into `given_back` in one transaction, answers a
+repeated Stop with the same messages, and keeps them until the app says it has them (`took_back`). An app repeats a Stop
+whose answer was lost with its connection. If it never comes back, the next app that opens the thread a minute later
+gets the messages in its composer.
 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain

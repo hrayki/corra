@@ -1000,8 +1000,8 @@ impl Hub {
                 )?;
             }
         }
-        if self.stop_was_before(thread, conn) {
-            self.send_runner(machine, HubMsg::Interrupt { thread })?;
+        if let Some(stop) = self.stop_to_repeat(thread, conn) {
+            self.send_runner(machine, stop)?;
         }
         Ok(())
     }

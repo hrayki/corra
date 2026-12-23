@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::future::{Future, ready};
 
-use crate::hub::HubRef;
+use crate::hub::{HubRef, Press};
 
 pub async fn from_runner(
     hub: &HubRef,
@@ -165,10 +165,20 @@ fn agent_sign_in(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     Box::pin(async { Err(anyhow!("not a sign-in call")) })
 }
 
-async fn interrupt(hub: &HubRef, thread: ThreadId) -> Result<Interrupted> {
-    hub.interrupt(thread)
+async fn interrupt(hub: &HubRef, call: AppCall) -> Result<Interrupted> {
+    let AppCall::Interrupt { thread, turn, stop } = call else {
+        return Err(misrouted());
+    };
+    hub.press_stop(thread, Press { turn, stop })
         .await
         .map(|unsent| Interrupted { unsent })
+}
+
+async fn took_back(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::TookBack { thread, stop } = call else {
+        return Err(misrouted());
+    };
+    hub.took_back(thread, stop).await
 }
 
 async fn db_stats(hub: &HubRef) -> DbStats {
@@ -231,7 +241,8 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::Send { .. } => to(send_call(hub, c), |r| r.send),
         call @ AppCall::DeleteThread { .. } => to(delete_thread(hub, call), |r| r.delete_thread),
         c @ AppCall::Unqueue { .. } => to(unqueue(hub, c), |r| r.unqueue),
-        AppCall::Interrupt { thread } => to(interrupt(hub, thread), |r| r.interrupt),
+        c @ AppCall::Interrupt { .. } => to(interrupt(hub, c), |r| r.interrupt),
+        c @ AppCall::TookBack { .. } => to(took_back(hub, c), |r| r.took_back),
         c @ AppCall::MarkSeen { .. } => to(mark_seen(hub, c), |r| r.mark_seen),
         c @ AppCall::MarkUnread { .. } => to(mark_unread(hub, c), |r| r.mark_unread),
         c @ AppCall::SetResume { .. } => to(set_resume(hub, c), |r| r.set_resume),

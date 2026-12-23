@@ -36,10 +36,13 @@ enum Pending {
 }
 
 fn repeatable(call: &AppCall) -> Option<Box<AppCall>> {
-    let (AppCall::Send { client_id, .. } | AppCall::CreateThread { client_id, .. }) = call else {
+    let (AppCall::Send { client_id: id, .. }
+    | AppCall::CreateThread { client_id: id, .. }
+    | AppCall::Interrupt { stop: id, .. }) = call
+    else {
         return None;
     };
-    client_id.as_ref().map(|_| Box::new(call.clone()))
+    id.as_ref().map(|_| Box::new(call.clone()))
 }
 
 fn message_id(call: &AppCall) -> Option<&str> {

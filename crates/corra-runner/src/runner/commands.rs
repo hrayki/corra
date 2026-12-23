@@ -88,7 +88,20 @@ impl Runner {
         true
     }
 
-    pub(super) fn interrupt(&mut self, thread: ThreadId, out: Option<&OutTx>) {
+    fn works_on_another(&self, thread: ThreadId, turn: &str) -> bool {
+        self.sessions.get(&thread).is_some_and(|s| match &s.turn {
+            Some(now) => now != turn,
+            None => {
+                let mut given = s.handed.iter().chain(&s.held).peekable();
+                given.peek().is_some() && !given.any(|m| m.id == turn)
+            }
+        })
+    }
+
+    pub(super) fn interrupt(&mut self, thread: ThreadId, turn: Option<&str>, out: Option<&OutTx>) {
+        if turn.is_some_and(|turn| self.works_on_another(thread, turn)) {
+            return;
+        }
         let active = self.sessions.get_mut(&thread).and_then(|s| {
             if matches!(
                 s.status,

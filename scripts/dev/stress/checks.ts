@@ -307,6 +307,8 @@ function answered(m: Message, t: Turn): string | null {
 
 function checkMessages(w: World, db: DatabaseSync) {
   const threads = new Set(all(db, "SELECT id FROM threads").map((t) => t.id));
+  for (const a of [...w.apps, w.watch]) w.ledger.returned.push(...a.given());
+  const held = new Set(all(db, "SELECT id FROM given_back").map((m) => m.id));
   const byThread = new Map<string, Message[]>();
   for (const m of w.ledger.messages) {
     if (!byThread.has(m.thread)) byThread.set(m.thread, []);
@@ -344,7 +346,8 @@ function checkMessages(w: World, db: DatabaseSync) {
       if (m.accepted === "no" && places.length)
         tell(`the hub refused it (${m.refusal}) and ran it`);
       if (!places.length && m.accepted === "yes") {
-        if (w.ledger.wasReturned(m) || w.ledger.excused(m)) continue;
+        if (w.ledger.wasReturned(m) || held.has(m.id)) continue;
+        if (w.ledger.excused(m)) continue;
         if (untold > 0) {
           untold--;
           w.ledger.count("told it couldn't be sent");
@@ -1025,6 +1028,8 @@ export async function checkNothingLeft(w: World) {
         "access_grants",
         "access_threads",
         "hub_notes",
+        "given_back",
+        "untold",
       ].map((t) => all(db, `SELECT count(*) AS n FROM ${t}`)[0].n as number),
     );
     return rows.every((n) => !n);

@@ -667,6 +667,7 @@ async fn handle_subscribe(
     let subscribed = Subscribed {
         last_seq: after,
         sending,
+        given_back: hub.left_behind(thread, now_ms()).await?,
     };
     reply(subscribed, |r| r.subscribe)
 }
@@ -698,7 +699,8 @@ enum Line {
 impl Line {
     fn of(call: &AppCall) -> Option<Line> {
         if let AppCall::Send { thread, .. }
-        | AppCall::Interrupt { thread }
+        | AppCall::Interrupt { thread, .. }
+        | AppCall::TookBack { thread, .. }
         | AppCall::Unqueue { thread, .. }
         | AppCall::UpdateThread { thread, .. } = call
         {

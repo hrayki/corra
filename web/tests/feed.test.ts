@@ -756,6 +756,59 @@ test('words an agent had not read come back to the app that pressed Stop, once p
   await page.close()
 })
 
+test('a Stop names its turn, goes again when its answer was lost, and says when its words are back', async () => {
+  const page = await browser.newPage()
+  const asked: { op: string; turn?: string; stop?: string }[] = []
+  const messages = [{ id: 'q1', at: 1, input: [{ type: 'text', text: 'later' }] }]
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string; turn?: string; stop?: string }
+      if (msg.op === 'interrupt' || msg.op === 'took_back') asked.push({ op: msg.op, turn: msg.turn, stop: msg.stop })
+      if (msg.op === 'interrupt' && asked.length === 1) {
+        void ws.close()
+        return
+      }
+      const given_back = [
+        { stop: asked[0]?.stop ?? 'none', messages },
+        { stop: 'of a closed app', messages: [{ ...messages[0], input: [{ type: 'text', text: 'left behind' }] }] },
+      ]
+      const subscribed = { last_seq: 1, ...(asked.length > 1 ? { given_back } : {}) }
+      const ok = msg.op === 'interrupt' ? { unsent: messages } : msg.op === 'subscribe' ? subscribed : null
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const parts = await page.evaluate(
+    async (payload) => {
+      const { base, started } = JSON.parse(payload) as { base: string; started: StoredEvent[] }
+      const api = window.feedApi
+      await api.connect(`${base.replace('http', 'ws')}app`)
+      api.openThread('t1')
+      api.receiveFeed({ t: 'events', thread: 't1', events: started })
+      while (!api.eventsOf('t1').length) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      await api.stopThread('t1')
+      const first = api.takeRestored('t1')?.parts
+      api.closeThread('t1')
+      api.openThread('t1')
+      let second
+      while (!(second = api.takeRestored('t1')?.parts)) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      await api.call({ op: 'ping' })
+      return [first, second]
+    },
+    JSON.stringify({ base, started: [turnStart(1, 'running')] }),
+  )
+  assert.deepEqual(parts, [[[{ type: 'text', text: 'later' }]], [[{ type: 'text', text: 'left behind' }]]])
+  const { stop } = asked[0]
+  assert.ok(stop)
+  assert.deepEqual(asked.slice(0, 3), [
+    { op: 'interrupt', turn: 'running', stop },
+    { op: 'interrupt', turn: 'running', stop },
+    { op: 'took_back', turn: undefined, stop },
+  ])
+  assert.deepEqual(new Set(asked.slice(3).map((a) => `${a.op} ${a.stop}`)), new Set([`took_back ${stop}`, 'took_back of a closed app']))
+  await page.close()
+})
+
 test('a message taken back while its answer was lost with the connection returns to the composer', async () => {
   const page = await browser.newPage()
   let sends = 0

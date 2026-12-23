@@ -20,6 +20,7 @@ use messages::{By, Take};
 mod fitting;
 mod landing;
 mod messages;
+mod stopping;
 mod titles;
 mod window;
 
@@ -27,6 +28,8 @@ pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
 use messages::Accepted;
 pub use messages::Delivery;
+pub use stopping::Press;
+pub(crate) use stopping::Pressed;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
@@ -248,28 +251,6 @@ impl Hub {
                 tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
                 true
             })
-    }
-
-    pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().contains_key(&thread)
-    }
-
-    pub(crate) fn clear_stopping(&self, thread: ThreadId) {
-        self.stopping.lock().unwrap().remove(&thread);
-    }
-
-    pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().remove(&thread).is_some()
-    }
-
-    pub(super) fn stop_was_before(&self, thread: ThreadId, conn: u64) -> bool {
-        match self.stopping.lock().unwrap().get_mut(&thread) {
-            Some(sent_on) if *sent_on != conn => {
-                *sent_on = conn;
-                true
-            }
-            _ => false,
-        }
     }
 
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -984,93 +965,6 @@ impl Hub {
             self.send_next_queued(thread).await;
         }
         Ok(())
-    }
-
-    pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let _guard = lock_of(&self.sends, thread).await;
-        let t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let unhanded = self.unhanded_of(thread);
-        let open = self.db.open_turn(thread).await?.is_some();
-        let active = matches!(
-            t.status,
-            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-        ) || self.delivering(thread).await
-            || open;
-        if active {
-            let conn = t.machine.and_then(|m| self.runner_conn(m));
-            let conn = conn.unwrap_or_default();
-            self.stopping.lock().unwrap().insert(thread, conn);
-        }
-        let reached = match t.machine {
-            Some(m) => self.send_runner(m, HubMsg::Interrupt { thread }),
-            None => Err(anyhow!("thread has no machine")),
-        };
-        if let Err(e) = &reached {
-            if active {
-                self.stopping.lock().unwrap().remove(&thread);
-            }
-            if unhanded.is_empty() || open {
-                return Err(anyhow!("{e:#}"));
-            }
-        }
-        let mut unsent = self.take_unhanded(unhanded).await?;
-        self.publish_taken_back(thread, unsent.iter().map(|q| q.id.clone()).collect());
-        if !unsent.is_empty() && !open {
-            self.tell_never_started(thread).await;
-        }
-        if reached.is_err() && !self.delivering(thread).await {
-            self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
-                .await?;
-        }
-        unsent.extend(self.take_queue(thread).await?);
-        self.keep_notes_back(unsent).await
-    }
-
-    fn unhanded_of(&self, thread: ThreadId) -> Vec<String> {
-        self.unhanded
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, t)| **t == thread)
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    async fn take_unhanded(&self, ids: Vec<String>) -> Result<Vec<Queued>> {
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let taken = self
-            .db
-            .write(move |tx| -> rusqlite::Result<Vec<Queued>> {
-                let mut taken = vec![];
-                for id in ids {
-                    let row: Option<(String, i64)> = tx
-                        .query_row(
-                            "DELETE FROM deliveries WHERE id = ?1 RETURNING input, at",
-                            [&id],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )
-                        .optional()?;
-                    if let Some((input, at)) = row {
-                        taken.push(Queued {
-                            id,
-                            input: from_json(0, input)?,
-                            at,
-                            waits_for: None,
-                        });
-                    }
-                }
-                taken.sort_by_key(|q| q.at);
-                Ok(taken)
-            })
-            .await?;
-        self.taken_back.notify_waiters();
-        Ok(taken)
     }
 
     async fn taken_back(&self, delivery: &str) -> Result<()> {

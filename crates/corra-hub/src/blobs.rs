@@ -422,9 +422,10 @@ fn unreferenced(sha: &str) -> String {
         )
     };
     format!(
-        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM projects WHERE icon = {sha}) AND {} AND {}",
+        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM projects WHERE icon = {sha}) AND {} AND {} AND {}",
         waiting("queue"),
-        waiting("deliveries")
+        waiting("deliveries"),
+        waiting("given_back")
     )
 }
 

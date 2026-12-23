@@ -189,11 +189,8 @@ const stop: Act = async (w, r, app) => {
   const t = some(app, r, (x) => open(x) && busy(x));
   if (!t) return "nothing runs";
   const x = w.ledger.excuse(t.id, "stopped");
-  await app.stop(t.id);
-  const text = app.given(t.id);
-  w.ledger.returned.push({ thread: t.id, text });
-  x.why = "stopped, and what came back is known";
   x.until = x.from - 1;
+  await app.stop(t.id);
   return `stopped ${t.id.slice(-6)}`;
 };
 

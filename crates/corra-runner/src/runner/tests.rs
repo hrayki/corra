@@ -788,7 +788,7 @@ async fn a_message_sent_after_a_stop_waits_for_the_stopped_turn_for_every_harnes
         let (tx, mut out) = mpsc::unbounded_channel();
         let tx = OutTx(tx);
 
-        r.on_hub(HubMsg::Interrupt { thread }, &tx);
+        r.on_hub(HubMsg::Interrupt { thread, turn: None }, &tx);
         assert!(
             matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)),
             "{agent:?} wasn't interrupted"
@@ -1154,7 +1154,7 @@ async fn an_idle_session_accepts_a_held_prompt_after_storage_recovers_and_can_be
     assert!(sent.try_recv().is_err());
     fail_seq(&db, 1, false);
     r.on_agent(thread, AgentOut::RetryPersist, None);
-    r.interrupt(thread, None);
+    r.interrupt(thread, None, None);
     assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { input, .. }) if input == say("next")));
     assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
 }
@@ -1723,7 +1723,7 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
             },
             Some(&tx)
         ));
-        r.on_hub(HubMsg::Interrupt { thread }, &tx);
+        r.on_hub(HubMsg::Interrupt { thread, turn: None }, &tx);
         assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
         let started = Event::TurnStarted {
             turn: "t1".into(),
@@ -1804,6 +1804,33 @@ async fn a_message_held_while_an_agent_stops_starts_nothing_once_its_thread_is_g
 }
 
 #[tokio::test]
+async fn a_stop_reaches_only_the_turn_it_names_for_every_harness() {
+    use corra_proto::runner::HubMsg;
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.ending = None;
+        s.status = ThreadStatus::Running;
+        s.turn = Some("now".into());
+        r.sessions.insert(thread, s);
+        let (tx, _out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+        let mut stops = |turn: Option<&str>| {
+            let turn = turn.map(str::to_owned);
+            r.on_hub(HubMsg::Interrupt { thread, turn }, &tx);
+            matches!(sent.try_recv(), Ok(SessionCmd::Interrupt))
+        };
+        assert!(!stops(Some("before")), "{agent:?} stopped another turn");
+        assert!(stops(Some("now")), "{agent:?} ignored its own stop");
+        assert!(stops(None), "{agent:?} ignored a stop from an older hub");
+    }
+}
+
+#[tokio::test]
 async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
     use corra_proto::runner::{HubMsg, RunnerMsg};
     let dir = tempfile::tempdir().unwrap();
@@ -1816,8 +1843,20 @@ async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
     let gone = new_id();
     let (tx, mut out) = mpsc::unbounded_channel();
     let tx = OutTx(tx);
-    r.on_hub(HubMsg::Interrupt { thread: idle }, &tx);
-    r.on_hub(HubMsg::Interrupt { thread: gone }, &tx);
+    r.on_hub(
+        HubMsg::Interrupt {
+            thread: idle,
+            turn: None,
+        },
+        &tx,
+    );
+    r.on_hub(
+        HubMsg::Interrupt {
+            thread: gone,
+            turn: None,
+        },
+        &tx,
+    );
     assert!(sent.try_recv().is_err());
     let told: Vec<(ThreadId, ThreadStatus)> = std::iter::from_fn(|| out.try_recv().ok())
         .filter_map(|(m, _)| {
@@ -1863,7 +1902,7 @@ async fn an_image_held_before_a_stop_comes_back_whole_when_no_turn_ever_started(
         },
         Some(&tx)
     ));
-    r.on_hub(HubMsg::Interrupt { thread }, &tx);
+    r.on_hub(HubMsg::Interrupt { thread, turn: None }, &tx);
     assert!(matches!(sent.try_recv(), Ok(SessionCmd::Interrupt)));
     r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
     let events: Vec<Event> = std::iter::from_fn(|| out.try_recv().ok())

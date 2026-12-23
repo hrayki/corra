@@ -2,6 +2,7 @@ import { batch } from 'solid-js'
 import { produce, reconcile } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
+import type { Queued } from '../proto/Queued'
 import type { ItemBody } from '../proto/ItemBody'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { FoldBlock } from '../proto/FoldBlock'
@@ -28,6 +29,7 @@ const subGen = new Map<string, number>()
 const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
+const hadBack = new Set<string>()
 const stopped = new Map<string, { after: number; ended: boolean }>()
 const sentDuring = new Map<number, number>()
 let pendingId = 0
@@ -137,8 +139,15 @@ export function takeRestored(thread: string): DraftRestore | null {
 
 export async function stopThread(thread: string) {
   stopped.set(thread, { after: eventsOf(thread).at(-1)?.seq ?? 0, ended: false })
-  const { unsent } = await call({ op: 'interrupt', thread })
-  setState(produce((s) => model.takeBack(s, thread, unsent)))
+  const stop = crypto.randomUUID()
+  const { unsent } = await call({ op: 'interrupt', thread, turn: model.turnToStop(state, thread), stop })
+  putBack(thread, stop, unsent)
+}
+
+function putBack(thread: string, stop: string, unsent: Queued[]) {
+  if (!hadBack.has(stop)) setState(produce((s) => model.takeBack(s, thread, unsent)))
+  hadBack.add(stop)
+  if (unsent.length) void call({ op: 'took_back', thread, stop }).catch((e) => console.warn('took back', thread, e))
 }
 
 function returnUnread(thread: string, fresh: StoredEvent[]) {
@@ -218,7 +227,8 @@ async function subscribe(id: string) {
   const afterTs = lastEv?.ts
   const taken = model.takenBy(state, id)
   void call({ op: 'subscribe', thread: id, after_seq: after, tail: TAIL, after_ts: afterTs })
-    .then(({ sending }) => {
+    .then(({ sending, given_back }) => {
+      for (const { stop, messages } of given_back ?? []) putBack(id, stop, messages)
       if (subGen.get(id) !== gen) return
       const caught = catching.get(id)
       catching.delete(id)

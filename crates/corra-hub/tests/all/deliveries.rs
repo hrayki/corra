@@ -1340,6 +1340,95 @@ async fn an_app_that_opens_a_fork_early_is_told_to_load_its_history() {
     assert!(told, "an app that opened the fork at once shows no history");
 }
 
+fn stop_of(turn: &str, stop: &str) -> corra_hub::hub::Press {
+    corra_hub::hub::Press {
+        turn: Some(turn.into()),
+        stop: Some(stop.into()),
+    }
+}
+
+fn words(back: &[Queued]) -> Vec<&[InputPart]> {
+    back.iter().map(|q| &q.input[..]).collect()
+}
+
+#[tokio::test]
+async fn a_late_stop_for_a_turn_that_ended_stops_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    let done = turn_event(thread, "a", 2, Some(TurnOutcome::Completed));
+    report(&hub, machine, done).await;
+    report(&hub, machine, turn_event(thread, "b", 3, None)).await;
+    assert!(queued(&hub, thread, "next").await);
+
+    let late = hub.press_stop(thread, stop_of("a", "s1")).await.unwrap();
+    assert!(late.is_empty());
+    assert_eq!(hub.queued(thread).await.len(), 1);
+    assert!(rx.try_recv().is_err(), "the runner was told to stop");
+
+    let back = hub.press_stop(thread, stop_of("b", "s2")).await.unwrap();
+    assert_eq!(words(&back), [text("next")]);
+    let HubMsg::Interrupt { turn, .. } = got(&mut rx).await else {
+        panic!("the running turn wasn't stopped");
+    };
+    assert_eq!(turn.as_deref(), Some("b"));
+}
+
+#[tokio::test]
+async fn a_stop_takes_back_a_message_on_its_way_by_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _, mut rx) = idle_and_connected(dir.path()).await;
+    let id = new_id().to_string();
+    hub.send_once(thread, text("first"), None, false, Some(id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(delivery_of(&got(&mut rx).await).as_deref(), Some(&id[..]));
+    hub.press_stop(thread, stop_of(&id, "s1")).await.unwrap();
+    let HubMsg::Interrupt { turn, .. } = got(&mut rx).await else {
+        panic!("the message wasn't stopped");
+    };
+    assert_eq!(turn.as_deref(), Some(&id[..]));
+}
+
+#[tokio::test]
+async fn what_a_stop_took_back_is_kept_until_the_app_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    for words in ["one", "two"] {
+        assert!(queued(&hub, thread, words).await);
+    }
+    let press = stop_of("a", "s1");
+    let back = hub.press_stop(thread, press.clone()).await.unwrap();
+    assert_eq!(words(&back), [text("one"), text("two")]);
+    got(&mut rx).await;
+    assert!(queued(&hub, thread, "after").await);
+
+    let again = hub.press_stop(thread, press.clone()).await.unwrap();
+    assert_eq!(again, back);
+    assert!(rx.try_recv().is_err(), "a repeated stop stopped again");
+    assert_eq!(hub.queued(thread).await.len(), 1);
+    drop(hub);
+
+    let hub = open(dir.path()).await;
+    let again = hub.press_stop(thread, press.clone()).await.unwrap();
+    assert_eq!(again, back);
+    let now = now_ms();
+    assert!(hub.left_behind(thread, now).await.unwrap().is_empty());
+    let left = hub.left_behind(thread, now + 61_000).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((&left[0].stop[..], &left[0].messages), ("s1", &back));
+
+    hub.took_back(thread, "s1".into()).await.unwrap();
+    assert!(
+        hub.left_behind(thread, now + 61_000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(hub.press_stop(thread, press).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();

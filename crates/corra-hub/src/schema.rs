@@ -183,6 +183,7 @@ const MIGRATIONS: &[Migration] = &[
     chosen_sizes,
     merge_bases,
     access_grants,
+    nothing_lost_on_the_way,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2300,6 +2301,29 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn nothing_lost_on_the_way(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE given_back (
+           id TEXT PRIMARY KEY,
+           stop TEXT NOT NULL,
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           input TEXT NOT NULL,
+           at INTEGER NOT NULL,
+           nth INTEGER NOT NULL,
+           kept_at INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX given_back_by_stop ON given_back(stop, nth);
+         CREATE INDEX given_back_by_thread ON given_back(thread, kept_at);
+         CREATE TABLE untold (
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           seq INTEGER NOT NULL,
+           PRIMARY KEY (thread, seq)
+         ) WITHOUT ROWID;
+         ALTER TABLE deliveries ADD COLUMN machines_lost INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }

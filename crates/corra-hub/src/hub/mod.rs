@@ -40,7 +40,7 @@ pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use threads::Landing;
-pub use threads::{Approved, Cwd, Delivery, Fresh, NewThread};
+pub use threads::{Approved, Cwd, Delivery, Fresh, NewThread, Press};
 
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
@@ -152,7 +152,7 @@ pub struct Hub {
     updates: updates::Updates,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
-    stopping: Mutex<HashMap<ThreadId, u64>>,
+    stopping: Mutex<HashMap<ThreadId, threads::Pressed>>,
     unhanded: Mutex<HashMap<String, ThreadId>>,
     taken_back: tokio::sync::Notify,
     sends: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,

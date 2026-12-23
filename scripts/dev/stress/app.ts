@@ -300,9 +300,14 @@ export class App {
     return true;
   }
 
-  given(thread: string): string {
-    const parts = (this.state.restore[thread]?.parts ?? []).flat();
-    return parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+  given(): { thread: string; text: string }[] {
+    return Object.entries(this.state.restore).map(([thread, back]) => ({
+      thread,
+      text: (back?.parts ?? [])
+        .flat()
+        .map((p) => (p.type === "text" ? p.text : ""))
+        .join("\n"),
+    }));
   }
 
   close() {

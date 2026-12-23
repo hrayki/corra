@@ -272,8 +272,8 @@ impl Runner {
     }
 
     pub(super) fn thread_call(&mut self, client: &Client, call: AppCall) {
-        if let AppCall::Interrupt { thread } = call {
-            self.interrupt(thread, None);
+        if let AppCall::Interrupt { thread, turn, .. } = call {
+            self.interrupt(thread, turn.as_deref(), None);
             client.answer(Ok(Interrupted { unsent: vec![] }));
         } else if let AppCall::StopAgent { thread, tool } = call {
             self.cmd(thread, SessionCmd::StopTask { tool });
