@@ -53,6 +53,9 @@ const messageEl = (root: Element, item: string) => root.querySelector(`[data-fin
 
 export type Finder = ReturnType<typeof createFind>
 
+const finders = new Map<string, () => void>()
+export const finderOf = (thread: string) => finders.get(thread)
+
 export function createFind(opts: { thread: string; scroller: () => HTMLElement | undefined; unstick: () => void }) {
   const thread = opts.thread
   const [open, setOpen] = createSignal(false)
@@ -388,7 +391,9 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     onCleanup(() => watch.disconnect())
   })
 
+  finders.set(thread, show)
   onCleanup(() => {
+    finders.delete(thread)
     unbind()
     clearTimeout(typing)
     clearTimeout(refresh)

@@ -1,7 +1,6 @@
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import GitBranch from 'lucide-solid/icons/git-branch'
 import { escapeCloses } from '../lib/keymap'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { projectOf } from '../lib/machines'
@@ -9,140 +8,104 @@ import { backCloses } from '../lib/nav'
 import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
-import { checkDot, type ThreadFacts } from '../lib/threadFacts'
-import { AccessMark } from './AccessMark'
+import type { ThreadFacts } from '../lib/threadFacts'
 import { Changed, PanelToggle } from './PanelToggle'
 import { StatusMark } from './status'
-import { Machine, Meter, ThreadCard } from './ThreadCard'
-import { ThreadUsage } from './ThreadUsage'
+import { Machine, ThreadCard } from './ThreadCard'
 
 const CARD = 336
 const NARROW = 480
 const EDGE = 8
 const INSET = 13
 
-const press = 'flex h-[26px] items-center rounded-md px-1.5 hover:bg-ink/5 hover:text-ink'
+type HeaderProps = { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void }
 
-export function ThreadHeader(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void }) {
-  const f = () => props.facts
-  const thread = () => f().thread()!
-  const alone = () => poppedOut() || sidebarCollapsed()
-  const away = () => !f().awake() && f().machine()
+const alone = () => poppedOut() || sidebarCollapsed()
+
+function Status(props: { facts: ThreadFacts }) {
+  const word = () => props.facts.word() || undefined
+  return (
+    <span class="mr-[5px] -ml-[3px] flex shrink-0" role={word() ? 'img' : undefined} aria-label={word()} title={word()}>
+      <StatusMark status={liveStatus(props.facts.thread()!)} />
+    </span>
+  )
+}
+
+export function PhoneHeader(props: HeaderProps) {
   return (
     <header
       data-ui="header"
-      class="flex h-8 shrink-0 items-center border-b border-line pl-4 text-[12.5px] whitespace-nowrap text-mute max-md:h-11"
-      classList={{ 'max-md:pl-0': !poppedOut(), 'pr-2 max-md:pr-0': !panel(), 'pr-3': !!panel() }}
+      class="flex h-11 shrink-0 items-center border-b border-line whitespace-nowrap text-mute md:hidden"
+      classList={{ 'pr-3': !!panel() }}
     >
-      <Show when={!poppedOut()}>
-        <a
-          href={href({ kind: 'home' })}
-          aria-label="Back to threads"
-          class="flex size-11 shrink-0 items-center justify-center hover:text-ink md:hidden"
-        >
-          <ArrowLeft size={18} />
-        </a>
-      </Show>
-      <div class="@container/bar flex h-full min-w-0 flex-1 items-center">
-        <span
-          class="mr-[5px] -ml-[3px] flex shrink-0"
-          role={f().word() ? 'img' : undefined}
-          aria-label={f().word() || undefined}
-          title={f().word() || undefined}
-        >
-          <StatusMark status={liveStatus(thread())} />
-        </span>
-        <Show when={alone()}>
-          <div class="mr-2.5 flex shrink-0 items-center gap-2.5 @max-[290px]/bar:hidden" classList={{ 'max-md:hidden': !poppedOut() }}>
-            <Show when={projectOf(thread().id)}>
-              {(p) => (
-                <a
-                  href={href({ kind: 'project', id: p().id })}
-                  title={`Project ${p().name}`}
-                  class={`${press} -mx-1.5 max-w-[min(11rem,24cqw)]`}
-                  classList={{ '@max-[400px]/bar:hidden': !!away() }}
-                >
-                  <span class="truncate">{p().name}</span>
-                </a>
-              )}
-            </Show>
-            <Show when={away()}>
-              <Machine facts={f()} />
-            </Show>
-            <span class="text-faint" aria-hidden="true">
-              /
-            </span>
-          </div>
-        </Show>
-        <div class="@container/facts flex h-full min-w-0 flex-1 items-center">
-          <Title facts={f()} onFind={props.onFind} onError={props.onError} />
-          <AccessMark thread={thread().id} class={`${press} num ml-2 shrink-0 gap-1 max-md:h-11 max-md:min-w-11 max-md:justify-center`} />
-          <div class="num ml-1 flex shrink-0 items-center" classList={{ 'max-md:hidden': !poppedOut() }}>
-            <Show when={f().branch()}>
-              {(b) => (
-                <span
-                  tabindex="0"
-                  role="img"
-                  aria-label={`Branch ${b()}`}
-                  title={`Branch ${b()}`}
-                  class="ml-3.5 flex items-center gap-1.5 rounded-sm font-mono text-[12px] @max-[610px]/facts:hidden"
-                >
-                  <GitBranch size={13} class="shrink-0 opacity-75" />
-                  <span class="max-w-36 truncate">{b()}</span>
-                </span>
-              )}
-            </Show>
-            <Show when={f().pr()}>
-              {(p) => (
-                <a
-                  href={p().url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={p().title}
-                  title={p().title}
-                  class={`${press} ml-2 gap-1.5 @max-[420px]/facts:hidden`}
-                >
-                  #{p().number}
-                  <span class={`size-[7px] shrink-0 rounded-full ${checkDot[p().tone]}`} />
-                </a>
-              )}
-            </Show>
-            <Show when={f().context()}>
-              {(c) => (
-                <span
-                  tabindex="0"
-                  role="img"
-                  aria-label={c().hint}
-                  title={c().hint}
-                  class="ml-3 flex items-center gap-1.5 rounded-sm @max-[350px]/facts:hidden"
-                >
-                  <span class="text-ink">{c().used}</span>
-                  <Show when={c().full}>{(full) => <Meter full={full()} class="w-[52px] @max-[680px]/facts:hidden" />}</Show>
-                  <Show when={c().window}>
-                    <span class="text-faint @min-[680px]/facts:hidden">/</span>
-                    <span>{c().window}</span>
-                  </Show>
-                </span>
-              )}
-            </Show>
-            <ThreadUsage thread={thread().id} class={`${press} ml-3 text-ink @max-[270px]/facts:hidden`}>
-              {(cost) => cost()}
-            </ThreadUsage>
-          </div>
-        </div>
-      </div>
+      <a
+        href={href({ kind: 'home' })}
+        aria-label="Back to threads"
+        class="flex size-11 shrink-0 items-center justify-center hover:text-ink"
+      >
+        <ArrowLeft size={18} />
+      </a>
+      <Status facts={props.facts} />
+      <Title {...props} />
       <Show when={!panel()}>
-        <div class="ml-1.5 flex shrink-0">
-          <PanelToggle>
-            <Changed thread={thread().id} />
-          </PanelToggle>
+        <PanelToggle>
+          <Changed thread={props.facts.thread()!.id} />
+        </PanelToggle>
+      </Show>
+    </header>
+  )
+}
+
+export function ThreadCorners(props: HeaderProps) {
+  const f = () => props.facts
+  const away = () => !f().awake() && f().machine()
+  return (
+    <header
+      class="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[31px] items-center pr-2 pl-4 text-[12.5px] whitespace-nowrap text-mute"
+      classList={{ 'max-md:hidden': !poppedOut() }}
+    >
+      <Show when={alone()} fallback={<h1 class="sr-only">{f().thread()!.title}</h1>}>
+        <div class="pointer-events-auto flex max-w-[calc((100%-48rem)/2-0.25rem)] min-w-0 items-center @max-[1200px]/thread:max-w-[calc(100%-2.75rem)]">
+          <Status facts={f()} />
+          <Show when={projectOf(f().thread()!.id)}>
+            {(p) => (
+              <a
+                href={href({ kind: 'project', id: p().id })}
+                title={`Project ${p().name}`}
+                class="-mx-1 flex h-[26px] max-w-[min(9rem,40%)] shrink-0 items-center rounded-md px-1.5 hover:bg-ink/5 hover:text-ink"
+              >
+                <span class="truncate">{p().name}</span>
+              </a>
+            )}
+          </Show>
+          <Show when={away()}>
+            <span class="ml-2 flex shrink-0">
+              <Machine facts={f()} />
+            </span>
+          </Show>
+          <span class="mr-2.5 ml-2 shrink-0 text-faint" aria-hidden="true">
+            /
+          </span>
+          <Title {...props} />
+        </div>
+      </Show>
+      <Show when={!panel()}>
+        <div class="pointer-events-auto ml-auto flex">
+          <PanelToggle />
         </div>
       </Show>
     </header>
   )
 }
 
-function Title(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void }) {
+export function clearsCorners(): { fade: string; room: string } {
+  if (poppedOut()) return { fade: 'fade-sides @max-[1200px]/thread:fade-top', room: '@max-[1200px]/thread:pt-13' }
+  if (sidebarCollapsed()) return { fade: 'md:fade-sides md:@max-[1200px]/thread:fade-top', room: 'md:@max-[1200px]/thread:pt-13' }
+  if (panel()) return { fade: '', room: '' }
+  return { fade: 'md:@max-[860px]/thread:fade-top', room: 'md:@max-[860px]/thread:pt-13' }
+}
+
+function Title(props: HeaderProps) {
   const thread = () => props.facts.thread()!
   const [open, setOpen] = createSignal(false)
   const [at, setAt] = createSignal({ left: 0, top: 0, width: 0 })
@@ -156,10 +119,11 @@ function Title(props: { facts: ThreadFacts; onFind: () => void; onError: (messag
   escapeCloses(open, close)
   backCloses(open, close)
   const place = () => {
-    const bar = title.closest('header')!.getBoundingClientRect()
-    const width = bar.width < NARROW ? bar.width - EDGE * 2 : CARD
-    const left = Math.min(title.getBoundingClientRect().left - INSET, bar.right - EDGE - width)
-    setAt({ left: Math.max(bar.left + EDGE, left), top: bar.bottom + 6, width })
+    const chat = title.closest('[data-ui="chat"]')!.getBoundingClientRect()
+    const own = title.getBoundingClientRect()
+    const width = chat.width < NARROW ? chat.width - EDGE * 2 : CARD
+    const left = Math.min(own.left - INSET, chat.right - EDGE - width)
+    setAt({ left: Math.max(chat.left + EDGE, left), top: own.bottom + 6, width })
   }
   const show = () => {
     place()
@@ -168,7 +132,7 @@ function Title(props: { facts: ThreadFacts; onFind: () => void; onError: (messag
   createEffect(() => {
     if (!open()) return
     const moves = new ResizeObserver(place)
-    moves.observe(title.closest('header')!)
+    moves.observe(title.closest('[data-ui="chat"]')!)
     window.addEventListener('resize', place)
     onCleanup(() => {
       moves.disconnect()

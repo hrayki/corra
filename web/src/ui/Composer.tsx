@@ -36,6 +36,7 @@ import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers } from './Pickers'
+import { ThreadFacts } from './ThreadFacts'
 import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
@@ -278,16 +279,19 @@ export function InputBox(props: {
   input: ReturnType<typeof useInput>
   placeholder: string
   onSubmit: (now: boolean) => void
-  left: JSX.Element
   right: JSX.Element
   autofocus?: boolean
   commands?: string[]
 }) {
   let ta!: HTMLTextAreaElement
+  let box!: HTMLDivElement
+  const [tall, setTall] = createSignal(false)
   const resize = () => {
     if (!ta) return
     const top = ta.scrollTop
     ta.style.height = 'auto'
+    if (!props.input.text()) setTall(false)
+    else if (!tall() && ta.scrollHeight > 1.5 * parseFloat(getComputedStyle(ta).lineHeight)) setTall(true)
     ta.style.height = ta.scrollHeight + 'px'
     ta.scrollTop = document.activeElement === ta && ta.selectionEnd === ta.value.length ? ta.scrollHeight : top
   }
@@ -302,7 +306,22 @@ export function InputBox(props: {
       }),
     ),
   )
-  onMount(() => props.autofocus && requestAnimationFrame(() => ta?.focus()))
+  onMount(() => {
+    if (props.autofocus) requestAnimationFrame(() => ta?.focus())
+    let width = box.clientWidth
+    let frame = 0
+    const narrows = new ResizeObserver(() => {
+      if (box.clientWidth === width) return
+      width = box.clientWidth
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(resize)
+    })
+    narrows.observe(box)
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      narrows.disconnect()
+    })
+  })
   const matches = createMemo(() => {
     const t = props.input.text()
     if (!props.commands?.length || !t.startsWith('/') || /\s/.test(t)) return []
@@ -367,12 +386,13 @@ export function InputBox(props: {
       </Show>
       <div
         data-ui="composer"
-        class="flex flex-col rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
+        ref={box}
+        class="@container grid grid-cols-[auto_minmax(0,1fr)_auto] items-center rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
         onDrop={props.input.onDrop}
         onDragOver={(e) => e.preventDefault()}
       >
         <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
-          <div class="flex max-h-36 shrink-0 flex-wrap items-center gap-2 overflow-y-auto px-3 pt-3 md:max-h-52">
+          <div class="col-span-3 flex max-h-36 flex-wrap items-center gap-2 overflow-y-auto px-3 pt-3 md:max-h-52">
             <For each={props.input.images()}>
               {(im, i) => (
                 <div class="relative shrink-0">
@@ -436,7 +456,8 @@ export function InputBox(props: {
           rows={1}
           aria-controls={menu() ? listId : undefined}
           aria-activedescendant={menu() ? optionId(active()) : undefined}
-          class="block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-relaxed placeholder:text-faint"
+          class="block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed placeholder:whitespace-nowrap placeholder:text-faint"
+          classList={{ 'col-span-3 px-4 pt-3.5 pb-1': tall(), 'col-start-2 row-start-2 px-1.5': !tall() }}
           placeholder={props.placeholder}
           value={props.input.text()}
           onInput={(e) => props.input.setText(e.currentTarget.value)}
@@ -475,26 +496,25 @@ export function InputBox(props: {
             ta.selectionStart = ta.selectionEnd = list.caret
           }}
         />
-        <div class="@container flex shrink-0 items-center gap-1.5 px-2 pt-0.5 pb-2">
-          <label
-            class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
-            title="Attach files"
-          >
-            <Paperclip size={15} />
-            <input
-              data-ui="input"
-              type="file"
-              multiple
-              class="sr-only"
-              aria-label="Attach files"
-              onChange={(e) => {
-                for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
-                e.currentTarget.value = ''
-              }}
-            />
-          </label>
-          {props.left}
-          <div class="flex-1" />
+        <label
+          class="col-start-1 mx-2 flex size-7 max-md:mr-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
+          classList={{ 'row-start-2': !tall() }}
+          title="Attach files"
+        >
+          <Paperclip size={15} />
+          <input
+            data-ui="input"
+            type="file"
+            multiple
+            class="sr-only"
+            aria-label="Attach files"
+            onChange={(e) => {
+              for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
+              e.currentTarget.value = ''
+            }}
+          />
+        </label>
+        <div class="col-start-3 flex min-w-0 items-center gap-1.5 py-2 pr-2" classList={{ 'row-start-2': !tall(), 'pt-0.5': tall() }}>
           {props.right}
         </div>
       </div>
@@ -641,7 +661,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     })
   })
   return (
-    <div class="px-4 pt-2 pb-4 sm:px-6">
+    <div class="px-4 pt-2 pb-3 max-md:pb-1.5 sm:px-6">
       <div class="mx-auto max-w-3xl">
         <Show when={error()}>
           <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
@@ -663,17 +683,11 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                 ? 'Queue a message'
                 : 'Ask anything'
               : busy()
-                ? `Enter queues it for when the agent is done, ${keyLabel('mod+enter')} sends it now`
-                : 'Ask anything. Shift+Enter for a new line, / for commands'
+                ? `Enter queues it, ${keyLabel('mod+enter')} sends it now`
+                : 'Ask anything, / for commands'
           }
           onSubmit={(now) => void send(now)}
           commands={state.views[props.thread.id]?.slashCommands}
-          left={
-            <>
-              {pickers.mode}
-              <ResumeChip thread={props.thread.id} />
-            </>
-          }
           right={
             <>
               {pickers.model}
@@ -701,6 +715,17 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
             </>
           }
         />
+        <div class="mt-1">
+          <ThreadFacts
+            thread={props.thread.id}
+            mode={
+              <>
+                {pickers.mode}
+                <ResumeChip thread={props.thread.id} />
+              </>
+            }
+          />
+        </div>
       </div>
     </div>
   )
@@ -965,10 +990,10 @@ function ResumeChip(props: { thread: string }) {
             ? `Corra won't continue this thread on its own. Tap to have it continue at ${clock(at())}.`
             : `Corra continues this thread at ${clock(at())}, once the usage limit has reset. Tap to turn that off.`
         }
-        class="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
+        class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
         classList={{
-          'border-accent/40 bg-accent/10 font-medium text-accent': !off(),
-          'border-line text-mute hover:border-faint hover:text-ink': off(),
+          'font-medium text-accent hover:bg-accent/10': !off(),
+          'text-mute hover:bg-ink/5 hover:text-ink': off(),
         }}
         onClick={() => void toggle()}
       >

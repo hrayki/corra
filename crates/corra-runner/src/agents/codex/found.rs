@@ -171,6 +171,7 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
         hub_url: String::new(),
         git_token: String::new(),
         git_proxy: None,
+        managed: false,
         hub: hub_tx,
         sync: None,
         spec: corra_proto::StartSpec {

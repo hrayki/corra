@@ -17,7 +17,7 @@ function Fixture() {
           <input aria-label="Title" />
         </div>
       </Show>
-      <InputBox input={input} placeholder="Ask anything" onSubmit={() => {}} left={null} right={null} />
+      <InputBox input={input} placeholder="Ask anything" onSubmit={() => {}} right={null} />
     </main>
   )
 }

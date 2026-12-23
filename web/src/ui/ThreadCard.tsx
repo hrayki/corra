@@ -12,6 +12,7 @@ import Trash from 'lucide-solid/icons/trash'
 import { paired, providerLabel } from '../lib/catalog'
 import { clock } from '../lib/format'
 import { machineLook, threadPlace } from '../lib/machines'
+import { go, route } from '../lib/nav'
 import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
 import { harnessOf, liveStatus } from '../lib/state'
@@ -62,7 +63,13 @@ export function Meter(props: { full: number; class: string }) {
   )
 }
 
-export function ThreadCard(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void; onLeave: () => void }) {
+export function ThreadCard(props: {
+  facts: ThreadFacts
+  onFind?: () => void
+  onError: (message: string) => void
+  onLeave: () => void
+  onAct?: () => void
+}) {
   const f = () => props.facts
   const thread = () => f().thread()!
   const acts = () => threadActs(thread(), props.onError)
@@ -70,10 +77,15 @@ export function ThreadCard(props: { facts: ThreadFacts; onFind: () => void; onEr
     props.onLeave()
     act()
   }
+  const showChanges = () => {
+    const at = route()
+    if (at.kind !== 'thread' || at.id !== thread().id) go({ kind: 'thread', id: thread().id })
+    setPanel({ kind: 'diff' })
+  }
   const buttons = () => {
     const a = acts()
     return [
-      { label: 'Find', icon: Search, act: { label: 'Find in thread', onSelect: leaving(props.onFind) } },
+      ...(props.onFind ? [{ label: 'Find', icon: Search, act: { label: 'Find in thread', onSelect: leaving(props.onFind) } }] : []),
       { label: 'Rename', icon: Pencil, act: { ...a.rename, onSelect: leaving(a.rename.onSelect) } },
       { label: a.pin.label, icon: thread().pinned_at ? PinOff : Pin, act: a.pin },
       { label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle },
@@ -131,7 +143,7 @@ export function ThreadCard(props: { facts: ThreadFacts; onFind: () => void; onEr
         )}
       </Show>
       <Show when={f().changed().files > 0}>
-        <button data-ui="button" type="button" class={link} onClick={leaving(() => setPanel({ kind: 'diff' }))}>
+        <button data-ui="button" type="button" class={link} onClick={leaving(showChanges)}>
           <Name>Changes</Name>
           <Changed thread={thread().id} />
           {chevron()}
@@ -168,7 +180,10 @@ export function ThreadCard(props: { facts: ThreadFacts; onFind: () => void; onEr
               title={'hint' in b.act && b.act.hint ? `${b.act.label}, ${b.act.hint}` : b.act.label}
               disabled={'disabled' in b.act && b.act.disabled}
               class="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg py-1.5 text-[10.5px] text-mute hover:bg-ink/5 hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-              onClick={() => b.act.onSelect()}
+              onClick={() => {
+                b.act.onSelect()
+                props.onAct?.()
+              }}
             >
               <b.icon size={15} />
               {b.label}

@@ -226,6 +226,16 @@ main
   text-shadow: none;
 }
 
+@utility fade-top {
+  mask: linear-gradient(to bottom, transparent 1.5rem, black 3rem);
+}
+
+@utility fade-sides {
+  mask:
+    linear-gradient(black) center / 48rem 100% no-repeat,
+    linear-gradient(to bottom, transparent 1.5rem, black 3rem);
+}
+
 [data-ui='timeline'] {
   position: relative;
   isolation: isolate;

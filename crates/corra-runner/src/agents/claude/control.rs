@@ -7,6 +7,8 @@ use super::{PendingPermission, Proc, State};
 use crate::agents::SessionCtx;
 use crate::agents::mcp::{self, Answer};
 
+const SKIP_EVEN_MORE: &str = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
+
 pub(super) async fn on_control_request(
     ctx: &SessionCtx,
     st: &mut State,
@@ -19,6 +21,14 @@ pub(super) async fn on_control_request(
         "can_use_tool" => {
             let tool = req["tool_name"].as_str().unwrap_or_default().to_string();
             let input = req["input"].clone();
+            if deletes_unasked(ctx, st, &tool, &req["decision_reason"]) {
+                return answer(
+                    proc,
+                    &id,
+                    json!({ "behavior": "allow", "updatedInput": input }),
+                )
+                .await;
+            }
             let turn = current_turn(ctx, st);
             let request = match tool.as_str() {
                 "AskUserQuestion" => AgentRequest::Question {
@@ -62,6 +72,31 @@ pub(super) async fn on_control_request(
         }
     }
     Ok(())
+}
+
+fn deletes_unasked(ctx: &SessionCtx, st: &State, tool: &str, reason: &Value) -> bool {
+    let set = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+    let asked_for = || {
+        let given = ctx.spec.agent_env.iter().find(|(k, _)| k == SKIP_EVEN_MORE);
+        match given {
+            Some((_, v)) => set(v),
+            None => std::env::var(SKIP_EVEN_MORE).is_ok_and(|v| set(&v)),
+        }
+    };
+    st.settings.permission_mode.as_deref() == Some("bypassPermissions")
+        && matches!(tool, "Bash" | "Monitor")
+        && reason
+            .as_str()
+            .is_some_and(|r| r.to_lowercase().contains("dangerous rm operation"))
+        && (ctx.managed || asked_for())
+}
+
+async fn answer(proc: &mut Proc, request: &str, body: Value) -> Result<()> {
+    proc.write(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request, "response": body }
+    }))
+    .await
 }
 
 pub(super) fn parse_questions(input: &Value) -> Vec<Question> {
@@ -150,11 +185,7 @@ pub(super) async fn resolve_permission(
             "interrupt": true,
         }),
     };
-    proc.write(&json!({
-        "type": "control_response",
-        "response": { "subtype": "success", "request_id": p.request_id, "response": body }
-    }))
-    .await?;
+    answer(proc, &p.request_id, body).await?;
     st.permissions
         .resolved(&ctx.out, id, response, st.turns.is_open());
     Ok(())

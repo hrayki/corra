@@ -1,9 +1,12 @@
+import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Menu, Notification, app, webContents } from "electron";
+import { Menu, Notification, app, shell, webContents } from "electron";
 import { enableAutoscroll, launchArgv, parseCliTrigger } from "./cli.ts";
 import { ConfigStore } from "./config.ts";
+import { Downloads, downloadsFolder, opens } from "./downloads.ts";
 import { handle, send } from "./ipc.ts";
+import type { FileHere } from "../shared/bridge.ts";
 import { WindowPipes } from "./localPipe.ts";
 import { LocalSocketClient, socketReachable } from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
@@ -103,6 +106,10 @@ const pipes = new WindowPipes(
     }
   },
 );
+const downloads = new Downloads(
+  () => downloadsFolder(app.getPath("downloads"), app.getPath("home")),
+  (state) => windows.broadcast("corra:downloads:changed", state),
+);
 const windows = new WindowManager(
   config,
   preloadPath,
@@ -114,6 +121,7 @@ const windows = new WindowManager(
       void omarchy.refresh();
     },
     onWindowGone: (id) => pipes.closeWindow(id),
+    onDownload: (item) => downloads.began(item),
   },
 );
 const updater = new DesktopUpdater({
@@ -232,6 +240,31 @@ function registerIpc(): void {
   handle("corra:updates:state", () => updater.state());
   handle("corra:updates:check", () => updater.check());
   handle("corra:updates:install", () => updater.install());
+
+  const found = (file: FileHere): string | null => {
+    if ("id" in file) return downloads.file(file.id);
+    const at = file.path.replace(/^~(?=\/)/, app.getPath("home"));
+    return path.isAbsolute(at) && fs.existsSync(at) ? at : null;
+  };
+  const gone = "That file isn't there any more.";
+  handle("corra:downloads:list", () => downloads.list());
+  handle("corra:downloads:start", (event, wanted) => {
+    const url = new URL(wanted.url, event.sender.getURL()).toString();
+    downloads.start(event.sender, { id: wanted.id, url });
+  });
+  handle("corra:downloads:cancel", (_e, id) => downloads.cancel(id));
+  handle("corra:downloads:opens", (_e, file) => opens(file));
+  handle("corra:downloads:open", (_e, file) => {
+    const at = found(file);
+    if (!at) return gone;
+    if (!opens(at)) return "Corra doesn't open files like this one.";
+    return shell.openPath(at);
+  });
+  handle("corra:downloads:show", (_e, file) => {
+    const at = found(file);
+    if (at) shell.showItemInFolder(at);
+    return at ? "" : gone;
+  });
 
   handle("corra:windows:popout", (_e, threadId) => {
     windows.openThreadPopout(threadId);

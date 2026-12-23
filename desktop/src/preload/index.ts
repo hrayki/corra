@@ -52,6 +52,15 @@ const api: CorraDesktopApi = {
     install: invoke("corra:updates:install"),
     onState: listen("corra:updates:state"),
   },
+  downloads: {
+    list: invoke("corra:downloads:list"),
+    start: invoke("corra:downloads:start"),
+    cancel: invoke("corra:downloads:cancel"),
+    opens: invoke("corra:downloads:opens"),
+    open: invoke("corra:downloads:open"),
+    show: invoke("corra:downloads:show"),
+    onChanged: listen("corra:downloads:changed"),
+  },
   windows: {
     popOutThread: invoke("corra:windows:popout"),
     setActiveThread: invoke("corra:windows:active-thread"),

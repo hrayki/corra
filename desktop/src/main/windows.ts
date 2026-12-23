@@ -6,6 +6,7 @@ import {
   nativeTheme,
   protocol,
   session,
+  type DownloadItem,
   shell,
   type WebContents,
 } from "electron";
@@ -40,6 +41,7 @@ export type WindowManagerOptions = {
   currentTheme?: () => OmarchyTheme | null;
   onFocus?: () => void;
   onWindowGone?: (webContentsId: number) => void;
+  onDownload?: (item: DownloadItem) => void;
 };
 
 export class WindowManager {
@@ -54,6 +56,7 @@ export class WindowManager {
   private readonly currentTheme: () => OmarchyTheme | null;
   private readonly onFocus: () => void;
   private readonly onWindowGone: (webContentsId: number) => void;
+  private readonly onDownload: (item: DownloadItem) => void;
   private readonly registeredPartitions = new Set<string>();
 
   constructor(
@@ -70,6 +73,7 @@ export class WindowManager {
     this.currentTheme = options.currentTheme ?? (() => null);
     this.onFocus = options.onFocus ?? (() => {});
     this.onWindowGone = options.onWindowGone ?? (() => {});
+    this.onDownload = options.onDownload ?? (() => {});
   }
 
   markQuitting(): void {
@@ -135,6 +139,7 @@ export class WindowManager {
     if (this.registeredPartitions.has(partition)) return;
     this.registeredPartitions.add(partition);
     const ses = session.fromPartition(partition);
+    ses.on("will-download", (_e, item) => this.onDownload(item));
     ses.protocol.handle(CORRA_APP_SCHEME, (req) =>
       handleCorraAppRequest(req, {
         webDir: () => this.packagedWebDir(),

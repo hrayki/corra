@@ -354,9 +354,16 @@ thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.
 the same limit windows as the sidebar's usage popover for the thread's agent or every agent, and Exa web search tools
 when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which keeps it a day in
 `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
-mode, picked per thread; Corra adds no approvals of its own. A thread's keys, env vars and tools are fixed when its
-process starts, and an idle thread restarts on the same session to pick up changes. A running turn that calls a tool the
-hub no longer has hears the current names instead.
+mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
+it can't check. On a machine Corra made, the runner allows it, so nothing asks there; on a paired computer it asks,
+unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's environment. A
+thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to
+pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
+
+A file an agent shares with `files.download` downloads through the hub. In a browser the browser takes it from there.
+Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
+progress and Cancel on the card. It opens only the kinds of file in its list, never a program or a shortcut, and a file
+already on that computer gets Open and Show in folder instead of Download.
 
 ### Access for a while
 
@@ -429,7 +436,7 @@ files. While the access lasts only the asking thread can read it with `threads.r
 the thread stays, but it reaches no other thread anywhere, and the asking thread neither hears from it nor can read it.
 A fork of it has the same limits.
 
-**It ends** when its time is up; when the user presses End now, on the card or behind the key in the thread's top bar;
+**It ends** when its time is up; when the user presses End now, on the card or behind the key under the message box;
 when the env var is removed or gets another label, variable or value, before the new one is saved; when the computer is
 removed, or the one the thread runs on; and when the thread is settled, trashed, deleted or rewound. The hub refuses
 from then on, cancels the pushes and merges to a lent repo that wait for a yes and forgets the yeses it gave, and tells
@@ -735,6 +742,7 @@ markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, sho
 styles, inline SVG, MathML, audio and video, so nothing an agent writes loads from another address. Typing, or pasting
 with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has focus goes to the composer. Paste
 follows the shortcut rather than the paste event, because a middle click on Linux also pastes the selected text.
+The margins beside the message box scroll the chat too (`Gutter.tsx`), by wheel and by middle click.
 Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking it if needed, before the
 message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths.
 The message is fixed when you send it: text and files you add while it uploads stay in the composer, and Stop during the
@@ -957,11 +965,13 @@ sends; a thread with none counts from when it started.
 Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
 its project's threads and opens a menu of them.
 
-A thread has one bar above its chat: its status and title, then the branch, pull request, context, cost and line
-changes. As the chat narrows, the context meter goes first, then the branch, the pull request, the context and the cost,
-so the title keeps its room. Clicking the title opens a card with every detail and action. With the sidebar closed or
-the thread in its own window, the bar also names the project, and the machine's state when it isn't awake. A wide table
-or code block spreads into the space beside the chat.
+One line under the message box holds a thread's permissions, borrowed access, branch, line changes and pull request, then
+its cost and context. The box above it is one line until the text needs more. Resting the pointer on a thread in the
+sidebar opens a card with every detail and action. Its facts load first, so nothing in it moves, and asking for them
+never wakes a machine. With the sidebar closed or the thread in its own window, the chat's top left corner names the
+project, the thread and a machine that isn't awake, and the name opens the card. Where the chat is too narrow to leave
+its corners empty, its first lines fade behind them. A phone has a bar with the way back, the name and the line changes
+instead. A wide table or code block spreads into the space beside the chat.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

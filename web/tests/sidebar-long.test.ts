@@ -111,6 +111,26 @@ test('a selected thread in an open group scrolls into view, and switching keeps 
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('href')), target)
   }))
 
+test('the open thread scrolls out of view like any other', () =>
+  withSidebar(async (page) => {
+    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+    await page.evaluate(() => {
+      location.hash = '#/t/c080'
+    })
+    await page.locator('nav a[href="#/t/c080"][aria-current="page"]').waitFor()
+    for (const to of [0, 1_000_000]) {
+      const [asked, stayed] = await page.locator('nav').evaluate(async (nav, top) => {
+        nav.scrollTop = top
+        const asked = nav.scrollTop
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+        return [asked, nav.scrollTop]
+      }, to)
+      assert.equal(stayed, asked)
+      const { top, bottom, height } = await boxIn(page, 'nav a[href="#/t/c080"]').catch(() => ({ top: -1, bottom: -1, height: 0 }))
+      assert.ok(bottom < 0 || top > height, `the open thread is still in view at ${asked}`)
+    }
+  }))
+
 test('status markers, pinning, folded groups and Find stay live on a long sidebar', () =>
   withSidebar(async (page) => {
     const row = page.locator('nav a[href="#/t/d001"]')

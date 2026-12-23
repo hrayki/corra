@@ -1,6 +1,6 @@
 import type { CorraDesktopApi } from '../../../desktop/src/shared/bridge.ts'
 
-export type { CorraDesktopApi, HubProfile, UpdateState } from '../../../desktop/src/shared/bridge.ts'
+export type { CorraDesktopApi, Downloading, HubProfile, UpdateState } from '../../../desktop/src/shared/bridge.ts'
 
 declare global {
   interface Window {

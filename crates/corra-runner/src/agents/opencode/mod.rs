@@ -684,6 +684,7 @@ mod context_tests {
             hub_url: String::new(),
             git_token: String::new(),
             git_proxy: None,
+            managed: false,
             hub,
             sync: None,
             spec: StartSpec {

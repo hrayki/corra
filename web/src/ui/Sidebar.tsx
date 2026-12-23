@@ -20,6 +20,7 @@ import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
+import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
 import { contextMenu } from './menus'
 import { HubRow } from './HubNotice'
 import { UsageMeter } from './UsagePopover'
@@ -110,7 +111,7 @@ function useView(get: () => HTMLElement | undefined) {
     if (!el) return
     const top = el.scrollTop
     const height = el.clientHeight
-    const cur = view()
+    const cur = untrack(view)
     if (cur.top !== top || cur.height !== height) setView({ top, height })
   }
   onMount(() => {
@@ -596,7 +597,12 @@ export function Sidebar() {
   }
 
   return (
-    <aside data-ui="sidebar" class="flex h-full w-full flex-col">
+    <aside
+      data-ui="sidebar"
+      class="flex h-full w-full flex-col"
+      on:scroll={{ handleEvent: closeThreadHover, capture: true, passive: true }}
+    >
+      <ThreadHover />
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
         <a href={href({ kind: 'home' })} aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
           <img src="/favicon.svg" alt="" class="size-6" />
@@ -897,6 +903,7 @@ function Row(props: {
       data-status={shown()}
       data-selected={props.active ? 'true' : undefined}
       {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
+      {...threadHover(() => props.t.id)}
       aria-current={props.active ? 'page' : undefined}
       class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-x-1.5 gap-y-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
       classList={{
@@ -905,9 +912,9 @@ function Row(props: {
         'pl-3': !props.nested,
         'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
       }}
-      title={props.place ? `${props.t.title} · ${props.place}` : undefined}
     >
-      <AgentIcon agent={props.t.agent} size={14} title={harnessOf(props.t.agent).name} />
+      <AgentIcon agent={props.t.agent} size={14} />
+      <span class="sr-only">{harnessOf(props.t.agent).name}</span>
       <span
         class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
         classList={{

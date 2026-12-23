@@ -8,9 +8,6 @@ import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Bell from 'lucide-solid/icons/bell'
 import KeyRound from 'lucide-solid/icons/key-round'
 import Copy from 'lucide-solid/icons/copy'
-import Download from 'lucide-solid/icons/download'
-import File from 'lucide-solid/icons/file'
-import Folder from 'lucide-solid/icons/folder'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Pencil from 'lucide-solid/icons/pencil'
@@ -37,7 +34,7 @@ import {
 } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
 import type { Pending } from '../lib/model'
-import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
+import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
 import { setPanel } from '../lib/panel'
 import { Btn } from './controls'
 import { Thumbs } from './pictures'
@@ -46,6 +43,7 @@ import { AgentRow, ThreadRow } from './Agents'
 import { isAgentCall, runningHere, startedThread } from '../lib/agents'
 import { holds } from '../lib/find'
 import { findTarget } from './Find'
+import { DownloadCard } from './DownloadCard'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
 import { arrives } from '../lib/arrived'
@@ -54,7 +52,6 @@ import { go } from '../lib/nav'
 import { href } from '../lib/route'
 import { StatusMark } from './status'
 import { errorText } from '../lib/action'
-import { download, downloadStarting, startingLabel } from '../lib/download'
 
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
@@ -856,47 +853,6 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         </Said>
       </Match>
     </Switch>
-  )
-}
-
-function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], { type: 'download' }>; cwd?: string }) {
-  const filename = () => (props.item.dir ? `${props.item.name}.zip` : props.item.name)
-  const title = () => props.item.label || filename()
-  const busy = () => !!props.thread && downloadStarting(props.thread, props.item.path)
-  const meta = () => {
-    const parts: string[] = []
-    if (props.item.label) parts.push(filename())
-    if (props.item.dir) parts.push('Folder archive')
-    else if (props.item.size !== undefined) parts.push(bytes(props.item.size))
-    const p = shortPath(props.item.path, props.cwd)
-    if (p && p !== title() && p !== filename()) parts.push(p)
-    return parts.join(' · ')
-  }
-  return (
-    <div class="my-2 flex items-center gap-3 rounded-xl border border-line bg-raised px-3.5 py-2.5" title={props.item.path}>
-      <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
-        {props.item.dir ? <Folder size={16} /> : <File size={16} />}
-      </span>
-      <div class="min-w-0 flex-1 leading-snug">
-        <div class="truncate text-[13px] font-medium text-ink">{title()}</div>
-        <Show when={busy() ? startingLabel(props.thread!) : meta()}>
-          {(line) => (
-            <div class="truncate text-[12px] text-mute" classList={{ pulse: busy() }}>
-              {line()}
-            </div>
-          )}
-        </Show>
-      </div>
-      <Btn
-        small
-        kind="primary"
-        disabled={busy() || !props.thread}
-        onClick={() => props.thread && void download(props.thread, props.item.path)}
-      >
-        <Download size={13} />
-        Download
-      </Btn>
-    </div>
   )
 }
 

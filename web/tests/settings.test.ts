@@ -101,6 +101,15 @@ const installDesktopBridge = () => {
       },
       onState: (heard) => ((tell = heard), () => {}),
     },
+    downloads: {
+      list: async () => [],
+      start: async () => {},
+      cancel: async () => {},
+      opens: async () => false,
+      open: async () => '',
+      show: async () => '',
+      onChanged: listen,
+    },
     windows: {
       popOutThread: async () => false,
       setActiveThread: async () => false,
