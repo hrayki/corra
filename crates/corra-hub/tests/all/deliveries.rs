@@ -1126,3 +1126,55 @@ async fn a_fork_and_a_rewind_keep_who_sent_each_message() {
         [Speaker::User]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_message_and_a_rewind_wait_for_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    for (turn, seq) in [("a", 1), ("b", 3)] {
+        report(&hub, machine, started_with(thread, turn, seq, turn)).await;
+        let done = turn_event(thread, turn, seq + 1, Some(TurnOutcome::Completed));
+        report(&hub, machine, done).await;
+    }
+
+    let rewinding = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.rewind_thread(thread, "b".into()).await }
+    });
+    let mut sending = None;
+    let delivery = loop {
+        let msg = got(&mut rx).await;
+        let HubMsg::Request { id, .. } = msg else {
+            break delivery_of(&msg).expect("not a message");
+        };
+        if sending.is_none() {
+            let hub = hub.clone();
+            sending = Some(tokio::spawn(async move {
+                hub.send(thread, text("on another way"), None, false).await
+            }));
+            let early = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+            assert!(early.is_err(), "sent in the middle of a rewind");
+        }
+        hub.resolve_pending(machine, id, Ok(serde_json::json!({})));
+    };
+    rewinding.await.unwrap().unwrap();
+    sending.unwrap().await.unwrap().unwrap();
+
+    let refused = hub.rewind_thread(thread, "a".into()).await.unwrap_err();
+    assert_eq!(refused.to_string(), "stop the agent first");
+
+    let own = started_with(thread, &delivery, 5, "on another way");
+    report(&hub, machine, own).await;
+    let turns: Vec<String> = hub
+        .db()
+        .turn_marks(thread)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::TurnStarted { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns, ["a".to_string(), delivery]);
+}

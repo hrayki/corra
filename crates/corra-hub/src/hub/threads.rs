@@ -2013,6 +2013,13 @@ impl Hub {
         Ok((seq, anchor, turns))
     }
 
+    async fn refuse_while_busy(&self, thread: ThreadId) -> Result<()> {
+        if self.busy(thread).await || self.delivering(thread).await {
+            bail!("stop the agent first");
+        }
+        Ok(())
+    }
+
     pub async fn rewind_thread(self: &Arc<Self>, thread: ThreadId, turn: String) -> Result<()> {
         let t = self
             .db
@@ -2023,15 +2030,16 @@ impl Hub {
         if !h.supports_rewind {
             bail!("{} can't rewind a thread", h.name);
         }
-        if self.busy(thread).await {
-            bail!("stop the agent first");
-        }
-        let (seq, anchor, turns) = self.rewind_point(thread, &turn).await?;
+        self.refuse_while_busy(thread).await?;
+        self.rewind_point(thread, &turn).await?;
         let mut t = t;
         let machine = match t.machine {
             Some(m) if self.runner_connected(m) => m,
             _ => self.ensure_machine(&mut t, None).await?,
         };
+        let _guard = thread_lock(&self.sends, thread).await;
+        self.refuse_while_busy(thread).await?;
+        let (seq, anchor, turns) = self.rewind_point(thread, &turn).await?;
         self.stop_session(machine, thread).await;
         self.runner_request_timeout(
             machine,
