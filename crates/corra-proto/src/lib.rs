@@ -1,15 +1,19 @@
+pub mod access;
 pub mod app;
 pub mod event;
 pub mod files;
 pub mod images;
 pub mod inline;
 pub mod launcher;
+pub mod paths;
 pub mod reply;
 pub mod runner;
 pub mod settings;
 pub mod turn_error;
 
+pub use access::*;
 pub use event::*;
+pub use paths::ACCESS_DIR;
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -21,7 +25,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 6;
+pub const RUNNER_API: u32 = 7;
 
 pub const WORK_API: u32 = 5;
 
@@ -37,6 +41,8 @@ pub fn now_ms() -> i64 {
 pub fn takes_work(api: u32) -> bool {
     (WORK_API..=RUNNER_API).contains(&api)
 }
+
+pub const HUB_REQUEST: &str = "hub-";
 
 const TERMINAL: &str = "term-";
 
@@ -381,6 +387,15 @@ fn base(kind: AgentKind) -> HarnessInfo {
 }
 
 impl HarnessInfo {
+    pub fn asking_mode(&self) -> Option<&str> {
+        let asks = |c: &&Choice| c.access == Some(settings::Access::Read);
+        let own = self.modes.iter().filter(asks);
+        own.clone()
+            .find(|c| c.id == self.default_mode)
+            .or_else(|| own.clone().find(|c| c.id != "plan"))
+            .map(|c| c.id.as_str())
+    }
+
     pub fn of(kind: AgentKind) -> Self {
         use Reach::{Account, Files, Missing, Session};
         use settings::Access::{Edits, Full, Read, Reviewed, Unchecked, Workspace};

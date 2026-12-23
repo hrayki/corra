@@ -635,9 +635,10 @@ impl Copy {
                         turn = None;
                         requests.clear();
                     }
-                    Event::Request { id, .. } => requests.push(id),
+                    Event::Request { id, .. } if !id.starts_with(HUB_REQUEST) => requests.push(id),
                     Event::RequestResolved { id, .. } => requests.retain(|r| *r != id),
-                    Event::Session { .. }
+                    Event::Request { .. }
+                    | Event::Session { .. }
                     | Event::ItemStarted { .. }
                     | Event::ItemCompleted { .. }
                     | Event::SettingsChanged { .. }

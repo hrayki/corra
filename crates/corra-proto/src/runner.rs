@@ -309,6 +309,8 @@ pub enum HubMsg {
         api: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         github: Option<GhSignIn>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<Vec<String>>,
     },
     Shared {
         shared: SharedSession,
@@ -404,6 +406,9 @@ pub enum HubMsg {
     Github {
         sign_in: GhSignIn,
     },
+    EndAccess {
+        file: String,
+    },
     AgentToken {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,6 +503,11 @@ pub enum RunnerRequest {
     Secret {
         name: String,
         value: String,
+    },
+    GiveAccess {
+        file: String,
+        env: Vec<(String, String)>,
+        left_ms: u64,
     },
     Phone {
         action: crate::PhoneOp,
@@ -614,6 +624,7 @@ impl HubMsg {
             | HubMsg::ChangeDone { .. } => 4,
             HubMsg::Prompt { .. } => WORK_API,
             HubMsg::Shared { .. } => 5,
+            HubMsg::EndAccess { .. } => 7,
             HubMsg::Request { body, .. } => body.since(),
         }
     }
@@ -651,6 +662,7 @@ impl RunnerRequest {
             RunnerRequest::CheckAgents
             | RunnerRequest::UpdateAgent { .. }
             | RunnerRequest::AgentModels { .. } => 6,
+            RunnerRequest::GiveAccess { .. } => 7,
         }
     }
 }

@@ -116,10 +116,10 @@ must match the hub's newest tables; `copy_schema.rs` fails until it does. A sche
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.
 
-What a thread keeps (its events, files, queue, messages on their way, reminders and approvals) references the thread's
-row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the same,
-as a push subscription does with its sign-in. Each kind of hub state has its own table with typed columns; there is no
-key-value table. Migrations run with foreign keys off, and the hub checks every reference before it commits them.
+What a thread keeps (its events, files, queue, messages on their way, reminders, approvals and access) references the
+thread's row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the
+same, as a push subscription does with its sign-in. Each kind of hub state has its own table with typed columns; there
+is no key-value table. Migrations run with foreign keys off, and the hub checks every reference before it commits them.
 
 A change to how `crates/corra-hub/src/search/words.rs` splits text needs a migration that empties `search_words` and
 `search_threads`. The hub then reads every message again in the background.

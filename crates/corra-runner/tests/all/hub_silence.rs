@@ -34,6 +34,7 @@ fn welcome() -> String {
         managed: false,
         api: None,
         github: None,
+        access: None,
     })
     .unwrap()
 }

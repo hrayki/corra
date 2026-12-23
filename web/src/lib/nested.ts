@@ -33,7 +33,7 @@ export function nestedTally(shown: Shown[]) {
   const count = (f: (s: Shown) => boolean) => shown.filter(f).length
   return [
     [count(working), 'working'],
-    [count((s) => s === 'waiting'), 'waiting for you'],
+    [count((s) => s === 'waiting' || s === 'asks'), 'waiting for you'],
     [count((s) => s === 'error'), 'failed'],
     [count((s) => s === 'idle' || s === 'done'), 'finished'],
   ]

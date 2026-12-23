@@ -364,6 +364,7 @@ pub struct AppReplies {
     pub stop_agent: (),
     pub respond: (),
     pub answer_secret: (),
+    pub end_access: (),
     pub update_thread: (),
     pub set_secret: (),
     pub delete_secret: (),

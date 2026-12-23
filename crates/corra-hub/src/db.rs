@@ -588,31 +588,7 @@ impl Db {
             let Some(out) = change(&mut p)? else {
                 return Ok(None);
             };
-            c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18, size_chosen = ?19 WHERE id = ?1",
-                params![
-                    p.id.to_string(),
-                    p.name,
-                    json(&p.repos),
-                    p.default_machine.map(|m| m.to_string()),
-                    p.provider,
-                    p.size,
-                    json(&p.settings),
-                    p.path,
-                    p.rules,
-                    json(&p.env),
-                    p.allow_main,
-                    p.trusted,
-                    p.kind,
-                    json(&p.tools),
-                    json(&p.packages),
-                    p.script,
-                    p.icon,
-                    p.disk_gb,
-                    p.size_chosen
-                ],
-            )?;
-            changes::note(c, ChangeKind::Project, p.id)?;
+            save_project(c, &p)?;
             anyhow::Ok(Some((p, out)))
         })
         .await
@@ -1748,6 +1724,7 @@ impl Db {
                     "DELETE FROM deliveries WHERE thread = ?1",
                     [thread.to_string()],
                 )?;
+                crate::hub::notes::thread_settled(tx, thread)?;
             }
             rusqlite::Result::Ok(applied)
         })
@@ -2002,6 +1979,34 @@ impl Db {
 const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb, size_chosen";
 
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup, disk_gb FROM machines";
+
+pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18, size_chosen = ?19 WHERE id = ?1",
+        params![
+            p.id.to_string(),
+            p.name,
+            json(&p.repos),
+            p.default_machine.map(|m| m.to_string()),
+            p.provider,
+            p.size,
+            json(&p.settings),
+            p.path,
+            p.rules,
+            json(&p.env),
+            p.allow_main,
+            p.trusted,
+            p.kind,
+            json(&p.tools),
+            json(&p.packages),
+            p.script,
+            p.icon,
+            p.disk_gb,
+            p.size_chosen
+        ],
+    )?;
+    changes::note(c, ChangeKind::Project, p.id).map(drop)
+}
 
 pub(crate) fn project_by_id(c: &Connection, id: ProjectId) -> rusqlite::Result<Option<Project>> {
     c.query_row(

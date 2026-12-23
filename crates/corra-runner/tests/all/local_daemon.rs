@@ -384,6 +384,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         managed: false,
         api: Some(RUNNER_API),
         github: None,
+        access: None,
     };
     ws.send(Message::Text(
         serde_json::to_string(&welcome).unwrap().into(),
@@ -1156,6 +1157,7 @@ async fn welcome_acked_runner(
         managed: false,
         api: Some(RUNNER_API),
         github: None,
+        access: None,
     };
     ws.send(Message::Text(
         serde_json::to_string(&welcome).unwrap().into(),

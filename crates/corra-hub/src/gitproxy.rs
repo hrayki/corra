@@ -219,26 +219,45 @@ async fn handle(
 
     let mut projects = s.hub.machine_projects(m.id).await?;
     projects.retain(|p| p.trusted || has_repo(p, &full));
-    if projects.is_empty() {
+    let named = named_thread(&s, m.id, &headers).await;
+    let own = named
+        .as_ref()
+        .and_then(|t| projects.iter().position(|p| p.id == t.project));
+    let lent_to = match &named {
+        Some(t) if own.is_none() && lends(&s, t.id, &full, false).await? => Some(t.id),
+        Some(_) | None => None,
+    };
+    if lent_to.is_some() {
+        projects.clear();
+    } else if projects.is_empty() {
         return Ok(denied(&format!(
             "{full} isn't one of this machine's project repos"
         )));
     }
+    if let Some(thread) = lent_to
+        && service == "git-receive-pack"
+        && !lends(&s, thread, &full, true).await?
+    {
+        return Ok(denied(&format!(
+            "{full} is lent only to read, since the hub's GitHub account can't push to it"
+        )));
+    }
+    let body = match lent_to {
+        Some(_) if method == Method::POST => limited(body),
+        Some(_) | None => body,
+    };
 
     let gh = match crate::github_auth::token(&s.hub).await {
         Ok(t) => t,
         Err(e) => return Ok(denied(&format!("{e:#}"))),
     };
 
-    let asking = match rest {
-        "git-receive-pack" => named_thread(&s, m.id, &headers).await,
-        _ => None,
-    };
-    if let Some(own) = asking.and_then(|t| projects.iter().position(|p| p.id == t.project)) {
+    if let Some(own) = own.filter(|_| rest == "git-receive-pack") {
         projects = vec![projects.swap_remove(own)];
     }
 
-    let push = if rest == "git-receive-pack" && !projects.iter().all(|p| p.trusted) {
+    let guards = lent_to.is_some() || !projects.iter().all(|p| p.trusted);
+    let push = if rest == "git-receive-pack" && guards {
         let gzipped = headers
             .get("content-encoding")
             .and_then(|v| v.to_str().ok())
@@ -280,7 +299,7 @@ async fn handle(
             }));
         }
         let mut allowed = None;
-        while !projects.iter().all(|p| p.trusted || p.allow_main) {
+        while lent_to.is_some() || !projects.iter().all(|p| p.trusted || p.allow_main) {
             let default = match default_branch(&s, &full, &commands).await {
                 Ok(b) => b,
                 Err(e) => {
@@ -322,6 +341,19 @@ async fn handle(
         }
         push
     } else {
+        let body = match lent_to {
+            Some(thread) if method == Method::POST => {
+                let asked = match axum::body::to_bytes(body, MAX_ASKED_BYTES).await {
+                    Ok(asked) => asked,
+                    Err(e) => return Ok(denied(&format!("couldn't read the request: {e}"))),
+                };
+                if !lends(&s, thread, &full, false).await? {
+                    return Ok(over(&full));
+                }
+                Body::from(asked)
+            }
+            Some(_) | None => body,
+        };
         let url = format!(
             "{}/{full}.git/{rest}{}",
             crate::github_auth::web(&s.hub),
@@ -383,6 +415,11 @@ async fn handle(
         }
     }
     req = req.header("user-agent", "git/2 corra");
+    if let Some(thread) = lent_to
+        && !lends(&s, thread, &full, true).await?
+    {
+        return Ok(over(&full));
+    }
     let resp = req.send().await?;
     let status = StatusCode::from_u16(resp.status().as_u16())?;
     let mut out = Response::builder().status(status);
@@ -432,6 +469,36 @@ async fn push_answered(
 }
 
 const MAX_PUSH_BYTES: usize = 256 << 20;
+const MAX_ASKED_BYTES: usize = 16 << 20;
+const LENT_UPLOAD: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn over(full: &str) -> Response {
+    denied(&format!("this thread's access to {full} has ended"))
+}
+
+fn limited(body: Body) -> Body {
+    let late = tokio::time::Instant::now() + LENT_UPLOAD;
+    let stream = futures_util::stream::unfold(body.into_data_stream(), move |mut s| async move {
+        let next = tokio::time::timeout_at(late, s.next())
+            .await
+            .unwrap_or_else(|_| Some(Err(axum::Error::new("the upload took over 10 minutes"))));
+        next.map(|chunk| (chunk, s))
+    });
+    Body::from_stream(stream)
+}
+
+async fn lends(
+    s: &AppState,
+    thread: corra_proto::ThreadId,
+    full: &str,
+    push: bool,
+) -> Result<bool> {
+    Ok(s.hub
+        .lent_repos(thread)
+        .await?
+        .iter()
+        .any(|(r, may_push)| r.eq_ignore_ascii_case(full) && (*may_push || !push)))
+}
 
 pub fn approval_key(full: &str, commands: &[(String, String, String)], default: &str) -> String {
     let mut exact: Vec<String> = commands

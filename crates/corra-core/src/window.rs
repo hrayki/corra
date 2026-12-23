@@ -296,6 +296,7 @@ enum PlanKind {
     Request {
         id: String,
         resolved: bool,
+        stays: bool,
     },
     Notice {
         level: Option<String>,
@@ -425,6 +426,7 @@ fn apply_request(turns: &mut Vec<PlanTurn>, h: &EventHeader, partial: bool) {
             kind: PlanKind::Request {
                 id: id.clone(),
                 resolved: false,
+                stays: h.name.as_deref() == Some(corra_proto::ACCESS_REQUEST),
             },
             seqs: vec![h.seq],
         });
@@ -437,7 +439,9 @@ fn resolve_request(turns: &mut [PlanTurn], h: &EventHeader) {
     };
     'turns: for t in turns.iter_mut().rev() {
         for e in t.entries.iter_mut() {
-            if let PlanKind::Request { id: rid, resolved } = &mut e.kind
+            if let PlanKind::Request {
+                id: rid, resolved, ..
+            } = &mut e.kind
                 && rid == id
             {
                 *resolved = true;
@@ -510,7 +514,9 @@ fn is_top(e: &PlanEntry) -> bool {
 fn is_work(e: &PlanEntry) -> bool {
     match &e.kind {
         PlanKind::Item { ty, .. } => ty == "tool_call" || ty == "reasoning" || ty == "todos",
-        PlanKind::Request { resolved, .. } => *resolved,
+        PlanKind::Request {
+            resolved, stays, ..
+        } => *resolved && !stays,
         PlanKind::Notice { .. } | PlanKind::Compacted => false,
     }
 }

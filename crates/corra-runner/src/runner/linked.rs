@@ -996,6 +996,7 @@ impl Runner {
                 | HubToApp::NotSent { .. }
                 | HubToApp::Usage { .. }
                 | HubToApp::Sent { .. }
+                | HubToApp::AsksAccess { .. }
                 | HubToApp::Working { .. }
                 | HubToApp::HubUpdate { .. }
                 | HubToApp::Notify { .. }

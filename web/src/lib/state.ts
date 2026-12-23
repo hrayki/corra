@@ -70,8 +70,10 @@ export function threadHarness(thread: string) {
 
 export function liveStatus(t: Thread): Live {
   const w = state.working[t.id]
-  if (t.status !== 'idle' || !w) return t.status
-  return w.agents ? 'running' : w.commands ? 'background' : t.status
+  if (t.status !== 'idle') return t.status
+  if (w?.agents) return 'running'
+  if (state.asks[t.id]) return 'asks'
+  return w?.commands ? 'background' : 'idle'
 }
 
 export function backgroundOn(machine: string): boolean {

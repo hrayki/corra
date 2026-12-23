@@ -1,3 +1,4 @@
+pub mod access;
 pub mod agent_token;
 pub mod agents;
 pub mod calls;

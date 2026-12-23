@@ -213,6 +213,14 @@ fn phone_parts() -> (
     (phone, tunnels, phone_rx)
 }
 
+struct SweepsAccess(tokio::task::JoinHandle<()>);
+
+impl Drop for SweepsAccess {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 fn install_tls_provider() {
     if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -237,6 +245,7 @@ pub async fn run(cli: Options) -> Result<()> {
     install_tls_provider();
     keep_images_and_uploads_private();
     let has_hub = !cli.hub.trim().is_empty();
+    let _sweeping = SweepsAccess(tokio::spawn(crate::access::keep_swept()));
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();

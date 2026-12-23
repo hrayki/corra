@@ -6,7 +6,7 @@ import Folder from 'lucide-solid/icons/folder'
 import { newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
 import { call } from '../lib/transport'
-import { loaded, state } from '../lib/state'
+import { liveStatus, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
 import {
@@ -337,7 +337,7 @@ export function NewThread(props: { project?: string }) {
 
   const asking = createMemo(() =>
     Object.values(state.threads)
-      .filter((t) => !t.hidden_at && !t.settled_at && needsYou(t.status))
+      .filter((t) => !t.hidden_at && !t.settled_at && needsYou(liveStatus(t)))
       .sort((a, b) => b.updated_at - a.updated_at),
   )
   const recentHere = createMemo(() => {

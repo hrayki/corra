@@ -1,3 +1,4 @@
+pub mod access;
 mod approvals;
 mod blobs;
 pub mod browse;
@@ -5,6 +6,7 @@ mod choices;
 mod env;
 pub mod machine_log;
 mod moving;
+pub(crate) mod notes;
 mod projects;
 mod requests;
 mod runner;
@@ -1266,7 +1268,7 @@ impl Hub {
                 .unwrap()
                 .insert(thread, (n, now_ms()));
         }
-        let merged = {
+        {
             let mut all = self.live_status.lock().unwrap();
             let entry = all.entry(thread).or_default();
             if let Value::Object(o) = status {
@@ -1276,39 +1278,43 @@ impl Hub {
                     }
                 }
             }
-            Value::Object(entry.clone())
-        };
+        }
+        self.publish_live_status(thread).await;
+    }
+
+    pub(super) async fn publish_live_status(&self, thread: ThreadId) {
+        let status = self.live_status(thread).await.unwrap_or_default();
         self.publish(Outbound::Thread(
             thread,
-            HubToApp::Status {
-                thread,
-                status: merged,
-            },
+            HubToApp::Status { thread, status },
         ));
     }
 
     pub async fn live_status(&self, thread: ThreadId) -> Option<Value> {
-        let mut status = self.live_status.lock().unwrap().get(&thread).cloned();
-        if let Some(at) = crate::schedule::planned_continue(self, thread).await {
-            let s = status.get_or_insert_default();
-            s.insert(
-                "continue_at".into(),
-                crate::schedule::continue_time(at).into(),
-            );
-            s.insert(
-                "continue_off".into(),
-                crate::schedule::resume_off(self, thread).await.into(),
-            );
-        }
-        if let Ok(rems) = crate::reminders::list(self, thread).await
-            && !rems.is_empty()
-            && let Ok(val) = serde_json::to_value(rems)
-        {
-            status
-                .get_or_insert_default()
-                .insert("reminders".into(), val);
-        }
-        status.map(Value::Object)
+        let mut status = self
+            .live_status
+            .lock()
+            .unwrap()
+            .get(&thread)
+            .cloned()
+            .unwrap_or_default();
+        let access = self.access_cards(thread).await.unwrap_or_else(|e| {
+            tracing::warn!(%thread, "couldn't read the thread's access: {e:#}");
+            vec![]
+        });
+        status.insert("access".into(), serde_json::json!(access));
+        let continues = crate::schedule::planned_continue(self, thread).await;
+        status.insert(
+            "continue_at".into(),
+            continues.map_or(0, crate::schedule::continue_time).into(),
+        );
+        let off = continues.is_some() && crate::schedule::resume_off(self, thread).await;
+        status.insert("continue_off".into(), off.into());
+        let reminders = crate::reminders::list(self, thread)
+            .await
+            .unwrap_or_default();
+        status.insert("reminders".into(), serde_json::json!(reminders));
+        Some(Value::Object(status))
     }
 
     async fn agents_with_login(&self) -> Vec<AgentKind> {

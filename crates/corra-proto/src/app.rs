@@ -297,11 +297,18 @@ pub enum AppCall {
         thread: ThreadId,
         request: String,
         response: RequestResponse,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        shown: Option<crate::AccessAsk>,
     },
     AnswerSecret {
         thread: ThreadId,
         request: String,
         value: String,
+    },
+    EndAccess {
+        thread: ThreadId,
+        request: String,
     },
     UpdateThread {
         thread: ThreadId,
@@ -1121,6 +1128,10 @@ pub enum HubToApp {
     Sent {
         thread: ThreadId,
         at: i64,
+    },
+    AsksAccess {
+        thread: ThreadId,
+        asks: bool,
     },
     Working {
         thread: ThreadId,

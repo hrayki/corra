@@ -12,7 +12,7 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
     let role = if p.trusted {
         "It is a manager project: you have the tools that manage Corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com use the hub's GitHub sign-in while every open thread on this machine is a manager thread."
     } else {
-        "It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one."
+        "It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one, unless the user allows more when you call access.request."
     };
     let (allow, main) = match (p.trusted, p.allow_main) {
         (true, _) => (

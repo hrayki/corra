@@ -253,6 +253,7 @@ pub fn is_manage(action: &str) -> bool {
 pub enum Reach<'a> {
     Read,
     Control(&'a Thread),
+    ControlOrLent(&'a Thread),
 }
 
 pub(crate) async fn readable(hub: &HubRef) -> Result<Vec<Thread>> {
@@ -278,8 +279,10 @@ async fn find_checked(
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
-    let Reach::Control(caller) = reach else {
-        return Ok((t, None));
+    let (caller, lent) = match reach {
+        Reach::Read => return Ok((t, None)),
+        Reach::Control(caller) => (caller, false),
+        Reach::ControlOrLent(caller) => (caller, true),
     };
     if from.trusted {
         return Ok((t, None));
@@ -295,11 +298,15 @@ async fn find_checked(
             t.title
         );
     }
-    let approved = hub.approve(t.machine, &p).await?;
-    for &m in &approved.machines {
+    let mut approved = hub.approve(t.machine, &p).await?;
+    for m in approved.machines.clone() {
         if Some(m) != caller.machine
             && let Some(why) = hub.guarded_machine(m).await?
         {
+            if lent && let Some(request) = hub.lends_computer(caller.id, m).await? {
+                approved.access = Some(request);
+                continue;
+            }
             bail!(
                 "{} runs where only manager threads can control it from another machine: {why}",
                 t.title
@@ -444,7 +451,7 @@ async fn send_thread(
     message: String,
     queue: bool,
 ) -> Result<Value> {
-    let (t, approved) = find_checked(hub, key, from, Reach::Control(caller)).await?;
+    let (t, approved) = find_checked(hub, key, from, Reach::ControlOrLent(caller)).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -463,11 +470,8 @@ async fn send_thread(
 }
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
-    let busy = matches!(
-        t.status,
-        ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-    );
+    let t = find_thread_scoped(hub, key, from, Reach::ControlOrLent(caller)).await?;
+    let busy = hub.busy(t.id).await;
     let quiet = busy && hub.follower(t.id).await == Some(caller.id);
     let marked = if t.status == ThreadStatus::Starting {
         None
@@ -698,9 +702,9 @@ pub(crate) async fn may_start(
     from: &Project,
     target: &Project,
     lands_on: &[MachineId],
-) -> Result<()> {
+) -> Result<Option<String>> {
     if from.trusted {
-        return Ok(());
+        return Ok(None);
     }
     if target.trusted {
         bail!(
@@ -708,14 +712,19 @@ pub(crate) async fn may_start(
             target.name
         );
     }
+    let mut access = None;
     for &m in lands_on {
         if Some(m) != caller.machine
             && let Some(why) = hub.guarded_machine(m).await?
         {
+            if let Some(request) = hub.lends_computer(caller.id, m).await? {
+                access = Some(request);
+                continue;
+            }
             bail!("{why}, so only manager threads can start threads there from another machine");
         }
     }
-    Ok(())
+    Ok(access)
 }
 
 async fn list_projects(hub: &HubRef) -> Result<Value> {

@@ -74,6 +74,7 @@ struct Placed {
     on: Option<MachineId>,
     shares_folder: bool,
     approved: Option<Approved>,
+    lent: bool,
 }
 
 async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start) -> Result<Placed> {
@@ -87,15 +88,16 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         None => None,
     };
     let target = on.or(p.default_machine);
-    let approved = match req.workspace {
+    let mut approved = match req.workspace {
         Workspace::Fresh => Approved {
             machines: vec![],
             new: true,
             at: now_ms(),
+            access: None,
         },
         Workspace::Folder | Workspace::Worktree => hub.approve(target, &p).await?,
     };
-    super::may_start(hub, caller, from, &p, &approved.machines).await?;
+    approved.access = super::may_start(hub, caller, from, &p, &approved.machines).await?;
     if req.under_me && caller.nested {
         bail!(
             "this thread is nested under another, so it can't nest threads under itself; start them without under_me"
@@ -110,6 +112,7 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         shares_folder: target == caller.machine && p.id == caller.project,
         project: p,
         on,
+        lent: approved.access.is_some(),
         approved: (!from.trusted).then_some(approved),
     })
 }
@@ -145,6 +148,7 @@ struct StartBatch<'a> {
     on: Option<MachineId>,
     shares_folder: bool,
     locked: bool,
+    lent: bool,
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
@@ -158,6 +162,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         on: placed.on,
         shares_folder: placed.shares_folder,
         locked,
+        lent: placed.lent,
     };
     let (out, ready) = if locked {
         hub.providers()
@@ -235,7 +240,18 @@ async fn start_one(
     one: &args::One,
 ) -> Result<(Thread, Vec<InputPart>, Vec<String>)> {
     let agent = one.agent.unwrap_or(caller.agent);
-    let (settings, carried) = settings_for(hub, caller, one, agent).await?;
+    let (mut settings, mut carried) = settings_for(hub, caller, one, agent).await?;
+    if batch.lent {
+        let harness = HarnessInfo::of(agent);
+        let Some(mode) = harness.asking_mode() else {
+            bail!(
+                "{} has no mode that asks first, so you can't start it on a computer the user only lent; pick another agent",
+                harness.name
+            );
+        };
+        settings.permission_mode = Some(mode.to_string());
+        carried.retain(|c| !matches!(c, settings::Change::Mode { .. }));
+    }
     let mut n = NewThread {
         settings,
         carried,

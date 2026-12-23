@@ -375,6 +375,9 @@ async fn send_initial(hub: &HubRef, tx: &AppTx) -> Result<()> {
     for usage in usages {
         tx.send(&usage).await;
     }
+    for asks in hub.asking_access().await {
+        tx.send(&asks).await;
+    }
     for working in hub.working_messages() {
         tx.send(&working).await;
     }

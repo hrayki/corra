@@ -282,6 +282,7 @@ impl Runner {
             thread,
             request,
             response,
+            ..
         } = call
         {
             self.cmd(thread, SessionCmd::Respond { request, response });

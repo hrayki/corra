@@ -22,6 +22,7 @@ impl Runner {
             settings,
         } = m;
         self.upgrade.hold_off();
+        crate::access::sweep(&crate::access::dir(), &crate::access::Uptime::now());
         if self.has_message(thread, &id, out) {
             return true;
         }

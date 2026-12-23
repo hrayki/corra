@@ -795,9 +795,11 @@ async fn resolving_a_post_turn_request_clears_stopping() {
             event: Event::Request {
                 id: "req-1".into(),
                 turn: "t0".into(),
-                request: AgentRequest::HubAction {
-                    action: "git.push".into(),
+                request: AgentRequest::ToolApproval {
+                    tool: "Bash".into(),
                     input: serde_json::json!({}),
+                    reason: None,
+                    tool_call: None,
                 },
             },
         },

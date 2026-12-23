@@ -75,6 +75,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'delta':
     case 'status':
     case 'working':
+    case 'asks_access':
     case 'hub_update':
     case 'github_auth':
     case 'chatgpt_auth':

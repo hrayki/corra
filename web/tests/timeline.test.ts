@@ -12,6 +12,7 @@ import {
   readNote,
   type Entry,
 } from '../src/lib/timeline.ts'
+import { accessState, cardsOutOfView } from '../src/lib/access.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 let seq = 0
@@ -476,4 +477,46 @@ test('what the hub says about a thread reads as its title and what happened, wit
   const all = 'All 2 threads you started together have ended:\n\n- The thread "A" in website finished its turn.\n- The thread "B" failed.'
   assert.deepEqual(brief(readNote(all)), [undefined, 'All 2 threads you started together have ended:', all.split('\n\n')[1]])
   assert.deepEqual(brief(readNote('Reminder: check the deploy')), [undefined, 'Reminder: check the deploy', ''])
+})
+
+test('an access card stays findable after its turn, out of the work, until the hub says it ended', () => {
+  const ask = { project: 'site', things: [], why: 'deploy', hours: 2, always: false }
+  const v = emptyView()
+  for (const e of [
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'ship it' }], settings: {} }),
+    ev(2000, { kind: 'request', id: 'hub-1', turn: 't1', request: { type: 'hub_action', action: 'access.request', input: ask } }),
+    tool('t1', 'build', 3000),
+    ev(4000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+  ])
+    apply(v, e)
+  assert.equal(openRequest(v)?.id, 'hub-1')
+  const card = () => {
+    const e = v.turns[0].entries.find((e) => e.type === 'request')
+    assert.ok(e?.type === 'request')
+    return e.request
+  }
+  apply(v, ev(10_000, { kind: 'request_resolved', id: 'hub-1', response: { type: 'allow', always: false } }))
+  assert.equal(openRequest(v), undefined)
+  assert.deepEqual(shape(v.turns[0].entries), ['request', ['build']])
+  assert.deepEqual(accessState(card(), ask), { is: 'allowed', until: 10_000 + 7_200_000 })
+  apply(v, ev(20_000, { kind: 'request_resolved', id: 'hub-1', response: { type: 'ended', why: 'user' } }))
+  assert.deepEqual(accessState(card(), ask), { is: 'ended', at: 20_000, why: 'user' })
+  const cards = [
+    { request: 'hub-1', ask },
+    { request: 'hub-0', ask, until: 9_000_000 },
+  ]
+  const [stray, ...none] = cardsOutOfView(v, cards)
+  assert.deepEqual([stray.id, accessState(stray, ask), none], ['hub-0', { is: 'allowed', until: 9_000_000 }, []])
+})
+
+test('what the agent is stuck on comes before a card that holds nothing up', () => {
+  const v = emptyView()
+  const input = { project: 'site', things: [], why: 'deploy', hours: 2, always: false }
+  for (const e of [
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'ship it' }], settings: {} }),
+    ev(2000, { kind: 'request', id: 'hub-1', turn: 't1', request: { type: 'hub_action', action: 'access.request', input } }),
+    ev(3000, { kind: 'request', id: 'run', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {} } }),
+  ])
+    apply(v, e)
+  assert.equal(openRequest(v)?.id, 'run')
 })

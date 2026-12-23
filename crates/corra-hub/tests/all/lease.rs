@@ -62,6 +62,7 @@ fn left_stale(b: &Bucket, holder: &str) {
         holder: holder.into(),
         at: corra_proto::now_ms() - FAST.stale_ms - 1,
         released: false,
+        access_ends: 0,
     };
     let tag = content_tag(&lease);
     *b.object.lock().unwrap() = Some((lease, tag));
@@ -256,6 +257,7 @@ async fn a_real_bucket_keeps_the_same_rules() {
     if let Some((old, tag)) = st.get().await.unwrap() {
         let freed = Lease {
             released: true,
+            access_ends: 0,
             ..old
         };
         assert_eq!(st.put(&freed, Cond::Match(tag)).await.unwrap(), Put::Done);
@@ -298,4 +300,17 @@ async fn a_real_bucket_keeps_the_same_rules() {
         Some(Lost::TakenBy(h)) if h == other
     ));
     release(st, &other).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_lease_carries_how_often_access_ended_to_the_next_hub() {
+    let st = Bucket::default();
+    assert_eq!(take(&st, "one", FAST).await.unwrap(), 0);
+    let (mut lease, tag) = st.get().await.unwrap().unwrap();
+    lease.access_ends = 7;
+    st.put(&lease, Cond::Match(tag)).await.unwrap();
+    release(&st, "one").await.unwrap();
+    assert_eq!(take(&st, "two", FAST).await.unwrap(), 7);
+    let (held, _) = st.get().await.unwrap().unwrap();
+    assert_eq!((held.holder.as_str(), held.access_ends), ("two", 7));
 }

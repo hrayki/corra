@@ -52,6 +52,13 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
             Some(text)
         }
         Event::Request { request, .. } => {
+            if let AgentRequest::HubAction { action, input } = request
+                && action == ACCESS_REQUEST
+            {
+                let names = crate::access::names_of(input);
+                let what = format!("asks the user for access to {names} and carries on meanwhile");
+                return Some(line(t, project, &what));
+            }
             let what = match request {
                 AgentRequest::ToolApproval { tool, .. } => format!("it wants to use {tool}"),
                 AgentRequest::Question { questions } => match questions.as_slice() {
@@ -92,6 +99,10 @@ pub fn status_note(t: &Thread, project: &str, event: &Event) -> Option<String> {
             };
             Some(line(t, project, what))
         }
+        Event::Request {
+            request: AgentRequest::HubAction { action, .. },
+            ..
+        } if action == ACCESS_REQUEST => Some(line(t, project, "asks the user for access")),
         Event::Request { .. } => Some(line(
             t,
             project,

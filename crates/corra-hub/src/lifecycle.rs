@@ -53,6 +53,9 @@ pub async fn spawn(hub: Arc<Hub>) {
             if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
                 tracing::warn!("firing reminders failed: {e:#}");
             }
+            if let Err(e) = hub.end_due_access(now_ms()).await {
+                tracing::warn!("ending access whose time is up failed: {e:#}");
+            }
         },
     );
     watch_changes(&hub);
@@ -824,6 +827,7 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         Some("Its machine was removed from Corra, so the agent stopped."),
     )
     .await?;
+    hub.computer_gone(machine).await?;
     tracing::info!(machine = %m.name, "removed a paired machine");
     Ok(())
 }

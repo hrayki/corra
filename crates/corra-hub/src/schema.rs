@@ -182,6 +182,7 @@ const MIGRATIONS: &[Migration] = &[
     message_search,
     chosen_sizes,
     merge_bases,
+    access_grants,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2255,6 +2256,41 @@ fn merge_bases(tx: &Transaction) -> Result<()> {
     tx.execute(
         "DELETE FROM approvals WHERE action = 'github.pr.merge' AND json_extract(input, '$.base') IS NULL",
         [],
+    )?;
+    Ok(())
+}
+
+fn access_grants(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE approvals ADD COLUMN answer TEXT;
+         CREATE TABLE access_grants (
+           request TEXT PRIMARY KEY,
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           ask TEXT NOT NULL,
+           always INTEGER NOT NULL,
+           at INTEGER NOT NULL,
+           until INTEGER NOT NULL,
+           ended TEXT,
+           missed INTEGER NOT NULL DEFAULT 0
+         ) WITHOUT ROWID;
+         CREATE INDEX access_grants_by_thread ON access_grants(thread);
+         CREATE TABLE access_refusals (
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           thing TEXT NOT NULL,
+           PRIMARY KEY (thread, thing)
+         ) WITHOUT ROWID;
+         CREATE TABLE hub_notes (
+           id TEXT PRIMARY KEY,
+           thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           text TEXT NOT NULL,
+           at INTEGER NOT NULL,
+           request TEXT,
+           needs_grant INTEGER NOT NULL,
+           reopens INTEGER NOT NULL,
+           state TEXT NOT NULL CHECK (state IN ('due', 'sent', 'read', 'held'))
+         ) WITHOUT ROWID;
+         CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
+         ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }

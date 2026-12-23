@@ -347,6 +347,7 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
         | HubMsg::CallResult { .. }
         | HubMsg::CallWaits { .. }
         | HubMsg::Github { .. }
+        | HubMsg::EndAccess { .. }
         | HubMsg::AgentToken { .. }
         | HubMsg::TunnelOpen { .. }
         | HubMsg::TunnelData { .. }

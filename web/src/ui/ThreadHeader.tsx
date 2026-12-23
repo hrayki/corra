@@ -10,6 +10,7 @@ import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
+import { AccessMark } from './AccessMark'
 import { Changed, PanelToggle } from './PanelToggle'
 import { StatusMark } from './status'
 import { Machine, Meter, ThreadCard } from './ThreadCard'
@@ -75,6 +76,7 @@ export function ThreadHeader(props: { facts: ThreadFacts; onFind: () => void; on
         </Show>
         <div class="@container/facts flex h-full min-w-0 flex-1 items-center">
           <Title facts={f()} onFind={props.onFind} onError={props.onError} />
+          <AccessMark thread={thread().id} class={`${press} num ml-2 shrink-0 gap-1 max-md:h-11 max-md:min-w-11 max-md:justify-center`} />
           <div class="num ml-1 flex shrink-0 items-center" classList={{ 'max-md:hidden': !poppedOut() }}>
             <Show when={f().branch()}>
               {(b) => (

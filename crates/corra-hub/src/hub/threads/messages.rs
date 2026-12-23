@@ -196,6 +196,7 @@ pub struct Delivery {
 
 pub(super) enum By {
     User,
+    Hub { reopens: bool },
     Thread(Option<Approved>),
 }
 

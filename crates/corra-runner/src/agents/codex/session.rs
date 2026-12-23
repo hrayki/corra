@@ -808,7 +808,9 @@ async fn answer(
         }
         (_, RequestResponse::Deny { .. }) => json!({ "decision": "decline" }),
         (_, RequestResponse::Answers { .. }) => json!({ "answers": {} }),
-        (_, RequestResponse::Cancelled) => json!({ "decision": "cancel" }),
+        (_, RequestResponse::Cancelled | RequestResponse::Ended { .. }) => {
+            json!({ "decision": "cancel" })
+        }
     };
     rpc.reply(&ask.rpc, result).await?;
     st.asks

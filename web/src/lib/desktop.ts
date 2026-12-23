@@ -2,7 +2,7 @@ import { createEffect, createSignal } from 'solid-js'
 import { route } from './nav'
 import { desktop, type UpdateState } from './bridge'
 import { initAutoPair } from './pair'
-import { hubConnected, localConnected, state } from './state'
+import { liveStatus, hubConnected, localConnected, state } from './state'
 import { working } from './status'
 
 const [desktopUpdate, setDesktopUpdate] = createSignal<UpdateState | null>(null)
@@ -42,7 +42,7 @@ export function initDesktopBridge(): void {
     const all = Object.values(state.threads).filter((t) => !t.hidden_at && !t.settled_at)
     const busy = all.filter((t) => working(t.status)).length
     const waitingList = all
-      .filter((t) => t.status === 'waiting')
+      .filter((t) => t.status === 'waiting' || liveStatus(t) === 'asks')
       .sort((a, b) => b.updated_at - a.updated_at)
       .map((t) => ({ id: t.id, title: t.title }))
     void d.windows

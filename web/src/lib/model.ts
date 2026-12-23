@@ -1,3 +1,4 @@
+import type { AccessCard } from '../proto/AccessCard'
 import type { AgentChoices } from '../proto/AgentChoices'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentPick } from '../proto/AgentPick'
@@ -44,6 +45,7 @@ export type LiveStatus = {
   continue_at?: number
   continue_off?: boolean
   reminders?: ReminderItem[]
+  access?: AccessCard[]
 }
 
 export type DraftRestore = { parts: InputPart[][]; replace: boolean }
@@ -72,6 +74,7 @@ export type State = {
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
   working: Record<string, { agents: number; commands: number; since?: number }>
+  asks: Record<string, boolean>
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   github: GithubSignIn | null
@@ -110,6 +113,7 @@ export function initialState(): State {
     queues: {},
     usage: {},
     working: {},
+    asks: {},
     sent: {},
     hubUpdate: null,
     github: null,
@@ -280,6 +284,7 @@ export function reduce(s: State, m: StateMessage) {
       for (const k of Object.keys(s.machines)) delete s.machines[k]
       for (const k of Object.keys(s.threads)) delete s.threads[k]
       for (const k of Object.keys(s.working)) delete s.working[k]
+      for (const k of Object.keys(s.asks)) delete s.asks[k]
       for (const k of Object.keys(s.sent)) delete s.sent[k]
       for (const p of m.projects) s.projects[p.id] = cleanProject(p)
       for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
@@ -339,6 +344,10 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'sent':
       s.sent[m.thread] = m.at
+      return
+    case 'asks_access':
+      if (m.asks) s.asks[m.thread] = true
+      else delete s.asks[m.thread]
       return
     case 'working':
       if (m.agents || m.commands) s.working[m.thread] = { agents: m.agents, commands: m.commands, since: m.since }

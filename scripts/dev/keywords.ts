@@ -10,6 +10,11 @@ export const KEYWORDS = [
     does: "calls a corra tool, like mcp threads_list {}",
   },
   {
+    word: "sh COMMAND",
+    match: /^\s*sh\s+([\s\S]*)$/i,
+    does: "runs COMMAND in a shell with the session's environment",
+  },
+  {
     word: "/compact",
     match: /^\s*\/compact\s*$/i,
     does: "compacts the conversation",

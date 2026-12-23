@@ -9,7 +9,6 @@ use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-const HUB: &str = "hub-";
 const SIGN_IN: &str = "signin-";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -28,7 +27,7 @@ impl RequestId {
     }
 
     pub fn parse(id: &str) -> RequestId {
-        if let Some(u) = id.strip_prefix(HUB).and_then(|u| u.parse().ok()) {
+        if let Some(u) = id.strip_prefix(HUB_REQUEST).and_then(|u| u.parse().ok()) {
             return RequestId::Hub(u);
         }
         if id.starts_with(SIGN_IN) {
@@ -45,7 +44,7 @@ impl RequestId {
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            RequestId::Hub(u) => write!(f, "{HUB}{u}"),
+            RequestId::Hub(u) => write!(f, "{HUB_REQUEST}{u}"),
             RequestId::SignIn(id) | RequestId::Agent(id) => f.write_str(id),
         }
     }
@@ -133,6 +132,7 @@ pub(super) struct Requests {
     attached: Notify,
     answered: Mutex<HashMap<String, Instant>>,
     pushes: tokio::sync::Mutex<HashMap<String, PushAnswer>>,
+    pub(super) access: tokio::sync::Mutex<()>,
     runner: Mutex<HashMap<u64, (MachineId, RunnerReply)>>,
 }
 

@@ -63,6 +63,8 @@ pub struct Lease {
     pub holder: String,
     pub at: i64,
     pub released: bool,
+    #[serde(default)]
+    pub access_ends: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -104,10 +106,28 @@ pub enum Lost {
     Unreachable,
 }
 
-pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<()> {
+static ACCESS_ENDS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const SEEN_ENDS: &str = "CORRA_LEASE_ACCESS_ENDS";
+
+pub fn note_access_ends(n: i64) {
+    ACCESS_ENDS.fetch_max(n, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn access_ends_seen() -> Option<i64> {
+    std::env::var(SEEN_ENDS).ok()?.parse().ok()
+}
+
+fn ends_after(l: &Lease) -> i64 {
+    l.access_ends
+        .max(ACCESS_ENDS.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<i64> {
     let mut said = false;
     loop {
-        let cond = match st.get().await? {
+        let last = st.get().await?;
+        let seen = last.as_ref().map_or(0, |(l, _)| l.access_ends);
+        let cond = match last {
             None => Some(Cond::Absent),
             Some((l, tag)) if l.released => Some(Cond::Match(tag)),
             Some((l, tag)) if now_ms() - l.at > t.stale_ms => {
@@ -123,11 +143,12 @@ pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<()> {
                 holder: holder.to_string(),
                 at: now_ms(),
                 released: false,
+                access_ends: seen,
             };
             if st.put(&lease, cond).await? == Put::Done
                 && st.get().await?.is_some_and(|(l, _)| l.holder == holder)
             {
-                return Ok(());
+                return Ok(seen);
             }
             tokio::time::sleep(t.poll).await;
             continue;
@@ -151,6 +172,7 @@ async fn renew(st: &dyn LeaseStore, holder: &str) -> Result<std::result::Result<
         holder: holder.to_string(),
         at: now_ms(),
         released: false,
+        access_ends: ends_after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(Ok(())),
@@ -214,6 +236,7 @@ pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
         holder: holder.to_string(),
         at: now_ms(),
         released: true,
+        access_ends: ends_after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(()),
@@ -509,6 +532,7 @@ impl LeaseStore for Storage {
                 holder: String::new(),
                 at: 0,
                 released: true,
+                access_ends: 0,
             }
         });
         Ok(Some((lease, tag)))
@@ -556,7 +580,7 @@ pub async fn run_under_litestream(
 ) -> Result<()> {
     starting.phase("waiting for the storage lease");
     let holder = format!("hold_{}", corra_proto::new_id().simple());
-    take(st.as_ref(), &holder, TIMING).await?;
+    let seen = take(st.as_ref(), &holder, TIMING).await?;
     let db = data.join("corra.db");
     let config = std::env::temp_dir().join("corra-litestream.yml");
     std::fs::write(&config, st.litestream_config(&db))?;
@@ -583,6 +607,7 @@ pub async fn run_under_litestream(
         .arg(format!("{} serve", exe.display()))
         .env(CHILD, "1")
         .env(HOLDER, &holder)
+        .env(SEEN_ENDS, seen.to_string())
         .exec();
     Err(anyhow!("couldn't start litestream: {err}"))
 }

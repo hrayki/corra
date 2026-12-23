@@ -585,10 +585,13 @@ fn header_of_stored(e: &StoredEvent) -> EventHeader {
                 h.name = Some(name.clone());
             }
         }
-        Event::Request { id, turn, .. } => {
+        Event::Request { id, turn, request } => {
             h.kind = "request".into();
             h.turn = Some(turn.clone());
             h.request_id = Some(id.clone());
+            if let AgentRequest::HubAction { action, .. } = request {
+                h.name = Some(action.clone());
+            }
         }
         Event::RequestResolved { id, .. } => {
             h.kind = "request_resolved".into();
@@ -765,6 +768,24 @@ fn parse_item_header(data: &str, at: usize, h: &mut EventHeader) -> Option<()> {
     }
 }
 
+fn parse_action(data: &str, at: usize) -> Option<Option<String>> {
+    let after = |i: usize, sign: u8| {
+        let i = skip_ws(data.as_bytes(), i);
+        (data.as_bytes().get(i) == Some(&sign)).then(|| skip_ws(data.as_bytes(), i + 1))
+    };
+    let field = |i: usize, name: &str| {
+        let (key, i) = parse_json_string(data, i)?;
+        (key == name).then_some(())?;
+        parse_json_string(data, after(i, b':')?)
+    };
+    let (kind, i) = field(after(at, b'{')?, "type")?;
+    if kind != "hub_action" {
+        return Some(None);
+    }
+    let (action, _) = field(after(i, b',')?, "action")?;
+    Some(Some(action))
+}
+
 fn apply_header_field(
     kind: &str,
     key: &str,
@@ -777,9 +798,7 @@ fn apply_header_field(
         "turn" => {
             let (v, next) = parse_json_string(data, j)?;
             h.turn = Some(v);
-            if matches!(kind, "turn_completed" | "checkpoint")
-                || (kind == "request" && h.request_id.is_some())
-            {
+            if matches!(kind, "turn_completed" | "checkpoint") {
                 return Some(None);
             }
             Some(Some(next))
@@ -787,7 +806,7 @@ fn apply_header_field(
         "id" => {
             let (v, next) = parse_json_string(data, j)?;
             h.request_id = Some(v);
-            if kind == "request_resolved" || (kind == "request" && h.turn.is_some()) {
+            if kind == "request_resolved" {
                 return Some(None);
             }
             Some(Some(next))
@@ -804,6 +823,7 @@ fn apply_header_field(
             Some(None)
         }
         "request" if kind == "request" => {
+            h.name = parse_action(data, j)?;
             (h.turn.is_some() && h.request_id.is_some()).then_some(None)
         }
         "level" if kind == "notice" => {
@@ -1386,6 +1406,16 @@ mod tests {
         assert_eq!(
             (request.request_id.as_deref(), request.turn.as_deref()),
             (Some("r1"), Some("t1"))
+        );
+        let access = parse(json!({
+            "kind": "request",
+            "id": "r2",
+            "turn": "t1",
+            "request": { "type": "hub_action", "action": "access.request", "input": { "why": huge } }
+        }));
+        assert_eq!(
+            (access.request_id.as_deref(), access.name.as_deref()),
+            (Some("r2"), Some("access.request"))
         );
         let resolved = parse(json!({
             "kind": "request_resolved",

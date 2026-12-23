@@ -388,6 +388,7 @@ impl Runner {
             thread,
             request,
             response,
+            shown,
         } = call
         else {
             return;
@@ -401,6 +402,7 @@ impl Runner {
                 thread,
                 request,
                 response,
+                shown,
             },
         );
     }

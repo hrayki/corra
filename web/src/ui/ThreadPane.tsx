@@ -11,8 +11,9 @@ import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { Pending } from '../lib/model'
-import { openRequest, unanswered, type TurnView } from '../lib/timeline'
-import { askedFor } from './Requests'
+import { accessAsk, openRequest, unanswered, type TurnView } from '../lib/timeline'
+import { RequestCard, askedFor } from './Requests'
+import { cardsOutOfView } from '../lib/access'
 import { LazyPane } from './controls'
 import { ThreadHeader } from './ThreadHeader'
 import { RunningTasks } from './Agents'
@@ -104,7 +105,11 @@ export function ThreadPane(props: { id: string }) {
       lastTop = scroller.scrollTop
     })
   }
-  const asking = createMemo(() => openRequest(view()))
+  const outOfView = createMemo(() => cardsOutOfView(view(), state.live[props.id]?.access))
+  const asking = createMemo(() => {
+    const shown = openRequest(view())
+    return shown && !accessAsk(shown.request) ? shown : (outOfView().find((r) => !r.response) ?? shown)
+  })
   const [askSeen, setAskSeen] = createSignal(true)
   const askCard = () => {
     const id = asking()?.id
@@ -143,7 +148,7 @@ export function ThreadPane(props: { id: string }) {
   const waiting = () => {
     const ask = asking()
     if (!ask) return undefined
-    return { text: `Waiting for ${askedFor(ask)}.`, onShow: askSeen() ? undefined : showAsk }
+    return { text: accessAsk(ask.request) ? 'Asks for access.' : `Waiting for ${askedFor(ask)}.`, onShow: askSeen() ? undefined : showAsk }
   }
   const pin = (content: HTMLDivElement) => {
     const ro = new ResizeObserver(() => {
@@ -456,6 +461,13 @@ export function ThreadPane(props: { id: string }) {
                       </>
                     )
                   }}
+                </For>
+                <For each={outOfView()}>
+                  {(r) => (
+                    <div class="pb-4">
+                      <RequestCard thread={props.id} r={r} />
+                    </div>
+                  )}
                 </For>
                 <Show when={thread()!.status === 'starting' && !saysDoing()}>
                   <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">

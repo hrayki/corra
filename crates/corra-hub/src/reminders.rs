@@ -223,16 +223,13 @@ pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
     let due = due(hub, now).await?;
     let mut fired = 0;
     for r in due {
-        let Some(t) = take(hub, &r).await else {
+        if take(hub, &r).await.is_none() {
             continue;
-        };
+        }
         let text = format!("[corra] Reminder: {}", r.message);
-        let queue = hub.busy(r.thread).await || t.status == ThreadStatus::Waiting;
+        let queue = hub.busy(r.thread).await;
         tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
-        match hub
-            .send(r.thread, vec![InputPart::Text { text }], None, queue)
-            .await
-        {
+        match hub.say(r.thread, text, queue).await {
             Ok(_) => fired += 1,
             Err(e) => {
                 tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't deliver reminder: {e:#}");

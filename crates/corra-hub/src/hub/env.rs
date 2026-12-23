@@ -169,7 +169,7 @@ impl Hub {
     }
 
     pub async fn save_env(
-        &self,
+        self: &std::sync::Arc<Self>,
         key: Option<&str>,
         label: &str,
         var: &str,
@@ -236,6 +236,11 @@ impl Hub {
         if let Some(v) = value {
             self.secrets.set(&crate::keys::env_value(&key), v).await?;
         }
+        let was = self.env_meta(&key).await;
+        let another = was.is_some_and(|m| m.label != label || m.var != var);
+        if another {
+            self.env_gone(&key, AccessEnd::Changed).await?;
+        }
         let row = [key.clone(), label.to_string(), var.to_string()];
         self.db.write(move |c| {
             c.execute(
@@ -250,12 +255,13 @@ impl Hub {
             .ok_or_else(|| anyhow!("the secret didn't save"))
     }
 
-    pub async fn delete_env(&self, key: &str) -> Result<()> {
+    pub async fn delete_env(self: &std::sync::Arc<Self>, key: &str) -> Result<()> {
         self.secrets.delete(&crate::keys::env_value(key)).await?;
         let row = key.to_owned();
         self.db
             .write(move |c| c.execute("DELETE FROM env_vars WHERE key = ?1", [row]))
             .await?;
+        self.env_gone(key, AccessEnd::Removed).await?;
         for p in self.db.projects().await? {
             if !p.env.iter().any(|e| e == key) {
                 continue;

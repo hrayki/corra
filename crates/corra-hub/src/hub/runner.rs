@@ -13,6 +13,8 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use super::access::is_access;
+use super::approvals::HeldUp;
 use super::choices::Listed;
 use super::requests::RequestId;
 use super::{Hub, Outbound};
@@ -294,7 +296,9 @@ impl Hub {
                 self.saw_choices(t.agent, seen).await;
             }
         }
-        let settled = if matches!(&event, Event::RequestResolved { .. }) {
+        let settled = if let Event::RequestResolved { id, .. } = &event
+            && !self.asked_access(thread, id).await?
+        {
             Some(self.settled_status(thread).await?)
         } else {
             None
@@ -401,7 +405,7 @@ impl Hub {
 
     async fn after_turn_started(&self, thread: ThreadId, input: &[InputPart]) {
         crate::schedule::cancel_continue(self, thread).await;
-        if matches!(input, [InputPart::Text { text }] if text.trim() == crate::schedule::COMPACT) {
+        if matches!(input, [InputPart::Text { text }] if corra_core::notes::compacts(text)) {
             self.compacting.lock().unwrap().insert(thread);
         } else {
             self.compacting.lock().unwrap().remove(&thread);
@@ -416,8 +420,31 @@ impl Hub {
         if matches!(event, Event::TurnCompleted { .. }) {
             crate::phone::turn_ended(self, thread).await;
         }
+        if let Some(hub) = self.me() {
+            let done = if matches!(event, Event::TurnCompleted { .. }) {
+                match hub.turn_heard(thread).await {
+                    Ok(()) => Box::pin(hub.turn_ended_access(thread)).await,
+                    Err(e) => Err(e),
+                }
+            } else if let Event::Unread { item } = event {
+                let id = item.strip_suffix(":input").unwrap_or(item);
+                hub.hold_note(id).await.map(drop)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = done {
+                tracing::warn!(%thread, "couldn't keep the hub's notes to the thread in step: {e:#}");
+            }
+        }
         match event {
-            Event::TurnStarted { input, .. } => self.after_turn_started(thread, input).await,
+            Event::TurnStarted { input, .. } => {
+                self.after_turn_started(thread, input).await;
+                if let Some(hub) = self.me()
+                    && let Err(e) = hub.tell_running(thread).await
+                {
+                    tracing::warn!(%thread, "couldn't tell the agent the hub's notes: {e:#}");
+                }
+            }
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
@@ -472,7 +499,8 @@ impl Hub {
         thread: ThreadId,
     ) -> Result<(ThreadStatus, Option<TurnOutcome>)> {
         let outcome = self.db.last_outcome(thread).await?;
-        let status = if !self.db.open_requests(thread).await?.is_empty() {
+        let open = self.db.open_requests(thread).await?;
+        let status = if open.iter().any(|e| !is_access(&e.event)) {
             ThreadStatus::Waiting
         } else if self.db.open_turn(thread).await?.is_some() {
             ThreadStatus::Running
@@ -497,7 +525,10 @@ impl Hub {
             let Some(id) = RequestId::hub_id(&id) else {
                 continue;
             };
-            if of != turn || action == "git.push" || !self.hub_request_pending(id).await {
+            if of != turn
+                || HeldUp::by(&action) != HeldUp::Call
+                || !self.hub_request_pending(id).await
+            {
                 continue;
             }
             self.cancel_hub_request(thread, id).await?;
@@ -590,7 +621,13 @@ impl Hub {
 
     async fn end_turn(&self, thread: ThreadId, with_hub_cards: bool) -> Result<bool> {
         let open = self.db.open_turn(thread).await?;
-        for id in self.open_request_ids(thread).await? {
+        for e in self.db.open_requests(thread).await? {
+            if is_access(&e.event) {
+                continue;
+            }
+            let Event::Request { id, .. } = e.event else {
+                continue;
+            };
             match RequestId::hub_id(&id) {
                 Some(hub_id) if with_hub_cards => self.cancel_hub_request(thread, hub_id).await?,
                 Some(_) => {}
@@ -654,9 +691,10 @@ impl Hub {
                 )
                 .await;
             }
-            if self.db.open_requests(thread).await?.iter().any(
-                |e| matches!(&e.event, Event::Request { id, .. } if RequestId::parse(id).is_hubs()),
-            ) {
+            if self.db.open_requests(thread).await?.iter().any(|e| {
+                matches!(&e.event, Event::Request { id, .. } if RequestId::parse(id).is_hubs())
+                    && !is_access(&e.event)
+            }) {
                 status = ThreadStatus::Waiting;
             }
         }
@@ -925,8 +963,21 @@ impl Hub {
         request: String,
         response: RequestResponse,
     ) -> Result<()> {
+        self.respond_to_shown(thread, request, response, None).await
+    }
+
+    pub async fn respond_to_shown(
+        &self,
+        thread: ThreadId,
+        request: String,
+        response: RequestResponse,
+        shown: Option<AccessAsk>,
+    ) -> Result<()> {
+        if let RequestResponse::Ended { .. } = response {
+            bail!("Only Corra says when access ends.");
+        }
         if let Some(id) = RequestId::hub_id(&request) {
-            return self.answer_hub(thread, id, response).await;
+            return self.answer_hub(thread, id, response, shown).await;
         }
         let t = self
             .db
@@ -1402,6 +1453,7 @@ impl Hub {
             managed: self.makes_machine(machine).await,
             api: Some(RUNNER_API),
             github: Some(github.clone()),
+            access: Some(self.access_files(machine).await?),
         })
         .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
         if let Some(c) = self
@@ -1429,6 +1481,12 @@ impl Hub {
 
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
+        let hub = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = hub.place_missed(machine).await {
+                tracing::warn!(%machine, "couldn't place what the user allowed: {e:#}");
+            }
+        });
         self.computer_back(machine, waited).await;
         self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
@@ -1589,7 +1647,12 @@ impl Hub {
                 if matches!(event, Event::TurnCompleted { .. }) {
                     self.session_saved(machine, thread, false);
                 }
-                let hub_seq = self.append_with_seq(thread, Some(seq), ts, event).await?;
+                let hub_seq = if answers_for_hub(&event) {
+                    tracing::warn!(%machine, %thread, "a machine sent one of the hub's own requests or answers, so it was dropped");
+                    None
+                } else {
+                    self.append_with_seq(thread, Some(seq), ts, event).await?
+                };
                 tell(
                     tx,
                     HubMsg::Ack {
@@ -1619,7 +1682,15 @@ impl Hub {
                 self.runner_status(thread, status).await?;
             }
             RunnerMsg::Status { thread, status } if owned => {
-                self.set_live_status(thread, status).await;
+                match serde_json::from_value::<Event>(status) {
+                    Ok(status @ Event::Status { .. }) => {
+                        let status = serde_json::to_value(status)?;
+                        self.set_live_status(thread, status).await;
+                    }
+                    Ok(_) | Err(_) => {
+                        tracing::warn!(%machine, %thread, "a machine sent a status the hub doesn't know, so it was dropped");
+                    }
+                }
             }
             RunnerMsg::Event { thread, seq, .. } => self.ack_stray(machine, thread, seq, tx).await,
             RunnerMsg::Delta { .. } | RunnerMsg::ThreadStatus { .. } | RunnerMsg::Status { .. } => {
@@ -1711,6 +1782,14 @@ impl Hub {
     }
 }
 
+fn answers_for_hub(event: &Event) -> bool {
+    matches!(event, Event::Request { id, .. } | Event::RequestResolved { id, .. } if RequestId::parse(id).is_hubs())
+        || matches!(
+            event,
+            Event::Request { request: AgentRequest::HubAction { action, .. }, .. } if action != "agent.sign_in"
+        )
+}
+
 pub(crate) struct NextStatus {
     pub(super) status: ThreadStatus,
     pub(super) drain: bool,
@@ -1723,7 +1802,7 @@ pub(crate) fn status_after(
 ) -> Option<NextStatus> {
     let status = if matches!(event, Event::TurnStarted { .. }) {
         ThreadStatus::Running
-    } else if matches!(event, Event::Request { .. }) {
+    } else if matches!(event, Event::Request { .. }) && !is_access(event) {
         ThreadStatus::Waiting
     } else if let Event::TurnCompleted { outcome, .. } = event {
         match outcome {

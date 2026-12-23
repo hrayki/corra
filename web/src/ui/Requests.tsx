@@ -4,12 +4,13 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
 import { call } from '../lib/transport'
 import { state } from '../lib/state'
-import { askedBy, type RequestView } from '../lib/timeline'
+import { accessAsk, askedBy, type RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
 import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
+import { AccessAnswer, AccessQuestion } from './AccessCard'
 import { SignInForm } from './SignInForm'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
@@ -101,9 +102,27 @@ export function askedFor(r: RequestView) {
   return 'your approval'
 }
 
+function Answered(props: { r: RequestView; cwd?: string }) {
+  const req = () => props.r.request
+  const action = () => {
+    const r = req()
+    return r.type === 'hub_action' ? r.action : ''
+  }
+  const label = () => {
+    if (action() === 'agent.sign_in') return props.r.response?.type === 'allow' ? 'Sent a sign-in code' : 'Sign-in cancelled'
+    return action() === 'secret.request' ? secretLabel(props.r.response) : resolvedLabel(props.r.response)
+  }
+  return (
+    <div class="text-[13px] text-mute">
+      <span class="font-medium">{label()}</span> <span class="font-mono text-[12px] text-faint">{resolvedDetail(req(), props.cwd)}</span>
+    </div>
+  )
+}
+
 export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
   const pending = () => !props.r.response
+  const access = () => accessAsk(req())
   const isSecret = () => req().type === 'hub_action' && (req() as { action: string }).action === 'secret.request'
   const isSignIn = () => req().type === 'hub_action' && (req() as { action: string }).action === 'agent.sign_in'
   const [error, setError] = createSignal('')
@@ -122,7 +141,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     setSending(true)
     setError('')
     stuck = window.setTimeout(() => setSending(false), 15_000)
-    void call({ op: 'respond', thread: props.thread, request: props.r.id, response }).catch((e) => {
+    void call({ op: 'respond', thread: props.thread, request: props.r.id, response, shown: access() }).catch((e) => {
       clearTimeout(stuck)
       setSending(false)
       setError(errorText(e))
@@ -133,7 +152,8 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     onCleanup(() => clearTimeout(looks))
   })
   const allowEnter = () => pending() && req().type === 'tool_approval'
-  const allowEscape = () => pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn()))
+  const allowEscape = () =>
+    pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn() && !access()))
   useKeys(
     'approval',
     (e) => {
@@ -156,18 +176,9 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     <Show
       when={pending()}
       fallback={
-        <div class="text-[13px] text-mute">
-          <span class="font-medium">
-            {isSignIn()
-              ? props.r.response?.type === 'allow'
-                ? 'Sent a sign-in code'
-                : 'Sign-in cancelled'
-              : isSecret()
-                ? secretLabel(props.r.response)
-                : resolvedLabel(props.r.response)}
-          </span>{' '}
-          <span class="font-mono text-[12px] text-faint">{resolvedDetail(req(), props.cwd)}</span>
-        </div>
+        <Show when={access()} fallback={<Answered r={props.r} cwd={props.cwd} />}>
+          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}
+        </Show>
       }
     >
       <div
@@ -289,6 +300,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               )
             }}
           </Match>
+          <Match when={access()}>{(ask) => <AccessQuestion ask={ask()} sending={sending()} onRespond={respond} />}</Match>
           <Match when={req().type === 'hub_action' && req()}>
             {(r) => {
               const x = r() as Extract<RequestView['request'], { type: 'hub_action' }>

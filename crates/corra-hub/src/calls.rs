@@ -239,6 +239,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::StopAgent { .. } => to(stop_agent(hub, c), |r| r.stop_agent),
         c @ AppCall::Respond { .. } => to(respond(hub, c), |r| r.respond),
         call @ AppCall::AnswerSecret { .. } => to(answer_secret(hub, call), |r| r.answer_secret),
+        c @ AppCall::EndAccess { .. } => to(end_access(hub, c), |r| r.end_access),
         call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
         c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
         call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
@@ -661,6 +662,7 @@ async fn send_call(hub: &HubRef, call: AppCall) -> Result<Sent> {
     else {
         return Err(misrouted());
     };
+    hub.user_wrote(thread).await?;
     Ok({
         let queued = hub
             .send_once(thread, input, settings, queue, client_id)
@@ -743,12 +745,14 @@ async fn respond(hub: &HubRef, call: AppCall) -> Result<()> {
         thread,
         request,
         response,
+        shown,
     } = call
     else {
         return Err(misrouted());
     };
     hub.until_attached(&request).await;
-    hub.respond(thread, request, response).await?;
+    hub.respond_to_shown(thread, request, response, shown)
+        .await?;
     Ok(())
 }
 
@@ -764,6 +768,13 @@ async fn answer_secret(hub: &HubRef, call: AppCall) -> Result<()> {
     hub.until_attached(&request).await;
     hub.answer_secret(thread, request, value).await?;
     Ok(())
+}
+
+async fn end_access(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::EndAccess { thread, request } = call else {
+        return Err(misrouted());
+    };
+    hub.end_access(thread, &request).await
 }
 
 async fn update_thread(hub: &HubRef, call: AppCall) -> Result<()> {

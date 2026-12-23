@@ -38,7 +38,8 @@ pub(super) async fn answer(
             }
             RequestResponse::Allow { .. }
             | RequestResponse::Deny { .. }
-            | RequestResponse::Cancelled => json!({ "action": "cancel" }),
+            | RequestResponse::Cancelled
+            | RequestResponse::Ended { .. } => json!({ "action": "cancel" }),
         };
         acp.reply(&ask.rpc, reply).await?;
         return resolved(ctx, acp, st, request, response).await;
@@ -57,7 +58,9 @@ pub(super) async fn answer(
                     .map(String::from)
             })
         }
-        RequestResponse::Answers { .. } | RequestResponse::Cancelled => None,
+        RequestResponse::Answers { .. }
+        | RequestResponse::Cancelled
+        | RequestResponse::Ended { .. } => None,
     };
     let outcome = match chosen {
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),

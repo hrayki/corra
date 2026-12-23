@@ -289,8 +289,9 @@ Updates below describes.
 ## Keys and permissions
 
 Machines aren't trusted: their agents run whatever a model decides, on code and pages from anywhere. So the hub keeps
-the keys, and a machine holds only the keys its agents need, its project's env vars and its own hub token. That token
-reaches only its own threads and its project's repos. Whoever has the access key has the hub.
+the keys, and a machine holds only the keys its agents need, its project's env vars, what the user allowed one of its
+threads for a while, and its own hub token. That token reaches only its own threads, its project's repos and any repo
+the user allowed one of its threads. Whoever has the access key has the hub.
 Settings lists every signed-in device, and signing one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
@@ -320,31 +321,104 @@ in-process for fresh credentials (`Hub::agent_token`), passing them to `codex ap
 `openai.api_key`.
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
-channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or
-delete any branch but the default one. Pushing to the default branch or a tag, and merging, wait for my yes in the
-thread unless the project allows them. A yes covers the exact commits it showed, and a merge merges only the head commit
-I saw into the base branch I saw: the hub reads the base again right before it merges, and no agent's change of a base in
-that repo goes to GitHub between the two. A push follows the setting of the project whose thread sent it, and when it
-names no thread, of the strictest project on the machine with that repo. The hub keeps each repo's default branch for a
-day, but asks GitHub again for every push that moves or deletes an existing branch it would otherwise let through, and
-again after a yes, so a branch just made the default is guarded at once. A push that only makes new branches or tags,
-or whose project allows the default branch, needs no such look. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
-lost connection. A workflow that runs on any branch runs that branch's code with the repo's secrets, so secrets belong
-in workflows that run only on the default branch or tags.
+channel, and the hub forwards fetches and pushes with its own token for the project's repos, and for a repo the user
+allowed the thread the request names ([Access for a while](#access-for-a-while)). Agents may push or delete any branch
+but the default one. Pushing to the default branch or a tag, and merging, wait for my yes in the thread unless the
+project allows them. A yes covers the exact commits it showed, and a merge merges only the head commit I saw into the
+base branch I saw: the hub reads the base again right before it merges, and no agent's change of a base in that repo
+goes to GitHub between the two. A push follows the setting of the project whose thread sent it, and when it names no
+thread, of the strictest project on the machine with that repo. A repo the user allowed the thread always asks, whatever
+another project on the machine allows. The hub keeps each repo's default branch for a day, but asks GitHub again for
+every push that moves or deletes an existing branch it would otherwise let through, and again after a yes, so a branch
+just made the default is guarded at once. A push that only makes new branches or tags, or whose project allows the
+default branch, needs no such look. Approvals are kept in the hub's database with exactly what they allow, so they
+survive a restart and a runner's lost connection. A workflow that runs on any branch runs that branch's code with the
+repo's secrets, so secrets belong in workflows that run only on the default branch or tags.
 
 Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
 and runners reject P-256 CA certificate chains.
 
 Beside the harness's own tools, agents get Corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, a workflow run's failed logs and re-running it, issues, merging, and creating a repo, which joins the
-thread's project at once so its machine can push to it), `secret.request`, `files.download`, the thread tools, one-shot
-reminders (`reminders.set`, `reminders.list`, `reminders.cancel`), `usage.limits`, which reads the same limit windows as
-the sidebar's usage popover for the thread's agent or every agent, and Exa web search tools when `exa.api_key` is saved
-in Settings. A requested secret goes straight to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never
-stores it. Everything else an agent does is governed by the harness's own permission mode, picked per thread; Corra adds
-no approvals of its own. A thread's keys, env vars and tools are fixed when its process starts, and an idle thread
-restarts on the same session to pick up changes. A running turn that calls a tool the hub no longer has hears the
-current names instead.
+thread's project at once so its machine can push to it), `secret.request`, `access.request`, `files.download`, the
+thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`), `usage.limits`, which reads
+the same limit windows as the sidebar's usage popover for the thread's agent or every agent, and Exa web search tools
+when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which keeps it a day in
+`~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
+mode, picked per thread; Corra adds no approvals of its own. A thread's keys, env vars and tools are fixed when its
+process starts, and an idle thread restarts on the same session to pick up changes. A running turn that calls a tool the
+hub no longer has hears the current names instead.
+
+### Access for a while
+
+An agent that lacks something calls `access.request`: a saved env var, a GitHub repo the hub's sign-in reaches, or a
+paired computer, several on one card, for 1 to 24 hours (2 unless it says). The user allows it for that long, always for
+the project, or not at all. Every thread has the tool but a manager's. The code is `crates/corra-hub/src/access.rs` (the
+tool and its words), `hub/access.rs` (who may use what) and `hub/notes.rs` (what the agent is told).
+
+**Asking.** The hub looks every name up before it asks. A wrong one is refused with at most three close names of the same
+kind, never the name of a private repo. The request waits in `approvals` and holds nothing up: the thread keeps its real
+status, takes messages and turns, settles and compacts as if there were no card, and shows Asks for access only while it
+is idle. The card outlives its turn, a restart and a lost runner. A thread has at most 5 waiting. Asking again for
+something waiting, or allowed for long enough, returns that request; asking for longer opens a new card, and allowing it
+ends the shorter one. After a no, the same things are refused in that thread until the user writes there. A settled or
+trashed thread can't ask, and its cards are cancelled.
+
+**What the card shows is what the hub does.**
+
+- Only an app answers, and with its answer it sends back all the card showed. The hub compares that with the stored
+  request and refuses any difference, so an app that can't show the card can't answer it.
+- A machine can't draw on it. The hub drops a request or an answer from a machine that carries one of the hub's ids or
+  one of its actions, takes only what a machine can know from its status messages, and builds the list of cards from its
+  own database.
+- When an env var's label or variable, or a computer's name, changed since the thread asked, the card is cancelled.
+- The agent's reason is one line with at least one letter, without control, direction or invisible characters, and with
+  every double quote made single, so it can't close the quotation marks the card puts around it.
+
+**What is allowed** is a row in `access_grants`, tied to the thread that asked. The hub reads that row, its end and
+whether the thread is settled at every use. Forks and threads the thread starts don't have it.
+
+| | The thread can | It can't |
+| --- | --- | --- |
+| Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
+| Repo | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that |
+| Computer | start, message and stop threads there | reach a manager project's threads, follow, settle, or touch files |
+
+The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
+they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
+the runner is too old or the disk is full, the message says so and another follows when it is. A lent repo's request is
+checked again right before the hub forwards it, and its upload may take 10 minutes. A thread started on a lent computer
+starts in its agent's mode that asks first, whatever the asking thread's mode, and an agent without one is refused. It
+stays when the access ends, as that computer's own.
+
+**It ends** when its time is up; when the user presses End now, on the card or behind the key in the thread's top bar;
+when the env var is removed or gets another label or variable (a new value keeps it); when the computer is removed; and
+when the thread is settled, trashed, deleted or rewound. The hub refuses from then on and tells the runner to delete the
+file, also when it was being placed at that moment. A machine that was away gets the list of files that still hold when
+it reconnects, and deletes the others before it takes a message. The runner also deletes a file by itself: it gets the
+time left, not a clock time, and counts it on a clock that runs on during sleep and that nobody can set. After a reboot
+it deletes them all.
+
+**Always for this project** attaches the env vars and adds the repos as the project page does. A running turn gets the
+env vars in a file until it ends. It isn't offered for a computer, for a repo where the project may change the default
+branch without asking, or when the project has another env var for the variable or another repo of that name.
+
+**Telling the agent.** The answer, what it changes and the note to the agent are one transaction, so after a crash either
+all of it holds or none, and a note that wasn't sent is sent then. An answer wakes an idle thread. That access ended is
+told in the running turn, or else in the next one, and never by a compaction. Stop doesn't hand the hub's notes back as
+the user's text: the next turn hears them. None of these notes reopens a settled thread, and "allowed" is dropped when
+the access is over before it was told.
+
+**Restoring a backup** could bring ended access back. With a bucket, the lease counts how often access has ended, and a
+hub whose database counted fewer ends all of it when it starts. With a volume the hub can't tell: after restoring one,
+end what is still allowed. No access lasts over 24 hours.
+
+**What this doesn't stop.** It guards against accidents, not against a hijacked agent. An agent can copy a key while it
+has it. On one machine every thread runs as the same user, so any of them, a fork too, can read the file or name another
+thread in the header. A branch pushed to a lent repo can run workflows with that repo's secrets. Replace a key you no
+longer trust an agent with.
+
+### Manager projects
 
 A manager project is trusted with nearly everything the hub holds: its threads get the tools that manage Corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
@@ -367,13 +441,13 @@ open thread on it is a manager thread, so a manager thread on a paired computer 
 thread gets none. Paired computers run as the user, with the user's own logins. So a thread of a project that isn't a
 manager can't start, message, stop, follow, settle or reopen a manager project's thread, or a thread that runs on a
 paired computer or on a manager machine (one that belongs to a manager project or holds the sign-in), and can't start a
-thread that lands on one, unless that machine is its own. One rule in `crates/corra-hub/src/hub/threads/landing.rs`
-says where work lands, and both this check and the delivery use it: a thread's machine while it exists (a fresh one
-only until its time runs out), otherwise its project's machine. A project's own machine is checked together with the
-project's others, since a message that finds it dead goes on to them. A message or start from another thread carries
-the machines its check approved, kept with it while it's queued or on its way, and the hub refuses it rather than run
-it anywhere else, such as when a fresh machine runs out of time in between; the user's messages and a thread's own turns
-follow the thread as above. It can still list and read every thread.
+thread that lands on one, unless that machine is its own or a computer the user allowed it. One rule in
+`crates/corra-hub/src/hub/threads/landing.rs` says where work lands, and both this check and the delivery use it: a
+thread's machine while it exists (a fresh one only until its time runs out), otherwise its project's machine. A
+project's own machine is checked together with the project's others, since a message that finds it dead goes on to them.
+A message or start from another thread carries the machines its check approved, kept with it while it's queued or on its
+way, and the hub refuses it rather than run it anywhere else, such as when a fresh machine runs out of time in between;
+the user's messages and a thread's own turns follow the thread as above. It can still list and read every thread.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
@@ -653,7 +727,8 @@ its thread, and the thread then refuses new messages, since it has nowhere to ru
 computer that any thread still names, so those threads go on saying it was removed after a reload; other removed
 machines are left out. The queue survives restarts and shows on every device. Stop shows while the thread is busy, even
 with a draft in the composer. It works like the harness's own: nothing runs after it, and anything queued, unread or not
-yet on the machine goes back to the composer with its attachments.
+yet on the machine goes back to the composer with its attachments. The
+hub's own notes among them wait for the next turn instead.
 
 Each message has one id, made by the app or by the hub for its own, and keeps it in the app, the hub, the runner and the
 event that shows it, so one sent twice goes once. The hub keeps each message it sends a machine until the runner's copy

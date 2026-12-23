@@ -69,6 +69,13 @@ Open the address, sign in with the key, and in Settings add:
   `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 
+An agent that lacks something can ask for it: one of these env vars, a GitHub repo, or a paired computer. A card in its
+thread shows what it wants and why. Allow it for the hours it asked, always for the project, or not at all. While it's
+allowed, a key in the thread's top bar shows what and until when, and End now takes it back early. This protects from
+accidents, not from a hijacked agent, which can copy a key while it has it: allow a key only where you'd trust the agent
+with it, and replace one you have doubts about. After restoring a volume's backup, end what is still allowed; with a
+bucket the hub does that itself.
+
 ## A machine of your own
 
 **Pair a computer** in Settings › Machines shows one line to paste on any Linux computer. [Your own

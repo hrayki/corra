@@ -125,8 +125,8 @@ impl<'a> Gh<'a> {
         &self.repo
     }
 
-    pub async fn new(hub: &'a Hub, project: &Project, input: &Value) -> Result<Self> {
-        let repo = pick_repo(project, input)?;
+    pub async fn new(hub: &'a Hub, repos: &Repos<'_>, input: &Value) -> Result<Self> {
+        let repo = repos.pick(input)?.0;
         Ok(Gh {
             api: Api::new(hub).await?,
             repo,
@@ -170,34 +170,52 @@ impl<'a> Gh<'a> {
     }
 }
 
-fn pick_repo(project: &Project, input: &Value) -> Result<String> {
-    let repos: Vec<&str> = project
-        .repos
-        .iter()
-        .filter_map(|r| r.github.as_deref())
-        .collect();
-    Ok(match input["repo"].as_str() {
-        Some(want) => repos
-            .iter()
-            .find(|r| {
-                r.eq_ignore_ascii_case(want)
-                    || r.rsplit('/')
-                        .next()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(want))
-            })
-            .map(|r| r.to_string())
-            .ok_or_else(|| {
-                anyhow!(
-                    "{want} isn't one of this project's repos ({})",
-                    repos.join(", ")
-                )
-            })?,
-        None => match repos.as_slice() {
-            [one] => one.to_string(),
-            [] => bail!("this project has no GitHub repos"),
-            many => bail!("say which repo: {}", many.join(", ")),
-        },
-    })
+pub struct Repos<'a> {
+    own: Vec<&'a str>,
+    lent: Vec<String>,
+}
+
+impl<'a> Repos<'a> {
+    pub fn of(project: &'a Project, lent: Vec<String>) -> Self {
+        Repos {
+            own: project
+                .repos
+                .iter()
+                .filter_map(|r| r.github.as_deref())
+                .collect(),
+            lent,
+        }
+    }
+
+    pub fn pick(&self, input: &Value) -> Result<(String, bool)> {
+        let lent = || self.lent.iter().map(String::as_str);
+        let all = || self.own.iter().copied().chain(lent());
+        let Some(want) = input["repo"].as_str() else {
+            let mut lent = lent();
+            return Ok(match (self.own.as_slice(), lent.next(), lent.next()) {
+                ([one], ..) => ((*one).to_string(), false),
+                ([], Some(one), None) => (one.to_string(), true),
+                ([], None, _) => bail!("this project has no GitHub repos"),
+                _ => bail!("say which repo: {}", all().collect::<Vec<_>>().join(", ")),
+            });
+        };
+        let named = |r: &&str| {
+            r.eq_ignore_ascii_case(want)
+                || r.rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(want))
+        };
+        if let Some(own) = self.own.iter().copied().find(named) {
+            return Ok((own.to_string(), false));
+        }
+        match lent().find(named) {
+            Some(lent) => Ok((lent.to_string(), true)),
+            None => bail!(
+                "{want} isn't one of this project's repos ({})",
+                all().collect::<Vec<_>>().join(", ")
+            ),
+        }
+    }
 }
 
 fn repo_name(name: &str) -> bool {
@@ -309,8 +327,8 @@ fn merged(r: &Value) -> Value {
     json!({ "merged": r["merged"], "sha": r["sha"], "message": r["message"] })
 }
 
-pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Result<MergeAsked> {
-    let gh = Gh::new(hub, project, input).await?;
+pub async fn merge_request(hub: &HubRef, repos: &Repos<'_>, input: &Value) -> Result<MergeAsked> {
+    let gh = Gh::new(hub, repos, input).await?;
     let n = num(input, "number")?;
     let pr = gh.get(&format!("/pulls/{n}")).await?;
     if pr["merged_at"].is_string() {
@@ -336,8 +354,8 @@ pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Re
     })
 }
 
-pub async fn merge_allowed(hub: &HubRef, project: &Project, asked: &MergeAsked) -> Result<Value> {
-    let gh = Gh::new(hub, project, &json!({ "repo": asked.repo })).await?;
+pub async fn merge_allowed(hub: &HubRef, repos: &Repos<'_>, asked: &MergeAsked) -> Result<Value> {
+    let gh = Gh::new(hub, repos, &json!({ "repo": asked.repo })).await?;
     let n = asked.number;
     let _bases = hub.bases_of(gh.repo()).await;
     let pr = gh.get(&format!("/pulls/{n}")).await?;
@@ -403,8 +421,8 @@ fn text(input: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
-pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -> Result<Value> {
-    let gh = Gh::new(hub, project, input).await?;
+pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -> Result<Value> {
+    let gh = Gh::new(hub, repos, input).await?;
     match action {
         "github.list" if input["what"].as_str() == Some("issues") => {
             let state = input["state"].as_str().unwrap_or("open");
@@ -659,7 +677,8 @@ pub async fn branch_pr(
         Some(r) => json!({ "repo": r }),
         None => json!({}),
     };
-    let Ok(gh) = Gh::new(hub, project, &input).await else {
+    let repos = Repos::of(project, vec![]);
+    let Ok(gh) = Gh::new(hub, &repos, &input).await else {
         return Ok(None);
     };
     let cache_key = (gh.repo().to_string(), branch.to_string());
@@ -710,6 +729,40 @@ async fn open_pr(gh: &Gh<'_>, p: &Value) -> Result<BranchPr> {
         base: text(&p["base"]["ref"]),
         checks,
     })
+}
+
+pub struct Reachable {
+    pub repo: String,
+    pub push: bool,
+}
+
+pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
+    let name = name.trim_end_matches(".git");
+    let Some((owner, repo)) = name.split_once('/') else {
+        return Ok(None);
+    };
+    if !repo_name(owner) || !repo_name(repo) {
+        return Ok(None);
+    }
+    let r = Api::new(hub)
+        .await?
+        .request(
+            reqwest::Method::GET,
+            &format!("/repos/{owner}/{repo}"),
+            None,
+        )
+        .await?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !r.status().is_success() {
+        bail!("GitHub answered {} for {name}", r.status());
+    }
+    let found: Value = r.json().await?;
+    Ok(found["full_name"].as_str().map(|repo| Reachable {
+        repo: repo.to_string(),
+        push: found["permissions"]["push"] == true,
+    }))
 }
 
 pub async fn list_repos(hub: &HubRef) -> Result<Vec<GithubRepo>> {

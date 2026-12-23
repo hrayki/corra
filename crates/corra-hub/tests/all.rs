@@ -160,6 +160,8 @@ pub(crate) fn icon_png(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 mod all {
+    mod access;
+    mod access_edges;
     mod agent37;
     mod antigravity;
     mod approvals;

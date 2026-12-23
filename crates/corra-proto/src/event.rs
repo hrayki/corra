@@ -642,6 +642,9 @@ pub enum RequestResponse {
         answers: Vec<Vec<String>>,
     },
     Cancelled,
+    Ended {
+        why: crate::AccessEnd,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

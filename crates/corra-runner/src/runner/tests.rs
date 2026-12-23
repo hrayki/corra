@@ -316,6 +316,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
         managed: false,
         api: None,
         github: None,
+        access: None,
     };
     r.on_welcome(welcome, &OutTx(tx));
     let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();
@@ -628,6 +629,7 @@ async fn a_replayed_local_thread_carries_its_own_state_session_id() {
         managed: false,
         api: None,
         github: None,
+        access: None,
     };
     r.on_welcome(welcome, &OutTx(tx));
     let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();
@@ -1521,6 +1523,7 @@ fn welcome_msg(acks: Vec<(ThreadId, i64)>) -> corra_proto::runner::HubMsg {
         managed: false,
         api: None,
         github: None,
+        access: None,
     }
 }
 

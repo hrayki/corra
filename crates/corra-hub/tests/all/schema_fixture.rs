@@ -232,6 +232,28 @@ async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
     corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000).await;
 }
 
+async fn fixture_access(hub: &HubRef, project: ProjectId, machine: MachineId) {
+    let asker = thread(hub, project, Some(machine), "asks for access").await;
+    let ask = |label: &str, var: &str| corra_proto::AccessAsk {
+        project: "fixture".into(),
+        things: vec![corra_proto::AccessThing::Env {
+            key: var.into(),
+            label: label.into(),
+            var: var.into(),
+        }],
+        why: "deploy the fixture".into(),
+        hours: 2,
+        always: true,
+    };
+    for (label, var) in [("Allowed", "ALLOWED"), ("Waiting", "WAITING")] {
+        let asked = corra_hub::hub::access::Asked {
+            ask: ask(label, var),
+            hours_given: true,
+        };
+        hub.ask_access(asker.id, "t1", asked).await.unwrap();
+    }
+}
+
 async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
     hub.set_machine_prefs(
         laptop.id,
@@ -560,6 +582,7 @@ async fn make_the_schema_fixture() {
         hub.change_setting(change).await.unwrap();
     }
 
+    fixture_access(&hub, p.id, laptop.id).await;
     fixture_disk(&hub).await;
     fixture_modes(&hub, p.id).await;
 
@@ -581,6 +604,24 @@ async fn make_the_schema_fixture() {
     c.execute(
         "INSERT INTO agent_updates_wanted (machine, agent) VALUES (?1, 'codex')",
         [laptop.id.to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO access_grants (request, thread, ask, always, at, until)
+           SELECT id, thread, input, 0, 1764000000000, 4102444800000 FROM approvals
+            WHERE action = 'access.request' AND json_extract(input, '$.things[0].label') = 'Allowed'",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE approvals SET answer = '{\"type\":\"allow\",\"always\":false}' WHERE id IN (SELECT request FROM access_grants)",
+        [],
+    )
+    .unwrap();
+    c.execute_batch(
+        "INSERT INTO access_refusals (thread, thing) SELECT thread, 'env:REFUSED' FROM access_grants;
+         INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)
+           SELECT 'note-fixture', thread, '[corra] a note', 1764000000000, 0, 0, 'held' FROM access_grants;",
     )
     .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
@@ -751,4 +792,30 @@ async fn the_current_fixture_keeps_its_fitted_and_custom_modes() {
         mode("an opencode thread in a custom agent").as_deref(),
         Some("docs")
     );
+}
+
+#[tokio::test]
+async fn stored_access_still_opens_and_a_card_the_hub_never_closed_shows_its_answer() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let asker = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "asks for access")
+        .unwrap();
+    hub.restore_requests().await.unwrap();
+    let live = hub.live_access(asker.id).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].ask.things[0].named(), "Allowed");
+    let answered = hub
+        .db()
+        .request_resolution(asker.id, &live[0].request)
+        .await
+        .unwrap();
+    assert_eq!(answered, Some(RequestResponse::Allow { always: false }));
+    let open = hub.db().open_requests(asker.id).await.unwrap();
+    assert_eq!(open.len(), 1);
 }

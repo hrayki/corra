@@ -144,7 +144,7 @@ pub(super) async fn resolve_permission(
             "behavior": "deny",
             "message": message.clone().unwrap_or_else(|| "The user declined this.".into()),
         }),
-        RequestResponse::Cancelled => json!({
+        RequestResponse::Cancelled | RequestResponse::Ended { .. } => json!({
             "behavior": "deny",
             "message": "The request was cancelled.",
             "interrupt": true,

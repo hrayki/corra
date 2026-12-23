@@ -50,7 +50,7 @@ neither has OpenCode.
 | ChatGPT sign-in | encrypted | same, but never the refresh token | **Settings › Accounts** |
 | GitHub sign-in | encrypted | manager machines, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
-| Env vars | encrypted | wherever their project runs | **Settings › Accounts** |
+| Env vars | encrypted | wherever their project runs, and for up to 24 hours where you allowed a thread one, in `~/.corra/access` | **Settings › Accounts**; **End now** in the thread |
 | Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
 | Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
 
@@ -89,16 +89,18 @@ You can't pick fewer scopes, and `repo` covers every repo your account can reach
 | `read:org`, `gist`, `delete_repo`, `write:packages`, `admin:org` | only `gh` in manager projects |
 
 Outside manager projects, a cloud machine's git goes through the hub, which allows only the repos of that machine's
-projects. Pushing to the default branch or a tag, and merging, wait for your yes unless the project's **Main and tags**
-setting allows them. Other branches, pull requests and new repos don't ask. Protect the branch on GitHub too, because
-this guard has a gap: an agent can push a workflow to another branch, and GitHub Actions may run it with the repo's
-secrets or let it write to main.
+projects, and one you allowed a thread for a while. Pushing to the default branch or a tag, and merging, wait for your
+yes unless the project's **Main and tags** setting allows them. Other branches, pull requests and new repos don't ask.
+Protect the branch on GitHub too, because this guard has a gap: an agent can push a workflow to another branch, and
+GitHub Actions may run it with the repo's secrets or let it write to main.
 
 ## What an agent can reach
 
 - **Cloud machine:** everything on it, the internet, and every thread in every project. Without asking you, it can also
   start agents in other projects, except managers, and copy files from their cloud machines. Projects don't isolate
   agents from each other.
+- **What you allow it for a while:** an agent can ask for an env var, a repo or a paired computer. Any agent on the same
+  machine can then read that env var, and one that was hijacked can keep a copy after the access ends.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
   The push guard doesn't cover your own credentials.
 - **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It

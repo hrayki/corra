@@ -167,6 +167,9 @@ fn asks(request: &AgentRequest) -> String {
                 input["repo"].as_str().unwrap_or("a repo")
             )
         }
+        AgentRequest::HubAction { action, input } if action == ACCESS_REQUEST => {
+            format!("Asks for access to {}", crate::access::names_of(input))
+        }
         AgentRequest::HubAction { action, .. } => format!("Wants your yes for {action}"),
     }
 }

@@ -122,6 +122,7 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }
+        | RunnerRequest::GiveAccess { .. }
         | RunnerRequest::UpdateRunner
         | RunnerRequest::CheckAgents
         | RunnerRequest::UpdateAgent { .. }

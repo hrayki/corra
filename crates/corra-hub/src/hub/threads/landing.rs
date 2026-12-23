@@ -11,6 +11,8 @@ pub struct Approved {
     pub machines: Vec<MachineId>,
     pub new: bool,
     pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
 }
 
 pub(crate) enum Landing {
@@ -104,6 +106,7 @@ impl Hub {
                     machines: vec![m],
                     new: false,
                     at,
+                    access: None,
                 });
             }
             Landing::Own(m) if !self.providers.ours(p, &m) => {
@@ -111,6 +114,7 @@ impl Hub {
                     machines: vec![m.id],
                     new: false,
                     at,
+                    access: None,
                 });
             }
             Landing::Own(m) => vec![m.id],
@@ -129,6 +133,7 @@ impl Hub {
             machines,
             new: true,
             at,
+            access: None,
         })
     }
 
@@ -136,6 +141,11 @@ impl Hub {
         let Some(a) = approved else {
             return Ok(());
         };
+        if let Some(request) = &a.access
+            && !self.access_holds(request).await?
+        {
+            bail!("the access another thread sent this with has ended, so Corra didn't send it");
+        }
         if a.machines.contains(&m) {
             return Ok(());
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ANYTHING_ELSE, keywordIn, keywordList } from "./keywords.ts";
@@ -327,6 +327,14 @@ function ask(tool, input, toolUseId, suggestions) {
     },
   });
   return new Promise<Answer>((resolve) => asks.set(id, resolve));
+}
+
+function runShell(command: string) {
+  return new Promise<{ ok: boolean; text: string }>((resolve) =>
+    execFile("sh", ["-c", command], { cwd }, (error, stdout, stderr) =>
+      resolve({ ok: !error, text: (stdout + stderr).trim() || "(nothing)" }),
+    ),
+  );
 }
 
 function callCorra(name, args) {
@@ -1272,6 +1280,13 @@ async function script(text, turn) {
     return r
       ? `${r.ok ? "The tool answered" : "The tool failed"}:\n\n\`\`\`json\n${r.text}\n\`\`\``
       : "Stopped before the tool answered.";
+  }
+  if (k?.word === "sh COMMAND") {
+    const command = k.parts[0];
+    const r = await steps(turn, [
+      { name: "Bash", input: { command }, exec: () => runShell(command) },
+    ]);
+    return r ? `It printed:\n\n\`\`\`\n${r.text}\n\`\`\`` : "Stopped.";
   }
   if (k?.word === "/compact") return compact();
   if (k?.word === "quick") {

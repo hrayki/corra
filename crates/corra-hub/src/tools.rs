@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use crate::github::Repos;
 use crate::hub::{Approval, CallRef, HubRef, Waiter};
 
 const ASK_UNLESS_MAIN_ALLOWED: &str = "github.pr.merge";
@@ -333,6 +334,8 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs: Vec<ToolDef> = all_defs(project.trusted);
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
+    } else {
+        defs.push(crate::access::def());
     }
     defs.extend(crate::phone::defs(hub));
     defs
@@ -404,7 +407,8 @@ pub async fn call_routed(
     }
     if !(TOOL_ACTIONS.contains(&action)
         || action.starts_with("exa.")
-        || p.trusted && crate::manage::is_manage(action))
+        || p.trusted && crate::manage::is_manage(action)
+        || !p.trusted && action == ACCESS_REQUEST)
     {
         let now: Vec<String> = defs_for_async(hub, &p)
             .await
@@ -432,22 +436,50 @@ pub async fn call_routed(
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call_for(thread, t.project, exa_tool, input).await;
     }
+    if action == ACCESS_REQUEST {
+        return crate::access::request(hub, &t, &p, turn, &input).await;
+    }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;
     }
     if action == "files.download" {
         return share_download(hub, machine, &t, turn, &input).await;
     }
-    if asks(action) && !p.allow_main && !p.trusted {
-        let asked = crate::github::merge_request(hub, &p, &input).await?;
-        let shown = serde_json::to_value(&asked)?;
-        allowed(
-            hub.ask_with(thread, turn, action, &shown, shown.clone(), route)
-                .await?,
-        )?;
-        return crate::github::merge_allowed(hub, &p, &asked).await;
+    if asks(action) && !p.trusted {
+        return merge(hub, &t, &p, turn, action, input, route).await;
     }
     run(hub, &t, &p, action, input).await
+}
+
+async fn repos_of<'a>(hub: &HubRef, t: &Thread, p: &'a Project) -> Result<Repos<'a>> {
+    let lent = hub.lent_repos(t.id).await?;
+    Ok(Repos::of(
+        p,
+        lent.into_iter().map(|(repo, _)| repo).collect(),
+    ))
+}
+
+async fn merge(
+    hub: &HubRef,
+    t: &Thread,
+    p: &Project,
+    turn: &str,
+    action: &str,
+    input: Value,
+    route: Option<&CallRef>,
+) -> Result<Value> {
+    let repos = repos_of(hub, t, p).await?;
+    let lent = repos.pick(&input)?.1;
+    if lent || !p.allow_main {
+        let asked = crate::github::merge_request(hub, &repos, &input).await?;
+        let shown = serde_json::to_value(&asked)?;
+        allowed(
+            hub.ask_with(t.id, turn, action, &shown, shown.clone(), route)
+                .await?,
+        )?;
+        return crate::github::merge_allowed(hub, &repos_of(hub, t, p).await?, &asked).await;
+    }
+    run(hub, t, p, action, input).await
 }
 
 fn allowed(answer: RequestResponse) -> Result<()> {
@@ -484,7 +516,8 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
                 .project(t.project)
                 .await?
                 .ok_or_else(|| anyhow!("no such project"))?;
-            crate::github::merge_allowed(hub, &p, &serde_json::from_value(a.input)?).await
+            let repos = repos_of(hub, &t, &p).await?;
+            crate::github::merge_allowed(hub, &repos, &serde_json::from_value(a.input)?).await
         }
     }
 }
@@ -626,7 +659,9 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             Ok(json!({ "cancelled": true, "id": id }))
         }
         "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
-        a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
+        a if a.starts_with("github.") => {
+            crate::github::run(hub, &repos_of(hub, t, p).await?, a, &input).await
+        }
         _ => bail!("unknown tool {action}"),
     }
 }
