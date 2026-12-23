@@ -271,7 +271,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             };
             let done = owner.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some());
             let expired = !eph.live();
-            if done && !expired && hub.holds_files(&m) {
+            if done && !expired && hub.holds_files(&m).await {
                 hub.nudge_update(m.id);
                 continue;
             }
@@ -292,7 +292,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             }
         }
         if unused_old(hub, &m, &projects).await? {
-            if hub.holds_files(&m) {
+            if hub.holds_files(&m).await {
                 hub.nudge_update(m.id);
             } else if let Err(e) = retire(hub, m.id, None).await {
                 tracing::warn!("couldn't retire a machine, will try again: {e:#}");
@@ -455,7 +455,7 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) ->
     learn_ref(hub, m).await;
     let r = match how_to_rest(hub.db(), provider.sleeps(), m).await {
         Rest::Sleep(r) => r,
-        Rest::Retire if !force && hub.holds_files(m) => {
+        Rest::Retire if !force && hub.holds_files(m).await => {
             hub.nudge_update(m.id);
             return Ok(());
         }
@@ -816,7 +816,7 @@ pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
     let mut ids: Vec<MachineId> = Vec::new();
     for m in hub.db().machines().await.unwrap_or_default() {
         if m.status != MachineStatus::Destroyed
-            && !hub.holds_files(&m)
+            && !hub.holds_files(&m).await
             && hub
                 .ephemeral_info(m.id)
                 .await
@@ -1091,7 +1091,7 @@ pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {
     for m in machines {
         if m.project != Some(project)
             || !unused_old(hub, &m, &projects).await.unwrap_or(false)
-            || hub.holds_files(&m)
+            || hub.holds_files(&m).await
         {
             continue;
         }

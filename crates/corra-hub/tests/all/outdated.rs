@@ -310,7 +310,7 @@ async fn failed(rig: &Rig) -> bool {
 
 async fn kept(rig: &Rig) -> bool {
     let m = rig.hub.db().machine(rig.machine).await.unwrap().unwrap();
-    rig.hub.holds_files(&m)
+    rig.hub.holds_files(&m).await
 }
 
 #[tokio::test]

@@ -2096,16 +2096,21 @@ impl Hub {
         }
     }
 
-    pub fn holds_files(&self, m: &Machine) -> bool {
+    pub async fn holds_files(&self, m: &Machine) -> bool {
         if m.info.as_ref().is_some_and(|i| !i.takes_work()) {
             return true;
         }
-        self.unsaved
-            .threads
-            .lock()
-            .unwrap()
-            .get(&m.id)
-            .is_some_and(|threads| !threads.is_empty())
+        let unsaved = self.unsaved.threads.lock().unwrap().get(&m.id).cloned();
+        let Some(unsaved) = unsaved.filter(|threads| !threads.is_empty()) else {
+            return false;
+        };
+        match self.db.threads_on_machine(m.id).await {
+            Ok(threads) => threads.iter().any(|t| unsaved.contains(&t.id)),
+            Err(e) => {
+                tracing::warn!(machine = %m.name, "couldn't read the machine's threads, so it's kept: {e:#}");
+                true
+            }
+        }
     }
 
     pub(crate) async fn save_sessions(

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use corra_hub::hub::{EphemeralMachine, Hub, HubRef, NewProject};
 use corra_hub::providers::{CreateRequest, Description, Provider};
 use corra_proto::app::AppCall;
-use corra_proto::runner::HubMsg;
+use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use tokio::sync::mpsc;
 
@@ -494,6 +494,45 @@ async fn on_fresh(g: &Gone, status: MachineStatus, expires_at: i64) -> (ThreadId
         .await
         .unwrap();
     (t, fresh)
+}
+
+#[tokio::test]
+async fn a_fresh_machine_goes_with_its_thread_even_when_its_session_was_never_saved() {
+    let g = gone_setup().await;
+    let (t, fresh) = on_fresh(&g, MachineStatus::Connected, now_ms() + 3_600_000).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    g.hub.attach_runner(fresh, tx.clone(), [t].into()).await;
+    let unsaved = RunnerMsg::Saved {
+        thread: t,
+        ok: false,
+        error: Some("the network went away".into()),
+    };
+    g.hub
+        .from_runner(fresh, &tx, unsaved.clone())
+        .await
+        .unwrap();
+    let status = async || g.hub.db().machine(fresh).await.unwrap().unwrap().status;
+    g.hub
+        .change_thread(
+            t,
+            corra_hub::hub::ThreadChange {
+                settled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
+    assert_eq!(
+        status().await,
+        MachineStatus::Connected,
+        "unsaved work went"
+    );
+
+    g.hub.remove_thread(t).await.unwrap();
+    g.hub.from_runner(fresh, &tx, unsaved).await.unwrap();
+    corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
+    assert_eq!(status().await, MachineStatus::Destroyed);
 }
 
 #[tokio::test]
