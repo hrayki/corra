@@ -3,7 +3,7 @@ export * from '../../src/lib/transport'
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 import type { PhoneStatus } from '../../src/proto/PhoneStatus.ts'
 
-export type Call = { op: string; action?: { do?: string }; input?: unknown }
+export type Call = { op: string; action?: { do?: string; text?: string }; input?: unknown }
 
 declare global {
   interface Window {

@@ -48,6 +48,7 @@ pub enum Outbound {
     All(HubToApp),
     Notice(HubToApp),
     Thread(ThreadId, HubToApp),
+    PhonePanels(HubToApp),
     Session(String, HubToApp),
     SignedOut(String),
 }
@@ -1219,6 +1220,10 @@ impl Hub {
         let mut panels = self.phone_panels.lock().unwrap();
         let removed = panels.clients.remove(&client);
         removed && panels.clients.is_empty() && panels.direct == 0
+    }
+
+    pub(crate) fn phone_panel_open_on(&self, client: u64) -> bool {
+        self.phone_panels.lock().unwrap().clients.contains(&client)
     }
 
     pub(crate) fn phone_panel_watched(&self) -> bool {

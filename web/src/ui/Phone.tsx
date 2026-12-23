@@ -317,16 +317,26 @@ export function PhonePanel() {
     const p = point(e)
     if (!p || !live()) return
     e.preventDefault()
-    send({ kind: 'scroll', ...p, dx: -Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) })
+    send({ kind: 'scroll', ...p, dx: Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) })
+  }
+  const type = (text: string) => {
+    if (live()) return send({ kind: 'text', text })
+    void call({ op: 'phone', action: { do: 'text', text } }).catch((e) => console.warn("couldn't type on the phone", e))
   }
   const onKey = (e: KeyboardEvent) => {
-    if (heldByThread() || e.ctrlKey || e.metaKey || e.altKey) return
+    const shortcut = (e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState('AltGraph')
+    if (heldByThread() || shortcut) return
     const named = KEYS[e.key]
     if (!named && e.key.length !== 1) return
     e.preventDefault()
-    if (live()) return send(named ? { kind: 'key', key: named } : { kind: 'text', text: e.key })
-    const action: PhoneOp = named ? { do: 'key', key: named } : { do: 'text', text: e.key }
-    void call({ op: 'phone', action }).catch((e) => console.warn("couldn't type on the phone", e))
+    if (named) press(named)
+    else type(e.key)
+  }
+  const onPaste = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData('text/plain')
+    if (heldByThread() || !text) return
+    e.preventDefault()
+    type(text)
   }
   const press = (key: string) => {
     if (heldByThread()) return
@@ -440,6 +450,7 @@ export function PhonePanel() {
             tabindex={0}
             class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-panel p-4 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             onKeyDown={onKey}
+            onPaste={onPaste}
           >
             <div
               class="relative flex max-h-full max-w-full overflow-hidden rounded-2xl"

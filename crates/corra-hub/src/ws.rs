@@ -328,6 +328,12 @@ fn spawn_forwarder(
                             }
                             m
                         }
+                        Outbound::PhonePanels(m) => {
+                            if !hub.phone_panel_open_on(client.id) {
+                                continue;
+                            }
+                            m
+                        }
                         Outbound::Session(s, m) => {
                             if *s != client.session {
                                 continue;

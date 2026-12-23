@@ -1847,7 +1847,7 @@ async fn frames_from_another_machine_are_ignored() {
     let mut got = vec![];
     while got.len() < 2 {
         let msg = app.recv().await.unwrap();
-        if let corra_hub::hub::Outbound::All(
+        if let corra_hub::hub::Outbound::PhonePanels(
             corra_proto::app::HubToApp::PhoneVideo { machine, .. }
             | corra_proto::app::HubToApp::PhoneFrame { machine, .. },
         ) = &*msg

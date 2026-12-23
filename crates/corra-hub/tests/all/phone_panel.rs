@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use corra_proto::app::{AppCall, SettingChange};
+use corra_proto::app::{AppCall, HubToApp, SettingChange};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -324,4 +324,36 @@ async fn disabling_the_phone_clears_phone_panel_viewers() {
         "turning the phone off left a stale panel viewer keeping it awake"
     );
     close_app(&mut app).await;
+}
+
+#[tokio::test]
+async fn the_live_screen_reaches_only_the_apps_showing_it() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    let (_token_a, mut watching) = connect_app(&f, "watching").await;
+    let (_token_b, mut elsewhere) = connect_app(&f, "elsewhere").await;
+    app_call(&mut watching, 1, "phone_open").await;
+    corra_hub::phone::frame(&f.hub, phone_id, "Z29vZA==".into(), false, true);
+    f.hub
+        .publish(corra_hub::hub::Outbound::All(HubToApp::Picks {
+            picks: vec![],
+        }));
+    let heard = async |app: &mut AppWs| {
+        let mut kinds = vec![];
+        while kinds.last().is_none_or(|k| k != "picks") {
+            let msg = tokio::time::timeout(Duration::from_secs(5), app.next())
+                .await
+                .expect("the hub went quiet")
+                .unwrap()
+                .unwrap();
+            if let Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                kinds.push(value["t"].as_str().unwrap().to_string());
+            }
+        }
+        kinds.contains(&"phone_frame".to_string())
+    };
+    assert!(heard(&mut watching).await);
+    assert!(!heard(&mut elsewhere).await);
 }

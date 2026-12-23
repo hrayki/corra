@@ -441,7 +441,7 @@ impl Hub {
 }
 
 pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
-    hub.publish(Outbound::All(HubToApp::PhoneVideo {
+    hub.publish(Outbound::PhonePanels(HubToApp::PhoneVideo {
         machine,
         width,
         height,
@@ -449,7 +449,7 @@ pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
 }
 
 pub fn frame(hub: &Hub, machine: MachineId, data: String, config: bool, key: bool) {
-    hub.publish(Outbound::All(HubToApp::PhoneFrame {
+    hub.publish(Outbound::PhonePanels(HubToApp::PhoneFrame {
         machine,
         data,
         config,

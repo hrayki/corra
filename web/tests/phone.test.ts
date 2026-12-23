@@ -99,6 +99,19 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'tap'))
     await page.keyboard.type('a')
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'text'))
+    await page.evaluate(() => {
+      const screen = document.activeElement!
+      screen.dispatchEvent(
+        new KeyboardEvent('keydown', { key: '@', altKey: true, ctrlKey: true, modifierAltGraph: true, bubbles: true, cancelable: true }),
+      )
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', 'sam@example.com')
+      screen.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    })
+    await page.waitForFunction(() => {
+      const typed = window.phoneCalls.flatMap((c) => (c.op === 'phone' && c.action?.do === 'text' ? [c.action.text] : []))
+      return typed.join(' ') === 'a @ sam@example.com'
+    })
     await page.getByRole('button', { name: 'Let go', exact: true }).click()
     await page.getByText('No thread is using the phone', { exact: true }).waitFor({ timeout: 2000 })
     assert.equal(await page.getByRole('button', { name: 'Take over', exact: true }).count(), 0)
