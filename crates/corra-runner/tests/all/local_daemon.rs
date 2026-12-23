@@ -44,6 +44,12 @@ fn write_fake_claude(env: &mut crate::EnvGuard, home: &std::path::Path) -> std::
     bin
 }
 
+fn closed_port() -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
+}
+
 async fn spawn_unpaired(
     data_dir: &std::path::Path,
     sock_path: &std::path::Path,
@@ -238,9 +244,8 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         record_folder(&data_dir, &work_dir.to_string_lossy());
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let closed = closed_port();
+    let addr = closed.local_addr().unwrap();
 
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{addr}"),
@@ -356,7 +361,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     .await;
     assert_eq!(found["hits"].as_array().unwrap().len(), 1);
 
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let listener = closed.listen(16).unwrap();
     let (sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
         .await
         .expect("runner did not reconnect to hub")
@@ -463,9 +468,8 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
     let data_dir = dir.path().join("data");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let closed = closed_port();
+    let addr = closed.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{addr}"),
         token: "test-tok".into(),
@@ -539,9 +543,8 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
     env.set("XDG_DATA_HOME", dir.path().join(".local/share"));
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
     let sock_path = dir.path().join("local.sock");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let closed = closed_port();
+    let addr = closed.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{addr}"),
         token: "test-tok".into(),
@@ -1121,9 +1124,8 @@ async fn welcome_acked_runner(
     HubWs,
     MachineId,
 ) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let closed = closed_port();
+    let addr = closed.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{addr}"),
         token: "test-tok".into(),
@@ -1134,7 +1136,7 @@ async fn welcome_acked_runner(
         first_retry: crate::RETRY,
     }));
     socket_made(sock_path).await;
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let listener = closed.listen(16).unwrap();
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
     let RunnerMsg::Hello { threads, .. } = next_ws(&mut ws).await else {
