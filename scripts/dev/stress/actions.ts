@@ -336,7 +336,8 @@ const unqueue: Act = async (w, r, app) => {
 };
 
 const takeBack: Act = async (w, r, app, step) => {
-  const t = some(app, r);
+  const away = (t: Thread) => t.machine !== w.computer.machine;
+  const t = some(app, r, (x) => open(x) && (!app.desktop || away(x)));
   if (!t || !app.atHub) return "no thread, or no hub to lose";
   const links = app.desktop ? [w.computer.link, app.link] : [app.link];
   if (links.some((l) => l.refuses || l.stalled.size))
@@ -350,15 +351,22 @@ const takeBack: Act = async (w, r, app, step) => {
     const n = w.ledger.messages.length;
     const said = say(w, app, step, t.id, "echo", busy(t)).catch(why);
     const m = w.ledger.messages[n];
-    await until("the message to wait", 10_000, () => app.holds(t.id, m.id));
-    await sleep(r.int(0, 1500));
+    let refused = "";
+    void said.then((x) => (refused = x));
+    const patience = r.pick([0, 1500, 15_000]) ?? 0;
+    await until("the message to wait", 20_000, () => {
+      if (m.accepted === "no") throw new Error(refused || m.refusal);
+      return !!app.holds(t.id, m.id);
+    });
+    await sleep(app.desktop ? patience : Math.min(patience, 1500));
+    const held = app.holds(t.id, m.id);
     if (!(await app.takeBack(t.id, m.id, r.chance(0.5))))
       return `${m.mark} was gone already`;
     await said;
     m.accepted = "no";
     m.refusal = "it was taken back";
-    w.ledger.count(`taken back in a ${app.desktop ? "window" : "browser"}`);
-    return `took back ${m.mark} from ${t.id.slice(-6)}`;
+    w.ledger.count(`taken back from the ${held}`);
+    return `took back ${m.mark} of ${t.id.slice(-6)} from the ${held}`;
   } finally {
     for (const l of links) l.heal();
   }

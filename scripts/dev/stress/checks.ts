@@ -75,6 +75,9 @@ function unrest(w: World): string[] {
     if (b.status === "booting" || b.status === "stopping")
       out.push(`sandbox ${b.name} is ${b.status}`);
   }
+  for (const place of [...w.cloud.live(), w.computer])
+    if (place.link.halfCut)
+      out.push(`${place.name}'s connection is cut on one side`);
   for (const [t, n] of Object.entries(w.watch.state.working))
     out.push(
       `thread ${short(t)} has ${n.agents} agents, ${n.commands} commands`,

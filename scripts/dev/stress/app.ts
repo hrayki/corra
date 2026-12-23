@@ -289,13 +289,17 @@ export class App {
     return { unsent: [] };
   }
 
-  holds(thread: string, message: string): boolean {
-    if (!this.desktop) return this.lib.waitsForHub(message);
-    return !!this.state.queues[thread]?.some((q) => q.id === message);
+  holds(thread: string, message: string): "app" | "runner" | undefined {
+    if (this.lib.waitsForHub(message)) return "app";
+    const queue = this.state.queues[thread];
+    return this.desktop && queue?.some((q) => q.id === message)
+      ? "runner"
+      : undefined;
   }
 
   async takeBack(thread: string, message: string, edit: boolean) {
-    if (!this.desktop) return this.lib.withdraw(message, edit);
+    if (this.holds(thread, message) !== "runner")
+      return this.lib.withdraw(message, edit);
     await this.call({ op: "unqueue", thread, item: message, send: false });
     return true;
   }
