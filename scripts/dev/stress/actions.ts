@@ -6,6 +6,8 @@ import type { Random } from "./random.ts";
 import { sleep } from "./processes.ts";
 import type { World } from "./world.ts";
 import { randomUUID } from "node:crypto";
+import { crc32, deflateSync } from "node:zlib";
+import type { InputPart } from "../../../web/src/proto/InputPart.ts";
 
 type Act = (w: World, r: Random, app: App, step: string) => Promise<string>;
 
@@ -36,6 +38,7 @@ export async function say(
   queue: boolean,
   words = 0,
   raw?: string,
+  files: InputPart[] = [],
 ): Promise<string> {
   const mark = w.ledger.mark(step);
   const text = raw ? raw : w.ledger.text(kind, mark, words);
@@ -50,7 +53,7 @@ export async function say(
     queue,
   });
   try {
-    const r = await app.send(thread, text, queue, m.id);
+    const r = await app.send(thread, text, queue, m.id, files);
     m.accepted = "yes";
     m.queued = r.queued;
     m.answeredAt = Date.now();
@@ -113,6 +116,45 @@ const create =
       throw e;
     }
   };
+
+function picture(r: Random): Buffer<ArrayBuffer> {
+  const side = r.int(8, 400);
+  const rows = Buffer.alloc(side * (1 + side * 3));
+  for (let i = 0; i < rows.length; i++)
+    rows[i] = i % (1 + side * 3) ? r.int(0, 255) : 0;
+  const chunk = (kind: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(side, 0);
+  head.writeUInt32BE(side, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", head),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const attach: Act = async (w, r, app, step) => {
+  const t = some(app, r);
+  if (!t) return "no thread";
+  const n = r.int(1, 3);
+  const files = await Promise.all(
+    Array.from({ length: n }, (_, i) =>
+      r.chance(0.7)
+        ? app.upload(t.id, `picture-${i}.png`, picture(r), "image/png")
+        : app.upload(t.id, `notes-${i}.txt`, Buffer.from(`notes ${step}`)),
+    ),
+  );
+  const queue = busy(t);
+  return say(w, app, step, t.id, "echo", queue, 0, undefined, files);
+};
 
 const burst: Act = async (w, r, app, step) => {
   const t = some(app, r);
@@ -529,6 +571,7 @@ export const ACTIONS: readonly (readonly [number, readonly [string, Act]])[] = [
   [2, ["ask approval", saying("approve")]],
   [1.5, ["background command", saying("wait")]],
   [1.5, ["background agent", saying("agent")]],
+  [3, ["send files", attach]],
   [5, ["burst", burst]],
   [5, ["stop", stop]],
   [3, ["settle", settle]],

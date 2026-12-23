@@ -243,8 +243,9 @@ export class App {
     text: string,
     queue: boolean,
     client: string = randomUUID(),
+    files: InputPart[] = [],
   ): Promise<{ queued: boolean }> {
-    const input: InputPart[] = [{ type: "text", text }];
+    const input: InputPart[] = [{ type: "text", text }, ...files];
     const { feed } = this.lib;
     const pending = feed.addPending(thread, input, queue, client);
     try {
@@ -261,6 +262,21 @@ export class App {
       feed.dropPending(thread, pending);
       throw e;
     }
+  }
+
+  async upload(
+    thread: string,
+    name: string,
+    body: Uint8Array<ArrayBuffer>,
+    media_type?: string,
+  ): Promise<InputPart> {
+    const r = await fetch(
+      `${this.link.url}/upload/${thread}?name=${encodeURIComponent(name)}`,
+      { method: "POST", body, signal: AbortSignal.timeout(120_000) },
+    );
+    const said = await r.json();
+    if (!r.ok) throw new Error(`upload: ${said.error ?? r.status}`);
+    return { type: "file", ...said, media_type };
   }
 
   async stop(thread: string): Promise<Interrupted> {

@@ -280,7 +280,7 @@ function placesOf(m: Message, turns: Turn[]): Place[] {
 function answered(m: Message, t: Turn): string | null {
   if (m.kind === "echo") {
     const want = m.text.slice("echo ".length);
-    if (!t.said.includes(want))
+    if (!t.said.some((x) => x === want || x.startsWith(`${want}\nAttached`)))
       return `the answer isn't what was asked for: ${JSON.stringify(t.said).slice(0, 200)}`;
   }
   if (m.kind === "steps") {
