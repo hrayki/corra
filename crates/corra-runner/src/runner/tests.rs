@@ -284,6 +284,12 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
             .any(|t| t.thread == thread && t.last_seq == 2),
         "the hub must hear the restarted runner still has this thread's events"
     );
+    assert!(
+        r.hello_threads()
+            .iter()
+            .all(|t| (t.agents, t.commands) == (Some(0), Some(0))),
+        "nothing works in the background of a thread without a session"
+    );
     r.log.acked(thread, 2);
     assert!(unsent_all(&r.log).is_empty());
     let c = rusqlite::Connection::open(dir.path().join("events.db")).unwrap();

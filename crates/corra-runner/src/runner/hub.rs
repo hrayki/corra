@@ -481,8 +481,8 @@ impl Runner {
                     thread,
                     last_seq,
                     status: ThreadStatus::Idle,
-                    agents: None,
-                    commands: None,
+                    agents: Some(0),
+                    commands: Some(0),
                 });
             }
         }
