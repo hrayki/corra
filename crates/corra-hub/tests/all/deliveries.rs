@@ -1211,6 +1211,44 @@ async fn a_thread_deleted_while_its_runner_reports_leaves_nothing_working() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_going_out_as_its_thread_is_deleted_leaves_no_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, first, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[first]).await;
+    let row = hub.db().thread(first).await.unwrap().unwrap();
+    for turn in 0..400 {
+        let t = Thread {
+            id: new_id(),
+            status: ThreadStatus::Idle,
+            hidden_at: Some(1),
+            ..row.clone()
+        };
+        hub.db().insert_thread(&t).await.unwrap();
+        let sending = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.send(t.id, text("hello"), None, false).await }
+        });
+        for _ in 0..turn {
+            tokio::task::yield_now().await;
+        }
+        hub.delete_thread(t.id).await.unwrap();
+        let _ = sending.await.unwrap();
+        while hub.delivering(t.id).await {
+            tokio::task::yield_now().await;
+        }
+    }
+    let mut running = std::collections::HashSet::new();
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            HubMsg::Prompt { spec, .. } => drop(running.insert(spec.thread)),
+            HubMsg::Stop { thread } => drop(running.remove(&thread)),
+            _ => {}
+        }
+    }
+    assert_eq!(running.len(), 0, "agents of deleted threads still run");
+}
+
 #[tokio::test]
 async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
     let dir = tempfile::tempdir().unwrap();

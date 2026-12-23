@@ -1884,7 +1884,6 @@ impl Hub {
         self.drop_access(t.id).await?;
         self.stop_live(t);
         self.close_term(t);
-        self.cleanup_uploads(t);
         crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
         self.remove_thread_at(t.id, at).await
     }
@@ -1954,7 +1953,14 @@ impl Hub {
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.clear_stopping(thread);
         self.requests.forget_answers(thread);
+        let guard = lock_of(&self.sends, thread).await;
+        let last = self.db.thread(thread).await?;
         let started = self.db.delete_thread_at(thread, at).await?;
+        drop(guard);
+        if let Some(t) = last {
+            self.stop_live(&t);
+            self.cleanup_uploads(&t);
+        }
         self.forget_live(thread).await;
         self.sends.lock().unwrap().remove(&thread);
         self.publish_gone(HubToApp::ThreadRemoved { thread }).await;

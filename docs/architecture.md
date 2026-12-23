@@ -782,8 +782,9 @@ seconds, so a message queued meanwhile waits for the turn the first one starts i
 keeps each event until the hub acks it and sends it again when it reconnects, even after a restart, so events from
 before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as stopped. An answer or a Stop
 lost with a machine's connection goes again once the machine is back and still asks or works, and the hub stops the
-agents of threads that were deleted or moved to another machine meanwhile. The hub keeps the ids of messages another
-thread sent in `sent_by_threads`, so search can tell them from the user's.
+agents of threads that were deleted or moved to another machine meanwhile. A delete waits for a message that is going
+out and then stops the agent it started. The hub keeps the ids of messages another thread sent in `sent_by_threads`, so
+search can tell them from the user's.
 
 An app shows a message as being sent until its event arrives. Each app with the thread open hears when a Stop or a
 settle takes such a message back (`taken_back`). A subscribe answers with the messages still on their way, and one that
