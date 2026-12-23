@@ -100,6 +100,9 @@ export const isFrozen = (pid: number) => stat(pid)?.state === "T";
 export const commandOf = (pid: number, most = 160) =>
   read(`/proc/${pid}/cmdline`).split("\0").join(" ").trim().slice(0, most);
 
+export const describe = (pid: number) =>
+  `${pid} ${stat(pid)?.state ?? "gone"} ${commandOf(pid, 400)}`;
+
 export type Measure = {
   pid: number;
   started: string;

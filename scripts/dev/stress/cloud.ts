@@ -315,13 +315,17 @@ export class Cloud {
 
   private async remove(box: Box) {
     this.set(box, "deleted");
-    await this.erase(box);
+    await this.end(box);
+    this.erase(box);
     return {};
   }
 
-  private async erase(box: Box) {
+  private async end(box: Box) {
     box.link.close();
     await killAll(box.processes);
+  }
+
+  private erase(box: Box) {
     fs.rmSync(path.dirname(box.home), { recursive: true, force: true });
   }
 
@@ -388,10 +392,11 @@ export class Cloud {
     return all.length > 0 && all.every(isFrozen);
   }
 
-  async close() {
+  async close(keep: boolean) {
     for (const b of this.live()) {
       b.status = "deleted";
-      await this.erase(b);
+      await this.end(b);
+      if (!keep) this.erase(b);
     }
     this.server.closeAllConnections();
     this.server.close();

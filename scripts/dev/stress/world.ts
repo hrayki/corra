@@ -7,7 +7,7 @@ import { Computer } from "./computer.ts";
 import { HubProcess } from "./hubprocess.ts";
 import { Ledger } from "./ledger.ts";
 import { Link, freePort } from "./link.ts";
-import { sleep, why, withEnv } from "./processes.ts";
+import { describe, sleep, why, withEnv } from "./processes.ts";
 import { Random } from "./random.ts";
 
 const REPO = path.resolve(import.meta.dirname, "../../..");
@@ -77,6 +77,10 @@ export class World {
     this.violations.push({ what, detail });
     this.note(`BROKEN ${what}: ${detail}`);
     if (this.violations.length > 1) return;
+    fs.writeFileSync(
+      path.join(this.logs, "processes.txt"),
+      this.processes().map(describe).join("\n"),
+    );
     try {
       const to = path.join(this.logs, "broken.db");
       this.db((db) => db.prepare("VACUUM INTO ?").run(to));
@@ -247,7 +251,7 @@ export class World {
     for (const a of [...this.apps, this.watch]) a?.close();
     await this.computer?.close();
     await this.hub?.stop("SIGTERM");
-    await this.cloud?.close();
+    await this.cloud?.close(this.violations.length > 0);
   }
 }
 
