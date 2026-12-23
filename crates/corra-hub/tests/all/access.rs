@@ -1101,6 +1101,31 @@ async fn settling_trashing_or_rewinding_the_thread_ends_what_it_was_allowed() {
 }
 
 #[tokio::test]
+async fn a_rewind_that_ends_access_lets_a_note_on_its_way_through() {
+    let mut r = rig().await;
+    turn_ends(&r.hub, r.asker.id, "t1").await;
+    turn_starts(&r.hub, r.asker.id, "t2").await;
+    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
+    let (file, _) = given(&mut r).await;
+    told(&mut r).await;
+    turn_ends(&r.hub, r.asker.id, "t2").await;
+    crate::db_file(r.dir.path())
+        .execute(
+            "INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)
+             VALUES ('late', ?1, 'a late answer', 1, 0, 0, 'due')",
+            [r.asker.id.to_string()],
+        )
+        .unwrap();
+    let (hub, asker) = (r.hub.clone(), r.asker.id);
+    let rewinding = tokio::spawn(async move { hub.rewind_thread(asker, "t2".into()).await });
+    assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
+    assert!(
+        matches!(heard(&mut r).await, HubMsg::Prompt { input, .. } if text_of(&input).contains("a late answer"))
+    );
+    rewinding.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_name_that_is_wrong_odd_or_already_the_projects_is_refused() {
     let r = rig().await;
     machine(&r.hub, "laptop", EXISTING_PROVIDER, None).await;

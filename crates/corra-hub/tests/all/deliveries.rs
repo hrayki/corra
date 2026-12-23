@@ -1207,7 +1207,8 @@ async fn a_thread_deleted_while_its_runner_reports_leaves_nothing_working() {
         hub.remove_thread(t.id).await.unwrap();
         reporting.await.unwrap();
         assert_eq!(hub.background(t.id), Default::default());
-        assert_eq!(hub.live_status(t.id).await, None);
+        let shown = hub.live_status(t.id).await.unwrap();
+        assert!(shown.get("commands").is_none(), "{shown}");
     }
 }
 

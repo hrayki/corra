@@ -2119,7 +2119,7 @@ impl Hub {
             Some(m) if self.runner_connected(m) => m,
             _ => self.ensure_machine(&mut t, None).await?,
         };
-        let _guard = lock_of(&self.sends, thread).await;
+        let guard = lock_of(&self.sends, thread).await;
         self.refuse_while_busy(thread).await?;
         let (seq, anchor, turns) = self.rewind_point(thread, &turn).await?;
         self.stop_session(machine, thread).await;
@@ -2135,7 +2135,6 @@ impl Hub {
         )
         .await?;
         self.db.delete_events_after(thread, seq).await?;
-        self.rewound_access(thread).await?;
         match anchor {
             Some(a) => self.set_resume_at(thread, &a).await?,
             None => {
@@ -2144,6 +2143,8 @@ impl Hub {
                     .await?;
             }
         }
+        drop(guard);
+        self.rewound_access(thread).await?;
         self.publish_thread(thread).await;
         self.publish(Outbound::All(HubToApp::Reset { thread }));
         Ok(())
