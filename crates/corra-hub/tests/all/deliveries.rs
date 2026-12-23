@@ -1178,3 +1178,35 @@ async fn a_message_and_a_rewind_wait_for_each_other() {
         .collect();
     assert_eq!(turns, ["a".to_string(), delivery]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_deleted_while_its_runner_reports_leaves_nothing_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, first, machine) = setup(dir.path()).await;
+    let _rx = connect(&hub, machine, &[first]).await;
+    let row = hub.db().thread(first).await.unwrap().unwrap();
+    for _ in 0..40 {
+        let t = Thread {
+            id: new_id(),
+            ..row.clone()
+        };
+        hub.db().insert_thread(&t).await.unwrap();
+        let reporting = tokio::spawn({
+            let hub = hub.clone();
+            async move {
+                for commands in 1..20 {
+                    let status = serde_json::json!({ "kind": "status", "commands": commands });
+                    let said = RunnerMsg::Status {
+                        thread: t.id,
+                        status,
+                    };
+                    report(&hub, machine, said).await;
+                }
+            }
+        });
+        hub.remove_thread(t.id).await.unwrap();
+        reporting.await.unwrap();
+        assert_eq!(hub.background(t.id), Default::default());
+        assert_eq!(hub.live_status(t.id).await, None);
+    }
+}

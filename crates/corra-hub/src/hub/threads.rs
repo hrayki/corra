@@ -1928,10 +1928,7 @@ impl Hub {
         self.clear_stopping(thread);
         self.requests.forget_answers(thread);
         self.db.delete_thread_at(thread, at).await?;
-        self.live_status.lock().unwrap().remove(&thread);
-        self.status_paces.lock().unwrap().remove(&thread);
-        self.status_locks.lock().unwrap().remove(&thread);
-        self.working.lock().unwrap().remove(&thread);
+        self.forget_live(thread).await;
         self.sends.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
         self.github_recheck().await;

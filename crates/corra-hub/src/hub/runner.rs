@@ -945,6 +945,13 @@ impl Hub {
         });
     }
 
+    pub(super) async fn forget_live(&self, thread: ThreadId) {
+        self.set_background(thread, Some(0), Some(0)).await;
+        self.live_status.lock().unwrap().remove(&thread);
+        self.status_paces.lock().unwrap().remove(&thread);
+        self.status_locks.lock().unwrap().remove(&thread);
+    }
+
     pub async fn restore_background(&self, threads: &[RunningThread]) {
         for t in threads {
             if t.agents.is_some() || t.commands.is_some() {
@@ -1741,6 +1748,9 @@ impl Hub {
                     Ok(_) | Err(_) => {
                         tracing::warn!(%machine, %thread, "a machine sent a status the hub doesn't know, so it was dropped");
                     }
+                }
+                if !self.owns(machine, thread).await {
+                    self.forget_live(thread).await;
                 }
             }
             RunnerMsg::Event { thread, seq, .. } => self.ack_stray(machine, thread, seq, tx).await,
