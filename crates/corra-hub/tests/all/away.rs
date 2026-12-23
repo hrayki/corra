@@ -507,9 +507,11 @@ async fn a_computer_that_comes_back_stops_only_the_agents_of_threads_deleted_mea
     let stopped: Vec<ThreadId> = crate::heard_once_quiet(&mut ws)
         .await
         .iter()
-        .filter_map(|m| match serde_json::from_str(m).unwrap() {
-            HubMsg::Stop { thread } => Some(thread),
-            _ => None,
+        .filter_map(|m| {
+            let HubMsg::Stop { thread } = serde_json::from_str(m).unwrap() else {
+                return None;
+            };
+            Some(thread)
         })
         .collect();
     assert_eq!(stopped, [deleted.id]);

@@ -1171,9 +1171,11 @@ async fn a_message_and_a_rewind_wait_for_each_other() {
         .await
         .unwrap()
         .into_iter()
-        .filter_map(|e| match e.event {
-            Event::TurnStarted { turn, .. } => Some(turn),
-            _ => None,
+        .filter_map(|e| {
+            let Event::TurnStarted { turn, .. } = e.event else {
+                return None;
+            };
+            Some(turn)
         })
         .collect();
     assert_eq!(turns, ["a".to_string(), delivery]);
@@ -1234,17 +1236,17 @@ async fn a_message_going_out_as_its_thread_is_deleted_leaves_no_agent() {
             tokio::task::yield_now().await;
         }
         hub.delete_thread(t.id).await.unwrap();
-        let _ = sending.await.unwrap();
+        sending.await.unwrap().ok();
         while hub.delivering(t.id).await {
             tokio::task::yield_now().await;
         }
     }
     let mut running = std::collections::HashSet::new();
     while let Ok(msg) = rx.try_recv() {
-        match msg {
-            HubMsg::Prompt { spec, .. } => drop(running.insert(spec.thread)),
-            HubMsg::Stop { thread } => drop(running.remove(&thread)),
-            _ => {}
+        if let HubMsg::Prompt { spec, .. } = msg {
+            running.insert(spec.thread);
+        } else if let HubMsg::Stop { thread } = msg {
+            running.remove(&thread);
         }
     }
     assert_eq!(running.len(), 0, "agents of deleted threads still run");

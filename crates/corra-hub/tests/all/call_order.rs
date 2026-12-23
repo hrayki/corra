@@ -244,7 +244,7 @@ async fn the_last_change_apps_hear_of_is_the_last_one_saved() {
                     heard = Some(shown(thread.clone()));
                 }
             }
-            let (hub, heard) = (hub.clone(), heard.clone());
+            let (hub, heard) = (hub.clone(), heard);
             async move { heard == hub.db().thread(thread).await.unwrap().map(shown) }
         })
         .await;

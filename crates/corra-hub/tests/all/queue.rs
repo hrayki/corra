@@ -942,9 +942,11 @@ async fn a_message_that_fails_when_it_goes_again_tells_the_app_that_sent_it() {
         .await;
         crate::all_quiet().await;
         let given_back: Vec<String> = std::iter::from_fn(|| apps.try_recv().ok())
-            .filter_map(|said| match &*said {
-                Outbound::Thread(_, HubToApp::NotSent { client_id, .. }) => Some(client_id.clone()),
-                _ => None,
+            .filter_map(|said| {
+                let Outbound::Thread(_, HubToApp::NotSent { client_id, .. }) = &*said else {
+                    return None;
+                };
+                Some(client_id.clone())
             })
             .collect();
         let expected: &[&str] = if by_thread { &[] } else { &["mine"] };

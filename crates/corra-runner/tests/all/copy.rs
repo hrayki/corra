@@ -975,10 +975,9 @@ async fn a_rewind_leaves_no_old_turns_before_the_ones_fetched() {
 
     ws.close(None).await.unwrap();
     drop(ws);
-    wait_until("runner detached", || {
-        (!rig.hub.runner_attached(rig.laptop)).then_some(())
-    })
-    .await;
+    while rig.hub.runner_attached(rig.laptop) {
+        tokio::task::yield_now().await;
+    }
     rig.hub
         .db()
         .delete_events_after(thread.id, 0)
@@ -993,9 +992,11 @@ async fn a_rewind_leaves_no_old_turns_before_the_ones_fetched() {
         .events(thread.id)
         .unwrap()
         .into_iter()
-        .filter_map(|e| match e.event {
-            Event::TurnStarted { turn, .. } => Some(turn),
-            _ => None,
+        .filter_map(|e| {
+            let Event::TurnStarted { turn, .. } = e.event else {
+                return None;
+            };
+            Some(turn)
         })
         .collect();
     assert_eq!(turns, ["new 2", "new 3", "new 4"]);

@@ -883,7 +883,9 @@ async fn a_message_its_machine_never_took_wakes_it_once_it_sleeps() {
         .unwrap();
     assert_eq!(message_for(&mut dying, t).await, text("water the plants"));
     drop(dying);
-    until("the runner gone", async || !hub.runner_connected(m)).await;
+    while hub.runner_connected(m) {
+        tokio::task::yield_now().await;
+    }
 
     fake.nap.notify_one();
     corra_hub::lifecycle::sleep_machine(&hub, m, None)
@@ -1867,10 +1869,9 @@ async fn a_stop_before_a_thread_has_its_machine_gives_the_message_back() {
         unsent.into_iter().map(|q| q.input).collect::<Vec<_>>(),
         [text("second")]
     );
-    until("the delivery ending", async || {
-        !hub.delivering(second).await
-    })
-    .await;
+    while hub.delivering(second).await {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(thread_status(&hub, second).await, ThreadStatus::Idle);
     gate.1.notify_one();
 }

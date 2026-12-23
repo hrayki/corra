@@ -1839,11 +1839,12 @@ pub(super) fn follow_event(
     at: &corra_core::clock::Hlc,
 ) -> rusqlite::Result<Followed> {
     let event = &stored.event;
-    let settled = match event {
-        Event::RequestResolved { id, .. } if !super::access::asked_access(tx, thread, id)? => {
-            Some(settled_status(tx, thread)?)
-        }
-        _ => None,
+    let settled = if let Event::RequestResolved { id, .. } = event
+        && !super::access::asked_access(tx, thread, id)?
+    {
+        Some(settled_status(tx, thread)?)
+    } else {
+        None
     };
     if replied {
         corra_core::threads::note_reply(tx, thread, stored.seq)?;
