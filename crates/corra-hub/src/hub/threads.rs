@@ -33,6 +33,7 @@ pub(crate) use stopping::Pressed;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
+pub(super) const AGENT_GONE: &str = "The machine restarted; the agent stopped mid-turn.";
 
 pub enum Cwd {
     Project,
@@ -1413,6 +1414,14 @@ impl Hub {
             Some(text) => vec![InputPart::Text { text }],
             None => input,
         };
+        let was_working = matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
+        if !was_working
+            && self.session_on(machine, thread) == Session::Gone
+            && self.end_turn(thread, false).await?
+        {
+            self.hub_notice(thread, NoticeLevel::Warning, AGENT_GONE)
+                .await;
+        }
         let mut spec = self.build_start_spec(thread, machine, &t).await?;
         let _guard = lock_of(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await?

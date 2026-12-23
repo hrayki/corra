@@ -1430,6 +1430,25 @@ async fn what_a_stop_took_back_is_kept_until_the_app_has_it() {
 }
 
 #[tokio::test]
+async fn a_message_to_a_machine_without_the_agent_ends_the_turn_left_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, rx) = idle_and_connected(dir.path()).await;
+    let project = hub.db().thread(thread).await.unwrap().unwrap().project;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    report(&hub, machine, asks(thread, "a", 2, "q")).await;
+    hub.set_thread_status(thread, ThreadStatus::Error)
+        .await
+        .unwrap();
+    drop(rx);
+    let mut rx = connect(&hub, machine, &[]).await;
+    hub.mark_prepared(machine, project);
+    hub.send(thread, text("go on"), None, false).await.unwrap();
+    assert!(delivery_of(&got(&mut rx).await).is_some());
+    assert_eq!(hub.db().open_turn(thread).await.unwrap(), None);
+    assert!(hub.db().open_requests(thread).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;

@@ -585,7 +585,7 @@ impl Hub {
         self.end_turn(thread, true).await
     }
 
-    async fn end_turn(&self, thread: ThreadId, with_hub_cards: bool) -> Result<bool> {
+    pub(super) async fn end_turn(&self, thread: ThreadId, with_hub_cards: bool) -> Result<bool> {
         let open = self.db.open_turn(thread).await?;
         for e in self.db.open_requests(thread).await? {
             if is_access(&e.event) {
@@ -1575,12 +1575,8 @@ impl Hub {
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
             ) && !self.start_pending(&t).await?
             {
-                self.hub_notice(
-                    t.id,
-                    NoticeLevel::Warning,
-                    "The machine restarted; the agent stopped mid-turn.",
-                )
-                .await;
+                self.hub_notice(t.id, NoticeLevel::Warning, super::threads::AGENT_GONE)
+                    .await;
                 if !self.close_open_turn(t.id).await? {
                     self.tell_follower_text(t.id, "stopped mid-turn because its machine restarted")
                         .await;
