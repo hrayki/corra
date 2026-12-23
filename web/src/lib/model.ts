@@ -50,7 +50,7 @@ export type LiveStatus = {
 
 export type DraftRestore = { parts: InputPart[][]; replace: boolean }
 
-export type Pending = { id: number; parts: InputPart[]; queued: boolean; client: string; at: number }
+export type Pending = { id: number; parts: InputPart[]; queued: boolean; client: string; at: number; taken?: boolean }
 
 export type State = {
   hub: HubPhase
@@ -379,6 +379,9 @@ export function reduce(s: State, m: StateMessage) {
       s.queues[m.thread] = m.items
       s.pending[m.thread] = (s.pending[m.thread] ?? []).filter((p) => !p.queued || !m.items.some((q) => q.id === p.client))
       return
+    case 'taken_back':
+      s.pending[m.thread] = (s.pending[m.thread] ?? []).filter((p) => !m.messages.includes(p.client))
+      return
     case 'not_sent': {
       const p = s.pending[m.thread]?.find((x) => x.client === m.client_id)
       const q = s.queues[m.thread]?.find((x) => x.id === m.client_id)
@@ -399,7 +402,20 @@ export function settlePending(s: State, thread: string, id: number, queued: bool
   const sent = s.pending[thread]?.find((p) => p.id === id)
   if (!sent) return
   if (queued || events.some((e) => confirmedBy(e) === sent.client)) dropPending(s, thread, id)
-  else sent.queued = false
+  else Object.assign(sent, { queued: false, taken: true })
+}
+
+export const takenBy = (s: State, thread: string) => (s.pending[thread] ?? []).filter((p) => p.taken).map((p) => p.client)
+
+export function restoreLost(s: State, thread: string, clients: string[]) {
+  const lost = (s.pending[thread] ?? []).filter((p) => clients.includes(p.client))
+  if (!lost.length) return
+  s.pending[thread] = s.pending[thread].filter((p) => !lost.includes(p))
+  restoreDraft(
+    s,
+    thread,
+    lost.map((p) => p.parts),
+  )
 }
 
 export function takeEvents(s: State, thread: string, fresh: StoredEvent[]) {

@@ -81,6 +81,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'chatgpt_auth':
     case 'queue':
     case 'not_sent':
+    case 'taken_back':
     case 'phone_status':
       return false
   }

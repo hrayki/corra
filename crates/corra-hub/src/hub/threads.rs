@@ -222,6 +222,25 @@ impl Hub {
             || self.delivery_recorded(thread).await
     }
 
+    pub(crate) async fn on_their_way(&self, thread: ThreadId) -> Result<Vec<String>> {
+        self.db
+            .read(move |c| {
+                c.prepare("SELECT id FROM deliveries WHERE thread = ?1 ORDER BY at")?
+                    .query_map([thread.to_string()], |r| r.get(0))?
+                    .collect()
+            })
+            .await
+    }
+
+    fn publish_taken_back(&self, thread: ThreadId, messages: Vec<String>) {
+        if !messages.is_empty() {
+            self.publish(Outbound::Thread(
+                thread,
+                HubToApp::TakenBack { thread, messages },
+            ));
+        }
+    }
+
     async fn delivery_recorded(&self, thread: ThreadId) -> bool {
         self.db
             .read(move |c| {
@@ -980,6 +999,7 @@ impl Hub {
             }
         }
         let mut unsent = self.take_unhanded(unhanded).await?;
+        self.publish_taken_back(thread, unsent.iter().map(|q| q.id.clone()).collect());
         if !unsent.is_empty() && !open {
             self.tell_never_started(thread).await;
         }
@@ -1573,6 +1593,10 @@ impl Hub {
         let settings = c.settings.take();
         if c.title.is_some() || c.pinned.is_some() || c.settled.is_some() || c.hidden.is_some() {
             let guard = lock_of(&self.sends, thread).await;
+            let dropped = match c.settled {
+                Some(true) => self.on_their_way(thread).await?,
+                _ => vec![],
+            };
             let t = match self.db.apply_thread_change(thread, &c, at.clone()).await? {
                 Applied::Changed { thread: t, fields } => Some((t, fields)),
                 Applied::Unchanged(_) => None,
@@ -1583,6 +1607,7 @@ impl Hub {
                 && fields.iter().any(|s| s == "settled")
             {
                 self.publish_queue(thread, vec![]);
+                self.publish_taken_back(thread, dropped);
             }
             drop(guard);
             if let Some((t, fields)) = t {
@@ -2037,7 +2062,7 @@ impl Hub {
             Some(m) if self.runner_connected(m) => m,
             _ => self.ensure_machine(&mut t, None).await?,
         };
-        let _guard = thread_lock(&self.sends, thread).await;
+        let _guard = lock_of(&self.sends, thread).await;
         self.refuse_while_busy(thread).await?;
         let (seq, anchor, turns) = self.rewind_point(thread, &turn).await?;
         self.stop_session(machine, thread).await;

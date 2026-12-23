@@ -459,6 +459,7 @@ async fn read_sub_frames(
             | HubToApp::Working { .. }
             | HubToApp::Sent { .. }
             | HubToApp::NotSent { .. }
+            | HubToApp::TakenBack { .. }
             | HubToApp::HubUpdate { .. }
             | HubToApp::GithubAuth { .. }
             | HubToApp::ChatgptAuth { .. }

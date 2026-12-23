@@ -433,3 +433,47 @@ async fn a_message_sent_after_settling_on_an_offline_computer_still_delivers() {
     assert!(queued(&o).await.is_empty());
     assert!(settled_at(&o).await.is_none());
 }
+
+#[tokio::test]
+async fn an_app_that_comes_back_learns_which_messages_are_still_on_their_way() {
+    let o = computer(ThreadStatus::Idle).await;
+    let mut runner = back(&o).await;
+    crate::until(&o.hub, "the computer connecting", async || {
+        o.hub.runner_connected(o.machine)
+    })
+    .await;
+    o.hub
+        .send(o.thread, text("plan the trip"), None, false)
+        .await
+        .unwrap();
+    let (_, id) = prompt(&mut runner).await;
+    let url = format!("{}/app", o.base.replace("http://", "ws://"));
+    let (mut app, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut sending = async || {
+        let call =
+            serde_json::json!({ "op": "subscribe", "id": 1, "thread": o.thread, "after_seq": 0 });
+        app.send(Message::Text(call.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let m = app.next().await.unwrap().unwrap();
+            let v: serde_json::Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            if v["t"] == "reply" {
+                return v["ok"]["sending"].clone();
+            }
+        }
+    };
+    assert_eq!(sending().await, serde_json::json!([id]));
+
+    let mut apps = o.hub.subscribe();
+    let settled = ThreadChange {
+        settled: Some(true),
+        ..Default::default()
+    };
+    o.hub.change_thread(o.thread, settled).await.unwrap();
+    let told = std::iter::from_fn(|| apps.try_recv().ok()).any(|out| {
+        matches!(&*out, Outbound::Thread(_, HubToApp::TakenBack { messages, .. }) if *messages == [id.clone()])
+    });
+    assert!(told, "settling dropped the message without a word");
+    assert_eq!(sending().await, serde_json::json!([]));
+}

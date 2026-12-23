@@ -5,8 +5,9 @@ use std::time::Duration;
 use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{Hub, HubRef, NewProject, hash_token, new_token};
+use corra_hub::hub::{Hub, HubRef, NewProject, Outbound, hash_token, new_token};
 use corra_hub::providers::{CreateRequest, Description, Provider, ProviderStatus};
+use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -1792,11 +1793,16 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
     fake.asked_to_wake().await;
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Starting);
 
+    let mut apps = hub.subscribe();
     let unsent = hub.interrupt(t).await.unwrap();
     assert_eq!(
         unsent.iter().map(|q| q.input.clone()).collect::<Vec<_>>(),
         [text("oops")]
     );
+    let taken_back = std::iter::from_fn(|| apps.try_recv().ok()).any(|out| {
+        matches!(&*out, Outbound::Thread(_, HubToApp::TakenBack { messages, .. }) if *messages == [unsent[0].id.clone()])
+    });
+    assert!(taken_back, "the app that sent it wasn't told");
 
     let token = fake.wakes().await;
     let ws = fresh_runner(&url, &token).await;

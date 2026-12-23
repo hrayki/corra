@@ -6,8 +6,10 @@ import {
   initialState,
   isLocalThread,
   reduce,
+  restoreLost,
   settlePending,
   takeBack,
+  takenBy,
   takeEvents,
   type StateMessage,
 } from '../src/lib/model.ts'
@@ -412,6 +414,7 @@ test('a message whose turn shows before the hub says it was not queued leaves th
     s.pending['t'].map((p) => [p.client, p.queued]),
     [['still-going', false]],
   )
+  assert.deepEqual(takenBy(s, 't'), ['still-going'])
 })
 
 test('a message a stop hands back goes to the composer and leaves the tray', () => {
@@ -424,4 +427,18 @@ test('a message a stop hands back goes to the composer and leaves the tray', () 
     ['read'],
   )
   assert.deepEqual(s.restore['t']?.parts, [[{ type: 'text', text: 'returned' }]])
+})
+
+test('a message another device takes back leaves the tray, and one lost while away goes to the composer', () => {
+  const s = initialState()
+  const sent = (id: number, client: string) => ({ id, client, parts: [{ type: 'text' as const, text: client }], queued: false, at: 1 })
+  s.pending['t'] = [sent(1, 'stopped elsewhere'), sent(2, 'failed while away'), sent(3, 'on its way')]
+  reduce(s, { t: 'taken_back', thread: 't', messages: ['stopped elsewhere'] })
+  assert.deepEqual(s.restore, {})
+  restoreLost(s, 't', ['failed while away'])
+  assert.deepEqual(
+    s.pending['t'].map((p) => p.client),
+    ['on its way'],
+  )
+  assert.deepEqual(s.restore['t']?.parts, [[{ type: 'text', text: 'failed while away' }]])
 })

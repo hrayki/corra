@@ -246,7 +246,7 @@ export function NewThread(props: { project?: string }) {
           keep(sent, e)
           throw e
         })
-        addPending(thread.id, parts, false, createId)
+        addPending(thread.id, parts, false, createId, true)
         go({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)

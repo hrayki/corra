@@ -241,7 +241,10 @@ impl Runner {
             thread,
             items: self.queued_items_for(thread),
         });
-        client.answer(Ok(Subscribed { last_seq: after }));
+        client.answer(Ok(Subscribed {
+            last_seq: after,
+            sending: None,
+        }));
     }
 
     pub(super) fn linked_offline_call(

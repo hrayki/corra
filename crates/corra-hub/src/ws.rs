@@ -599,6 +599,7 @@ async fn handle_subscribe(
         hub.watch(thread, true);
     }
     hub.thread_ready(thread).await?;
+    let sending = Some(hub.on_their_way(thread).await?);
     let mut after = after_seq;
     let last = hub
         .db()
@@ -649,7 +650,11 @@ async fn handle_subscribe(
         }
     }
     send_now(hub, tx, thread).await;
-    reply(Subscribed { last_seq: after }, |r| r.subscribe)
+    let subscribed = Subscribed {
+        last_seq: after,
+        sending,
+    };
+    reply(subscribed, |r| r.subscribe)
 }
 
 async fn send_now(hub: &HubRef, tx: &AppTx, thread: ThreadId) {

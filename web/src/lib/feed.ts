@@ -101,9 +101,9 @@ function hydrateThread(id: string) {
 
 export const eventsOf = (id: string) => raw.get(id) ?? []
 
-export function addPending(thread: string, parts: InputPart[], queued: boolean, client: string) {
+export function addPending(thread: string, parts: InputPart[], queued: boolean, client: string, taken = false) {
   const id = ++pendingId
-  setState('pending', thread, (l) => [...(l ?? []), { id, parts, queued, client, at: Date.now() }])
+  setState('pending', thread, (l) => [...(l ?? []), { id, parts, queued, client, at: Date.now(), taken }])
   return id
 }
 
@@ -207,8 +207,9 @@ async function subscribe(id: string) {
   const lastEv = raw.get(id)?.at(-1)
   const after = lastEv?.seq ?? 0
   const afterTs = lastEv?.ts
+  const taken = model.takenBy(state, id)
   void call({ op: 'subscribe', thread: id, after_seq: after, tail: TAIL, after_ts: afterTs })
-    .then(() => {
+    .then(({ sending }) => {
       if (subGen.get(id) !== gen) return
       const caught = catching.get(id)
       catching.delete(id)
@@ -221,6 +222,8 @@ async function subscribe(id: string) {
           )
         else if (!raw.has(id)) showHistory(id, [], null, false)
       }
+      const lost = sending ? taken.filter((client) => !sending.includes(client)) : []
+      if (lost.length) setState(produce((s) => model.restoreLost(s, id, lost)))
       subInFlight.delete(id)
       setState('loading', id, false)
       if (needsResub && subscribed.has(id) && transportReady()) {

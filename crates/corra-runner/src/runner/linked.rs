@@ -1086,6 +1086,7 @@ impl Runner {
                 | HubToApp::Reset { .. }
                 | HubToApp::Queue { .. }
                 | HubToApp::NotSent { .. }
+                | HubToApp::TakenBack { .. }
                 | HubToApp::Usage { .. }
                 | HubToApp::Sent { .. }
                 | HubToApp::AsksAccess { .. }
