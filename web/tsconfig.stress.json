@@ -14,5 +14,6 @@
     "src/lib/reply.ts",
     "src/lib/timeline.ts",
     "src/proto"
-  ]
+  ],
+  "exclude": []
 }

@@ -7,11 +7,11 @@ import type { InputPart } from "../../../web/src/proto/InputPart.ts";
 import type { Thread } from "../../../web/src/proto/Thread.ts";
 import type { State } from "../../../web/src/lib/model.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
-import { answerAll, openRequests, why } from "./actions.ts";
+import { answerAll, openRequests } from "./actions.ts";
 import type { App } from "./app.ts";
 import { strange } from "./logs.ts";
 import type { Message } from "./ledger.ts";
-import { commandOf, measure, sleep, type Measure } from "./processes.ts";
+import { commandOf, measure, sleep, type Measure, why } from "./processes.ts";
 import { until, type World } from "./world.ts";
 
 type Row = Record<string, any>;

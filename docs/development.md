@@ -86,9 +86,9 @@ asks, waits until nothing moves, and checks (`checks.ts`):
 
 At the end it deletes everything and checks that nothing is left. A check that fails prints the seed and the step, and
 keeps the seed's folder: `logs/steps.log` holds every action with its result, beside each process's log, and
-`hub/data/corra.db` is the database. Run the printed command to replay the seed. The same seed makes the same choices
-at the same pace, but the processes still race, so a rare failure can take several replays. A passing seed's folder is
-deleted unless you pass `--keep`.
+`hub/data/corra.db` is the database; `logs/broken.db` is how it was when the first check failed. Run the printed command
+to replay the seed. The same seed makes the same choices at the same pace, but the processes still race, so a rare
+failure can take several replays. A passing seed's folder is deleted unless you pass `--keep`.
 
 A round takes two to four minutes, mostly waiting for what the hub does on its own time. A seed uses one to two GB of
 memory.

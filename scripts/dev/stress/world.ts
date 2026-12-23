@@ -7,7 +7,7 @@ import { Computer } from "./computer.ts";
 import { HubProcess } from "./hubprocess.ts";
 import { Ledger } from "./ledger.ts";
 import { Link, freePort } from "./link.ts";
-import { sleep, withEnv } from "./processes.ts";
+import { sleep, why, withEnv } from "./processes.ts";
 import { Random } from "./random.ts";
 
 const REPO = path.resolve(import.meta.dirname, "../../..");
@@ -76,6 +76,13 @@ export class World {
       return;
     this.violations.push({ what, detail });
     this.note(`BROKEN ${what}: ${detail}`);
+    if (this.violations.length > 1) return;
+    try {
+      const to = path.join(this.logs, "broken.db");
+      this.db((db) => db.prepare("VACUUM INTO ?").run(to));
+    } catch (e) {
+      this.note(`the database couldn't be kept: ${why(e)}`);
+    }
   }
 
   private env(): Record<string, string> {

@@ -3,7 +3,7 @@ import type { Thread } from "../../../web/src/proto/Thread.ts";
 import { uuid7, type App } from "./app.ts";
 import type { Kind } from "./ledger.ts";
 import type { Random } from "./random.ts";
-import { sleep } from "./processes.ts";
+import { sleep, why } from "./processes.ts";
 import type { World } from "./world.ts";
 import { randomUUID } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
@@ -25,9 +25,6 @@ function some(
 
 const busy = (t: Thread) =>
   ["running", "waiting", "starting"].includes(t.status);
-
-export const why = (e: unknown) =>
-  (e instanceof Error ? e.message : String(e)).slice(0, 300);
 
 export async function say(
   w: World,

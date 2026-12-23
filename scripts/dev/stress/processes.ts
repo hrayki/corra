@@ -1,5 +1,8 @@
 import fs from "node:fs";
 
+export const why = (e: unknown) =>
+  (e instanceof Error ? e.message : String(e)).slice(0, 300);
+
 export const sleep = (ms: number) =>
   new Promise<void>((r) => setTimeout(r, ms));
 

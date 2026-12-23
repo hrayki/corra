@@ -2,10 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { ACTIONS, remove, why } from "./actions.ts";
+import { ACTIONS, remove } from "./actions.ts";
 import { calm, checkAll, checkNothingLeft, Growth } from "./checks.ts";
 import { warnings } from "./logs.ts";
-import { freeMemory, killAll, sleep, withEnv } from "./processes.ts";
+import { freeMemory, killAll, sleep, why, withEnv } from "./processes.ts";
 import { hubBack, TROUBLES } from "./trouble.ts";
 import { MARK, World } from "./world.ts";
 
