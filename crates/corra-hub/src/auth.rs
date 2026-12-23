@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
@@ -586,6 +587,53 @@ pub struct MachinePairFinish {
     computer_id: Option<String>,
     #[serde(default)]
     previous_token_hash: Option<String>,
+}
+
+fn pair_script(hub_url: &str, code: &str) -> String {
+    include_str!("pair.sh")
+        .replace("@HUB@", hub_url.trim_end_matches('/'))
+        .replace("@CODE@", code)
+}
+
+fn script(text: String) -> Response {
+    ([(CONTENT_TYPE, "text/x-shellscript; charset=utf-8")], text).into_response()
+}
+
+pub async fn pair_machine_script(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let client = s.auth.client(&headers, &ext);
+    let refuse = |why: &str| script(format!("echo \"{why}\" >&2\nexit 1\n"));
+    if s.auth.locked_out(&client) {
+        return refuse("Too many wrong tries from here; try again in a minute.");
+    }
+    if !s.hub.pairing_code_works(&code) {
+        s.auth.failed(&client);
+        return refuse(
+            "That code isn't valid or has expired. Get a new one in Corra under Settings, Machines.",
+        );
+    }
+    script(pair_script(&s.hub.providers().hub_url, &code))
+}
+
+pub async fn pair_machine_runner(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let client = s.auth.client(&headers, &ext);
+    if s.auth.locked_out(&client) {
+        return too_many();
+    }
+    if !s.hub.pairing_code_works(&code) {
+        s.auth.failed(&client);
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    crate::files::send_runner().await
 }
 
 pub async fn pair_machine_finish(

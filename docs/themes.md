@@ -1,7 +1,7 @@
 # Themes
 
 A theme is a whole look: colours, fonts, pictures, any CSS you like, and a moving scene if you want one. **Settings ›
-General** lists the themes on [themes.corra.build](https://themes.corra.build). On a computer with Omarchy, Desktop adds
+General** lists the themes on [themes.corra.build](https://themes.corra.build/list.json). On a computer with Omarchy, Desktop adds
 one more, **Omarchy**, which follows the computer's Omarchy theme and is the default there.
 
 Ctrl+Alt+C (⌘⌥C on a Mac) goes back to Corra's own look at any time. So does opening the app with `?theme=corra`.

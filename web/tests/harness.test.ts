@@ -142,6 +142,18 @@ test('a codex-only machine picks codex and an opencode-only machine picks openco
   assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'opencode' }])), 'opencode')
 })
 
+test('the first agent is one with a login on the hub, then one that needs none', () => {
+  const opencode = { ...blankHarness('opencode'), name: 'OpenCode', installs_itself: true, works_without_login: true }
+  const all = [agy, claude, codex, opencode]
+  assert.equal(defaultAgent(undefined, undefined, all, undefined, ['claude']), 'claude')
+  assert.equal(defaultAgent(undefined, undefined, all, undefined, []), 'opencode')
+  assert.equal(defaultAgent(undefined, 'antigravity', all, undefined, ['claude']), 'antigravity')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([]), []), 'opencode')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'codex' }]), []), 'codex')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'antigravity' }, { kind: 'opencode' }]), []), 'opencode')
+  assert.equal(defaultAgent(undefined, undefined, all, machine([{ kind: 'antigravity', version: '1.6.3' }]), []), 'antigravity')
+})
+
 test('an unknown machine falls back to the canonical harness order', () => {
   const opencode = { ...blankHarness('opencode'), name: 'OpenCode' }
   assert.equal(defaultAgent(undefined, undefined, [opencode, codex]), 'opencode')

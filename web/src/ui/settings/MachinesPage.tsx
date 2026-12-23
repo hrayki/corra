@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, type JSX } from 'solid-js'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Smartphone from 'lucide-solid/icons/smartphone'
@@ -17,6 +17,7 @@ import { Card, Fold, Page, Problem, Row, Setting } from '../kit'
 import { Dot } from '../status'
 import { MachineStanding, UpdateRunner } from '../MachineParts'
 import { href } from '../../lib/route'
+import { replaceRoute, route } from '../../lib/nav'
 import { useAction } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
 import { LinkBtn, code, counted, listed, panelText, wholeNumber, withCurrent } from './shared'
@@ -207,7 +208,7 @@ function Actions(props: { entry: Entry; onError: (e: string) => void }) {
           kind="danger-ghost"
           danger
           class="max-md:h-10"
-          detail="Signs its runner out and removes it from Corra. Its threads keep their history."
+          detail="Signs its runner out and removes it from Corra. Its threads keep their history. To stop the runner too, run corra-runner unpair on the computer."
           onConfirm={() => run(() => call({ op: 'remove_machine', machine: m()!.id }))}
         />
       </Show>
@@ -234,7 +235,7 @@ function ComputerSettings(props: { m: Machine; onError: (e: string) => void }) {
       )}
       {row(
         "Apply Corra's setup on this computer",
-        "Projects' tools, packages and setup scripts, and the shared skills. Off, Corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs.",
+        "Projects' packages and setup scripts, their tools, and the shared skills. Off, Corra still clones a project's repos with the tools they name themselves, and downloads an agent you start here that's missing.",
         () => props.m.apply_setup,
         (v) => set({ apply_setup: v }),
       )}
@@ -246,6 +247,13 @@ function PairComputer(props: { onError: (e: string) => void }) {
   const [pairing, setPairing] = createSignal<PairingCode | null>(null)
   const start = useAction((e) => props.onError(e))
   const startPair = () => void start.run(async () => setPairing(await createPairingCode()))
+  createEffect(
+    on(route, (r) => {
+      if (r.kind !== 'settings' || !r.pair) return
+      replaceRoute({ kind: 'settings', page: r.page })
+      if (!pairing()) startPair()
+    }),
+  )
   return (
     <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
       {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={startPair} onDone={() => setPairing(null)} onError={props.onError} />}
@@ -255,7 +263,6 @@ function PairComputer(props: { onError: (e: string) => void }) {
 
 function PairingPanel(props: { code: PairingCode; busy: boolean; onNew: () => void; onDone: () => void; onError: (e: string) => void }) {
   const [copied, setCopied] = createSignal(false)
-  const shown = () => (props.code.code.length === 8 ? `${props.code.code.slice(0, 4)}-${props.code.code.slice(4)}` : props.code.code)
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(props.code.command)
@@ -268,11 +275,11 @@ function PairingPanel(props: { code: PairingCode; busy: boolean; onNew: () => vo
   return (
     <div class="bg-panel">
       <Row
-        title={<span class="font-mono text-[17px] font-semibold tracking-[0.14em]">{shown()}</span>}
-        detail="Run this on a computer that has corra-runner installed. The code works once, within 10 minutes."
+        title="Pair a computer"
+        detail="Paste this in a terminal on your Linux computer. It downloads Corra's runner, pairs the computer and keeps it running in the background. It works once, within 10 minutes."
       >
         <Btn small kind="ghost" class="max-md:h-10" disabled={props.busy} onClick={props.onNew}>
-          New code
+          New command
         </Btn>
         <Btn small class="max-md:h-10" onClick={props.onDone}>
           Done

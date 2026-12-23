@@ -213,8 +213,7 @@ test('a paired computer is listed once, with the project it runs and its own set
     assert.equal(await laptop.getByRole('button', { name: 'Delete machine' }).count(), 0)
     await laptop.getByRole('button', { name: 'Remove from Corra', exact: true }).waitFor({ timeout: 1000 })
     await page.getByRole('button', { name: 'Pair a computer', exact: true }).click()
-    await page.getByText('ABCD-2345', { exact: true }).waitFor({ timeout: 2000 })
-    await page.getByText(/corra-runner pair --hub/).waitFor({ timeout: 2000 })
+    await page.getByText('curl -fsSL http://127.0.0.1:7830/pair/ABCD2345 | sh', { exact: true }).waitFor({ timeout: 2000 })
   } finally {
     await context.close()
   }

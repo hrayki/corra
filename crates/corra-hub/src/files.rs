@@ -236,6 +236,10 @@ pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Res
     if machine_of(&s, &headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    send_runner().await
+}
+
+pub async fn send_runner() -> Response {
     let Some(p) = runner_path() else {
         return StatusCode::NOT_FOUND.into_response();
     };

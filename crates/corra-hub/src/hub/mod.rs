@@ -645,7 +645,7 @@ impl Hub {
     pub fn pairing_command(&self, name: Option<String>) -> corra_proto::reply::PairingCode {
         let (code, expires_in) = self.create_machine_pairing_code(name);
         let hub_url = self.providers.hub_url.trim_end_matches('/').to_string();
-        let command = format!("corra-runner pair --hub {hub_url} --code {code}");
+        let command = format!("curl -fsSL {hub_url}/pair/{code} | sh");
         corra_proto::reply::PairingCode {
             code,
             expires_in,
@@ -675,6 +675,12 @@ impl Hub {
             },
         );
         (code, 600)
+    }
+
+    pub fn pairing_code_works(&self, code: &str) -> bool {
+        let mut map = self.machine_pairing.lock().unwrap();
+        map.retain(|_, v| v.created.elapsed() < Duration::from_secs(600));
+        map.contains_key(code)
     }
 
     pub async fn consume_machine_pairing_code(
@@ -957,6 +963,7 @@ impl Hub {
             providers,
             picks,
             harnesses: HarnessInfo::all(),
+            logins: self.agents_with_login().await,
             choices: self.agent_choices().await,
             phone: Some(crate::phone::status(self).await),
         };
@@ -1291,6 +1298,32 @@ impl Hub {
                 .insert("reminders".into(), val);
         }
         status.map(Value::Object)
+    }
+
+    async fn agents_with_login(&self) -> Vec<AgentKind> {
+        let saved = self.secrets.names().await.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read which logins are saved: {e:#}");
+            vec![]
+        });
+        let chatgpt = self.chatgpt().usable().await;
+        AgentKind::ALL
+            .into_iter()
+            .filter(|a| {
+                a.logins().iter().copied().flatten().any(|l| {
+                    if l.on_hub {
+                        chatgpt
+                    } else {
+                        saved.iter().any(|name| name == l.key)
+                    }
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn publish_logins(&self) {
+        self.publish(Outbound::All(HubToApp::Logins {
+            logins: self.agents_with_login().await,
+        }));
     }
 
     pub(crate) async fn agent_env_with_keys(

@@ -29,7 +29,7 @@ import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { FolderPicker } from './FolderPicker'
 import { quietMenu } from './controls'
-import { providerLabel, providerOf } from '../lib/catalog'
+import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { folderBasename, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
@@ -126,7 +126,11 @@ export function NewThread(props: { project?: string }) {
 
   const [chosen, setAgentRaw] = createSignal<AgentKind>()
   const lastAgent = prefs.lastAgent.get()
-  const agent = (): AgentKind => defaultAgent(chosen(), lastAgent, state.harnesses, machine())
+  const hubLogins = () => {
+    const m = machine()
+    return m && paired(m.provider) && !m.use_hub_logins ? [] : state.logins
+  }
+  const agent = (): AgentKind => defaultAgent(chosen(), lastAgent, state.harnesses, machine(), hubLogins())
   const agents = createMemo(() => offers(state.harnesses, machine()))
   createEffect(
     on(
@@ -371,7 +375,10 @@ export function NewThread(props: { project?: string }) {
                 <a class="text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'new-project' })}>
                   New project
                 </a>
-                <a class="text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'settings', page: 'machines' })}>
+                <a
+                  class="text-[13px] underline decoration-line underline-offset-4"
+                  href={href({ kind: 'settings', page: 'machines', pair: true })}
+                >
                   Pair a computer
                 </a>
               </div>
@@ -458,7 +465,9 @@ export function NewThread(props: { project?: string }) {
                     label: o.harness.name,
                     icon: <AgentIcon agent={o.harness.kind} size={14} />,
                     hint: o.harness.vendor,
-                    detail: o.note,
+                    detail:
+                      o.note ??
+                      (o.harness.works_without_login && !hubLogins().includes(o.harness.kind) ? 'Free models without a login' : undefined),
                     disabled: !o.ready,
                     checked: agent() === o.harness.kind,
                     onSelect: () => setAgent(o.harness.kind),

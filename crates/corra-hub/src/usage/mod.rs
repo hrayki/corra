@@ -186,6 +186,7 @@ pub async fn login_changed(hub: &Hub, agent: AgentKind) {
         .await
         .unwrap_or_else(|| nothing_read(agent, 0));
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
+    hub.publish_logins().await;
 }
 
 pub async fn ingest_usage(hub: &Hub, account: String, incoming: AgentUsage) -> AgentUsage {

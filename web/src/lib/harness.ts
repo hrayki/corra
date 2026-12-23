@@ -9,6 +9,7 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     vendor: '',
     model_provider: '',
     protocol: 'acp',
+    works_without_login: false,
     supports_fork: false,
     supports_fork_at_turn: false,
     supports_rewind: false,
@@ -59,7 +60,7 @@ export function offers(known: HarnessInfo[], machine?: Machine): Offer[] {
   return known.map((h) => {
     if (!listed) return { harness: h, installed: true, ready: true }
     const here = listed.find((a) => a.kind === h.kind)
-    if (here || h.installs_itself) return { harness: h, installed: !!here, ready: true }
+    if (here || h.installs_itself) return { harness: h, installed: !!here && (!!here.version || !h.installs_itself), ready: true }
     return { harness: h, installed: false, ready: false, note: 'Not installed on this machine' }
   })
 }
@@ -69,11 +70,18 @@ export function defaultAgent(
   lastAgent: string | undefined,
   harnesses: HarnessInfo[],
   machine?: Machine,
+  logins: AgentKind[] = [],
 ): AgentKind {
   if (chosen) return chosen
   const all = offers(harnesses, machine)
+  const ready = all.filter((o) => o.ready)
   const pick =
-    all.find((o) => o.ready && o.harness.kind === lastAgent) ?? all.find((o) => o.installed) ?? all.find((o) => o.ready) ?? all[0]
+    ready.find((o) => o.harness.kind === lastAgent) ??
+    ready.find((o) => logins.includes(o.harness.kind)) ??
+    (machine ? ready.find((o) => o.installed) : undefined) ??
+    ready.find((o) => o.harness.works_without_login) ??
+    ready[0] ??
+    all[0]
   return pick?.harness.kind ?? 'claude'
 }
 

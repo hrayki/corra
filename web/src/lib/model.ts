@@ -80,6 +80,7 @@ export type State = {
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   harnesses: HarnessInfo[]
+  logins: AgentKind[]
   choices: AgentChoices[]
   phone: PhoneStatus | null
   pending: Record<string, Pending[]>
@@ -117,6 +118,7 @@ export function initialState(): State {
     picks: {},
     providers: [],
     harnesses: [],
+    logins: [],
     choices: [],
     phone: null,
     pending: {},
@@ -287,6 +289,7 @@ export function reduce(s: State, m: StateMessage) {
       s.providers = m.providers
       setPicks(s, m.picks)
       if (m.harnesses?.length) s.harnesses = m.harnesses
+      s.logins = m.logins ?? []
       if (m.choices?.length) s.choices = m.choices
       if (m.phone !== undefined) s.phone = m.phone
       return
@@ -324,6 +327,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'picks':
       setPicks(s, m.picks)
+      return
+    case 'logins':
+      s.logins = m.logins
       return
     case 'choices':
       s.choices = m.choices

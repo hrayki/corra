@@ -115,7 +115,7 @@ export function call(c: Call): Promise<unknown> {
       code: 'ABCD2345',
       expires_in: 600,
       hub_url: 'http://127.0.0.1:7830',
-      command: 'corra-runner pair --hub http://127.0.0.1:7830 --code ABCD2345',
+      command: 'curl -fsSL http://127.0.0.1:7830/pair/ABCD2345 | sh',
     })
   }
   return Promise.resolve({})

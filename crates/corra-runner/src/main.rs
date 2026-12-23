@@ -47,6 +47,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Stop this computer's runner and forget the hub it's paired with")]
+    Unpair,
     #[command(
         about = "Start this computer's runner: its service if paired, offline on the local socket if not"
     )]
@@ -165,16 +167,21 @@ async fn pair(cli: PairArgs) -> Result<()> {
         );
     } else {
         println!(
-            "Paired {} ({}) with {}. Token saved to {}.",
-            body["name"].as_str().unwrap_or("computer"),
-            body["machine_id"].as_str().unwrap_or(""),
-            hub,
-            token_path.display()
+            "Paired {} with {hub}.",
+            body["name"].as_str().unwrap_or("this computer"),
         );
         println!(
-            "Run: corra-runner --hub {} --token-file {}",
-            hub,
-            token_path.display()
+            "{}",
+            if service {
+                "Its runner works in the background and starts again after a restart.".to_string()
+            } else if cli.service {
+                "Its runner works in the background until you log out or restart.".to_string()
+            } else {
+                format!(
+                    "Start its runner with: corra-runner --hub {hub} --token-file {}",
+                    token_path.display()
+                )
+            }
         );
     }
     Ok(())
@@ -195,6 +202,7 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Cmd::Pair(p)) => return pair(p),
         Some(Cmd::Service { action, json }) => return service(action, json),
+        Some(Cmd::Unpair) => return corra_runner::service::unpair(),
         Some(Cmd::Up) => return corra_runner::service::up(),
         Some(Cmd::Paths) => {
             println!(

@@ -1,0 +1,161 @@
+# Security and privacy
+
+- Whoever has the access key, or controls the hub's server, has everything.
+- An agent can send whatever is on its machine anywhere. Put there only what you can afford to leak.
+- Only saved keys are encrypted. Your conversations are not.
+
+The **hub** is the server you host, which keeps your threads and keys. Agents run on a **machine**: one a cloud provider
+makes, or a **paired computer**, your own Linux computer. The **runner** is Corra's program on each machine. A
+**manager project** is one whose agents may manage Corra itself.
+
+## What connects where
+
+Apps and runners connect to your hub. By default, Corra also connects to:
+
+| From | To | For | To avoid it |
+| --- | --- | --- | --- |
+| Hub | `github.com` | its program, hourly update checks | point `CORRA_RELEASES` at a mirror |
+| Hub | `models.dev` | daily model prices | no setting; if blocked, built-in prices are used |
+| Hub | `themes.corra.build` | themes, when an app opens or you pick one | set `CORRA_THEMES` to a `file://` folder |
+| Desktop | `github.com` | the runner, update checks at launch and every 3 hours | `CORRA_RELEASES` |
+| Desktop | `redirector.gvt1.com` (Google) | Electron's spelling dictionary | no setting; block it |
+| Runner | `downloads.claude.ai`, `registry.npmjs.org`, Antigravity's update server | agents, and hourly checks for newer ones | no setting |
+
+These happen only when you use the feature:
+
+- The hub calls GitHub, OpenAI, OpenCode, Exa or a cloud provider once you add its login or key.
+- The hub and runners reach your storage bucket.
+- Notifications go through your browser's push service, which sees the hub's address but not the text.
+- Machines download a project's tools and packages. The Android phone gets scrcpy from GitHub.
+
+Agents connect to their model providers and anywhere else they choose.
+
+## Telemetry
+
+Corra collects no usage data or crash reports. In your threads it also turns off telemetry in Claude Code, Codex and
+Antigravity, unless you turn it on in **Settings › Agents**. It doesn't in the short runs that title threads and list
+models, and it has no switch for OpenCode.
+
+## Keys and logins
+
+"Encrypted" means XChaCha20-Poly1305 with the master key, in the hub's database.
+
+| Key | Stored | On a machine in the clear | Change or take back |
+| --- | --- | --- | --- |
+| Access key (make it random) | hub's environment, or `access-key` in its data folder; SHA-256 in the database | no | new `CORRA_ACCESS_KEY`, restart |
+| Master key | hub's environment, or `master.key` in its data folder | no | can't be changed |
+| Bucket keys | hub's environment | no, only 15-minute links | at the provider, then restart |
+| Device sign-ins | hashed on the hub; cookie or unencrypted app storage on the device | on a computer with Desktop | **Settings › Hub** |
+| Agent logins | encrypted | cloud machines; paired computers if you allow it | **Settings › Accounts** |
+| ChatGPT sign-in | encrypted | same, but never the refresh token | **Settings › Accounts** |
+| GitHub sign-in | encrypted | manager machines, without the refresh token | **Settings › Accounts** |
+| Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
+| Env vars | encrypted | wherever their project runs | **Settings › Accounts** |
+| Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
+| Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
+
+Removing a key or sign-in from Corra doesn't cancel it. Revoke it at its issuer too.
+
+## What is encrypted at rest
+
+Only the keys marked above. Transcripts, the rest of the database, images and session files (what an agent needs to
+resume a thread) are plain in a volume or a bucket, unless your provider encrypts them. Copies on machines and in
+browsers are plain too.
+
+A bucket gets a live copy of the database, without the master key. With a volume, Corra makes no backups, and the master
+key sits beside the data unless you set `CORRA_MASTER_KEY`.
+
+## Signing in
+
+A hub has one user. Sign in with the access key, or add a device with a code that works once, within 10 minutes. A
+sign-in lasts a year. Signing a device out disconnects it at once.
+
+Ten wrong tries block an address for the rest of that minute. Behind a proxy everyone shares one address, so a stranger
+can block you too, unless you set `CORRA_TRUST_IP_HEADER`.
+
+- **Lost access key:** set a new one and restart. Every device is signed out.
+- **Lost master key:** the hub won't start and the saved keys are gone, but your threads aren't. Delete every row of the
+  `secrets` table in `corra.db` with SQLite (from a bucket, restore it with Litestream first), start with a new key and
+  add your keys again.
+
+## GitHub
+
+You can't pick fewer scopes, and `repo` covers every repo your account can reach.
+
+| Scope | For |
+| --- | --- |
+| `repo` | cloning, pushing, pull requests, issues, Actions, new repos |
+| `workflow` | pushing changes to workflow files |
+| `read:org`, `gist`, `delete_repo`, `write:packages`, `admin:org` | only `gh` in manager projects |
+
+Outside manager projects, a cloud machine's git goes through the hub, which allows only the repos of that machine's
+projects. Pushing to the default branch or a tag, and merging, wait for your yes unless the project's **Main and tags**
+setting allows them. Other branches, pull requests and new repos don't ask. Protect the branch on GitHub too, because
+this guard has gaps:
+
+- An agent can push a workflow to another branch. GitHub Actions may run it with the repo's secrets or let it write to
+  main.
+- After you change the default branch, the hub can guard the old one for a day.
+
+## What an agent can reach
+
+- **Cloud machine:** everything on it, the internet, and every thread in every project. Without asking you, it can also
+  start agents in other projects, except managers, and copy files from their cloud machines. Projects don't isolate
+  agents from each other.
+- **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
+  The push guard doesn't cover your own credentials.
+- **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It
+  can't read a saved env var directly, but it can attach one to a project and read it there.
+
+Permission modes decide what an agent asks first, and OpenCode's default runs commands without asking. Corra doesn't
+protect against prompt injection, a hostile repo, your cloud provider or a compromised hub.
+
+## What is kept
+
+| What | How long |
+| --- | --- |
+| Threads | until you delete them; the trash empties after 30 days, or as set in **Settings › Threads** |
+| Images and session files | 7 days after nothing uses them |
+| Deleted rows in a bucket's database history | about 2 days |
+| Token counts and costs | forever, even for deleted threads |
+| Agents' own files | until the machine is deleted; on a paired computer, until you delete them |
+
+To delete everything, delete the machines, then the volume or bucket, and revoke the keys.
+
+## Releases
+
+GitHub Actions signs each release's `SHA256SUMS` with ML-DSA-87 and P-384 keys held by Corra's GitHub repository, and a
+maintainer publishes it. Control of that repository is enough to ship a release.
+
+- **Hub:** checks checksums, but accepts unsigned releases until it has seen a signed one. Set
+  `CORRA_REQUIRE_SIGNED=1` to refuse them from the start.
+- **Desktop:** updates must be signed. The install script checks only checksums.
+- **Runner:** the first download from your hub isn't checked. Updates are, as the hub's are.
+
+To check a release by hand, with Rust installed:
+
+```bash
+git clone https://github.com/hrayki/corra && cd corra
+curl -fsSLO https://github.com/hrayki/corra/releases/latest/download/SHA256SUMS
+curl -fsSLO https://github.com/hrayki/corra/releases/latest/download/SHA256SUMS.sig
+cargo run --locked -p corra-sign -- verify SHA256SUMS
+```
+
+It prints `ok`. Then compare those sums with `sha256sum ~/.local/bin/corra-runner`, or with the hub's files in
+`/data/launcher/releases/<version>/`.
+
+You can pin the image as `ghcr.io/hrayki/corra@sha256:<digest>`. It isn't signed, and holds only a launcher that
+installs the newest hub at first start. The hub then changes only when you press **Update**.
+
+## Themes
+
+A theme can restyle or hide anything except requests, sign-in and setup. Its CSS loads nothing from other sites, and its
+scene script runs in a sandbox without network access or your text.
+
+Corra's maintainers publish the default shelf. `scripts/theme` checks that text is readable and requests stay visible.
+The shelf's list isn't signed, and nothing records a review.
+
+## Report a problem
+
+Report a vulnerability privately from the repo's
+[Security tab](https://github.com/hrayki/corra/security/advisories/new). Open an issue for anything else.

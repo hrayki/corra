@@ -1,5 +1,8 @@
 # Self-hosting
 
+[Quick start](quickstart.md) runs a hub with a few commands to paste. This page has the details: every setting, where the
+data goes, and how the hub updates.
+
 ## Running the hub
 
 The hub is one container: pull `ghcr.io/hrayki/corra:latest`, which points at the newest published release, or build it
@@ -20,7 +23,8 @@ Set:
 - `CORRA_PUBLIC_URL`: its https address.
 - `CORRA_ACCESS_KEY`: 16 or more characters you sign in with everywhere. Changing it signs everything out.
 - `CORRA_MASTER_KEY`: from `openssl rand -base64 32`. It encrypts the keys the hub keeps and isn't in its backups. Never
-  change it.
+  change it. If you lose it, the saved keys are gone but your threads aren't: [Security](security.md#signing-in) says how
+  to start again.
 - `CORRA_STORAGE_ENDPOINT`, `CORRA_STORAGE_BUCKET`, `CORRA_STORAGE_ACCESS_KEY` and `CORRA_STORAGE_SECRET_KEY`: the
   bucket that holds the hub's data (its database, event images and session files), so it needs no volume. Runners read
   and write session files in it directly through short-lived links, so your machines must be able to reach its endpoint.
@@ -65,11 +69,11 @@ Open the address, sign in with the key, and in Settings add:
 
 ## A machine of your own
 
-Any Linux computer can be paired from Settings › Machines with a one-time pairing code: run
-`corra-runner pair --hub URL --code CODE`. Corra Desktop pairs the computer it runs on by itself, once per hub; a
-computer removed in Settings › Machines stays unpaired until you pair it again from Settings › Hub. You can also add
-one from the hub CLI with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and
-`CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
+**Pair a computer** in Settings › Machines shows one line to paste on any Linux computer. [Your own
+computer](own-computer.md) says what it does there and how to take it back. Corra Desktop pairs the computer it runs on by
+itself, once per hub; a computer removed in Settings › Machines stays unpaired until you pair it again from Settings ›
+Hub. You can also add one from the hub CLI with `corra-hub machine add NAME --token-file FILE` and start `corra-runner`
+with `CORRA_HUB` and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
 Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra

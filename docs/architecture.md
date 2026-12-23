@@ -151,6 +151,10 @@ dead. Delete machine on the project page or in Settings deletes the machine and 
 only while it has threads; New thread starts one in any of them, in the project's folder or any other folder on its
 machine. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
 
+New thread starts with the agent used last. The first time, it's one with a login saved on the hub (the app's snapshot
+names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
+`HarnessInfo`). A computer that doesn't use the hub's logins skips the first step.
+
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
 deleted, or its time limit runs out. Settings › Machines limits temporary machines to 3 per project and 6 in total by
@@ -175,6 +179,12 @@ machine's own copy lacks and removes nothing. When a project changes provider or
 of the new kind, and the old machine stays for the threads still open on it; the hub deletes it, with anything not
 pushed, once they are all settled, or at once when none is open. The project page says so and asks before it changes
 provider. A size someone chose moves with the project; otherwise the project gets the new provider's usual one.
+
+The line that pairs a computer runs `/pair/<code>` from the hub, which is `crates/corra-hub/src/pair.sh` with the hub's
+address and the code filled in. It downloads the runner from `/pair/<code>/runner`, which works while the code does, and
+runs `corra-runner pair --service`. Only that last step uses the code up, and wrong codes count as wrong sign-in tries. A
+runner whose token the hub refuses, because the computer was removed, asks again every 5 minutes instead of every 15
+seconds, and `corra-runner unpair` stops it for good.
 
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Pairing the same computer again

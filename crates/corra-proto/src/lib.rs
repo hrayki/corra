@@ -207,6 +207,8 @@ pub struct HarnessInfo {
     pub model_provider: String,
     pub protocol: HarnessProtocol,
     #[serde(default)]
+    pub works_without_login: bool,
+    #[serde(default)]
     pub supports_fork: bool,
     #[serde(default)]
     pub supports_fork_at_turn: bool,
@@ -350,6 +352,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         vendor: String::new(),
         model_provider: String::new(),
         protocol: HarnessProtocol::Acp,
+        works_without_login: false,
         supports_fork: false,
         supports_fork_at_turn: false,
         supports_rewind: false,
@@ -470,6 +473,7 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
+                works_without_login: true,
                 images: images::opencode(),
                 titles_itself: true,
                 compaction: Compaction::of("/compact", None, None, true, false),

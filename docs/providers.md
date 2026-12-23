@@ -75,6 +75,18 @@ resume and fork and on every turn: `auto_review` in Auto review and `user` in ev
 
 ## Sandboxes
 
+| Provider | What a sleeping machine keeps | What you pay for | Size | Prices |
+| --- | --- | --- | --- | --- |
+| Modal | its disk | what it uses while awake | you set the most it may use | [modal.com](https://modal.com/pricing) |
+| Sail | its disk and running programs | what it uses while awake | you set the most it may use | [sailresearch.com](https://www.sailresearch.com/pricing) |
+| Sprites | its disk | see their page | fixed | [fly.io/sprites](https://fly.io/sprites/) |
+| Daytona | its disk | see their page | you pick it | [daytona.io](https://www.daytona.io/pricing) |
+| E2B | its disk and running programs | see their page | set by its template | [e2b.dev](https://e2b.dev/pricing) |
+| Agent37 | its disk and running programs | the whole size while awake, only the disk asleep | you pick it | [agent37.com](https://www.agent37.com/) |
+| Your own Linux computer | Corra never puts it to sleep | nothing | what it has | |
+
+A project's page picks its provider and size, and can change them later. The rest of this section is how each works.
+
 - **Modal**: supported, as a VM (full Linux: Docker, FUSE, systemd) or a lighter gVisor container, picked per project. A
   machine asks for a quarter of a core and 1 GB and grows on demand up to the project's CPU and memory limits, so it's
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours

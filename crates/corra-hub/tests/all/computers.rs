@@ -189,6 +189,47 @@ fn has_hub_claude(spec: &StartSpec) -> bool {
 }
 
 #[tokio::test]
+async fn the_pairing_script_works_until_its_code_is_used_and_guesses_are_locked_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let created = exec_call(&hub, AppCall::CreatePairingCode { name: None })
+        .await
+        .unwrap();
+    let code = created["code"].as_str().unwrap();
+    assert_eq!(
+        created["command"],
+        format!("curl -fsSL {base_url}/pair/{code} | sh")
+    );
+    let get = |path: String| {
+        let url = format!("{base_url}/pair/{path}");
+        async move {
+            let r = reqwest::get(url).await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let pairs = format!("pair --hub \"{base_url}\" --code \"{code}\" --service");
+    for _ in 0..2 {
+        let (status, script) = get(code.to_string()).await;
+        assert_eq!(status, 200);
+        assert!(script.contains(&pairs), "{script}");
+    }
+    let used = reqwest::Client::new()
+        .post(format!("{base_url}/pair/machine"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert!(used.status().is_success());
+    let (_, after) = get(code.to_string()).await;
+    assert!(after.contains("exit 1") && !after.contains("corra-runner"));
+    assert_eq!(get(format!("{code}/runner")).await.0, 401);
+    for _ in 0..10 {
+        get("WRONGONE/runner".into()).await;
+    }
+    assert_eq!(get("WRONGONE/runner".into()).await.0, 429);
+}
+
+#[tokio::test]
 async fn pairing_gives_a_computer_a_project_named_after_it_at_its_home() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, base_url) = serve(dir.path()).await;

@@ -240,6 +240,26 @@ pub fn up() -> Result<()> {
     spawn_detached(&["--local-socket", &socket.to_string_lossy()])
 }
 
+pub fn unpair() -> Result<()> {
+    let p = paths();
+    let gone = |file: &Path| match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", file.display()))
+        }
+        _ => Ok(()),
+    };
+    if p.unit.exists() {
+        systemctl(&["disable", "--now", UNIT])?;
+        gone(&p.unit)?;
+        systemctl(&["daemon-reload"])?;
+    }
+    gone(&default_token_file())?;
+    println!(
+        "This computer no longer runs Corra's runner. Its projects, and ~/.corra with the agents and worktrees, are still here."
+    );
+    Ok(())
+}
+
 pub fn serve_hub(hub: &str, token_file: &Path) -> Result<bool> {
     let socket = paths().socket;
     stop_offline(&socket);

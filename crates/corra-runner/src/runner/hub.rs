@@ -61,7 +61,21 @@ impl Clocks {
     }
 }
 
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the hub doesn't know this machine any more. Pair it again from the hub, or stop its runner with: corra-runner unpair")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+const REFUSED_RETRY: Duration = Duration::from_secs(300);
+
 enum Served {
+    Refused,
     Never,
     Lost,
     Frozen,
@@ -89,7 +103,7 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
     let mut req = url.into_client_request()?;
     req.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse()?);
-    let (ws, _) = tokio::time::timeout(
+    let (ws, _) = match tokio::time::timeout(
         Duration::from_secs(15),
         tokio_tungstenite::connect_async_tls_with_config(
             req,
@@ -103,7 +117,13 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
         ),
     )
     .await
-    .map_err(|_| anyhow!("timed out"))??;
+    .map_err(|_| anyhow!("timed out"))?
+    {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status().as_u16() == 401 => {
+            return Err(Refused.into());
+        }
+        other => other?,
+    };
     Ok(ws)
 }
 
@@ -125,6 +145,7 @@ impl Runner {
                 .offline(connect(&url, &token), inbox, UNREACHABLE)
                 .await;
             match self.session_with(connected, &url, inbox).await {
+                Served::Refused => backoff = REFUSED_RETRY,
                 Served::Never => {}
                 Served::Lost => backoff = self.first_retry,
                 Served::Frozen => {
@@ -146,6 +167,10 @@ impl Runner {
     ) -> Served {
         let ws = match connected {
             Ok(ws) => ws,
+            Err(e) if e.is::<Refused>() => {
+                tracing::warn!("{e}");
+                return Served::Refused;
+            }
             Err(e) => {
                 tracing::warn!("can't reach the hub: {e:#}");
                 return Served::Never;

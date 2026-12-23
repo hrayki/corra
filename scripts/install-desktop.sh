@@ -50,6 +50,9 @@ BIN_DIR="${CORRA_BIN_DIR:-$HOME/.local/bin}"
 TOTAL_STEPS=5
 STEP=0
 
+USERNS_LOCK=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+PROFILE=/etc/apparmor.d/corra-desktop
+
 sha256_file() {
   sha256sum "$1" | awk '{print $1}'
 }
@@ -155,6 +158,11 @@ step "Writing launcher and desktop entry..."
 
 cat > "$BIN_DIR/corra-desktop" <<EOF
 #!/usr/bin/env bash
+if [[ "\$(cat "$USERNS_LOCK" 2>/dev/null)" == 1 && ! -e "$PROFILE" ]]; then
+  why="This system stops Corra from opening until it's allowed. Run the installer again to allow it."
+  echo "\$why" >&2
+  command -v notify-send >/dev/null 2>&1 && notify-send -i corra-desktop Corra "\$why"
+fi
 exec "$INSTALL_DIR/corra-desktop" "\$@"
 EOF
 chmod +x "$BIN_DIR/corra-desktop"
@@ -193,6 +201,26 @@ StartupWMClass=corra-desktop
 EOF
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
+
+APP_BIN="$INSTALL_DIR/electron/electron"
+apparmor_profile() {
+  cat <<EOF
+abi <abi/4.0>,
+include <tunables/global>
+
+profile corra-desktop "$APP_BIN" flags=(unconfined) {
+  userns,
+  include if exists <local/corra-desktop>
+}
+EOF
+}
+if [[ "$(cat "$USERNS_LOCK" 2>/dev/null)" == 1 ]] && ! grep -qF "\"$APP_BIN\"" "$PROFILE" 2>/dev/null; then
+  printf '\nThis system only opens apps like Corra once they are allowed to make their own sandbox.\n'
+  printf 'That takes your password once, to add %s.\n' "$PROFILE"
+  if ! { apparmor_profile | sudo tee "$PROFILE" >/dev/null && sudo apparmor_parser -r "$PROFILE"; }; then
+    printf '%sCorra is installed but cannot open yet.%s Run the installer again when you can use sudo.\n' "$RED" "$RESET" >&2
+  fi
 fi
 
 printf '\n%sInstalled Corra Desktop %s%s\n' "$GREEN$BOLD" "$VERSION" "$RESET"

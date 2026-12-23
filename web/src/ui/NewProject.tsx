@@ -233,7 +233,7 @@ export function NewProject() {
                         add a provider
                       </a>{' '}
                       or{' '}
-                      <a href={href({ kind: 'settings', page: 'machines' })} class={link}>
+                      <a href={href({ kind: 'settings', page: 'machines', pair: true })} class={link}>
                         pair a computer
                       </a>
                       .

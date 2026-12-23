@@ -67,6 +67,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'thread_removed':
     case 'settings':
     case 'picks':
+    case 'logins':
     case 'choices':
     case 'usage':
     case 'sent':
@@ -99,6 +100,7 @@ function scheduleSnapshotSave(immediate = false) {
         providers: state.providers,
         picks: Object.values(state.picks).filter((p): p is NonNullable<typeof p> => !!p),
         harnesses: state.harnesses,
+        logins: state.logins,
         choices: state.choices,
       })
       void saveCachedSnapshot(scope, {

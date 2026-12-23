@@ -220,6 +220,7 @@ impl Runner {
             providers: vec![ProviderInfo::existing()],
             picks: vec![],
             harnesses: HarnessInfo::all(),
+            logins: vec![],
             choices: vec![],
             phone: None,
         }
@@ -983,6 +984,7 @@ impl Runner {
                 | HubToApp::Reply { .. }
                 | HubToApp::Settings { .. }
                 | HubToApp::Picks { .. }
+                | HubToApp::Logins { .. }
                 | HubToApp::Choices { .. }
                 | HubToApp::Project { .. }
                 | HubToApp::ProjectRemoved { .. }

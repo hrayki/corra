@@ -463,6 +463,7 @@ async fn read_sub_frames(
             | HubToApp::ChatgptAuth { .. }
             | HubToApp::Settings { .. }
             | HubToApp::Picks { .. }
+            | HubToApp::Logins { .. }
             | HubToApp::Choices { .. }
             | HubToApp::Notify { .. }
             | HubToApp::SignedOut

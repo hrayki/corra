@@ -1039,6 +1039,8 @@ pub enum HubToApp {
         #[serde(default)]
         harnesses: Vec<crate::HarnessInfo>,
         #[serde(default)]
+        logins: Vec<AgentKind>,
+        #[serde(default)]
         choices: Vec<crate::AgentChoices>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -1049,6 +1051,9 @@ pub enum HubToApp {
     },
     Picks {
         picks: Vec<AgentPick>,
+    },
+    Logins {
+        logins: Vec<AgentKind>,
     },
     Choices {
         choices: Vec<crate::AgentChoices>,

@@ -178,6 +178,8 @@ fn routes() -> Router<AppState> {
         .route("/auth/pair/finish", post(auth::pair_finish))
         .route("/auth/pair/machine", post(auth::pair_machine_start))
         .route("/pair/machine", post(auth::pair_machine_finish))
+        .route("/pair/{code}", get(auth::pair_machine_script))
+        .route("/pair/{code}/runner", get(auth::pair_machine_runner))
         .route("/dist/runner", get(files::runner_binary))
         .route("/dist/runner/sums", get(files::runner_sums))
         .route("/dist/runner/sig", get(files::runner_sig))
