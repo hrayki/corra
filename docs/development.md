@@ -82,6 +82,7 @@ asks, waits until nothing moves, and checks (`checks.ts`):
   a settle or a delete whose own answer was lost may have taken it;
 - no thread works, waits or starts with nothing behind it, and every machine is what the hub says it is;
 - every app, a fresh app and the computer's copy show the same threads and events as the database;
+- a message taken back while its app was without the hub never reaches an agent;
 - an answer to an access card shows once in its thread and its agent hears it once, and no machine that is up holds a key
   file its thread may no longer read, or lacks one it may (`access.ts`);
 - the database is sound, usage matches the turns, and every waiting thread and reminder was heard;

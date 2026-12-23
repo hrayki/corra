@@ -40,6 +40,8 @@ type Lib = {
     takeRestored(thread: string): unknown;
   };
   useConn: (c: null) => void;
+  withdraw: (message: string, edit: boolean) => boolean;
+  waitsForHub: (message: string) => boolean;
 };
 
 function prepare() {
@@ -120,6 +122,8 @@ export class App {
       state: state.state,
       call: transport.call,
       useConn: transport.useConn,
+      withdraw: transport.withdraw,
+      waitsForHub: transport.waitsForHub,
       feed,
     };
     await app.boot();
@@ -283,6 +287,17 @@ export class App {
     const { feed } = this.lib;
     await feed.stopThread(thread);
     return { unsent: [] };
+  }
+
+  holds(thread: string, message: string): boolean {
+    if (!this.desktop) return this.lib.waitsForHub(message);
+    return !!this.state.queues[thread]?.some((q) => q.id === message);
+  }
+
+  async takeBack(thread: string, message: string, edit: boolean) {
+    if (!this.desktop) return this.lib.withdraw(message, edit);
+    await this.call({ op: "unqueue", thread, item: message, send: false });
+    return true;
   }
 
   given(thread: string): string {

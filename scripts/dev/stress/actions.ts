@@ -4,7 +4,7 @@ import { uuid7, type App } from "./app.ts";
 import type { Kind } from "./ledger.ts";
 import type { Random } from "./random.ts";
 import { sleep, why } from "./processes.ts";
-import type { World } from "./world.ts";
+import { until, type World } from "./world.ts";
 import { randomUUID } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import type { InputPart } from "../../../web/src/proto/InputPart.ts";
@@ -338,6 +338,32 @@ const unqueue: Act = async (w, r, app) => {
   return `${sends ? "sent" : "dropped"} a queued message of ${thread.slice(-6)}`;
 };
 
+const takeBack: Act = async (w, r, app, step) => {
+  const t = some(app, r);
+  if (!t || !app.atHub) return "no thread, or no hub to lose";
+  const link = app.desktop ? w.computer.link : app.link;
+  if (link.refuses || link.stalled.size) return "its link is in trouble";
+  link.refuses = true;
+  link.cut();
+  try {
+    await until("the app to lose the hub", 10_000, () => !app.atHub);
+    const n = w.ledger.messages.length;
+    const said = say(w, app, step, t.id, "echo", busy(t)).catch(why);
+    const m = w.ledger.messages[n];
+    await until("the message to wait", 10_000, () => app.holds(t.id, m.id));
+    await sleep(r.int(0, 1500));
+    if (!(await app.takeBack(t.id, m.id, r.chance(0.5))))
+      return `${m.mark} was gone already`;
+    await said;
+    m.accepted = "no";
+    m.refusal = "it was taken back";
+    w.ledger.count(`taken back in a ${app.desktop ? "window" : "browser"}`);
+    return `took back ${m.mark} from ${t.id.slice(-6)}`;
+  } finally {
+    link.heal();
+  }
+};
+
 const children: Act = async (w, r, app, step) => {
   const t = some(app, r);
   if (!t) return "no thread";
@@ -580,6 +606,7 @@ export const ACTIONS: readonly (readonly [number, readonly [string, Act]])[] = [
   [2, ["rewind", rewind]],
   [6, ["answer", answer]],
   [3, ["unqueue", unqueue]],
+  [3, ["take back without the hub", takeBack]],
   [3, ["start threads", children]],
   [1.5, ["thread to thread", relay]],
   [2.5, ["reminder", remind]],
