@@ -621,3 +621,27 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         ThreadStatus::Idle
     );
 }
+
+#[tokio::test]
+async fn an_app_that_goes_silent_without_closing_is_let_go() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let o = super::uploads::offline_computer().await;
+    let mut app = tokio::net::TcpStream::connect(o.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    app.write_all(
+        b"GET /app HTTP/1.1\r\nHost: hub\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+          Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    assert!(app.read_u8().await.is_ok());
+    tokio::time::pause();
+    let let_go = async {
+        let mut heard = [0; 4096];
+        while let Ok(1..) = app.read(&mut heard).await {}
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(300), let_go)
+        .await
+        .expect("the hub kept a connection nobody answers on");
+}

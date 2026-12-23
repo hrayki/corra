@@ -64,6 +64,9 @@ machine's status moves only along its lifecycle (`machine_states_before` in `db.
 status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders, the machine sweep, compaction,
 housekeeping) runs as its own task, so a slow one holds up none of the others. App WebSockets that pass `enc=deflate`
 receive zlib-compressed binary frames for messages of 1 KiB or more, and `ping` replies go ahead of queued data frames.
+The hub pings every connection and lets go of an app or a runner it has heard nothing from for 60 seconds. An app gets
+its snapshot first and every change made since after it, and what it is told about a thread, project or machine last is
+always the newest saved.
 Opening a thread sends at most its last 4 turns capped at 600 events (at least one whole turn), leaves the events of
 folded steps out of the window and sends their ranges and counts in folds, stubs superseded
 `item_started` events (keeping id, parent, kind, tool name and timestamp), defers large tool inputs and outputs

@@ -21,6 +21,7 @@ use crate::auth::AppState;
 use crate::calls::reply;
 use crate::hub::{HubRef, Outbound};
 
+const SILENT_FOR: Duration = Duration::from_secs(60);
 const COMPRESS_FROM: usize = 1024;
 const OFFLOAD_COMPRESS_FROM: usize = 16 * 1024;
 
@@ -106,7 +107,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     }
                     continue;
                 }
-                next = tokio::time::timeout(Duration::from_secs(60), stream.next()) => match next {
+                next = tokio::time::timeout(SILENT_FOR, stream.next()) => match next {
                     Ok(Some(m)) => m,
                     Ok(None) => break,
                     Err(_) => return Err(anyhow!("the runner went silent")),
@@ -459,9 +460,10 @@ async fn app_loop(
                     signed_out = kicked.unwrap_or(false);
                     break;
                 }
-                next = stream.next() => match next {
-                    Some(m) => m,
-                    None => break,
+                next = tokio::time::timeout(SILENT_FOR, stream.next()) => match next {
+                    Ok(Some(m)) => m,
+                    Ok(None) => break,
+                    Err(_) => return Err(anyhow!("the app went silent")),
                 },
             };
             let text = match msg? {
