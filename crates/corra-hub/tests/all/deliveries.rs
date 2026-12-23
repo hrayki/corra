@@ -1230,5 +1230,12 @@ async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
         matches!(&*out, Outbound::All(HubToApp::Thread { thread }) if thread.id == started.id && thread.started_by.is_none())
     });
     assert!(told, "apps still show who started it");
-    assert_eq!(hub.db().latest_change().await.unwrap(), before + 2);
+    let noted: i64 = crate::db_file(dir.path())
+        .query_row(
+            "SELECT n FROM changes WHERE kind = 'thread' AND id = ?1",
+            [started.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(noted > before, "a laptop's copy never hears of it");
 }
