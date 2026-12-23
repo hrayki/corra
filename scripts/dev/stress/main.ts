@@ -283,10 +283,13 @@ async function runAll(a: Args): Promise<number> {
   const failed: string[] = [];
   let [ran, actions, troubles, restarts] = [0, 0, 0, 0];
   const children = new Map<ReturnType<typeof spawn>, string>();
+  let stopped = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, async () => {
+      stopped = true;
+      const states = [...children.values()];
       for (const c of children.keys()) c.kill("SIGKILL");
-      for (const state of children.values()) {
+      for (const state of states) {
         await killAll(() => withEnv(MARK, state));
         console.log(`stopped the seed in ${state}`);
       }
@@ -294,7 +297,7 @@ async function runAll(a: Args): Promise<number> {
       process.exit(130);
     });
   const worker = async () => {
-    for (;;) {
+    while (!stopped) {
       const more = Date.now() - began < a.minutes * 60_000;
       const seed = waiting.shift() ?? (more ? newSeed() : undefined);
       if (!seed) return;
