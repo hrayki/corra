@@ -314,3 +314,27 @@ async fn the_lease_carries_how_often_access_ended_to_the_next_hub() {
     let (held, _) = st.get().await.unwrap().unwrap();
     assert_eq!((held.holder.as_str(), held.access_ends), ("two", 7));
 }
+
+#[tokio::test]
+async fn ended_access_reaches_the_lease_at_once_and_not_at_the_next_renewal() {
+    let st = Arc::new(Bucket::default());
+    let slow = Timing {
+        renew: Duration::from_secs(3600),
+        ..FAST
+    };
+    take(st.as_ref(), "one", slow).await.unwrap();
+    let mut puts = st.puts.subscribe();
+    let kept = st.clone();
+    let keeping = tokio::spawn(async move {
+        let never = AtomicBool::new(false);
+        keep(kept.as_ref(), "one", slow, &never).await
+    });
+    puts.wait_for(|n| *n >= 2).await.unwrap();
+    corra_hub::storage::note_access_ends(9);
+    tokio::time::timeout(Duration::from_secs(5), puts.wait_for(|n| *n >= 3))
+        .await
+        .expect("the lease waited for its next renewal")
+        .unwrap();
+    assert_eq!(st.get().await.unwrap().unwrap().0.access_ends, 9);
+    keeping.abort();
+}

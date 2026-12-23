@@ -107,7 +107,7 @@ pub(super) enum Answerer {
 impl Answerer {
     pub(super) fn cancel(self) {
         let gone = match self {
-            Answerer::Answer(tx) => tx.send(RequestResponse::Cancelled).is_err(),
+            Answerer::Answer(tx) => tx.send(RequestResponse::CANCELLED).is_err(),
             Answerer::Secret(tx) => tx.send(None).is_err(),
         };
         if gone {

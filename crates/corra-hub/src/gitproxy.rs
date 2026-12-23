@@ -313,14 +313,23 @@ async fn handle(
                 .filter(|(_, _, r)| is_guarded(r, &default))
                 .map(|(_, new, r)| describe(new, r))
                 .collect();
-            let key = approval_key(&full, &commands, &default);
+            let asked = approval_key(&full, &commands, &default);
+            let key = match lent_to {
+                Some(t) => crate::hub::access::lent_push(t, &asked),
+                None => asked,
+            };
             if guarded.is_empty() || allowed.as_ref() == Some(&key) || granted(&s, &key).await {
                 break;
+            }
+            if let Some(thread) = lent_to
+                && !lends(&s, thread, &full, true).await?
+            {
+                return Ok(over(&full));
             }
             let shown = serde_json::json!({ "repo": full, "push": guarded });
             let asked = s
                 .hub
-                .push_answer(&key, &default, async {
+                .push_answer(&key, &default, lent_to.map(|_| full.as_str()), async {
                     asking_thread(&s, m.id, &headers)
                         .await
                         .map(|(thread, turn)| (thread, turn, shown))

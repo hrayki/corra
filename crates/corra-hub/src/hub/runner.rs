@@ -228,18 +228,27 @@ impl Hub {
             .await
     }
 
-    pub async fn runner_request_until(
+    pub(super) fn ask_runner(
         &self,
         machine: MachineId,
         body: RunnerRequest,
-        give_up: impl std::future::Future<Output = ()>,
-    ) -> Result<Value> {
+    ) -> Result<(u64, tokio::sync::oneshot::Receiver<Result<Value, String>>)> {
         let id = self.next_id();
         let rx = self.requests.send_runner(id, machine);
         if let Err(e) = self.send_runner(machine, HubMsg::Request { id, body }) {
             self.requests.drop_runner(id);
             return Err(e);
         }
+        Ok((id, rx))
+    }
+
+    pub async fn runner_request_until(
+        &self,
+        machine: MachineId,
+        body: RunnerRequest,
+        give_up: impl std::future::Future<Output = ()>,
+    ) -> Result<Value> {
+        let (id, rx) = self.ask_runner(machine, body)?;
         tokio::select! {
             answer = rx => match answer {
                 Ok(Ok(v)) => Ok(v),
@@ -287,6 +296,12 @@ impl Hub {
             };
         };
         let hub_seq = stored.seq;
+        self.appended(thread, stored).await?;
+        Ok(Some(hub_seq))
+    }
+
+    pub(super) async fn appended(&self, thread: ThreadId, stored: StoredEvent) -> Result<()> {
+        let ts = stored.ts;
         let event = stored.event.clone();
         if let Ok(Some(t)) = self.db.thread(thread).await {
             if let Some(m) = t.machine {
@@ -369,7 +384,7 @@ impl Hub {
         ));
         self.pass_on(thread, &event, drain).await?;
         self.after_turn(thread, &event).await;
-        Ok(Some(hub_seq))
+        Ok(())
     }
 
     async fn pass_on(&self, thread: ThreadId, event: &Event, drain: bool) -> Result<()> {
@@ -638,7 +653,7 @@ impl Hub {
                         now_ms(),
                         Event::RequestResolved {
                             id,
-                            response: RequestResponse::Cancelled,
+                            response: RequestResponse::CANCELLED,
                         },
                     )
                     .await?;
@@ -973,9 +988,6 @@ impl Hub {
         response: RequestResponse,
         shown: Option<AccessAsk>,
     ) -> Result<()> {
-        if let RequestResponse::Ended { .. } = response {
-            bail!("Only Corra says when access ends.");
-        }
         if let Some(id) = RequestId::hub_id(&request) {
             return self.answer_hub(thread, id, response, shown).await;
         }
@@ -1685,7 +1697,7 @@ impl Hub {
                 match serde_json::from_value::<Event>(status) {
                     Ok(status @ Event::Status { .. }) => {
                         let status = serde_json::to_value(status)?;
-                        self.set_live_status(thread, status).await;
+                        self.machine_status(thread, status).await;
                     }
                     Ok(_) | Err(_) => {
                         tracing::warn!(%machine, %thread, "a machine sent a status the hub doesn't know, so it was dropped");

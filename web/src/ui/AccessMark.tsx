@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import KeyRound from 'lucide-solid/icons/key-round'
 import { allowedNow, nameOf } from '../lib/access'
@@ -10,7 +10,9 @@ import { EndNow, FileStays, Things } from './AccessCard'
 
 type Allowed = { request: string; ask: AccessAsk; until: number }
 
-function Row(props: { thread: string; card: Allowed }) {
+const SETTLES_MS = 1000
+
+function Row(props: { thread: string; card: Allowed; moved: boolean }) {
   const [error, setError] = createSignal('')
   return (
     <li class="flex items-center gap-3 border-t border-line px-4 py-3 first:border-t-0">
@@ -22,13 +24,14 @@ function Row(props: { thread: string; card: Allowed }) {
           <div class="mt-1.5 text-[12.5px] text-bad">{error()}</div>
         </Show>
       </div>
-      <EndNow small thread={props.thread} request={props.card.request} ask={props.card.ask} onError={setError} />
+      <EndNow small thread={props.thread} request={props.card.request} ask={props.card.ask} disabled={props.moved} onError={setError} />
     </li>
   )
 }
 
 export function AccessMark(props: { thread: string; class: string }) {
   const allowed = () => allowedNow(state.live[props.thread]?.access)
+  const ids = createMemo(() => allowed().map((c) => c.request))
   const count = () => allowed().reduce((n, c) => n + c.ask.things.length, 0)
   const label = () =>
     `Allowed for now: ${allowed()
@@ -36,6 +39,19 @@ export function AccessMark(props: { thread: string; class: string }) {
       .join(', ')}`
   const [open, setOpen] = createSignal(false)
   const [at, setAt] = createSignal({ right: 0, bottom: 0 })
+  const [moved, setMoved] = createSignal(false)
+  const order = createMemo(() => ids().join())
+  createEffect(
+    on(
+      order,
+      () => {
+        setMoved(true)
+        const settles = setTimeout(() => setMoved(false), SETTLES_MS)
+        onCleanup(() => clearTimeout(settles))
+      },
+      { defer: true },
+    ),
+  )
   let button!: HTMLButtonElement
   const close = () => setOpen(false)
   escapeCloses(open, close)
@@ -87,7 +103,13 @@ export function AccessMark(props: { thread: string; class: string }) {
             class="z-50 overflow-y-auto rounded-xl border border-line text-[13px] shadow-[var(--shadow)]"
           >
             <ul>
-              <For each={allowed()}>{(card) => <Row thread={props.thread} card={card} />}</For>
+              <For each={ids()}>
+                {(id) => (
+                  <Show when={allowed().find((c) => c.request === id)}>
+                    {(card) => <Row thread={props.thread} card={card()} moved={moved()} />}
+                  </Show>
+                )}
+              </For>
             </ul>
           </div>
         </Portal>

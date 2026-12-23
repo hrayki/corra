@@ -89,7 +89,7 @@ fn turns_cut_off_by_a_runner_restart_are_closed_at_startup() {
         .collect();
     assert!(matches!(
         &closing[0],
-        Event::RequestResolved { id, response: RequestResponse::Cancelled } if id == "r1"
+        Event::RequestResolved { id, response: RequestResponse::CANCELLED } if id == "r1"
     ));
     assert!(matches!(&closing[1], Event::Notice { .. }));
     assert!(matches!(

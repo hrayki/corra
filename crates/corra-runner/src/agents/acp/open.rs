@@ -243,7 +243,7 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
             }
             SessionCmd::Interrupt | SessionCmd::Stop => {
                 login.stop().await;
-                give_up_sign_in(ctx, st, request, RequestResponse::Cancelled);
+                give_up_sign_in(ctx, st, request, RequestResponse::CANCELLED);
                 return Ok(false);
             }
             SessionCmd::Send {

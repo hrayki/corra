@@ -356,24 +356,39 @@ paired computer, several on one card, for 1 to 24 hours (2 unless it says). The 
 the project, or not at all. Every thread has the tool but a manager's. The code is `crates/corra-hub/src/access.rs` (the
 tool and its words), `hub/access.rs` (who may use what) and `hub/notes.rs` (what the agent is told).
 
-**Asking.** The hub looks every name up before it asks. A wrong one is refused with at most three close names of the same
-kind, never the name of a private repo. The request waits in `approvals` and holds nothing up: the thread keeps its real
-status, takes messages and turns, settles and compacts as if there were no card, and shows Asks for access only while it
-is idle. The card outlives its turn, a restart and a lost runner. A thread has at most 5 waiting. Asking again for
-something waiting, or allowed for long enough, returns that request; asking for longer opens a new card, and allowing it
-ends the shorter one. After a no, the same things are refused in that thread until the user writes there. A settled or
-trashed thread can't ask, and its cards are cancelled.
+The card is about what no project the agent can reach has. It isn't a wall between projects: an agent in an ordinary
+project can start threads in other ordinary projects without asking, and those threads have their projects' env vars and
+repos. To keep a key from an agent, attach it to no ordinary project.
+
+**Asking.** The hub looks every name up before it asks. A wrong one is refused with at most three close names of the
+same kind, never the name of a private repo. When one of several repos is out of reach, the error doesn't say which, and
+everything else about the request is checked before GitHub is asked, so an error never confirms a guess. The request
+waits in `approvals` and holds nothing up: the thread keeps its real status, takes messages and turns, settles and
+compacts as if there were no card, and shows Asks for access only while it is idle. The card outlives its turn, a
+restart and a lost runner. A thread has at most 5 waiting. Asking again for something waiting, or allowed for about as
+long as asked (a quarter of the hours less, at most half an hour), returns that request; asking for longer opens a new
+card, and allowing it ends the shorter one. A settled or trashed thread can't ask, and its cards are cancelled.
+
+**A no holds.** Refusing a card refuses each thing on it, and End now counts as a no. The hub then cancels every waiting
+card that holds one of those things, and refuses to ask for them again, in the thread that asked and its whole family:
+the thread that started it, the ones it started, and so on up and down. It holds until the user writes in the thread
+they said no in, which lifts it for all, or in the one that asks, which lifts it there. Notes and messages from other
+threads lift nothing. Access that was already allowed to another thread of the family stays until it ends.
 
 **What the card shows is what the hub does.**
 
 - Only an app answers, and with its answer it sends back all the card showed. The hub compares that with the stored
   request and refuses any difference, so an app that can't show the card can't answer it.
+- A press counts only on a card that was in view and still for a second before the press began. This goes for every card
+  that asks for a yes, by pointer or by key: `RequestCard` in `web/src/ui/Requests.tsx` has it from
+  `web/src/lib/still.ts`. The buttons are outlined until then. Always asks once more, naming what is attached to which
+  project.
 - A machine can't draw on it. The hub drops a request or an answer from a machine that carries one of the hub's ids or
   one of its actions, takes only what a machine can know from its status messages, and builds the list of cards from its
-  own database.
+  own database. It passes a thread's status on at most four times a second, the newest last.
 - When an env var's label or variable, or a computer's name, changed since the thread asked, the card is cancelled.
-- The agent's reason is one line with at least one letter, without control, direction or invisible characters, and with
-  every double quote made single, so it can't close the quotation marks the card puts around it.
+- The agent's reason is one line of letters, digits, spaces and everyday punctuation, with an apostrophe only inside a
+  word. Anything else becomes a space, so nothing in it can pass for the quotation marks the card puts around it.
 
 **What is allowed** is a row in `access_grants`, tied to the thread that asked. The hub reads that row, its end and
 whether the thread is settled at every use. Forks and threads the thread starts don't have it.
@@ -382,36 +397,44 @@ whether the thread is settled at every use. Forks and threads the thread starts 
 | --- | --- | --- |
 | Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
 | Repo | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that |
-| Computer | start, message and stop threads there | reach a manager project's threads, follow, settle, or touch files |
+| Computer | start threads there, and message and stop the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
 
 The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
 they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
-the runner is too old or the disk is full, the message says so and another follows when it is. A lent repo's request is
-checked again right before the hub forwards it, and its upload may take 10 minutes. A thread started on a lent computer
-starts in its agent's mode that asks first, whatever the asking thread's mode, and an agent without one is refused. It
-stays when the access ends, as that computer's own.
+the runner is too old or the disk is full, the message says so and another follows when it is. Asking again places it
+again before the hub names it. A lent repo's request is checked again right before the hub forwards it, and its upload
+may take 10 minutes.
+
+A thread started on a lent computer starts in its agent's mode that asks first, whatever the asking thread's mode, and
+an agent without one is refused. For Corra's tools it counts as a visitor there: it can't start, message or stop threads
+on that computer, nor touch their files. It stays when the access ends, but from then on it reaches no other thread
+anywhere, and the asking thread stops hearing from it.
 
 **It ends** when its time is up; when the user presses End now, on the card or behind the key in the thread's top bar;
-when the env var is removed or gets another label or variable (a new value keeps it); when the computer is removed; and
-when the thread is settled, trashed, deleted or rewound. The hub refuses from then on and tells the runner to delete the
-file, also when it was being placed at that moment. A machine that was away gets the list of files that still hold when
-it reconnects, and deletes the others before it takes a message. The runner also deletes a file by itself: it gets the
-time left, not a clock time, and counts it on a clock that runs on during sleep and that nobody can set. After a reboot
-it deletes them all.
+when the env var is removed or gets another label, variable or value, before the new one is saved; when the computer is
+removed, or the one the thread runs on; and when the thread is settled, trashed, deleted or rewound. The hub refuses
+from then on, cancels the pushes and merges to a lent repo that wait for a yes and forgets the yeses it gave, and tells
+the runner to delete the file, also when it was being placed at that moment or the thread has moved to another machine.
+A computer is removed only after it deleted its files or 10 seconds passed. A machine that was away gets the list of
+files that still hold when it reconnects, and deletes the others before it takes a message; one the hub no longer knows
+deletes them all. The runner also deletes a file by itself: it gets the time left, not a clock time, and counts it on a
+clock that runs on during sleep and that nobody can set. After a reboot it deletes them all.
 
 **Always for this project** attaches the env vars and adds the repos as the project page does. A running turn gets the
-env vars in a file until it ends. It isn't offered for a computer, for a repo where the project may change the default
-branch without asking, or when the project has another env var for the variable or another repo of that name.
+env vars in a file until it ends, or until the project loses one of them. It isn't offered for a computer, for a repo
+where the project may change the default branch without asking, or when the project has another env var for the variable
+or another repo of that name.
 
-**Telling the agent.** The answer, what it changes and the note to the agent are one transaction, so after a crash either
-all of it holds or none, and a note that wasn't sent is sent then. An answer wakes an idle thread. That access ended is
-told in the running turn, or else in the next one, and never by a compaction. Stop doesn't hand the hub's notes back as
-the user's text: the next turn hears them. None of these notes reopens a settled thread, and "allowed" is dropped when
-the access is over before it was told.
+**Telling the agent.** An answer or an end, what it changes, the event in the thread and the note to the agent are one
+transaction, so after a crash or a failed write either all of it holds or none, and a note that wasn't sent is sent
+then. An answer wakes an idle thread. That access ended is told in the running turn, or else in the next one, and never
+by a compaction. Stopping a thread or removing its computer doesn't hand the hub's notes back as the user's text: the
+next turn hears them. None of these notes reopens a settled thread, and "allowed" is dropped when the access is over
+before it was told.
 
-**Restoring a backup** could bring ended access back. With a bucket, the lease counts how often access has ended, and a
-hub whose database counted fewer ends all of it when it starts. With a volume the hub can't tell: after restoring one,
-end what is still allowed. No access lasts over 24 hours.
+**Restoring a backup** could bring ended access back. With a bucket, the lease counts how often access has ended and is
+renewed at once when it does, and a hub whose database counted fewer ends all of it when it starts. With a volume the
+hub can't tell: after restoring one, end what is still allowed. No access lasts over 24 hours.
 
 **What this doesn't stop.** It guards against accidents, not against a hijacked agent. An agent can copy a key while it
 has it. On one machine every thread runs as the same user, so any of them, a fork too, can read the file or name another

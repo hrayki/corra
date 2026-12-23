@@ -201,7 +201,7 @@ async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() 
             .await
             .expect("the merge still waits")
             .unwrap(),
-        RequestResponse::Cancelled
+        RequestResponse::CANCELLED
     );
     assert_eq!(
         tokio::time::timeout(soon, secret)

@@ -920,7 +920,7 @@ async fn cancelling_a_question_answers_with_empty_answers() {
     rig.cmds
         .send(SessionCmd::Respond {
             request: request_id,
-            response: RequestResponse::Cancelled,
+            response: RequestResponse::CANCELLED,
         })
         .unwrap();
     rig.until(turn_completed).await;

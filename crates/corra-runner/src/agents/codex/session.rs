@@ -606,7 +606,7 @@ async fn on_interrupt(
     }
     let ids: Vec<String> = st.asks.ids();
     for id in ids {
-        answer(ctx, rpc, st, &id, RequestResponse::Cancelled).await?;
+        answer(ctx, rpc, st, &id, RequestResponse::CANCELLED).await?;
     }
     for (child, turn) in driver.kids.stop_all() {
         interrupt(rpc, driver, child, turn).await?;
@@ -808,7 +808,7 @@ async fn answer(
         }
         (_, RequestResponse::Deny { .. }) => json!({ "decision": "decline" }),
         (_, RequestResponse::Answers { .. }) => json!({ "answers": {} }),
-        (_, RequestResponse::Cancelled | RequestResponse::Ended { .. }) => {
+        (_, RequestResponse::Cancelled { .. }) => {
             json!({ "decision": "cancel" })
         }
     };
@@ -1219,7 +1219,7 @@ async fn on_notification(
             st.asks.resolved(
                 &ctx.out,
                 &id,
-                RequestResponse::Cancelled,
+                RequestResponse::CANCELLED,
                 st.turns.is_open(),
             );
             asks_moved(ctx, rpc, st, driver).await?;

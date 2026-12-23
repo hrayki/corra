@@ -499,7 +499,7 @@ test('an access card stays findable after its turn, out of the work, until the h
   assert.equal(openRequest(v), undefined)
   assert.deepEqual(shape(v.turns[0].entries), ['request', ['build']])
   assert.deepEqual(accessState(card(), ask), { is: 'allowed', until: 10_000 + 7_200_000 })
-  apply(v, ev(20_000, { kind: 'request_resolved', id: 'hub-1', response: { type: 'ended', why: 'user' } }))
+  apply(v, ev(20_000, { kind: 'request_resolved', id: 'hub-1', response: { type: 'cancelled', why: 'user' } }))
   assert.deepEqual(accessState(card(), ask), { is: 'ended', at: 20_000, why: 'user' })
   const cards = [
     { request: 'hub-1', ask },

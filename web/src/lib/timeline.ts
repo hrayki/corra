@@ -339,7 +339,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       for (let i = v.turns.length - 1; i >= 0; i--) {
         const r = [...v.turns[i].entries, ...v.turns[i].after].find((x) => x.type === 'request' && x.request.id === e.id)
         if (r && r.type === 'request') {
-          if (e.response.type === 'ended') {
+          if (e.response.type === 'cancelled' && e.response.why) {
             r.request.response ??= { type: 'cancelled' }
             r.request.ended = { at: e.ts, why: e.response.why }
           } else {

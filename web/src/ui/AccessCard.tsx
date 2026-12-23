@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js'
+import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import KeyRound from 'lucide-solid/icons/key-round'
 import Laptop from 'lucide-solid/icons/laptop'
@@ -22,7 +22,7 @@ function lets(things: AccessThing[]): string {
   const [first] = things
   if (first.kind === 'env') return things.length === 1 ? 'Use its value in commands' : 'Use their values in commands'
   if (first.kind === 'computer')
-    return 'Start, message and stop threads, which run there as you. Threads it starts stay when the access ends.'
+    return 'Start threads there, which run as you and ask before they act, and message or stop those. No other thread there. They stay when the access ends.'
   return first.push
     ? `${REPO_READS} Push branches, which can run workflows with the repo's secrets. The default branch, tags and merges still ask you.`
     : `${REPO_READS} Corra's GitHub account can't push to it.`
@@ -32,11 +32,12 @@ const BECAUSE: Record<AccessEnd, string> = {
   time: 'Its time was up',
   user: 'You ended it',
   thread: 'The thread was settled or rewound',
-  removed: 'It was removed from Corra',
+  removed: 'It, or the computer the thread ran on, was removed from Corra',
   changed: 'It was changed in Corra',
   extended: 'You allowed it for longer',
   fork: 'It stays with the thread this was forked from',
   restored: "The hub's data was restored from a copy",
+  refused: 'You said no to something in it',
 }
 
 function Variable(props: { name: string }) {
@@ -88,7 +89,23 @@ function grouped(things: AccessThing[]): AccessThing[][] {
   return [...new Set(things.map(kind))].map((k) => things.filter((t) => kind(t) === k))
 }
 
-export function AccessQuestion(props: { ask: AccessAsk; sending: boolean; onRespond: (r: RequestResponse) => void }) {
+type Answering = { ask: AccessAsk; sending: boolean; onRespond: (r: RequestResponse) => void }
+
+export function AccessQuestion(props: Answering) {
+  const [forGood, setForGood] = createSignal(false)
+  let always: HTMLDivElement | undefined
+  const back = () => {
+    setForGood(false)
+    always?.querySelector('button')?.focus()
+  }
+  return (
+    <Show when={forGood()} fallback={<ForAWhile {...props} alwaysRef={(el) => (always = el)} onAlways={() => setForGood(true)} />}>
+      <ForGood {...props} onBack={back} />
+    </Show>
+  )
+}
+
+function ForAWhile(props: Answering & { alwaysRef: (el: HTMLDivElement) => void; onAlways: () => void }) {
   return (
     <>
       <div class="text-[14px] font-medium break-words">{props.ask.project} asks for access</div>
@@ -119,12 +136,43 @@ export function AccessQuestion(props: { ask: AccessAsk; sending: boolean; onResp
           Allow for {hoursText(props.ask.hours)}
         </Btn>
         <Show when={props.ask.always}>
-          <Btn class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: true })}>
-            Always for this project
-          </Btn>
+          <div class="contents" ref={props.alwaysRef}>
+            <Btn class="max-md:h-11" disabled={props.sending} onClick={props.onAlways}>
+              Always for this project
+            </Btn>
+          </div>
         </Show>
         <Btn kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
           No
+        </Btn>
+      </div>
+    </>
+  )
+}
+
+function ForGood(props: Answering & { onBack: () => void }) {
+  let heading!: HTMLHeadingElement
+  onMount(() => heading.focus({ preventScroll: true }))
+  const one = () => props.ask.things.length === 1
+  return (
+    <>
+      <h3 ref={heading} tabindex="-1" class="text-[14px] font-medium break-words outline-none">
+        Attach <bdi>{one() ? nameOf(props.ask.things[0]) : `these ${props.ask.things.length}`}</bdi> to <bdi>{props.ask.project}</bdi> for
+        good?
+      </h3>
+      <Show when={!one()}>
+        <Things things={props.ask.things} />
+      </Show>
+      <p class="mt-1.5 text-[13px] text-mute">
+        Every thread of {props.ask.project} can use {one() ? 'it' : 'them'} from now on, until you take {one() ? 'it' : 'them'} off on the
+        project's page.
+      </p>
+      <div class="mt-4 flex flex-wrap gap-2 max-md:flex-col">
+        <Btn kind="primary" class="max-md:h-11" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: true })}>
+          Attach for good
+        </Btn>
+        <Btn kind="ghost" class="max-md:h-11" disabled={props.sending} onClick={props.onBack}>
+          Back
         </Btn>
       </div>
     </>
@@ -153,7 +201,14 @@ function awayMachine(thread: string) {
   return m && m.status !== 'connected' && m.status !== 'destroyed' ? m : undefined
 }
 
-export function EndNow(props: { thread: string; request: string; ask: AccessAsk; small?: boolean; onError: (text: string) => void }) {
+export function EndNow(props: {
+  thread: string
+  request: string
+  ask: AccessAsk
+  small?: boolean
+  disabled?: boolean
+  onError: (text: string) => void
+}) {
   const [ending, setEnding] = createSignal(false)
   const end = () => {
     setEnding(true)
@@ -163,7 +218,7 @@ export function EndNow(props: { thread: string; request: string; ask: AccessAsk;
       .finally(() => setEnding(false))
   }
   return (
-    <Btn small={props.small} class="max-md:h-11" disabled={ending()} onClick={end}>
+    <Btn small={props.small} class="max-md:h-11" disabled={props.disabled || ending()} onClick={end}>
       End now
     </Btn>
   )
@@ -187,8 +242,13 @@ export function FileStays(props: { thread: string; ask: AccessAsk; endedAt?: num
   )
 }
 
-export function AccessAnswer(props: { thread: string; r: RequestView; ask: AccessAsk }) {
+export function AccessAnswer(props: { thread: string; r: RequestView; ask: AccessAsk; justAnswered: boolean }) {
   const [error, setError] = createSignal('')
+  const [fresh, setFresh] = createSignal(props.justAnswered)
+  onMount(() => {
+    const settles = setTimeout(() => setFresh(false), 1000)
+    onCleanup(() => clearTimeout(settles))
+  })
   const state = () => accessState(props.r, props.ask)
   const text = () => says(state(), props.ask.project)
   const holds = () => state().is === 'allowed' || state().is === 'always'
@@ -217,7 +277,7 @@ export function AccessAnswer(props: { thread: string; r: RequestView; ask: Acces
         </Show>
       </div>
       <Show when={state().is === 'allowed'}>
-        <EndNow thread={props.thread} request={props.r.id} ask={props.ask} onError={setError} />
+        <EndNow thread={props.thread} request={props.r.id} ask={props.ask} disabled={fresh()} onError={setError} />
       </Show>
     </div>
   )

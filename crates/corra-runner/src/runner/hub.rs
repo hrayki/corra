@@ -169,6 +169,7 @@ impl Runner {
             Ok(ws) => ws,
             Err(e) if e.is::<Refused>() => {
                 tracing::warn!("{e}");
+                crate::access::keep_only(&crate::access::dir(), &[]);
                 return Served::Refused;
             }
             Err(e) => {
@@ -571,7 +572,6 @@ impl Runner {
                 plan_type,
             } => self.on_agent_token(id, token, error, account_id, plan_type),
             HubMsg::Github { sign_in } => apply_gh(sign_in),
-            HubMsg::EndAccess { file } => crate::access::end(&crate::access::dir(), &file),
             HubMsg::Pulled { items, last, more } => self.on_pulled(items, last, more, out),
             HubMsg::Fetched {
                 thread,
@@ -719,6 +719,10 @@ impl Runner {
                 let now = crate::access::Uptime::now();
                 let given = crate::access::give(&crate::access::dir(), &file, &env, left_ms, &now);
                 reply(out, id, given.map_err(|e| format!("{e:#}")));
+            }
+            RunnerRequest::EndAccess { file } => {
+                crate::access::end(&crate::access::dir(), &file);
+                reply(out, id, Ok(serde_json::json!({})));
             }
             RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
             RunnerRequest::UpdateRunner => self.update_on_request(id, out),

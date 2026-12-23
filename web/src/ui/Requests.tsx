@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
@@ -14,6 +14,7 @@ import { AccessAnswer, AccessQuestion } from './AccessCard'
 import { SignInForm } from './SignInForm'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
+import { answersOnlyWhenStill, type Still } from '../lib/still'
 import { hiddenByTheme, takeOffTheme } from '../lib/theme'
 import { pushToast } from '../lib/toast'
 
@@ -130,6 +131,8 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   let stuck: number | undefined
   onCleanup(() => clearTimeout(stuck))
   let card: HTMLDivElement | undefined
+  let still: Still | undefined
+  const openedHere = pending()
   const tookThemeOff = () => {
     if (!card || !hiddenByTheme(card)) return false
     takeOffTheme()
@@ -148,6 +151,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     })
   }
   onMount(() => {
+    if (card) still = answersOnlyWhenStill(card)
     const looks = setTimeout(() => pending() && tookThemeOff(), SETTLED_MS)
     onCleanup(() => clearTimeout(looks))
   })
@@ -160,15 +164,12 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return false
       if (card !== document.querySelector('[data-approval]')) return false
       const target = e.target instanceof Element ? e.target : null
-      if (e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)) {
-        respond({ type: 'allow', always: false })
-        return true
-      }
-      if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
-        respond({ type: 'deny' })
-        return true
-      }
-      return false
+      const allows = e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)
+      const denies = e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)
+      if (!allows && !denies) return false
+      if (still?.ready()) respond(allows ? { type: 'allow', always: false } : { type: 'deny' })
+      else card?.scrollIntoView({ block: 'nearest' })
+      return true
     },
     { when: allowEscape },
   )
@@ -177,7 +178,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       when={pending()}
       fallback={
         <Show when={access()} fallback={<Answered r={props.r} cwd={props.cwd} />}>
-          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}
+          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} justAnswered={openedHere} />}
         </Show>
       }
     >
@@ -313,6 +314,23 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         </Show>
       </div>
     </Show>
+  )
+}
+
+export function RequestsOutOfView(props: { thread: string; requests: RequestView[] }) {
+  const ids = createMemo(() => props.requests.map((r) => r.id))
+  return (
+    <For each={ids()}>
+      {(id) => (
+        <Show when={props.requests.find((r) => r.id === id)}>
+          {(r) => (
+            <div class="pb-4">
+              <RequestCard thread={props.thread} r={r()} />
+            </div>
+          )}
+        </Show>
+      )}
+    </For>
   )
 }
 

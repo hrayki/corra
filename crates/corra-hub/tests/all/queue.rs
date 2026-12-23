@@ -284,7 +284,7 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
         .iter()
         .position(|e| matches!(
             &e.event,
-            Event::RequestResolved { id, response: RequestResponse::Cancelled } if id == "perm-1"
+            Event::RequestResolved { id, response: RequestResponse::CANCELLED } if id == "perm-1"
         ))
         .expect("the request was left open");
     assert!(matches!(

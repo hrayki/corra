@@ -1507,25 +1507,9 @@ impl Db {
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
-        let mut event = event.clone();
-        self.write(move |tx| {
-            let Some(appended) =
-                corra_core::events::append_event(tx, thread, runner_seq, ts, &event)?
-            else {
-                return Ok(None);
-            };
-            link_blobs(tx, thread, appended.seq, &event)?;
-            hold_images(tx, thread, appended.agent, &event)?;
-            crate::usage_stats::record_usage(tx, thread, appended.seq, ts, &event);
-            index::follow(tx, thread, appended.seq, &event)?;
-            event.explain(appended.agent);
-            anyhow::Ok(Some(StoredEvent {
-                seq: appended.seq,
-                ts,
-                event,
-            }))
-        })
-        .await
+        let event = event.clone();
+        self.write(move |tx| append_in(tx, thread, runner_seq, ts, event))
+            .await
     }
 
     pub async fn insert_imported_events(
@@ -1979,6 +1963,29 @@ impl Db {
 const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb, size_chosen";
 
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup, disk_gb FROM machines";
+
+pub(crate) fn append_in(
+    tx: &mut rusqlite::Transaction,
+    thread: ThreadId,
+    runner_seq: Option<i64>,
+    ts: i64,
+    mut event: Event,
+) -> Result<Option<StoredEvent>> {
+    let Some(appended) = corra_core::events::append_event(tx, thread, runner_seq, ts, &event)?
+    else {
+        return Ok(None);
+    };
+    link_blobs(tx, thread, appended.seq, &event)?;
+    hold_images(tx, thread, appended.agent, &event)?;
+    crate::usage_stats::record_usage(tx, thread, appended.seq, ts, &event);
+    index::follow(tx, thread, appended.seq, &event)?;
+    event.explain(appended.agent);
+    Ok(Some(StoredEvent {
+        seq: appended.seq,
+        ts,
+        event,
+    }))
+}
 
 pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::Result<()> {
     c.execute(

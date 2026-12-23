@@ -116,7 +116,7 @@ async fn an_answer_goes_once_and_only_to_a_request_still_waiting() {
         now_ms(),
         Event::RequestResolved {
             id: "perm-2".into(),
-            response: RequestResponse::Cancelled,
+            response: RequestResponse::CANCELLED,
         },
     )
     .await
@@ -146,7 +146,7 @@ async fn pushes_waiting_on_the_same_yes_share_one_card() {
         .map(|_| {
             let hub = hub.clone();
             tokio::spawn(async move {
-                hub.push_answer("o/r main", "main", async {
+                hub.push_answer("o/r main", "main", None, async {
                     Some((
                         thread,
                         "a".to_string(),

@@ -299,13 +299,20 @@ async fn find_checked(
         );
     }
     let mut approved = hub.approve(t.machine, &p).await?;
+    let own = own_machine(hub, caller).await?;
     for m in approved.machines.clone() {
-        if Some(m) != caller.machine
+        if Some(m) != own
             && let Some(why) = hub.guarded_machine(m).await?
         {
-            if lent && let Some(request) = hub.lends_computer(caller.id, m).await? {
+            if lent && let Some(request) = hub.lends_thread(caller.id, &t).await? {
                 approved.access = Some(request);
                 continue;
+            }
+            if lent && hub.lends_computer(caller.id, m).await?.is_some() {
+                bail!(
+                    "{} isn't a thread you started there, and only manager threads can control the others: {why}",
+                    t.title
+                );
             }
             bail!(
                 "{} runs where only manager threads can control it from another machine: {why}",
@@ -313,7 +320,26 @@ async fn find_checked(
             );
         }
     }
+    if approved.access.is_none() {
+        still_lent(hub, caller).await?;
+    }
     Ok((t, Some(approved)))
+}
+
+async fn own_machine(hub: &HubRef, caller: &Thread) -> Result<Option<MachineId>> {
+    let lent = hub.started_under(caller.id).await?.is_some();
+    Ok(caller.machine.filter(|_| !lent))
+}
+
+async fn still_lent(hub: &HubRef, caller: &Thread) -> Result<()> {
+    if let Some(request) = hub.started_under(caller.id).await?
+        && !hub.access_holds(&request).await?
+    {
+        bail!(
+            "this thread was started with access to its computer that has ended, so it can't reach other threads"
+        );
+    }
+    Ok(())
 }
 
 fn shared_agents(hub: &HubRef) -> Value {
@@ -712,9 +738,10 @@ pub(crate) async fn may_start(
             target.name
         );
     }
+    let own = own_machine(hub, caller).await?;
     let mut access = None;
     for &m in lands_on {
-        if Some(m) != caller.machine
+        if Some(m) != own
             && let Some(why) = hub.guarded_machine(m).await?
         {
             if let Some(request) = hub.lends_computer(caller.id, m).await? {
@@ -723,6 +750,9 @@ pub(crate) async fn may_start(
             }
             bail!("{why}, so only manager threads can start threads there from another machine");
         }
+    }
+    if access.is_none() {
+        still_lent(hub, caller).await?;
     }
     Ok(access)
 }

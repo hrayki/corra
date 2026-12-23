@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -13,13 +13,14 @@ use super::notes::{Note, When};
 use super::requests::RequestId;
 use super::{Hub, Outbound};
 use crate::access::{Told, told};
-use crate::db::{machine_by_id, project_by_id, save_project};
-use corra_core::{Readable, from_json, json, uuid};
+use crate::db::{append_in, machine_by_id, project_by_id, save_project};
+use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 const MAX_WAITING: usize = 5;
 const HOUR_MS: i64 = 3_600_000;
+const SAME_HOURS_MS: i64 = HOUR_MS / 2;
 const ALWAYS_FILE_MS: i64 = 24 * HOUR_MS;
-const OLD_APP: &str = "This app is older than the hub and can't show this request. Reload it.";
+const OLD_APP: &str = "This app is older than the hub and can't show this request. Update Corra Desktop, or reload the page in a browser.";
 
 #[derive(Debug, Clone)]
 pub struct Grant {
@@ -28,8 +29,8 @@ pub struct Grant {
     pub ask: AccessAsk,
     pub always: bool,
     pub until: i64,
-    pub ended: Option<AccessEnd>,
     missed: bool,
+    placed: Option<MachineId>,
 }
 
 pub struct Asked {
@@ -37,9 +38,21 @@ pub struct Asked {
     pub hours_given: bool,
 }
 
-const GRANT: &str = "SELECT g.request, g.thread, g.ask, g.always, g.until, g.ended, g.missed FROM access_grants g JOIN threads t ON t.id = g.thread";
-const LIVE: &str =
-    "g.ended IS NULL AND g.until > ?1 AND t.settled_at IS NULL AND t.hidden_at IS NULL";
+const GRANT: &str = "SELECT g.request, g.thread, g.ask, g.always, g.until, g.missed, g.placed FROM access_grants g JOIN threads t ON t.id = g.thread";
+const LIVE: &str = "g.until > ?1 AND t.settled_at IS NULL AND t.hidden_at IS NULL";
+const WAITING: &str =
+    "SELECT a.id, a.thread, a.input FROM approvals a WHERE a.action = 'access.request'";
+const FAMILY: &str = "WITH RECURSIVE
+   up(id) AS (SELECT ?1 UNION SELECT t.started_by FROM threads t JOIN up ON t.id = up.id WHERE t.started_by IS NOT NULL),
+   family(id) AS (SELECT id FROM up UNION SELECT t.id FROM threads t JOIN family f ON t.started_by = f.id)";
+const NEXT_NTH: &str = "(SELECT 1 + max((SELECT coalesce(max(nth), 0) FROM access_refusals), (SELECT coalesce(max(nth), 0) FROM access_wrote)))";
+const LOST_BY_PROJECT: &str = "g.always = 1 AND EXISTS (
+   SELECT 1 FROM json_each(g.ask, '$.things') x JOIN projects p ON p.id = t.project
+    WHERE CASE json_extract(x.value, '$.kind')
+          WHEN 'env' THEN json_extract(x.value, '$.key') NOT IN (SELECT value FROM json_each(p.env))
+          WHEN 'repo' THEN NOT EXISTS (SELECT 1 FROM json_each(p.repos) r
+                            WHERE lower(json_extract(r.value, '$.github')) = lower(json_extract(x.value, '$.repo')))
+          END)";
 
 const ALLOWED_IN: &str = "SELECT json_extract(q.data, '$.id') FROM events q INDEXED BY events_by_kind
  WHERE q.thread = ?1 AND q.kind = 'request' AND json_extract(q.data, '$.request.action') = ?2
@@ -55,11 +68,8 @@ fn row_grant(r: &rusqlite::Row) -> rusqlite::Result<Grant> {
         ask: from_json(2, r.get(2)?)?,
         always: r.get(3)?,
         until: r.get(4)?,
-        ended: r
-            .get::<_, Option<String>>(5)?
-            .map(|e| from_json(5, e))
-            .transpose()?,
-        missed: r.get(6)?,
+        missed: r.get(5)?,
+        placed: opt_uuid(r.get(6)?),
     })
 }
 
@@ -85,31 +95,209 @@ pub(super) fn is_access(event: &Event) -> bool {
     )
 }
 
+#[derive(Debug, Clone)]
+struct Waiting {
+    request: String,
+    thread: ThreadId,
+    ask: AccessAsk,
+}
+
+fn row_waiting(r: &rusqlite::Row) -> rusqlite::Result<Waiting> {
+    Ok(Waiting {
+        request: r.get(0)?,
+        thread: uuid(r.get(1)?),
+        ask: from_json(2, r.get(2)?)?,
+    })
+}
+
+fn room_for_one_more(waiting: &[Waiting]) -> Result<()> {
+    if waiting.len() >= MAX_WAITING {
+        bail!(
+            "{MAX_WAITING} requests of this thread already wait for the user; carry on without this until they answer"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Happened {
+    events: Vec<(ThreadId, StoredEvent)>,
+    closed: Vec<String>,
+    files: Vec<(MachineId, String)>,
+    threads: BTreeSet<ThreadId>,
+    ended: usize,
+}
+
+impl Happened {
+    fn resolve(
+        &mut self,
+        c: &mut Transaction,
+        thread: ThreadId,
+        id: &str,
+        response: RequestResponse,
+    ) -> Result<()> {
+        c.execute("DELETE FROM approvals WHERE id = ?1", [id])?;
+        let event = Event::RequestResolved {
+            id: id.to_string(),
+            response,
+        };
+        if let Some(stored) = append_in(c, thread, None, now_ms(), event)? {
+            self.events.push((thread, stored));
+        }
+        self.closed.push(id.to_string());
+        self.threads.insert(thread);
+        Ok(())
+    }
+}
+
 fn end(
-    c: &Connection,
+    c: &mut Transaction,
+    h: &mut Happened,
     why: AccessEnd,
     which: &str,
     with: &[&dyn rusqlite::ToSql],
-) -> rusqlite::Result<usize> {
+) -> Result<Vec<Grant>> {
     let ending = c
-        .prepare(&format!("{GRANT} WHERE g.ended IS NULL AND ({which})"))?
+        .prepare(&format!("{GRANT} WHERE {which}"))?
         .query_map(with, row_grant)?
         .readable("the access that ends")?;
     for g in &ending {
-        c.execute(
-            "UPDATE access_grants SET ended = ?2 WHERE request = ?1",
-            params![g.request, json(&why)],
-        )?;
+        c.execute("DELETE FROM access_grants WHERE request = ?1", [&g.request])?;
         c.execute("UPDATE hub SET access_ends = access_ends + 1", [])?;
-        if !g.always && why != AccessEnd::Extended {
+        h.ended += 1;
+        h.threads.insert(g.thread);
+        h.files.extend(g.placed.zip(g.file()));
+        if g.always {
+            continue;
+        }
+        let ended = RequestResponse::Cancelled { why: Some(why) };
+        h.resolve(c, g.thread, &g.request, ended)?;
+        if why != AccessEnd::Extended {
             Note::about_access(g.thread, told(&g.ask, Told::Ended(why))).keep(c, When::NextTurn)?;
+            stop_hearing(c, g)?;
+            close_repo_cards(c, h, g)?;
         }
     }
-    Ok(ending.len())
+    Ok(ending)
+}
+
+fn stop_hearing(c: &Transaction, g: &Grant) -> Result<()> {
+    let started: Vec<ThreadId> = c
+        .prepare("SELECT thread FROM access_threads WHERE request = ?1")?
+        .query_map([&g.request], |r| Ok(uuid(r.get(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for t in started {
+        corra_core::threads::unfollow(c, t, g.thread)?;
+        crate::batch::leave(c, t, g.thread)?;
+    }
+    Ok(())
+}
+
+fn live_in(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<Grant>> {
+    c.prepare(&format!(
+        "{GRANT} WHERE {LIVE} AND g.thread = ?2 ORDER BY g.at"
+    ))?
+    .query_map(params![now_ms(), thread.to_string()], row_grant)?
+    .readable("a thread's access")
+}
+
+pub(super) fn repo_lent(c: &Connection, thread: ThreadId, repo: &str) -> rusqlite::Result<bool> {
+    let lends = |t: &AccessThing| matches!(t, AccessThing::Repo { repo: r, .. } if r.eq_ignore_ascii_case(repo));
+    Ok(live_in(c, thread)?
+        .iter()
+        .any(|g| !g.always && g.ask.things.iter().any(lends)))
+}
+
+fn close_repo_cards(c: &mut Transaction, h: &mut Happened, g: &Grant) -> Result<()> {
+    for thing in &g.ask.things {
+        let AccessThing::Repo { repo, .. } = thing else {
+            continue;
+        };
+        if repo_lent(c, g.thread, repo)? {
+            continue;
+        }
+        let pushes = lent_push(g.thread, &format!("{}|", repo.to_lowercase()));
+        c.execute(
+            "DELETE FROM push_grants WHERE substr(key, 1, length(?1)) = ?1",
+            [&pushes],
+        )?;
+        let cards: Vec<String> = c
+            .prepare(
+                "SELECT id FROM approvals WHERE thread = ?1 AND lower(json_extract(input, '$.lent')) = lower(?2)",
+            )?
+            .query_map([&g.thread.to_string(), repo], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in cards {
+            h.resolve(c, g.thread, &id, RequestResponse::CANCELLED)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn lent_push(thread: ThreadId, key: &str) -> String {
+    format!("{thread}|{key}")
+}
+
+fn close_waiting(
+    c: &mut Transaction,
+    h: &mut Happened,
+    why: Option<AccessEnd>,
+    threads: &str,
+    with: &str,
+) -> Result<()> {
+    let waiting = c
+        .prepare(&format!("{WAITING} AND a.thread IN ({threads})"))?
+        .query_map([with], row_waiting)?
+        .readable("the access threads wait for")?;
+    for w in waiting {
+        h.resolve(c, w.thread, &w.request, RequestResponse::Cancelled { why })?;
+    }
+    Ok(())
+}
+
+fn refuse(
+    c: &mut Transaction,
+    h: &mut Happened,
+    by: ThreadId,
+    things: &[AccessThing],
+) -> Result<()> {
+    c.execute(
+        &format!(
+            "INSERT OR REPLACE INTO access_refusals (thread, thing, nth) SELECT ?1, value, {NEXT_NTH} FROM json_each(?2)"
+        ),
+        [
+            by.to_string(),
+            json(&things.iter().map(AccessThing::id).collect::<Vec<_>>()),
+        ],
+    )?;
+    let waiting = c
+        .prepare(&format!(
+            "{FAMILY} {WAITING} AND a.thread IN (SELECT id FROM family)"
+        ))?
+        .query_map([by.to_string()], row_waiting)?
+        .readable("what a thread and its helpers ask for")?;
+    for w in waiting {
+        let no: Vec<AccessThing> = w
+            .ask
+            .things
+            .iter()
+            .filter(|t| things.iter().any(|n| n.id() == t.id()))
+            .cloned()
+            .collect();
+        if no.is_empty() {
+            continue;
+        }
+        let known = w.thread == by && no.len() == w.ask.things.len();
+        let why = Some(AccessEnd::Refused);
+        h.resolve(c, w.thread, &w.request, RequestResponse::Cancelled { why })?;
+        if !known {
+            Note::about_access(w.thread, told(&w.ask, Told::Closed(&no))).keep(c, When::Now)?;
+        }
+    }
+    Ok(())
 }
 
 struct Decided {
-    answer: RequestResponse,
     project: Option<Project>,
     refused_because: Option<String>,
 }
@@ -196,31 +384,20 @@ fn join_project(c: &Transaction, mut p: Project, ask: &AccessAsk) -> Result<Proj
 }
 
 fn allow(
-    c: &Transaction,
+    c: &mut Transaction,
+    h: &mut Happened,
     request: &str,
     t: &Thread,
     p: Project,
     ask: &AccessAsk,
     always: bool,
-    now: i64,
 ) -> Result<Option<Project>> {
+    let now = now_ms();
     let has_env = ask
         .things
         .iter()
         .any(|t| matches!(t, AccessThing::Env { .. }));
     let project = always.then(|| join_project(c, p, ask)).transpose()?;
-    if !always {
-        let mut replaced = c.prepare(&format!("{GRANT} WHERE {LIVE} AND g.thread = ?2"))?;
-        let replaced = replaced
-            .query_map(params![now, t.id.to_string()], row_grant)?
-            .readable("a thread's access")?;
-        for g in replaced
-            .iter()
-            .filter(|g| !g.always && g.ask.things.iter().all(|t| ask.things.contains(t)))
-        {
-            end(c, AccessEnd::Extended, "g.request = ?1", &[&g.request])?;
-        }
-    }
     let turn_open = corra_core::events::open_turn(c, t.id)?.is_some();
     if !always || (has_env && turn_open) {
         let lasts = if always {
@@ -233,6 +410,17 @@ fn allow(
             params![request, t.id.to_string(), json(ask), always, now, now + lasts],
         )?;
     }
+    if !always {
+        for g in live_in(c, t.id)?.iter().filter(|g| {
+            !g.always && g.request != request && g.ask.things.iter().all(|t| ask.things.contains(t))
+        }) {
+            end(c, h, AccessEnd::Extended, "g.request = ?1", &[&g.request])?;
+            c.execute(
+                "UPDATE access_threads SET request = ?2 WHERE request = ?1",
+                [&g.request, request],
+            )?;
+        }
+    }
     let how = if always { Told::Always } else { Told::Allowed };
     Note {
         request: Some(request.to_string()),
@@ -244,47 +432,38 @@ fn allow(
 }
 
 fn decide(
-    c: &Transaction,
+    c: &mut Transaction,
+    h: &mut Happened,
     request: &str,
     thread: ThreadId,
     ask: &AccessAsk,
     response: RequestResponse,
-    now: i64,
 ) -> Result<Decided> {
+    if c.execute("DELETE FROM approvals WHERE id = ?1", [request])? == 0 {
+        bail!("That request is no longer waiting.");
+    }
     let t = corra_core::threads::thread(c, thread)?.ok_or_else(|| anyhow!("no such thread"))?;
     let p = project_by_id(c, t.project)?.ok_or_else(|| anyhow!("no such project"))?;
-    let changed = changed_since(c, &t, &p, ask)?;
-    let settled = t.settled_at.is_some() || t.hidden_at.is_some();
     let mut out = Decided {
-        answer: response,
         project: None,
         refused_because: None,
     };
-    if let Some(why) = changed {
-        if !settled {
+    if let Some(why) = changed_since(c, &t, &p, ask)? {
+        h.resolve(c, thread, request, RequestResponse::CANCELLED)?;
+        if t.settled_at.is_none() && t.hidden_at.is_none() {
             Note::about_access(thread, told(ask, Told::Changed(&why))).keep(c, When::Now)?;
         }
-        out.answer = RequestResponse::Cancelled;
         out.refused_because = Some(why);
-    } else if let RequestResponse::Allow { always } = out.answer {
-        out.project = allow(c, request, &t, p, ask, always, now)?;
-    } else if let RequestResponse::Deny { .. } = out.answer {
-        for thing in &ask.things {
-            c.execute(
-                "INSERT OR IGNORE INTO access_refusals (thread, thing) VALUES (?1, ?2)",
-                [thread.to_string(), thing.id()],
-            )?;
-        }
+        return Ok(out);
+    }
+    h.resolve(c, thread, request, response.clone())?;
+    if let RequestResponse::Allow { always } = response {
+        out.project = allow(c, h, request, &t, p, ask, always)?;
+    } else if let RequestResponse::Deny { .. } = response {
         Note::about_access(thread, told(ask, Told::Refused)).keep(c, When::Now)?;
+        refuse(c, h, thread, &ask.things)?;
     } else {
         bail!("Allow the request or refuse it.");
-    }
-    let answered = c.execute(
-        "UPDATE approvals SET answer = ?2 WHERE id = ?1 AND answer IS NULL",
-        [request, &json(&out.answer)],
-    )?;
-    if answered == 0 {
-        bail!("That request is no longer waiting.");
     }
     Ok(out)
 }
@@ -306,15 +485,7 @@ impl Hub {
     }
 
     pub async fn live_access(&self, thread: ThreadId) -> Result<Vec<Grant>> {
-        self.db
-            .read(move |c| {
-                c.prepare(&format!(
-                    "{GRANT} WHERE {LIVE} AND g.thread = ?2 ORDER BY g.at"
-                ))?
-                .query_map(params![now_ms(), thread.to_string()], row_grant)?
-                .readable("a thread's access")
-            })
-            .await
+        self.db.read(move |c| live_in(c, thread)).await
     }
 
     async fn lent(&self, thread: ThreadId) -> Result<Vec<(String, AccessThing)>> {
@@ -347,22 +518,46 @@ impl Hub {
         thread: ThreadId,
         computer: MachineId,
     ) -> Result<Option<String>> {
-        let lent = self.lent(thread).await?.into_iter().find(
+        let lending = self.lent(thread).await?.into_iter().rfind(
             |(_, t)| matches!(t, AccessThing::Computer { machine, .. } if *machine == computer),
         );
-        Ok(lent.map(|(request, _)| request))
+        Ok(lending.map(|(request, _)| request))
     }
 
-    pub(super) async fn allowed_at(&self, request: &str) -> Result<Option<i64>> {
-        let request = request.to_string();
+    pub async fn lends_thread(&self, asker: ThreadId, started: &Thread) -> Result<Option<String>> {
+        let Some(request) = self.started_under(started.id).await? else {
+            return Ok(None);
+        };
+        let lent = started.started_by == Some(asker)
+            && self
+                .live_grant(&request)
+                .await?
+                .is_some_and(|g| g.thread == asker);
+        Ok(lent.then_some(request))
+    }
+
+    pub async fn started_under(&self, thread: ThreadId) -> Result<Option<String>> {
         self.db
             .read(move |c| {
                 c.query_row(
-                    "SELECT at FROM access_grants WHERE request = ?1",
-                    [request],
+                    "SELECT request FROM access_threads WHERE thread = ?1",
+                    [thread.to_string()],
                     |r| r.get(0),
                 )
                 .optional()
+            })
+            .await
+    }
+
+    pub async fn note_started_under(&self, thread: ThreadId, request: &str) -> Result<()> {
+        let request = request.to_string();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO access_threads (thread, request) VALUES (?1, ?2)",
+                    [thread.to_string(), request],
+                )
+                .map(drop)
             })
             .await
     }
@@ -386,12 +581,15 @@ impl Hub {
     }
 
     pub(super) async fn access_files(&self, machine: MachineId) -> Result<Vec<String>> {
-        Ok(self
-            .access_on(machine)
-            .await?
-            .iter()
-            .filter_map(Grant::file)
-            .collect())
+        let placed = self
+            .db
+            .read(move |c| {
+                c.prepare(&format!("{GRANT} WHERE {LIVE} AND g.placed = ?2"))?
+                    .query_map(params![now_ms(), machine.to_string()], row_grant)?
+                    .readable("the access files of a machine")
+            })
+            .await?;
+        Ok(placed.iter().filter_map(Grant::file).collect())
     }
 
     async fn access_on(&self, machine: MachineId) -> Result<Vec<Grant>> {
@@ -404,16 +602,12 @@ impl Hub {
             .await
     }
 
-    async fn waiting_access(&self, thread: ThreadId) -> Result<Vec<(String, AccessAsk)>> {
+    async fn waiting_access(&self, thread: ThreadId) -> Result<Vec<Waiting>> {
         self.db
             .read(move |c| {
-                c.prepare(
-                    "SELECT id, input FROM approvals WHERE thread = ?1 AND action = ?2 AND answer IS NULL ORDER BY id",
-                )?
-                .query_map(params![thread.to_string(), ACCESS_REQUEST], |r| {
-                    Ok((r.get(0)?, from_json(1, r.get(1)?)?))
-                })?
-                .readable("the access a thread waits for")
+                c.prepare(&format!("{WAITING} AND a.thread = ?1 ORDER BY a.id"))?
+                    .query_map([thread.to_string()], row_waiting)?
+                    .readable("the access a thread waits for")
             })
             .await
     }
@@ -423,9 +617,9 @@ impl Hub {
             .waiting_access(thread)
             .await?
             .into_iter()
-            .map(|(request, ask)| AccessCard {
-                request,
-                ask,
+            .map(|w| AccessCard {
+                request: w.request,
+                ask: w.ask,
                 until: None,
             });
         let live = self
@@ -456,11 +650,9 @@ impl Hub {
         let asking = self
             .db
             .read(|c| {
-                c.prepare(
-                    "SELECT DISTINCT thread FROM approvals WHERE action = ?1 AND answer IS NULL",
-                )?
-                .query_map([ACCESS_REQUEST], |r| Ok(uuid(r.get(0)?)))?
-                .readable("which threads ask for access")
+                c.prepare("SELECT DISTINCT thread FROM approvals WHERE action = ?1")?
+                    .query_map([ACCESS_REQUEST], |r| Ok(uuid(r.get(0)?)))?
+                    .readable("which threads ask for access")
             })
             .await
             .unwrap_or_else(|e| {
@@ -473,17 +665,34 @@ impl Hub {
             .collect()
     }
 
+    pub async fn user_wrote(&self, thread: ThreadId) -> Result<()> {
+        self.db
+            .write(move |c| {
+                let thread = thread.to_string();
+                c.execute(
+                    &format!("INSERT OR REPLACE INTO access_wrote (thread, nth) SELECT id, {NEXT_NTH} FROM threads WHERE id = ?1"),
+                    [&thread],
+                )?;
+                c.execute("DELETE FROM access_refusals WHERE thread = ?1", [&thread])
+                    .map(drop)
+            })
+            .await
+    }
+
     async fn refused_before(
         &self,
         thread: ThreadId,
         things: &[AccessThing],
     ) -> Result<Vec<String>> {
-        let refused = self
+        let refused: Vec<String> = self
             .db
             .read(move |c| {
-                c.prepare("SELECT thing FROM access_refusals WHERE thread = ?1")?
-                    .query_map([thread.to_string()], |r| r.get(0))?
-                    .readable("what the user refused")
+                c.prepare(&format!(
+                    "{FAMILY} SELECT thing FROM access_refusals WHERE thread IN (SELECT id FROM family)
+                       AND nth > coalesce((SELECT nth FROM access_wrote WHERE thread = ?1), 0)"
+                ))?
+                .query_map([thread.to_string()], |r| r.get(0))?
+                .readable("what the user refused")
             })
             .await?;
         Ok(things
@@ -493,21 +702,7 @@ impl Hub {
             .collect())
     }
 
-    pub async fn user_wrote(&self, thread: ThreadId) -> Result<()> {
-        self.db
-            .write(move |c| {
-                c.execute(
-                    "DELETE FROM access_refusals WHERE thread = ?1",
-                    [thread.to_string()],
-                )
-                .map(drop)
-            })
-            .await
-    }
-
-    pub async fn ask_access(&self, thread: ThreadId, turn: &str, asked: Asked) -> Result<Value> {
-        let Asked { ask, hours_given } = asked;
-        let _one = self.requests.access.lock().await;
+    pub async fn may_ask_for(&self, thread: ThreadId, things: &[AccessThing]) -> Result<()> {
         let t = self
             .db
             .thread(thread)
@@ -518,33 +713,65 @@ impl Hub {
                 "This thread is settled, so it can't ask for access. The user can reopen it by writing in it."
             );
         }
-        let refused = self.refused_before(thread, &ask.things).await?;
+        let holds = |a: &AccessAsk| {
+            things
+                .iter()
+                .all(|t| a.things.iter().any(|h| h.id() == t.id()))
+        };
+        if self
+            .live_access(thread)
+            .await?
+            .iter()
+            .any(|g| holds(&g.ask))
+        {
+            return Ok(());
+        }
+        let refused = self.refused_before(thread, things).await?;
         if !refused.is_empty() {
             bail!(
                 "The user said no to {}. Don't ask again unless they write to you about it.",
                 refused.join(" and ")
             );
         }
-        let now = now_ms();
+        let waiting = self.waiting_access(thread).await?;
+        if waiting.iter().any(|w| holds(&w.ask)) {
+            return Ok(());
+        }
+        room_for_one_more(&waiting)
+    }
+
+    pub async fn ask_access(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        turn: &str,
+        asked: Asked,
+    ) -> Result<Value> {
+        let Asked { ask, hours_given } = asked;
+        let one = self.requests.access.lock().await;
+        self.may_ask_for(thread, &ask.things).await?;
         let lasts = i64::from(ask.hours) * HOUR_MS;
-        if let Some(g) = self.live_access(thread).await?.into_iter().find(|g| {
-            !g.always && g.covers(&ask.things) && (!hours_given || now + lasts <= g.until)
-        }) {
-            return Ok(json!({
-                "request": g.request,
-                "status": "allowed",
-                "time_left": crate::access::minutes((g.until - now) / 60_000),
-                "how": self.how_to_use(&g),
-            }));
+        let enough = now_ms() + lasts - (lasts / 4).min(SAME_HOURS_MS);
+        let live =
+            self.live_access(thread).await?.into_iter().find(|g| {
+                !g.always && g.covers(&ask.things) && (!hours_given || enough <= g.until)
+            });
+        if let Some(g) = live {
+            drop(one);
+            return self.allowed_already(&g).await;
+        }
+        let refused = self.refused_before(thread, &ask.things).await?;
+        if !refused.is_empty() {
+            bail!(
+                "You have {} for a while already, and the user said no to more. Don't ask again unless they write to you about it.",
+                refused.join(" and ")
+            );
         }
         let waiting = self.waiting_access(thread).await?;
         let covers = |w: &AccessAsk| ask.things.iter().all(|t| w.things.contains(t));
-        let request = match waiting.iter().find(|(_, w)| covers(w)) {
-            Some((request, _)) => request.clone(),
-            None if waiting.len() >= MAX_WAITING => bail!(
-                "{MAX_WAITING} requests of this thread already wait for the user; carry on without this until they answer"
-            ),
+        let request = match waiting.iter().find(|w| covers(&w.ask)) {
+            Some(w) => w.request.clone(),
             None => {
+                room_for_one_more(&waiting)?;
                 let turn = if turn.is_empty() {
                     self.db.open_turn(thread).await?.unwrap_or_default()
                 } else {
@@ -573,12 +800,33 @@ impl Hub {
         }))
     }
 
-    fn how_to_use(&self, g: &Grant) -> Vec<String> {
-        crate::access::how_to_use(
-            &g.ask,
-            g.file().as_deref(),
-            self.providers.hub_url.trim_end_matches('/'),
-        )
+    async fn allowed_already(&self, g: &Grant) -> Result<Value> {
+        let placed = match (g.file(), self.machine_of(g.thread).await) {
+            (None, _) => Ok(()),
+            (Some(file), Some(machine)) => {
+                let placed = self.place_file(g, machine, file).await;
+                if placed.is_err() {
+                    self.nudge_update(machine);
+                }
+                self.set_missed(&g.request, placed.is_err()).await?;
+                placed
+            }
+            (Some(_), None) => Err(anyhow!("this thread has no machine")),
+        };
+        if !self.access_holds(&g.request).await? {
+            bail!("This access has just ended.");
+        }
+        Ok(json!({
+            "request": g.request,
+            "status": "allowed",
+            "time_left": crate::access::minutes((g.until - now_ms()) / 60_000),
+            "how": crate::access::how_to_use(
+                &g.ask,
+                g.file().as_deref(),
+                self.providers.hub_url.trim_end_matches('/'),
+                placed.as_ref().map(drop),
+            ),
+        }))
     }
 
     pub(super) async fn answer_access(
@@ -600,27 +848,56 @@ impl Hub {
                 "This card doesn't show what the thread asked for. Reload the app and read it again."
             );
         }
-        let now = now_ms();
-        let key = wire.clone();
-        let decided = self
+        let (decided, happened) = self
             .db
-            .write(move |tx| decide(tx, &key, thread, &ask, response, now))
+            .write(move |tx| {
+                let mut h = Happened::default();
+                let decided = decide(tx, &mut h, &wire, thread, &ask, response)?;
+                Ok::<_, anyhow::Error>((decided, h))
+            })
             .await?;
-        self.resolved(thread, wire.clone(), now, decided.answer)
-            .await?;
-        self.forget_approval(&wire).await;
         drop(one);
         if let Some(p) = &decided.project {
             self.publish_project(p);
             self.reapply_setup(p.id).await;
         }
-        self.close_ended().await;
-        self.publish_access(thread).await;
-        self.send_due_notes(thread).await;
+        self.carry_out(happened).await;
         match decided.refused_because {
             Some(why) => bail!("{why}, so Corra cancelled this request."),
             None => Ok(()),
         }
+    }
+
+    async fn carry_out(self: &Arc<Self>, h: Happened) -> Vec<tokio::task::JoinHandle<()>> {
+        if h.ended > 0 {
+            match self.access_ends().await {
+                Ok(n) => crate::storage::note_access_ends(n),
+                Err(e) => tracing::warn!("couldn't count the access that ended: {e:#}"),
+            }
+        }
+        let files = h
+            .files
+            .into_iter()
+            .filter_map(|(machine, file)| self.end_file(machine, file))
+            .collect();
+        for id in h.closed.iter().filter_map(|id| RequestId::hub_id(id)) {
+            if let Some(waiting) = self.requests.take(id) {
+                waiting.cancel();
+            }
+        }
+        for (thread, stored) in h.events {
+            if let Err(e) = Box::pin(self.appended(thread, stored)).await {
+                tracing::warn!(%thread, "couldn't follow up on access that changed: {e:#}");
+            }
+        }
+        for thread in h.threads {
+            self.publish_access(thread).await;
+            self.send_due_notes(thread).await;
+            if let Err(e) = self.tell_running(thread).await {
+                tracing::warn!(%thread, "couldn't tell the agent about its access: {e:#}");
+            }
+        }
+        files
     }
 
     pub(super) async fn resolved(
@@ -659,9 +936,12 @@ impl Hub {
                 env.push((var.clone(), value));
             }
         }
-        let Some(g) = self.live_grant(&g.request).await? else {
+        let Some(before) = self.place_on(&g.request, machine).await? else {
             return Ok(());
         };
+        if let Some(before) = before.filter(|b| *b != machine) {
+            self.end_file(before, file.clone());
+        }
         let left_ms = u64::try_from(g.until - now_ms()).unwrap_or_default();
         let give = RunnerRequest::GiveAccess {
             file: file.clone(),
@@ -678,9 +958,47 @@ impl Hub {
         given.map(drop)
     }
 
-    fn end_file(&self, machine: MachineId, file: String) {
-        if let Err(e) = self.send_runner(machine, HubMsg::EndAccess { file }) {
-            tracing::debug!(%machine, "the machine deletes the file when it's back: {e:#}");
+    async fn place_on(
+        &self,
+        request: &str,
+        machine: MachineId,
+    ) -> Result<Option<Option<MachineId>>> {
+        let request = request.to_string();
+        self.db
+            .write(move |c| {
+                let live = c
+                    .query_row(
+                        &format!("{GRANT} WHERE {LIVE} AND g.request = ?2"),
+                        params![now_ms(), request],
+                        row_grant,
+                    )
+                    .optional()?;
+                if live.is_some() {
+                    c.execute(
+                        "UPDATE access_grants SET placed = ?2 WHERE request = ?1",
+                        [request, machine.to_string()],
+                    )?;
+                }
+                Ok::<_, rusqlite::Error>(live.map(|g| g.placed))
+            })
+            .await
+    }
+
+    fn end_file(&self, machine: MachineId, file: String) -> Option<tokio::task::JoinHandle<()>> {
+        let hub = self.me()?;
+        match self.ask_runner(machine, RunnerRequest::EndAccess { file }) {
+            Ok((id, deleted)) => Some(tokio::spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(10), deleted)
+                    .await
+                    .is_err()
+                {
+                    hub.requests.drop_runner(id);
+                }
+            })),
+            Err(e) => {
+                tracing::debug!(%machine, "the machine deletes the file when it's back: {e:#}");
+                None
+            }
         }
     }
 
@@ -762,92 +1080,120 @@ impl Hub {
     }
 
     pub async fn end_access(self: &Arc<Self>, thread: ThreadId, request: &str) -> Result<()> {
-        let key = request.to_string();
-        let ended = self
-            .end_where(
+        let request = request.to_string();
+        self.change_access(move |c, h| {
+            let which = "g.request = ?1 AND g.thread = ?2 AND g.always = 0";
+            let ended = end(
+                c,
+                h,
                 AccessEnd::User,
-                "g.request = ?1 AND g.thread = ?2 AND g.always = 0",
-                vec![key, thread.to_string()],
-            )
-            .await?;
-        if ended == 0 {
-            bail!("That access has already ended.");
-        }
-        Ok(())
-    }
-
-    async fn end_where(
-        self: &Arc<Self>,
-        why: AccessEnd,
-        which: &'static str,
-        with: Vec<String>,
-    ) -> Result<usize> {
-        let ended = self
-            .db
-            .write(move |c| {
-                let with: Vec<&dyn rusqlite::ToSql> =
-                    with.iter().map(|w| w as &dyn rusqlite::ToSql).collect();
-                end(c, why, which, &with)
-            })
-            .await?;
-        if ended > 0 {
-            crate::storage::note_access_ends(self.access_ends().await?);
-            self.close_ended().await;
-        }
-        Ok(ended)
-    }
-
-    pub(super) async fn drop_access(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
-        {
-            let _one = self.requests.access.lock().await;
-            for (request, _) in self.waiting_access(thread).await? {
-                if let Some(id) = RequestId::hub_id(&request) {
-                    self.cancel_hub_request(thread, id).await?;
-                }
-            }
-        }
-        self.end_where(AccessEnd::Thread, "g.thread = ?1", vec![thread.to_string()])
-            .await?;
-        self.publish_access(thread).await;
-        Ok(())
-    }
-
-    pub(super) async fn turn_ended_access(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
-        self.end_where(
-            AccessEnd::Thread,
-            "g.always = 1 AND g.thread = ?1",
-            vec![thread.to_string()],
-        )
+                which,
+                &[&request, &thread.to_string()],
+            )?;
+            let Some(g) = ended.first() else {
+                bail!("That access has already ended.");
+            };
+            refuse(c, h, thread, &g.ask.things)
+        })
         .await
         .map(drop)
     }
 
-    pub(super) async fn env_gone(self: &Arc<Self>, key: &str, why: AccessEnd) -> Result<()> {
-        let which = "EXISTS (SELECT 1 FROM json_each(g.ask, '$.things') WHERE json_extract(value, '$.key') = ?1)";
-        self.end_where(why, which, vec![key.to_string()])
+    async fn change_access(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Transaction, &mut Happened) -> Result<()> + Send + 'static,
+    ) -> Result<Vec<tokio::task::JoinHandle<()>>> {
+        let happened = {
+            let _one = self.requests.access.lock().await;
+            self.db
+                .write(move |c| {
+                    let mut h = Happened::default();
+                    change(c, &mut h)?;
+                    Ok::<_, anyhow::Error>(h)
+                })
+                .await?
+        };
+        Ok(self.carry_out(happened).await)
+    }
+
+    pub(super) async fn drop_access(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
+        self.change_access(move |c, h| {
+            let thread = thread.to_string();
+            close_waiting(c, h, None, "?1", &thread)?;
+            end(c, h, AccessEnd::Thread, "g.thread = ?1", &[&thread]).map(drop)
+        })
+        .await
+        .map(drop)
+    }
+
+    pub(super) async fn turn_ended_access(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
+        self.change_access(move |c, h| {
+            let which = "g.always = 1 AND g.thread = ?1";
+            end(c, h, AccessEnd::Thread, which, &[&thread.to_string()]).map(drop)
+        })
+        .await
+        .map(drop)
+    }
+
+    pub(super) async fn change_env(
+        self: &Arc<Self>,
+        key: &str,
+        why: AccessEnd,
+        change: impl FnOnce(&Transaction) -> rusqlite::Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let key = key.to_string();
+        self.change_access(move |c, h| {
+            let which = "EXISTS (SELECT 1 FROM json_each(g.ask, '$.things') WHERE json_extract(value, '$.key') = ?1)";
+            end(c, h, why, which, &[&key])?;
+            Ok(change(c)?)
+        })
+        .await
+        .map(drop)
+    }
+
+    pub(super) async fn drop_lost_access(self: &Arc<Self>) -> Result<()> {
+        self.change_access(|c, h| end(c, h, AccessEnd::Removed, LOST_BY_PROJECT, &[]).map(drop))
             .await
             .map(drop)
     }
 
     pub(crate) async fn computer_gone(self: &Arc<Self>, machine: MachineId) -> Result<()> {
-        let which = "EXISTS (SELECT 1 FROM json_each(g.ask, '$.things') WHERE json_extract(value, '$.machine') = ?1)";
-        self.end_where(AccessEnd::Removed, which, vec![machine.to_string()])
-            .await
-            .map(drop)
+        let deleting = self
+            .change_access(move |c, h| {
+                let machine = machine.to_string();
+                let there = "SELECT id FROM threads WHERE machine = ?1";
+                close_waiting(c, h, Some(AccessEnd::Removed), there, &machine)?;
+                let which = "t.machine = ?1 OR g.placed = ?1 OR EXISTS (SELECT 1 FROM json_each(g.ask, '$.things') WHERE json_extract(value, '$.machine') = ?1)";
+                end(c, h, AccessEnd::Removed, which, &[&machine]).map(drop)
+            })
+            .await?;
+        for deleted in deleting {
+            deleted.await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn rewound_access(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
         let open = self.open_request_ids(thread).await?;
-        for (request, _) in self.waiting_access(thread).await? {
-            if !open.contains(&request) {
-                self.forget_approval(&request).await;
+        for w in self.waiting_access(thread).await? {
+            if !open.contains(&w.request) {
+                self.forget_approval(&w.request).await;
             }
         }
-        self.end_where(AccessEnd::Thread, "g.thread = ?1", vec![thread.to_string()])
-            .await?;
+        self.change_access(move |c, h| {
+            end(
+                c,
+                h,
+                AccessEnd::Thread,
+                "g.thread = ?1",
+                &[&thread.to_string()],
+            )
+            .map(drop)
+        })
+        .await?;
         for id in self.open_request_ids(thread).await? {
             if RequestId::parse(&id).is_hubs() && self.approval(&id).await.is_none() {
-                self.resolved(thread, id, now_ms(), RequestResponse::Cancelled)
+                self.resolved(thread, id, now_ms(), RequestResponse::CANCELLED)
                     .await?;
             }
         }
@@ -872,8 +1218,8 @@ impl Hub {
         }
         let open = self.open_request_ids(fork).await?;
         for id in allowed.into_iter().chain(open) {
-            let why = AccessEnd::Fork;
-            self.resolved(fork, id, now_ms(), RequestResponse::Ended { why })
+            let why = Some(AccessEnd::Fork);
+            self.resolved(fork, id, now_ms(), RequestResponse::Cancelled { why })
                 .await?;
         }
         Ok(())
@@ -895,19 +1241,18 @@ impl Hub {
     }
 
     pub async fn end_due_access(self: &Arc<Self>, now: i64) -> Result<()> {
-        self.end_where(
-            AccessEnd::Time,
-            "g.until <= CAST(?1 AS INTEGER)",
-            vec![now.to_string()],
-        )
+        self.change_access(move |c, h| {
+            end(c, h, AccessEnd::Time, "g.until <= ?1", &[&now]).map(drop)
+        })
         .await?;
+        self.drop_lost_access().await?;
         let closed: BTreeSet<ThreadId> = self
             .db
             .read(|c| {
                 c.prepare(
                     "SELECT t.id FROM threads t WHERE (t.settled_at IS NOT NULL OR t.hidden_at IS NOT NULL)
                        AND (t.id IN (SELECT thread FROM access_grants)
-                         OR t.id IN (SELECT thread FROM approvals WHERE action = ?1 AND answer IS NULL))",
+                         OR t.id IN (SELECT thread FROM approvals WHERE action = ?1))",
                 )?
                 .query_map([ACCESS_REQUEST], |r| Ok(uuid(r.get(0)?)))?
                 .readable("the settled threads with access")
@@ -918,7 +1263,6 @@ impl Hub {
         for thread in closed {
             self.drop_access(thread).await?;
         }
-        self.close_ended().await;
         self.send_all_due_notes().await
     }
 
@@ -935,7 +1279,8 @@ impl Hub {
         tracing::warn!(
             "this database is older than the one the hub wrote last, so all access that was allowed for a while ends"
         );
-        self.end_where(AccessEnd::Restored, "1", vec![]).await?;
+        self.change_access(|c, h| end(c, h, AccessEnd::Restored, "1", &[]).map(drop))
+            .await?;
         self.db
             .write(move |c| {
                 c.execute("UPDATE hub SET access_ends = max(access_ends, ?1)", [seen])
@@ -943,59 +1288,5 @@ impl Hub {
             })
             .await?;
         Ok(true)
-    }
-
-    async fn close_ended(self: &Arc<Self>) {
-        let ended = {
-            let _one = self.requests.access.lock().await;
-            let ended = self
-                .db
-                .read(|c| {
-                    c.prepare(&format!("{GRANT} WHERE g.ended IS NOT NULL ORDER BY g.at"))?
-                        .query_map([], row_grant)?
-                        .readable("the access that ended")
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!("couldn't read which access ended: {e:#}");
-                    vec![]
-                });
-            for g in &ended {
-                if let Err(e) = self.close(g).await {
-                    tracing::warn!(thread = %g.thread, "couldn't close access that ended: {e:#}");
-                }
-            }
-            ended
-        };
-        let threads: BTreeSet<ThreadId> = ended.iter().map(|g| g.thread).collect();
-        for thread in threads {
-            self.publish_access(thread).await;
-            if let Err(e) = self.tell_running(thread).await {
-                tracing::warn!(%thread, "couldn't tell the agent its access ended: {e:#}");
-            }
-        }
-    }
-
-    async fn close(&self, g: &Grant) -> Result<()> {
-        if let (Some(file), Some(m)) = (g.file(), self.machine_of(g.thread).await) {
-            self.end_file(m, file);
-        }
-        if !g.always {
-            let why = g.ended.unwrap_or(AccessEnd::Time);
-            self.resolved(
-                g.thread,
-                g.request.clone(),
-                now_ms(),
-                RequestResponse::Ended { why },
-            )
-            .await?;
-        }
-        let request = g.request.clone();
-        self.db
-            .write(move |c| {
-                c.execute("DELETE FROM access_grants WHERE request = ?1", [request])
-                    .map(drop)
-            })
-            .await
     }
 }

@@ -187,6 +187,8 @@ const inTheme = async (
   }
 }
 
+const answerable = (page: Page) => page.waitForFunction(() => !document.querySelector('[data-request] [data-waits]'))
+
 const wears = (page: Page) => page.evaluate(() => document.documentElement.dataset.themeName)
 
 const hostile = (id: string, css: string, scene?: string, front = false): Packed => {
@@ -304,10 +306,16 @@ test('a theme that covers a request is taken off, at the latest when you answer'
     assert.equal(await redOn(page, page.locator('[data-request][data-safe]')), 0)
   })
   await inTheme('ambush', async (page) => {
-    await page.getByRole('button', { name: 'Allow once' }).click()
+    const allow = page.getByRole('button', { name: 'Allow once' })
+    const pressed = async () => {
+      await allow.hover()
+      await answerable(page)
+      await allow.click()
+    }
+    await pressed()
     await plain(page)
     assert.equal(await page.getByText("The hub isn't connected").count(), 0, 'the covered answer went out')
-    await page.getByRole('button', { name: 'Allow once' }).click()
+    await pressed()
     await page.getByText("The hub isn't connected").waitFor()
   })
 })
@@ -481,6 +489,7 @@ test('Corra and the test themes keep text readable on the pixels behind it', asy
         await page.goto(`${base}tests/themes/proof.html?theme=${theme}&mode=${mode}`)
         await page.locator('.shiki').first().waitFor()
         await page.evaluate(() => document.fonts.ready.then(() => {}))
+        await answerable(page)
         const seen = await textOnScreen(page)
         assert.ok(seen.length >= 5, `${look}: only ${seen.length} texts found`)
         return (await unreadable(page, seen)).map((p) => `${look}: ${p}`)

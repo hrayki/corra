@@ -527,7 +527,7 @@ async fn make_the_schema_fixture() {
     .unwrap();
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     drop(
-        hub.push_answer("fixture-push", "main", async {
+        hub.push_answer("fixture-push", "main", None, async {
             Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
         })
         .await,
@@ -614,12 +614,14 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
-        "UPDATE approvals SET answer = '{\"type\":\"allow\",\"always\":false}' WHERE id IN (SELECT request FROM access_grants)",
+        "DELETE FROM approvals WHERE id IN (SELECT request FROM access_grants)",
         [],
     )
     .unwrap();
     c.execute_batch(
-        "INSERT INTO access_refusals (thread, thing) SELECT thread, 'env:REFUSED' FROM access_grants;
+        "INSERT INTO access_refusals (thread, thing, nth) SELECT thread, 'env:REFUSED', 1 FROM access_grants;
+         INSERT INTO access_wrote (thread, nth) SELECT thread, 2 FROM access_grants;
+         INSERT INTO access_threads (thread, request) SELECT thread, request FROM access_grants;
          INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)
            SELECT 'note-fixture', thread, '[corra] a note', 1764000000000, 0, 0, 'held' FROM access_grants;",
     )
@@ -795,7 +797,7 @@ async fn the_current_fixture_keeps_its_fitted_and_custom_modes() {
 }
 
 #[tokio::test]
-async fn stored_access_still_opens_and_a_card_the_hub_never_closed_shows_its_answer() {
+async fn stored_access_still_opens_beside_a_card_that_waits() {
     let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
     let hub = migrate(dir.path()).await;
     let asker = hub
@@ -810,12 +812,12 @@ async fn stored_access_still_opens_and_a_card_the_hub_never_closed_shows_its_ans
     let live = hub.live_access(asker.id).await.unwrap();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].ask.things[0].named(), "Allowed");
-    let answered = hub
-        .db()
-        .request_resolution(asker.id, &live[0].request)
+    let cards: Vec<String> = hub
+        .asking_access()
         .await
-        .unwrap();
-    assert_eq!(answered, Some(RequestResponse::Allow { always: false }));
-    let open = hub.db().open_requests(asker.id).await.unwrap();
-    assert_eq!(open.len(), 1);
+        .iter()
+        .map(|m| format!("{m:?}"))
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].contains(&asker.id.to_string()), "{cards:?}");
 }

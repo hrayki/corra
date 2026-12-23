@@ -79,4 +79,12 @@ pub enum AccessEnd {
     Extended,
     Fork,
     Restored,
+    Refused,
+}
+
+pub(crate) fn known_end<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<AccessEnd>, D::Error> {
+    let why = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(why.and_then(|w| serde_json::from_value(w).ok()))
 }

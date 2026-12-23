@@ -280,6 +280,25 @@ main
   background-color: var(--sidebar-row-hover);
 }
 
+[data-request] [data-ui='button'] {
+  transition-property: color, background-color, border-color, box-shadow, opacity;
+  transition-duration: 150ms;
+}
+
+[data-request] [data-waits] {
+  background-color: transparent;
+  color: var(--mute);
+  cursor: default;
+}
+
+[data-request] [data-waits].border {
+  border-color: color-mix(in oklab, var(--ink) 16%, transparent);
+}
+
+[data-request] [data-waits].bg-ink {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 16%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion: 0 !important;

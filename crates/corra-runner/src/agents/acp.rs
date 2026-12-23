@@ -1144,7 +1144,7 @@ async fn interrupt_command(
         .await?;
     drop_held(ctx, st);
     for id in st.asks.ids() {
-        answer(ctx, acp, st, &id, RequestResponse::Cancelled).await?;
+        answer(ctx, acp, st, &id, RequestResponse::CANCELLED).await?;
     }
     if st.prompts.is_empty() && st.turns.is_open() {
         finish_turn(ctx, st, TurnOutcome::Interrupted, None);

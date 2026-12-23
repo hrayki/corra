@@ -233,21 +233,25 @@ impl Hub {
                 }
             }
         }
-        if let Some(v) = value {
-            self.secrets.set(&crate::keys::env_value(&key), v).await?;
-        }
-        let was = self.env_meta(&key).await;
-        let another = was.is_some_and(|m| m.label != label || m.var != var);
-        if another {
-            self.env_gone(&key, AccessEnd::Changed).await?;
-        }
+        let name = crate::keys::env_value(&key);
+        let sealed = value.map(|v| self.secrets.seal(v)).transpose()?;
         let row = [key.clone(), label.to_string(), var.to_string()];
-        self.db.write(move |c| {
+        let save = move |c: &rusqlite::Transaction| {
+            if let Some(sealed) = &sealed {
+                crate::secrets::keep(c, &name, sealed)?;
+            }
             c.execute(
                 "INSERT INTO env_vars (key, label, var) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET label = excluded.label, var = excluded.var",
                 row,
             )
-        }).await?;
+            .map(drop)
+        };
+        let was = self.env_meta(&key).await;
+        if value.is_none() && was.is_some_and(|m| m.label == label && m.var == var) {
+            self.db.write(move |c| save(c)).await?;
+        } else {
+            self.change_env(&key, AccessEnd::Changed, save).await?;
+        }
         self.env_secrets()
             .await?
             .into_iter()
@@ -256,12 +260,12 @@ impl Hub {
     }
 
     pub async fn delete_env(self: &std::sync::Arc<Self>, key: &str) -> Result<()> {
-        self.secrets.delete(&crate::keys::env_value(key)).await?;
         let row = key.to_owned();
-        self.db
-            .write(move |c| c.execute("DELETE FROM env_vars WHERE key = ?1", [row]))
-            .await?;
-        self.env_gone(key, AccessEnd::Removed).await?;
+        self.change_env(key, AccessEnd::Removed, move |c| {
+            c.execute("DELETE FROM env_vars WHERE key = ?1", [&row])?;
+            crate::secrets::forget(c, &crate::keys::env_value(&row))
+        })
+        .await?;
         for p in self.db.projects().await? {
             if !p.env.iter().any(|e| e == key) {
                 continue;
@@ -281,7 +285,7 @@ impl Hub {
                 self.publish_project(&p);
             }
         }
-        Ok(())
+        self.drop_lost_access().await
     }
 
     pub async fn resolve_env(&self, refs: &[String], loose: bool) -> Result<Vec<String>> {

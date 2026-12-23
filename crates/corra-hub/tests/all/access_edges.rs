@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use super::access::*;
 
-async fn answers(hub: &HubRef, thread: ThreadId, request: &str) -> Vec<Value> {
+pub(super) async fn answers(hub: &HubRef, thread: ThreadId, request: &str) -> Vec<Value> {
     hub.db()
         .events_after(thread, 0, 1000)
         .await
@@ -24,7 +24,7 @@ async fn answers(hub: &HubRef, thread: ThreadId, request: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn user_says(hub: &HubRef, thread: ThreadId, text: &str) {
+pub(super) async fn user_says(hub: &HubRef, thread: ThreadId, text: &str) {
     let call = json!({
         "op": "send", "thread": thread, "input": [{ "type": "text", "text": text }]
     });
@@ -40,15 +40,15 @@ async fn stop(hub: &HubRef, thread: ThreadId) -> Value {
         .unwrap()
 }
 
-fn yes() -> RequestResponse {
+pub(super) fn yes() -> RequestResponse {
     RequestResponse::Allow { always: false }
 }
 
-fn no() -> RequestResponse {
+pub(super) fn no() -> RequestResponse {
     RequestResponse::Deny { message: None }
 }
 
-async fn quiet(r: &mut Rig) -> Vec<String> {
+pub(super) async fn quiet(r: &mut Rig) -> Vec<String> {
     crate::all_quiet().await;
     let mut prompts = vec![];
     while let Ok(msg) = r.runner.try_recv() {
@@ -142,7 +142,7 @@ async fn a_repo_is_not_offered_for_good_where_the_default_branch_never_asks() {
     assert_eq!(p.repos.len(), 1);
 }
 
-async fn raw(r: &mut Rig) -> HubMsg {
+pub(super) async fn raw(r: &mut Rig) -> HubMsg {
     tokio::time::timeout(std::time::Duration::from_secs(5), r.runner.recv())
         .await
         .expect("the runner heard nothing more")
@@ -161,6 +161,9 @@ async fn access_that_ends_while_files_are_placed_leaves_no_file() {
     let mut ended = false;
     loop {
         let msg = raw(&mut r).await;
+        if let Some(file) = deleted(&msg) {
+            files.retain(|(f, _)| f != file);
+        }
         if let HubMsg::Request { id, body } = msg {
             if let RunnerRequest::GiveAccess { file, .. } = body {
                 files.retain(|(f, _)| *f != file);
@@ -173,8 +176,6 @@ async fn access_that_ends_while_files_are_placed_leaves_no_file() {
             }
             let answer = json!({ "ok": true, "log": "", "title": "" });
             r.hub.resolve_pending(r.cloud, id, Ok(answer));
-        } else if let HubMsg::EndAccess { file } = msg {
-            files.retain(|(f, _)| *f != file);
         } else if let HubMsg::Prompt { input, .. } = msg
             && text_of(&input) == "carry on"
         {
@@ -185,9 +186,9 @@ async fn access_that_ends_while_files_are_placed_leaves_no_file() {
     assert_eq!(files, [], "left on the machine");
 }
 
-type Pushed = Arc<Mutex<usize>>;
+pub(super) type Pushed = Arc<Mutex<usize>>;
 
-async fn fake_git(hub: &HubRef) -> Pushed {
+pub(super) async fn fake_git(hub: &HubRef) -> Pushed {
     let pushed = Pushed::default();
     let count = pushed.clone();
     let app = Router::new().route(
@@ -203,7 +204,7 @@ async fn fake_git(hub: &HubRef) -> Pushed {
     pushed
 }
 
-fn recorded(name: &str) -> Vec<u8> {
+pub(super) fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(format!(
         "{}/tests/pushes/{name}.bin",
         env!("CARGO_MANIFEST_DIR")
@@ -211,9 +212,9 @@ fn recorded(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-struct SlowPush(tokio::net::TcpStream);
+pub(super) struct SlowPush(tokio::net::TcpStream);
 
-async fn slow_push(r: &Rig, body: &[u8]) -> SlowPush {
+pub(super) async fn slow_push(r: &Rig, body: &[u8]) -> SlowPush {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let at = r.url.strip_prefix("http://").unwrap();
     let mut tcp = tokio::net::TcpStream::connect(at).await.unwrap();
@@ -231,7 +232,7 @@ async fn slow_push(r: &Rig, body: &[u8]) -> SlowPush {
 }
 
 impl SlowPush {
-    async fn finish(mut self, body: &[u8]) -> String {
+    pub(super) async fn finish(mut self, body: &[u8]) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         self.0.write_all(body).await.unwrap();
         let mut said = vec![];
@@ -507,7 +508,7 @@ async fn access_ends_when_its_env_var_becomes_another_one() {
     let key = &saved.iter().find(|e| e.var == "CLOUD_TOKEN").unwrap().key;
     let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
     r.hub
-        .save_env(Some(key), "Cloud token", "CLOUD_TOKEN", Some("rotated"))
+        .save_env(Some(key), "Cloud token", "CLOUD_TOKEN", None)
         .await
         .unwrap();
     assert_eq!(r.hub.live_access(r.asker.id).await.unwrap().len(), 1);
@@ -518,7 +519,7 @@ async fn access_ends_when_its_env_var_becomes_another_one() {
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await[1],
-        json!({ "type": "ended", "why": "changed" })
+        json!({ "type": "cancelled", "why": "changed" })
     );
 }
 
@@ -562,7 +563,7 @@ async fn a_fork_hears_that_the_access_stayed_behind() {
     let fork = r.hub.fork_thread(r.asker.id, None).await.unwrap();
     assert_eq!(
         answers(&r.hub, fork.id, &request).await.last().unwrap(),
-        &json!({ "type": "ended", "why": "fork" })
+        &json!({ "type": "cancelled", "why": "fork" })
     );
     turn_starts(&r.hub, fork.id, "f1").await;
     let text = told(&mut r).await;
@@ -596,7 +597,29 @@ async fn a_no_holds_until_the_user_writes_in_the_thread() {
     assert_eq!(again(&r).await.unwrap()["status"], "waiting");
 }
 
-async fn prompt_answering(r: &mut Rig, placed: Result<Value, String>) -> String {
+pub(super) async fn asks_answering(
+    r: &mut Rig,
+    what: Value,
+    placed: Result<Value, String>,
+) -> Value {
+    let mut what = what;
+    what["why"] = json!("deploy");
+    let (hub, asker) = (r.hub.clone(), r.asker.clone());
+    let mut asking =
+        tokio::spawn(async move { call(&hub, &asker, "access.request", what).await.unwrap() });
+    loop {
+        tokio::select! {
+            answer = &mut asking => return answer.unwrap(),
+            msg = r.runner.recv() => if let Some(HubMsg::Request { id, body }) = msg {
+                let give = matches!(body, RunnerRequest::GiveAccess { .. });
+                let answer = if give { placed.clone() } else { Ok(json!({})) };
+                r.hub.resolve_pending(r.cloud, id, answer);
+            },
+        }
+    }
+}
+
+pub(super) async fn prompt_answering(r: &mut Rig, placed: Result<Value, String>) -> String {
     loop {
         let msg = raw(r).await;
         if let HubMsg::Request { id, body } = msg {
@@ -715,15 +738,10 @@ async fn a_waiting_card_leaves_the_thread_as_it_is() {
 
 #[tokio::test]
 async fn asking_for_longer_than_is_left_opens_a_new_card_that_takes_over() {
-    let r = rig().await;
+    let mut r = rig().await;
     let short = lend(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 1 })).await;
-    let still = call(
-        &r.hub,
-        &r.asker,
-        "access.request",
-        json!({ "env": ["CLOUD_TOKEN"], "why": "x" }),
-    );
-    assert_eq!(still.await.unwrap()["status"], "allowed");
+    let still = asks_answering(&mut r, json!({ "env": ["CLOUD_TOKEN"] }), Ok(json!({}))).await;
+    assert_eq!(still["status"], "allowed");
     let long = ask(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 5 })).await;
     assert_ne!(long, short);
     respond(&r.hub, r.asker.id, &long, yes()).await.unwrap();
@@ -743,7 +761,7 @@ async fn removing_a_computer_ends_what_was_allowed_on_it() {
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await[1],
-        json!({ "type": "ended", "why": "removed" })
+        json!({ "type": "cancelled", "why": "removed" })
     );
 }
 
@@ -839,7 +857,7 @@ async fn a_database_from_before_an_end_brings_no_access_back() {
     assert!(hub.live_access(r.asker.id).await.unwrap().is_empty());
     assert_eq!(
         answers(&hub, r.asker.id, &request).await[1],
-        json!({ "type": "ended", "why": "restored" })
+        json!({ "type": "cancelled", "why": "restored" })
     );
     assert!(!hub.end_all_if_behind(ends).await.unwrap());
 }

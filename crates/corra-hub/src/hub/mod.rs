@@ -67,6 +67,14 @@ pub struct MachinePairingCode {
     pub created: Instant,
 }
 
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct StatusPace {
+    last: Option<tokio::time::Instant>,
+    waits: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Background {
     pub agents: u32,
@@ -124,6 +132,8 @@ pub struct Hub {
     http: reqwest::Client,
     provider_http: reqwest::Client,
     live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
+    status_paces: Mutex<HashMap<ThreadId, StatusPace>>,
+    status_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     working: Mutex<HashMap<ThreadId, Background>>,
     requests: requests::Requests,
     quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
@@ -329,6 +339,8 @@ impl Hub {
                 .build()
                 .expect("provider http client"),
             live_status: Mutex::new(HashMap::new()),
+            status_paces: Mutex::default(),
+            status_locks: Mutex::default(),
             working: Mutex::new(HashMap::new()),
             requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
@@ -1257,6 +1269,40 @@ impl Hub {
     }
 
     pub async fn set_live_status(&self, thread: ThreadId, status: Value) {
+        self.keep_live_status(thread, status).await;
+        self.publish_live_status(thread).await;
+    }
+
+    pub(super) async fn machine_status(&self, thread: ThreadId, status: Value) {
+        self.keep_live_status(thread, status).await;
+        let wait = {
+            let mut paces = self.status_paces.lock().unwrap();
+            let pace = paces.entry(thread).or_default();
+            if pace.waits {
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            let next = pace.last.map_or(now, |last| last + STATUS_EVERY);
+            pace.last = Some(next.max(now));
+            pace.waits = next > now;
+            next.saturating_duration_since(now)
+        };
+        if wait.is_zero() {
+            return self.publish_live_status(thread).await;
+        }
+        let Some(hub) = self.me() else {
+            return;
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(pace) = hub.status_paces.lock().unwrap().get_mut(&thread) {
+                pace.waits = false;
+            }
+            hub.publish_live_status(thread).await;
+        });
+    }
+
+    async fn keep_live_status(&self, thread: ThreadId, status: Value) {
         let count = |k: &str| status[k].as_u64().map(|n| n as u32);
         if count("working").is_some() || count("commands").is_some() {
             self.set_background(thread, count("working"), count("commands"))
@@ -1279,10 +1325,10 @@ impl Hub {
                 }
             }
         }
-        self.publish_live_status(thread).await;
     }
 
     pub(super) async fn publish_live_status(&self, thread: ThreadId) {
+        let _in_order = moving::lock_of(&self.status_locks, thread).await;
         let status = self.live_status(thread).await.unwrap_or_default();
         self.publish(Outbound::Thread(
             thread,
@@ -1953,7 +1999,7 @@ mod tests {
     fn resolved() -> Event {
         Event::RequestResolved {
             id: "r".into(),
-            response: RequestResponse::Cancelled,
+            response: RequestResponse::CANCELLED,
         }
     }
 

@@ -14,6 +14,7 @@ impl Hub {
         let taken = self
             .db
             .write(move |tx| -> rusqlite::Result<Vec<(ThreadId, String)>> {
+                crate::hub::notes::hold_waiting_for(tx, machine)?;
                 let taken = tx
                     .prepare("SELECT thread, input FROM queue WHERE waits_for = ?1 ORDER BY seq")?
                     .query_map([machine.to_string()], |r| Ok((uuid(r.get(0)?), r.get(1)?)))?

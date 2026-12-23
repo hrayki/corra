@@ -821,6 +821,7 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     {
         anyhow::bail!("{} isn't a paired machine", m.name);
     }
+    hub.computer_gone(machine).await?;
     retire(
         hub,
         machine,

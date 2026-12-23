@@ -4,10 +4,10 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
-const requests = path.join(web, 'src', 'ui', 'Requests.tsx')
+const ui = path.join(web, 'src', 'ui')
 const recordingTransport = path.join(web, 'tests', 'requests', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
@@ -24,7 +24,7 @@ before(async () => {
       {
         name: 'record-calls',
         enforce: 'pre',
-        resolveId: (source, importer) => (source === '../lib/transport' && importer === requests ? recordingTransport : null),
+        resolveId: (source, importer) => (source === '../lib/transport' && importer?.startsWith(ui) ? recordingTransport : null),
       },
     ],
   })
@@ -42,16 +42,30 @@ after(async () => {
   await server?.close()
 })
 
-async function withPage(run: (page: Page) => Promise<void>) {
-  const context = await browser.newContext()
+async function withPage(run: (page: Page) => Promise<void>, { access = false } = {}) {
+  const context = await browser.newContext(access ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {})
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/requests/index.html`)
+    await page.goto(`${base}tests/requests/index.html${access ? '?access' : ''}`)
     await page.getByRole('button', { name: 'Deny' }).waitFor()
+    await active(page)
     await run(page)
   } finally {
     await context.close()
   }
+}
+
+const active = (page: Page) =>
+  page.waitForFunction(() => {
+    const card = document.querySelector('[data-request]')
+    return !!card && !card.querySelector('[data-waits]')
+  })
+
+const button = (page: Page, name: string) => page.getByRole('button', { name })
+
+async function middle(target: Locator) {
+  const box = (await target.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
 const sent = (page: Page) => page.evaluate(() => (window as unknown as { calls: { response: unknown }[] }).calls.map((c) => c.response))
@@ -63,6 +77,11 @@ async function scrollPane(page: Page, name: string, top: number) {
       el.scrollTop = top
     })
   }, top)
+}
+
+async function tap(page: Page, name: string) {
+  const { x, y } = await middle(button(page, name))
+  await page.touchscreen.tap(x, y)
 }
 
 test('Enter with nothing focused allows once and Escape denies', async () => {
@@ -111,6 +130,106 @@ test('Escape closes a context menu without denying', () =>
     assert.equal(await page.getByRole('menu').count(), 0)
     assert.deepEqual(await sent(page), [])
   }))
+
+test('a second tap never lands on what a new card put under the finger', () =>
+  withPage(
+    async (page) => {
+      const finger = await middle(button(page, 'Allow once'))
+      await page.touchscreen.tap(finger.x, finger.y)
+      await page.evaluate(() => window.showAccess())
+      for (const name of ['Always for this project', 'Allow for 2 hours']) {
+        const there = await middle(button(page, name))
+        await page.evaluate((by) => window.push(document.querySelector('[data-space]')!.clientHeight + by), finger.y - there.y)
+        await page.touchscreen.tap(finger.x, finger.y)
+      }
+      assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+    },
+    { access: true },
+  ))
+
+test('a press that began before the card was still for a while never counts, however long it lasts', () =>
+  withPage(
+    async (page) => {
+      await page.evaluate(() => window.showAccess())
+      const { x, y } = await middle(button(page, 'Allow for 2 hours'))
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await active(page)
+      await page.mouse.up()
+      assert.deepEqual(await sent(page), [])
+      await page.mouse.down()
+      await page.mouse.up()
+      assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+    },
+    { access: true },
+  ))
+
+test('a card that keeps moving, or was just uncovered, takes no answer', () =>
+  withPage(
+    async (page) => {
+      await page.evaluate(() => window.push(310))
+      await button(page, 'Allow once').dispatchEvent('click')
+      assert.deepEqual(await sent(page), [])
+      await active(page)
+      await page.evaluate(() => {
+        const cover = document.createElement('div')
+        cover.style.cssText = 'position:fixed;inset:0;z-index:99'
+        cover.id = 'cover'
+        document.body.append(cover)
+      })
+      await page.waitForSelector('[data-waits]')
+      await page.evaluate(() => document.getElementById('cover')!.remove())
+      await tap(page, 'Allow once')
+      assert.deepEqual(await sent(page), [])
+      await active(page)
+      await tap(page, 'Allow once')
+      assert.equal((await sent(page)).length, 1)
+    },
+    { access: true },
+  ))
+
+test('attaching something for good is asked once more, with a way back', () =>
+  withPage(
+    async (page) => {
+      await page.evaluate(() => window.showAccess())
+      await active(page)
+      await tap(page, 'Always for this project')
+      await page.getByText('Attach Cloud token to acme-shop for good?').waitFor()
+      await tap(page, 'Attach for good')
+      assert.deepEqual(await sent(page), [])
+      await active(page)
+      await tap(page, 'Back')
+      await active(page)
+      await tap(page, 'Always for this project')
+      await active(page)
+      await tap(page, 'Attach for good')
+      assert.deepEqual(await sent(page), [{ type: 'allow', always: true }])
+    },
+    { access: true },
+  ))
+
+test('a flood of statuses leaves End now and a waiting card where they are', () =>
+  withPage(
+    async (page) => {
+      await page.evaluate(() => {
+        window.showAccess()
+        window.flood()
+      })
+      await tap(page, 'Allowed for now')
+      await active(page)
+      await button(page, 'Always for this project').waitFor()
+      await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'End now' && !b.disabled))
+      const { x, y } = await middle(button(page, 'End now'))
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      const told = await page.evaluate(() => window.told)
+      await page.waitForFunction((before) => window.told > before + 5, told)
+      await page.mouse.up()
+      const calls = await page.evaluate(() => (window as unknown as { calls: { op: string; request: string }[] }).calls)
+      assert.deepEqual(calls, [{ op: 'end_access', thread: 't1', request: 'hub-9' }])
+    },
+    { access: true },
+  ))
 
 test('a context menu stays open while another pane scrolls', () =>
   withPage(async (page) => {

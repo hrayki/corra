@@ -2262,22 +2262,30 @@ fn merge_bases(tx: &Transaction) -> Result<()> {
 
 fn access_grants(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
-        "ALTER TABLE approvals ADD COLUMN answer TEXT;
-         CREATE TABLE access_grants (
+        "CREATE TABLE access_grants (
            request TEXT PRIMARY KEY,
            thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
            ask TEXT NOT NULL,
            always INTEGER NOT NULL,
            at INTEGER NOT NULL,
            until INTEGER NOT NULL,
-           ended TEXT,
-           missed INTEGER NOT NULL DEFAULT 0
+           missed INTEGER NOT NULL DEFAULT 0,
+           placed TEXT
          ) WITHOUT ROWID;
          CREATE INDEX access_grants_by_thread ON access_grants(thread);
          CREATE TABLE access_refusals (
            thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
            thing TEXT NOT NULL,
+           nth INTEGER NOT NULL,
            PRIMARY KEY (thread, thing)
+         ) WITHOUT ROWID;
+         CREATE TABLE access_wrote (
+           thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+           nth INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE access_threads (
+           thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+           request TEXT NOT NULL
          ) WITHOUT ROWID;
          CREATE TABLE hub_notes (
            id TEXT PRIMARY KEY,

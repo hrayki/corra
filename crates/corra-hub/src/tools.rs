@@ -473,8 +473,12 @@ async fn merge(
     if lent || !p.allow_main {
         let asked = crate::github::merge_request(hub, &repos, &input).await?;
         let shown = serde_json::to_value(&asked)?;
+        let mut kept = shown.clone();
+        if lent {
+            kept["lent"] = shown["repo"].clone();
+        }
         allowed(
-            hub.ask_with(t.id, turn, action, &shown, shown.clone(), route)
+            hub.ask_with(t.id, turn, action, &shown, kept, route)
                 .await?,
         )?;
         return crate::github::merge_allowed(hub, &repos_of(hub, t, p).await?, &asked).await;

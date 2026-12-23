@@ -162,6 +162,7 @@ impl Hub {
             })
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
+        self.drop_lost_access().await?;
         crate::lifecycle::retire_replaced(self, p.id).await;
         self.publish_project(&p);
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
@@ -587,7 +588,7 @@ impl Hub {
         Ok((p, awake))
     }
 
-    pub async fn remove_repo(&self, project: ProjectId, name: &str) -> Result<Project> {
+    pub async fn remove_repo(self: &Arc<Self>, project: ProjectId, name: &str) -> Result<Project> {
         let gone = name.to_string();
         let (p, removed) = self
             .db
@@ -602,6 +603,7 @@ impl Hub {
         if !removed {
             bail!("no such repo {name}");
         }
+        self.drop_lost_access().await?;
         self.publish_project(&p);
         Ok(p)
     }

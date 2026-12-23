@@ -106,11 +106,14 @@ pub enum Lost {
     Unreachable,
 }
 
+static ENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static ACCESS_ENDS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 const SEEN_ENDS: &str = "CORRA_LEASE_ACCESS_ENDS";
 
 pub fn note_access_ends(n: i64) {
-    ACCESS_ENDS.fetch_max(n, std::sync::atomic::Ordering::SeqCst);
+    if ACCESS_ENDS.fetch_max(n, std::sync::atomic::Ordering::SeqCst) < n {
+        ENDED.notify_one();
+    }
 }
 
 pub fn access_ends_seen() -> Option<i64> {
@@ -204,7 +207,10 @@ pub async fn keep(
         if last_ok.elapsed() >= t.give_up {
             return Some(Lost::Unreachable);
         }
-        tokio::time::sleep(t.renew).await;
+        tokio::select! {
+            () = tokio::time::sleep(t.renew) => {}
+            () = ENDED.notified() => {}
+        }
     }
 }
 

@@ -12,7 +12,7 @@ import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { Pending } from '../lib/model'
 import { accessAsk, openRequest, unanswered, type TurnView } from '../lib/timeline'
-import { RequestCard, askedFor } from './Requests'
+import { RequestsOutOfView, askedFor } from './Requests'
 import { cardsOutOfView } from '../lib/access'
 import { LazyPane } from './controls'
 import { ThreadHeader } from './ThreadHeader'
@@ -462,13 +462,7 @@ export function ThreadPane(props: { id: string }) {
                     )
                   }}
                 </For>
-                <For each={outOfView()}>
-                  {(r) => (
-                    <div class="pb-4">
-                      <RequestCard thread={props.id} r={r} />
-                    </div>
-                  )}
-                </For>
+                <RequestsOutOfView thread={props.id} requests={outOfView()} />
                 <Show when={thread()!.status === 'starting' && !saysDoing()}>
                   <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
                     <span class="size-2 shrink-0 rounded-full bg-accent pulse" />

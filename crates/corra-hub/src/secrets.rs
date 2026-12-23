@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::db::Db;
 
@@ -15,6 +15,19 @@ pub struct Secrets {
     cipher: XChaCha20Poly1305,
     key: [u8; 32],
     db: Db,
+}
+
+pub(crate) fn keep(c: &Connection, name: &str, sealed: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
+        [name, sealed],
+    )
+    .map(drop)
+}
+
+pub(crate) fn forget(c: &Connection, name: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM secrets WHERE name = ?1", [name])
+        .map(drop)
 }
 
 impl Secrets {
@@ -84,7 +97,7 @@ impl Secrets {
         }
     }
 
-    pub async fn set(&self, name: &str, value: &str) -> Result<()> {
+    pub(crate) fn seal(&self, value: &str) -> Result<String> {
         use rand::RngExt;
         let mut nonce = [0u8; 24];
         rand::rng().fill(&mut nonce);
@@ -92,17 +105,17 @@ impl Secrets {
             .cipher
             .encrypt(&XNonce::from(nonce), value.as_bytes())
             .map_err(|_| anyhow!("encryption failed"))?;
-        let sealed = format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct));
+        Ok(format!(
+            "{}.{}",
+            STANDARD.encode(nonce),
+            STANDARD.encode(ct)
+        ))
+    }
+
+    pub async fn set(&self, name: &str, value: &str) -> Result<()> {
+        let sealed = self.seal(value)?;
         let name = name.to_string();
-        self.db
-            .write(move |c| {
-                c.execute(
-                    "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
-                    [name, sealed],
-                )
-                .map(|_| ())
-            })
-            .await
+        self.db.write(move |c| keep(c, &name, &sealed)).await
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<String>> {
@@ -133,12 +146,7 @@ impl Secrets {
 
     pub async fn delete(&self, name: &str) -> Result<()> {
         let name = name.to_string();
-        self.db
-            .write(move |c| {
-                c.execute("DELETE FROM secrets WHERE name = ?1", [name])
-                    .map(|_| ())
-            })
-            .await
+        self.db.write(move |c| forget(c, &name)).await
     }
 
     pub async fn names(&self) -> Result<Vec<String>> {

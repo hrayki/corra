@@ -150,7 +150,7 @@ async fn declining_or_an_old_apps_allow_gives_the_agent_nothing() {
     assert!(matches!(
         last.event,
         Event::RequestResolved {
-            response: RequestResponse::Cancelled,
+            response: RequestResponse::CANCELLED,
             ..
         }
     ));

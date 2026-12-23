@@ -28,6 +28,8 @@ async fn repo(Path((owner, name)): Path<(String, String)>) -> Result<Json<Value>
             "private": full != "acme/docs",
             "permissions": { "pull": true, "push": full != "acme/docs" }
         })))
+    } else if full == "acme/blocked" {
+        Err(StatusCode::FORBIDDEN)
     } else {
         Err(StatusCode::NOT_FOUND)
     }
@@ -362,14 +364,25 @@ pub(super) async fn next(
         if matches!(
             msg,
             HubMsg::Prompt { .. }
-                | HubMsg::EndAccess { .. }
                 | HubMsg::Request {
-                    body: RunnerRequest::GiveAccess { .. },
+                    body: RunnerRequest::GiveAccess { .. } | RunnerRequest::EndAccess { .. },
                     ..
                 }
         ) {
             return msg;
         }
+    }
+}
+
+pub(super) fn deleted(msg: &HubMsg) -> Option<&str> {
+    if let HubMsg::Request {
+        body: RunnerRequest::EndAccess { file },
+        ..
+    } = msg
+    {
+        Some(file)
+    } else {
+        None
     }
 }
 
@@ -451,14 +464,13 @@ async fn allowed_env_vars_reach_the_running_turn_and_go_when_the_user_ends_them(
     let left = r.hub.live_access(r.asker.id).await.unwrap()[0].until - now_ms();
     assert!((3 * 3_600_000 - 60_000..=3 * 3_600_000).contains(&left));
 
-    let again = call(
-        &r.hub,
-        &r.asker,
-        "access.request",
-        json!({ "env": ["CLOUD_TOKEN"], "why": "more" }),
-    )
-    .await
-    .unwrap();
+    let (hub, asker) = (r.hub.clone(), r.asker.clone());
+    let again = tokio::spawn(async move {
+        let what = json!({ "env": ["CLOUD_TOKEN"], "why": "more" });
+        call(&hub, &asker, "access.request", what).await.unwrap()
+    });
+    assert_eq!(given(&mut r).await.0, file);
+    let again = again.await.unwrap();
     assert_eq!(again["status"], "allowed");
     assert!(!again.to_string().contains(VALUE));
 
@@ -473,14 +485,14 @@ async fn allowed_env_vars_reach_the_running_turn_and_go_when_the_user_ends_them(
 
     end_now(&r, &request).await.unwrap();
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
-    assert!(matches!(heard(&mut r).await, HubMsg::EndAccess { file: gone } if gone == file));
+    assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
     assert!(told(&mut r).await.contains("has ended: the user ended it"));
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await,
         [
             RequestResponse::Allow { always: false },
-            RequestResponse::Ended {
-                why: AccessEnd::User
+            RequestResponse::Cancelled {
+                why: Some(AccessEnd::User)
             }
         ]
     );
@@ -582,10 +594,10 @@ async fn nothing_but_the_user_in_the_asking_thread_answers() {
             .is_err()
     );
     for wrong in [
-        RequestResponse::Cancelled,
+        RequestResponse::CANCELLED,
         RequestResponse::Answers { answers: vec![] },
-        RequestResponse::Ended {
-            why: AccessEnd::User,
+        RequestResponse::Cancelled {
+            why: Some(AccessEnd::User),
         },
     ] {
         assert!(respond(&r.hub, r.asker.id, &request, wrong).await.is_err());
@@ -704,7 +716,7 @@ async fn what_changed_since_the_card_was_shown_is_not_allowed() {
         assert!(why.contains("changed or removed"), "{why}");
         assert_eq!(
             answers(&r.hub, r.asker.id, &request).await,
-            [RequestResponse::Cancelled]
+            [RequestResponse::CANCELLED]
         );
     }
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
@@ -796,8 +808,8 @@ async fn a_lent_repo_is_the_asking_threads_alone_until_it_ends() {
     assert!(r.hub.lent_repos(fork.id).await.unwrap().is_empty());
     assert_eq!(
         answers(&r.hub, fork.id, &request).await.last(),
-        Some(&RequestResponse::Ended {
-            why: AccessEnd::Fork
+        Some(&RequestResponse::Cancelled {
+            why: Some(AccessEnd::Fork)
         })
     );
     assert!(
@@ -824,8 +836,8 @@ async fn a_lent_repo_is_the_asking_threads_alone_until_it_ends() {
     r.hub.end_due_access(now_ms()).await.unwrap();
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await.last(),
-        Some(&RequestResponse::Ended {
-            why: AccessEnd::Time
+        Some(&RequestResponse::Cancelled {
+            why: Some(AccessEnd::Time)
         })
     );
 }
@@ -870,17 +882,12 @@ async fn the_default_branch_and_merges_of_a_lent_repo_ask_even_where_the_project
     let pushing = push(&r, &token, main);
     let push_card = card(&r.hub, r.asker.id, "git.push").await;
     end_now(&r, &request).await.unwrap();
-    respond(&r.hub, r.asker.id, &merge_card, yes.clone())
-        .await
-        .unwrap();
-    respond(&r.hub, r.asker.id, &push_card, yes).await.unwrap();
-    assert!(reads(merge.await.unwrap()).contains("isn't one of this project's repos"));
-    assert!(
-        pushing
-            .await
-            .unwrap()
-            .contains("access to acme/api has ended")
-    );
+    for closed in [&merge_card, &push_card] {
+        let late = respond(&r.hub, r.asker.id, closed, yes.clone()).await;
+        assert!(late.is_err());
+    }
+    assert!(reads(merge.await.unwrap()).contains("cancelled"));
+    assert!(pushing.await.unwrap().contains("cancelled"));
     assert_eq!(r.merged.lock().unwrap().len(), 1);
 }
 
@@ -917,24 +924,31 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
     let request = lend(&r, json!({ "computers": ["Laptop"] })).await;
     told(&mut r).await;
 
-    call(&r.hub, &r.asker, "threads.send", to(&local))
+    let made = call(&r.hub, &r.asker, "threads.start", start.clone())
         .await
         .unwrap();
-    let HubMsg::Prompt { input, .. } = next(&r.hub, laptop.id, &mut on_laptop).await else {
-        panic!("the message never reached the laptop");
-    };
-    assert_eq!(text_of(&input), "hi");
-    call(&r.hub, &r.asker, "threads.start", start.clone())
+    let id = made["threads"][0]["thread"].as_str().unwrap();
+    let ours = r.hub.db().thread(id.parse().unwrap()).await.unwrap();
+    let ours = ours.unwrap();
+    for words in ["look around", "hi"] {
+        let HubMsg::Prompt {
+            input, delivery, ..
+        } = next(&r.hub, laptop.id, &mut on_laptop).await
+        else {
+            panic!("the message never reached the laptop");
+        };
+        assert_eq!(text_of(&input), words);
+        r.hub.took(&delivery).await;
+        if words == "look around" {
+            turn_starts(&r.hub, ours.id, "o1").await;
+            call(&r.hub, &r.asker, "threads.send", to(&ours))
+                .await
+                .unwrap();
+        }
+    }
+    call(&r.hub, &r.asker, "threads.stop", to(&ours))
         .await
         .unwrap();
-    call(
-        &r.hub,
-        &r.asker,
-        "threads.stop",
-        json!({ "thread": local.id.to_string() }),
-    )
-    .await
-    .unwrap();
 
     let on_ops = json!({ "project": "ops", "on": "laptop", "prompt": "x" });
     for (from, action, input) in [
@@ -942,6 +956,12 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         (&r.asker, "threads.settle", to(&local)),
         (&r.asker, "files.list", to(&local)),
         (&r.asker, "files.fetch", to(&local)),
+        (&r.asker, "threads.send", to(&local)),
+        (&r.asker, "threads.stop", to(&local)),
+        (&ours, "threads.send", to(&local)),
+        (&ours, "threads.stop", to(&local)),
+        (&ours, "threads.start", start.clone()),
+        (&ours, "files.list", to(&local)),
         (&r.asker, "threads.send", to(&managed)),
         (&r.asker, "threads.stop", to(&managed)),
         (&r.asker, "threads.start", on_ops),
@@ -953,14 +973,14 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
     }
 
     r.hub.detach_runner(laptop.id);
-    let sent = call(&r.hub, &r.asker, "threads.send", to(&local))
+    let sent = call(&r.hub, &r.asker, "threads.send", to(&ours))
         .await
         .unwrap();
     assert_eq!(sent["waits_for"], "laptop");
     end_now(&r, &request).await.unwrap();
     for (action, input) in [
-        ("threads.send", to(&local)),
-        ("threads.stop", to(&local)),
+        ("threads.send", to(&ours)),
+        ("threads.stop", to(&ours)),
         ("threads.start", start),
     ] {
         let refused = call(&r.hub, &r.asker, action, input).await;
@@ -973,7 +993,7 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         .unwrap();
     let hub = r.hub.clone();
     let not_sent = || async {
-        let events = hub.db().events_after(local.id, 0, 1000).await.unwrap();
+        let events = hub.db().events_after(ours.id, 0, 1000).await.unwrap();
         events.iter().any(|e| {
             matches!(&e.event, Event::Notice { text, .. } if text.contains("the access another thread sent this with has ended"))
         })
@@ -1010,7 +1030,7 @@ async fn always_joins_the_project_and_the_running_turn_gets_it_until_it_ends() {
     assert!(r.hub.lent_repos(r.asker.id).await.unwrap().is_empty());
 
     turn_ends(&r.hub, r.asker.id, "t1").await;
-    assert!(matches!(heard(&mut r).await, HubMsg::EndAccess { file: gone } if gone == file));
+    assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await,
         [RequestResponse::Allow { always: true }]
@@ -1033,9 +1053,7 @@ async fn settling_trashing_or_rewinding_the_thread_ends_what_it_was_allowed() {
             let asker = r.asker.id;
             let rewinding =
                 tokio::spawn(async move { hub.rewind_thread(asker, "t2".into()).await });
-            assert!(
-                matches!(heard(&mut r).await, HubMsg::EndAccess { file: gone } if gone == file)
-            );
+            assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
             rewinding.await.unwrap().unwrap();
         } else {
             let change = ThreadChange {
@@ -1044,13 +1062,11 @@ async fn settling_trashing_or_rewinding_the_thread_ends_what_it_was_allowed() {
                 ..Default::default()
             };
             r.hub.change_thread(r.asker.id, change).await.unwrap();
-            assert!(
-                matches!(heard(&mut r).await, HubMsg::EndAccess { file: gone } if gone == file)
-            );
+            assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
             assert_eq!(
                 answers(&r.hub, r.asker.id, &request).await.last(),
-                Some(&RequestResponse::Ended {
-                    why: AccessEnd::Thread
+                Some(&RequestResponse::Cancelled {
+                    why: Some(AccessEnd::Thread)
                 })
             );
         }

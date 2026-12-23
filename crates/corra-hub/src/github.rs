@@ -752,11 +752,16 @@ pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
             None,
         )
         .await?;
-    if r.status() == reqwest::StatusCode::NOT_FOUND {
+    if matches!(
+        r.status(),
+        reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::FORBIDDEN
+            | reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+    ) {
         return Ok(None);
     }
     if !r.status().is_success() {
-        bail!("GitHub answered {} for {name}", r.status());
+        bail!("GitHub answered {}", r.status());
     }
     let found: Value = r.json().await?;
     Ok(found["full_name"].as_str().map(|repo| Reachable {

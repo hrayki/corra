@@ -88,6 +88,18 @@ pub(super) fn hold(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     .map(|n| n > 0)
 }
 
+pub(crate) fn hold_waiting_for(c: &Connection, machine: MachineId) -> rusqlite::Result<()> {
+    let ids: Vec<String> = c
+        .prepare("SELECT q.id FROM queue q JOIN hub_notes n ON n.id = q.id WHERE q.waits_for = ?1")?
+        .query_map([machine.to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids {
+        c.execute("DELETE FROM queue WHERE id = ?1", [&id])?;
+        hold(c, &id)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn thread_settled(c: &Connection, thread: ThreadId) -> rusqlite::Result<()> {
     c.execute(
         "DELETE FROM hub_notes WHERE thread = ?1 AND reopens = 1",

@@ -24,7 +24,6 @@ pub struct Approval {
     pub action: String,
     pub input: Value,
     pub call: Option<u64>,
-    answer: Option<RequestResponse>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,16 +53,12 @@ fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
             action: r.get(4)?,
             input: from_json(5, r.get(5)?)?,
             call: r.get::<_, Option<i64>>(6)?.map(|c| c as u64),
-            answer: r
-                .get::<_, Option<String>>(7)?
-                .map(|a| from_json(7, a))
-                .transpose()?,
         },
     ))
 }
 
 const APPROVAL_COLUMNS: &str =
-    "SELECT id, thread, machine, turn, action, input, call, answer FROM approvals";
+    "SELECT id, thread, machine, turn, action, input, call FROM approvals";
 
 impl Hub {
     pub async fn approval(&self, id: &str) -> Option<Approval> {
@@ -72,7 +67,7 @@ impl Hub {
             .db
             .read(move |c| {
                 c.query_row(
-                    &format!("{APPROVAL_COLUMNS} WHERE id = ?1 AND answer IS NULL"),
+                    &format!("{APPROVAL_COLUMNS} WHERE id = ?1"),
                     [key],
                     row_approval,
                 )
@@ -138,10 +133,14 @@ impl Hub {
             action: action.to_string(),
             input,
             call: route.map(|r| r.id),
-            answer: None,
         };
         let key = wire.clone();
         self.db.write(move |c| {
+            if let Some(repo) = a.input["lent"].as_str()
+                && !super::access::repo_lent(c, a.thread, repo)?
+            {
+                bail!("this thread's access to {repo} has ended");
+            }
             c.execute(
                 "INSERT INTO approvals (id, thread, machine, turn, action, input, call) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -153,7 +152,8 @@ impl Hub {
                     json(&a.input),
                     a.call.map(|c| c as i64)
                 ],
-            )
+            )?;
+            Ok(())
         }).await?;
         if let Some(r) = route {
             self.requests.set_route(id, r.clone());
@@ -265,6 +265,7 @@ impl Hub {
         self: &Arc<Self>,
         key: &str,
         branch: &str,
+        lent: Option<&str>,
         asker: impl std::future::Future<Output = Option<(ThreadId, String, Value)>>,
     ) -> Result<Option<PushAnswer>> {
         self.requests
@@ -273,8 +274,9 @@ impl Hub {
                     return Ok(None);
                 };
                 let id = new_id();
-                let answer = self.push_waiter(id, key, branch);
-                let input = json!({ "key": key, "branch": branch });
+                let lender = lent.map(|repo| (thread, repo.to_string()));
+                let answer = self.push_waiter(id, key, branch, lender);
+                let input = json!({ "key": key, "branch": branch, "lent": lent });
                 if let Err(e) = self
                     .open_approval(id, thread, &turn, "git.push", shown, input, None)
                     .await
@@ -289,7 +291,13 @@ impl Hub {
             .await
     }
 
-    fn push_waiter(self: &Arc<Self>, id: uuid::Uuid, key: &str, branch: &str) -> PushAnswer {
+    fn push_waiter(
+        self: &Arc<Self>,
+        id: uuid::Uuid,
+        key: &str,
+        branch: &str,
+        lent: Option<(ThreadId, String)>,
+    ) -> PushAnswer {
         let answer = self.requests.wait(id, false);
         let (tx, rx) = watch::channel(None);
         let hub = self.clone();
@@ -302,15 +310,29 @@ impl Hub {
             let result = match said {
                 Some(RequestResponse::Allow { .. }) => {
                     let granted = key.clone();
-                    if let Err(e) = hub.db.write(move |c| {
+                    let lender = lent.clone();
+                    let kept = hub.db.write(move |c| {
+                        if let Some((thread, repo)) = &lender
+                            && !super::access::repo_lent(c, *thread, repo)?
+                        {
+                            return Ok(false);
+                        }
                         c.execute(
                             "INSERT INTO push_grants (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at",
-                            rusqlite::params![granted, now_ms()],
-                        )
-                    }).await {
-                        tracing::warn!("couldn't record a push that was allowed: {e:#}");
+                            params![granted, now_ms()],
+                        )?;
+                        Ok::<_, rusqlite::Error>(true)
+                    }).await;
+                    match (kept, lent) {
+                        (Ok(false), Some((_, repo))) => {
+                            Err(format!("this thread's access to {repo} has ended"))
+                        }
+                        (Ok(_), _) => Ok(()),
+                        (Err(e), _) => {
+                            tracing::warn!("couldn't record a push that was allowed: {e:#}");
+                            Ok(())
+                        }
                     }
-                    Ok(())
                 }
                 Some(RequestResponse::Deny { message }) => Err(message
                     .unwrap_or_else(|| format!("the push to {branch} or a tag was declined"))),
@@ -332,7 +354,7 @@ impl Hub {
             now_ms(),
             Event::RequestResolved {
                 id: wire,
-                response: RequestResponse::Cancelled,
+                response: RequestResponse::CANCELLED,
             },
         ))
         .await?;
@@ -375,7 +397,7 @@ impl Hub {
         match answer {
             Answerer::Secret(tx) => {
                 let response = match response {
-                    RequestResponse::Allow { .. } => RequestResponse::Cancelled,
+                    RequestResponse::Allow { .. } => RequestResponse::CANCELLED,
                     other => other,
                 };
                 self.append(
@@ -458,12 +480,6 @@ impl Hub {
 
     pub async fn restore_requests(self: &Arc<Self>) -> Result<()> {
         for (id, a) in self.approvals().await? {
-            if let Some(answer) = a.answer
-                && self.request_open(a.thread, &id).await?
-            {
-                let at = self.allowed_at(&id).await?.unwrap_or_else(now_ms);
-                self.resolved(a.thread, id.clone(), at, answer).await?;
-            }
             if !self.request_open(a.thread, &id).await? {
                 self.forget_approval(&id).await;
             }
@@ -485,8 +501,11 @@ impl Hub {
                         && let (Some(key), Some(branch)) =
                             (a.input["key"].as_str(), a.input["branch"].as_str())
                     {
+                        let lent = a.input["lent"].as_str().map(|r| (t.id, r.to_string()));
                         self.requests
-                            .push(key, async { Ok(Some(self.push_waiter(id, key, branch))) })
+                            .push(key, async {
+                                Ok(Some(self.push_waiter(id, key, branch, lent.clone())))
+                            })
                             .await?;
                         continue;
                     }

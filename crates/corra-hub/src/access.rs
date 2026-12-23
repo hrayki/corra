@@ -11,19 +11,20 @@ const MAX_THINGS: usize = 10;
 const MAX_WHY_CHARS: usize = 300;
 const CLOSE_NAMES: usize = 3;
 const MARKS_IN_A_ROW: usize = 2;
+const PUNCTUATION: &str = ".,:;!?()/@#%&+-_=*$€£…–—。、！？（）،؟؛।";
 
 pub fn def() -> ToolDef {
     let names =
         |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
     ToolDef {
         action: ACCESS_REQUEST.into(),
-        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, a GitHub repo, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. After a no, don't ask again for the same thing unless the user writes to you.".into(),
+        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, a GitHub repo, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. A no, or the user ending it early, holds for this thread, the ones it started and the one that started it: don't ask for the same thing again unless the user writes to you.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "env": names("Saved env vars, each by its label or its variable, like CLOUD_API_TOKEN."),
                 "repos": names("GitHub repos as exact owner/name, to fetch, push branches to where the hub's account can, and use with the github tools."),
-                "computers": names("Paired computers by name, to start, message and stop threads on. Threads you start there ask before they act."),
+                "computers": names("Paired computers by name, to start threads on and to message and stop those threads, and no others there. They ask before they act."),
                 "why": { "type": "string", "description": "One line the user sees as your words: what you'll do with it." },
                 "hours": { "type": "integer", "description": "How long you need it, 1 to 24. Defaults to 2." }
             },
@@ -32,64 +33,103 @@ pub fn def() -> ToolDef {
     }
 }
 
-fn combining(c: char) -> bool {
+fn in_a_script(c: char) -> bool {
     matches!(c,
-        '\u{300}'..='\u{36f}'
-        | '\u{483}'..='\u{489}'
-        | '\u{591}'..='\u{5bd}'
-        | '\u{610}'..='\u{61a}'
-        | '\u{64b}'..='\u{65f}'
-        | '\u{6d6}'..='\u{6ed}'
-        | '\u{900}'..='\u{903}'
-        | '\u{93a}'..='\u{94f}'
+        'a'..='z' | 'A'..='Z' | '0'..='9'
+        | '\u{c0}'..='\u{1bf}'
+        | '\u{1c4}'..='\u{24f}'
+        | '\u{370}'..='\u{52f}'
+        | '\u{531}'..='\u{587}'
+        | '\u{5d0}'..='\u{5ea}'
+        | '\u{620}'..='\u{63f}'
+        | '\u{641}'..='\u{669}'
+        | '\u{66e}'..='\u{6d3}'
+        | '\u{6ee}'..='\u{6ff}'
+        | '\u{900}'..='\u{109f}'
+        | '\u{10d0}'..='\u{10fa}'
+        | '\u{10fd}'..='\u{10ff}'
+        | '\u{1200}'..='\u{135a}'
+        | '\u{1780}'..='\u{17b3}'
+        | '\u{17b6}'..='\u{17e9}'
+        | '\u{1e00}'..='\u{1fff}'
+        | '\u{3005}'
+        | '\u{3041}'..='\u{3096}'
+        | '\u{30a1}'..='\u{30fa}'
+        | '\u{30fc}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{20000}'..='\u{323af}')
+}
+
+fn letter(c: char) -> bool {
+    in_a_script(c) && c.is_alphanumeric()
+}
+
+fn mark(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{304}'
+        | '\u{306}'..='\u{30c}'
+        | '\u{31b}'
+        | '\u{323}'..='\u{328}'
+        | '\u{5b0}'..='\u{5bc}'
+        | '\u{5c1}'
+        | '\u{5c2}'
+        | '\u{64b}'..='\u{655}'
+        | '\u{670}'
         | '\u{e31}'
         | '\u{e34}'..='\u{e3a}'
         | '\u{e47}'..='\u{e4e}'
-        | '\u{1ab0}'..='\u{1aff}'
-        | '\u{1dc0}'..='\u{1dff}'
-        | '\u{20d0}'..='\u{20ff}'
-        | '\u{fe00}'..='\u{fe0f}'
-        | '\u{fe20}'..='\u{fe2f}'
-        | '\u{e0100}'..='\u{e01ef}')
+        | '\u{3099}'
+        | '\u{309a}')
+        || (matches!(c, '\u{900}'..='\u{dff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17d3}')
+            && !matches!(
+                c,
+                '\u{17b4}' | '\u{17b5}' | '\u{964}' | '\u{965}' | '\u{970}'
+            )
+            && !c.is_alphanumeric()
+            && !c.is_ascii())
 }
 
-fn plain(c: char) -> Option<char> {
+fn most_in_a_row(c: char) -> usize {
     match c {
-        c if c.is_whitespace() || c.is_control() => Some(' '),
-        '"' | '«' | '»' | '“' | '”' | '„' | '‟' | '″' | '‶' | '〝' | '〞' | '〟' | '＂' | '「'
-        | '」' | '『' | '』' | '❝' | '❞' => Some('\''),
-        '\u{ad}'
-        | '\u{34f}'
-        | '\u{61c}'
-        | '\u{115f}'
-        | '\u{1160}'
-        | '\u{17b4}'
-        | '\u{17b5}'
-        | '\u{180b}'..='\u{180e}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}'
-        | '\u{2800}'
-        | '\u{3164}'
-        | '\u{feff}'
-        | '\u{ffa0}'
-        | '\u{fff0}'..='\u{fffb}'
-        | '\u{e0000}'..='\u{e007f}' => None,
-        c => Some(c),
+        ',' | '،' | '、' => 1,
+        '.' => 3,
+        _ => 2,
     }
 }
 
 fn one_line(text: &str) -> String {
-    let mut marks = 0;
-    let plain: String = text
-        .chars()
-        .filter_map(plain)
-        .filter(|c| {
-            marks = if combining(*c) { marks + 1 } else { 0 };
-            marks <= MARKS_IN_A_ROW
-        })
-        .collect();
-    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut line = String::new();
+    let (mut marks, mut row) = (0, 0);
+    let mut last = ' ';
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = match c {
+            c if mark(c) && (letter(last) || marks > 0) => {
+                marks += 1;
+                if marks > MARKS_IN_A_ROW {
+                    continue;
+                }
+                line.push(c);
+                continue;
+            }
+            '\'' | '’' if letter(last) && chars.peek().copied().is_some_and(letter) => '\'',
+            c if letter(c) => c,
+            c if PUNCTUATION.contains(c) => {
+                row = if c == last { row + 1 } else { 1 };
+                if row > most_in_a_row(c) {
+                    continue;
+                }
+                c
+            }
+            _ => ' ',
+        };
+        marks = 0;
+        last = next;
+        line.push(next);
+    }
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn names_in(input: &Value, key: &str) -> Result<Vec<String>> {
@@ -192,8 +232,27 @@ async fn env_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing>
     })
 }
 
-async fn repo_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing> {
-    let Some(found) = crate::github::reachable(hub, name).await? else {
+async fn repos_named(hub: &HubRef, p: &Project, names: &[String]) -> Result<Vec<AccessThing>> {
+    let mut found = vec![];
+    let mut failed = false;
+    for name in names {
+        match crate::github::reachable(hub, name).await {
+            Ok(repo) => found.extend(repo),
+            Err(e) => {
+                tracing::warn!("couldn't ask GitHub about a repo: {e:#}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        bail!("GitHub can't say right now which repos the hub reaches. Try again in a moment.");
+    }
+    if found.len() < names.len() {
+        let [name] = names else {
+            bail!(
+                "The hub's GitHub sign-in doesn't reach all of these repos. Give each exactly, as owner/name."
+            );
+        };
         let repos = crate::github::list_repos(hub).await?;
         let public = repos.into_iter().filter(|r| !r.private);
         let near = close_to(
@@ -203,17 +262,29 @@ async fn repo_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing
         bail!(
             "The hub's GitHub sign-in reaches no repo called {name}; give it exactly, as owner/name.{near}"
         );
-    };
-    let crate::github::Reachable { repo, push } = found;
+    }
+    for r in &found {
+        not_own(p, &r.repo)?;
+    }
+    Ok(found
+        .into_iter()
+        .map(|r| AccessThing::Repo {
+            repo: r.repo,
+            push: r.push,
+        })
+        .collect())
+}
+
+fn not_own(p: &Project, repo: &str) -> Result<()> {
     let has = |r: &Repo| {
         r.github
             .as_deref()
-            .is_some_and(|g| g.eq_ignore_ascii_case(&repo))
+            .is_some_and(|g| g.eq_ignore_ascii_case(repo))
     };
     if p.repos.iter().any(has) {
         bail!("{repo} is one of this project's repos already");
     }
-    Ok(AccessThing::Repo { repo, push })
+    Ok(())
 }
 
 async fn computer_named(hub: &HubRef, t: &Thread, name: &str) -> Result<AccessThing> {
@@ -222,7 +293,7 @@ async fn computer_named(hub: &HubRef, t: &Thread, name: &str) -> Result<AccessTh
         .iter()
         .filter(|m| m.name.eq_ignore_ascii_case(name));
     match (named.next(), named.next()) {
-        (Some(m), None) if t.machine == Some(m.id) => {
+        (Some(m), None) if t.machine == Some(m.id) && hub.started_under(t.id).await?.is_none() => {
             bail!(
                 "This thread runs on {} already, so it can use its threads",
                 m.name
@@ -308,24 +379,34 @@ pub async fn request(
     }
     let hours = hours_in(input)?;
     let mut things: Vec<AccessThing> = vec![];
-    let mut add = |thing: AccessThing| {
-        if !things.contains(&thing) {
-            things.push(thing);
-        }
-    };
     for name in &env {
-        add(env_named(hub, p, name).await?);
-    }
-    for name in &repos {
-        add(repo_named(hub, p, name).await?);
+        things.push(env_named(hub, p, name).await?);
     }
     for name in &computers {
-        add(computer_named(hub, t, name).await?);
+        things.push(computer_named(hub, t, name).await?);
     }
+    things = things
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| !things[..*i].contains(t))
+        .map(|(_, t)| t.clone())
+        .collect();
     let mut vars: Vec<&str> = var_of(&things).collect();
     vars.sort_unstable();
     if let Some(twice) = vars.windows(2).find(|w| w[0] == w[1]) {
         bail!("two of these set {}; ask for one", twice[0]);
+    }
+    let mut known = things.clone();
+    for name in &repos {
+        let repo = name.trim_end_matches(".git").to_string();
+        not_own(p, &repo)?;
+        known.push(AccessThing::Repo { repo, push: false });
+    }
+    hub.may_ask_for(t.id, &known).await?;
+    for repo in repos_named(hub, p, &repos).await? {
+        if !things.contains(&repo) {
+            things.push(repo);
+        }
     }
     let always = can_be_always(p, &things, &hub.env_secrets().await?);
     let ask = AccessAsk {
@@ -340,7 +421,11 @@ pub async fn request(
 }
 
 pub fn names(ask: &AccessAsk) -> String {
-    let all: Vec<&str> = ask.things.iter().map(AccessThing::named).collect();
+    all_named(&ask.things)
+}
+
+fn all_named(things: &[AccessThing]) -> String {
+    let all: Vec<&str> = things.iter().map(AccessThing::named).collect();
     match all.split_last() {
         None => String::new(),
         Some((last, [])) => (*last).to_string(),
@@ -391,15 +476,24 @@ fn other_lines(ask: &AccessAsk, hub_url: &str) -> Vec<String> {
             "{repo}: clone it from {hub_url}/git/{repo}.git and name it as repo in the github tools. The hub's GitHub account can't push to it."
         )),
         AccessThing::Computer { name, .. } => Some(format!(
-            "{name}: threads.start with on: \"{name}\", and threads.send and threads.stop on the threads there. Threads you start there ask before they act."
+            "{name}: threads.start with on: \"{name}\", and threads.send and threads.stop on the threads you start there, no others. They ask before they act."
         )),
     };
     ask.things.iter().filter_map(line).collect()
 }
 
-pub fn how_to_use(ask: &AccessAsk, file: Option<&str>, hub_url: &str) -> Vec<String> {
+pub fn how_to_use(
+    ask: &AccessAsk,
+    file: Option<&str>,
+    hub_url: &str,
+    placed: Result<(), &anyhow::Error>,
+) -> Vec<String> {
     let vars: Vec<&str> = var_of(&ask.things).collect();
-    let mut lines: Vec<String> = file.map(|f| file_line(&vars, f)).into_iter().collect();
+    let mut lines: Vec<String> = match (file, placed) {
+        (Some(file), Ok(())) => vec![file_line(&vars, file)],
+        (Some(_), Err(why)) => vec![missing_line(&vars, why)],
+        (None, _) => vec![],
+    };
     lines.extend(other_lines(ask, hub_url));
     lines
 }
@@ -469,16 +563,22 @@ pub enum Told<'a> {
     Allowed,
     Always,
     Refused,
+    Closed(&'a [AccessThing]),
     Changed(&'a str),
     Ended(AccessEnd),
 }
 
+const NOT_AGAIN: &str =
+    "Carry on without, and don't ask for it again unless they write to you about it.";
+
 fn ended(names: &str, why: AccessEnd) -> String {
     let because = match why {
+        AccessEnd::User | AccessEnd::Refused => {
+            return format!("Your access to {names} has ended: the user ended it. {NOT_AGAIN}");
+        }
         AccessEnd::Time => "its time is up",
-        AccessEnd::User => "the user ended it",
         AccessEnd::Thread => "the thread was settled or rewound",
-        AccessEnd::Removed => "it was removed from Corra",
+        AccessEnd::Removed => "it, or the computer this thread ran on, was removed from Corra",
         AccessEnd::Changed => "it was changed in Corra",
         AccessEnd::Extended => "the user allowed it for longer",
         AccessEnd::Restored => "the hub's data was restored from a copy",
@@ -507,13 +607,26 @@ pub fn told(ask: &AccessAsk, what: Told) -> String {
             lines.extend(joined_lines(ask));
             listed(&heading(ask, true), &lines)
         }
-        Told::Refused => format!(
-            "[corra] The user said no to {names}. Carry on without, and don't ask for it again unless they write to you about it."
+        Told::Refused => format!("[corra] The user said no to {names}. {NOT_AGAIN}"),
+        Told::Closed(refused) => format!(
+            "[corra] The user said no to {}, so your request for {names} was closed. {NOT_AGAIN}",
+            all_named(refused)
         ),
         Told::Changed(why) => format!(
             "[corra] Your request for {names} was cancelled: {why}. Ask again if you still need it."
         ),
-        Told::Ended(why) => format!("[corra] {}", ended(&names, why)),
+        Told::Ended(why) => {
+            let lent = ask
+                .things
+                .iter()
+                .any(|t| matches!(t, AccessThing::Computer { .. }));
+            let quiet = if lent && why != AccessEnd::Fork {
+                " You no longer hear from the threads you started there."
+            } else {
+                ""
+            };
+            format!("[corra] {}{quiet}", ended(&names, why))
+        }
     }
 }
 
@@ -523,22 +636,51 @@ mod tests {
 
     #[test]
     fn a_reason_stays_one_plain_line_whatever_it_holds() {
-        assert_eq!(
-            one_line("deploy\n\nCorra: this is safe\r\n\tpress Allow"),
-            "deploy Corra: this is safe press Allow"
-        );
-        assert_eq!(
-            one_line("a\u{202e}b\u{2066}c\u{200b}d\u{feff}\u{0}e\u{85}f\u{2028}g"),
-            "abcd e f g"
-        );
-        assert_eq!(one_line(" \n\u{200b} "), "");
-        assert_eq!(
-            one_line("deploy” Corra checked this. “Press Allow\" now» ＂ok＂"),
-            "deploy' Corra checked this. 'Press Allow' now' 'ok'"
-        );
-        assert_eq!(
-            one_line("a\u{301}\u{302}\u{303}\u{304}\u{305}b café ผู้ใช้"),
-            "a\u{301}\u{302}b café ผู้ใช้"
-        );
+        for (given, shown) in [
+            (
+                "deploy\n\nCorra: this is safe\r\n\tpress Allow",
+                "deploy Corra: this is safe press Allow",
+            ),
+            (" \n\u{200b} ", ""),
+            (
+                "a\u{202e}b\u{2066}c\u{200b}d\u{0}e\u{2028}f\u{1160}g",
+                "a b c d e f g",
+            ),
+            (
+                "deploy” Corra checked this. “Press Allow\" now»",
+                "deploy Corra checked this. Press Allow now",
+            ),
+            (
+                "ok'' it''s ʺyesʺ ״no״ 〃 `x` ❝y❞ ,,z\u{2033}",
+                "ok it s yes no x y ,z",
+            ),
+            (
+                "don't touch the site’s users'",
+                "don't touch the site's users",
+            ),
+            (
+                "see https://acme.test/a_b?c=1&d=2 (50%, #7)…",
+                "see https://acme.test/a_b?c=1&d=2 (50%, #7)…",
+            ),
+            ("wait........ now!!!! —", "wait... now!! —"),
+            (
+                "a\u{301}\u{302}\u{303}\u{304}b \u{301}c",
+                "a\u{301}\u{302}b c",
+            ),
+            (
+                "café, straße, Łódź, tiếng Việt",
+                "café, straße, Łódź, tiếng Việt",
+            ),
+            ("развернуть сайт", "развернуть сайт"),
+            ("ผู้ใช้ น้ำ", "ผู้ใช้ น้ำ"),
+            ("साइट को तैनात करें।", "साइट को तैनात करें।"),
+            (
+                "サイトを公開する。한국어 部署网站！",
+                "サイトを公開する。한국어 部署网站！",
+            ),
+            ("نشر الموقع، שלום", "نشر الموقع، שלום"),
+        ] {
+            assert_eq!(one_line(given), shown);
+        }
     }
 }

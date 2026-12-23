@@ -94,7 +94,7 @@ async fn assert_migrated_events(app: &mut LocalApp, running_id: ThreadId) {
     ));
     assert!(matches!(
         &events[2].event,
-        Event::RequestResolved { id, response: RequestResponse::Cancelled } if id == "req-1"
+        Event::RequestResolved { id, response: RequestResponse::CANCELLED } if id == "req-1"
     ));
     assert!(matches!(
         &events[3].event,

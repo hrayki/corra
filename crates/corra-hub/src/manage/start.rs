@@ -74,7 +74,7 @@ struct Placed {
     on: Option<MachineId>,
     shares_folder: bool,
     approved: Option<Approved>,
-    lent: bool,
+    access: Option<String>,
 }
 
 async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start) -> Result<Placed> {
@@ -112,7 +112,7 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         shares_folder: target == caller.machine && p.id == caller.project,
         project: p,
         on,
-        lent: approved.access.is_some(),
+        access: approved.access.clone(),
         approved: (!from.trusted).then_some(approved),
     })
 }
@@ -148,7 +148,7 @@ struct StartBatch<'a> {
     on: Option<MachineId>,
     shares_folder: bool,
     locked: bool,
-    lent: bool,
+    access: Option<&'a str>,
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
@@ -162,7 +162,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         on: placed.on,
         shares_folder: placed.shares_folder,
         locked,
-        lent: placed.lent,
+        access: placed.access.as_deref(),
     };
     let (out, ready) = if locked {
         hub.providers()
@@ -182,6 +182,14 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     }
     let threads: Vec<Thread> = ready.iter().map(|(t, _)| t.clone()).collect();
     arrange_wake(hub, caller, req.wake, &threads).await?;
+    if let Some(request) = &placed.access
+        && !hub.access_holds(request).await?
+    {
+        for t in &threads {
+            hub.delete_with_nested(t).await?;
+        }
+        bail!("this thread's access to that computer has just ended");
+    }
     for (t, input) in ready {
         hub.start_thread(&t, input, placed.approved.clone()).await?;
     }
@@ -241,7 +249,7 @@ async fn start_one(
 ) -> Result<(Thread, Vec<InputPart>, Vec<String>)> {
     let agent = one.agent.unwrap_or(caller.agent);
     let (mut settings, mut carried) = settings_for(hub, caller, one, agent).await?;
-    if batch.lent {
+    if batch.access.is_some() {
         let harness = HarnessInfo::of(agent);
         let Some(mode) = harness.asking_mode() else {
             bail!(
@@ -307,6 +315,12 @@ async fn start_one(
     };
     match hub.add_thread_with(n, &input, batch.locked).await {
         Ok((t, mut adjusted)) => {
+            if let Some(request) = batch.access
+                && let Err(e) = hub.note_started_under(t.id, request).await
+            {
+                hub.delete_with_nested(&t).await?;
+                return Err(e);
+            }
             adjusted.extend(unlisted);
             Ok((t, input, adjusted))
         }

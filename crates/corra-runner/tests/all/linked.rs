@@ -2048,6 +2048,7 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let dir = tempfile::tempdir().unwrap();
+    let mut news = rig.hub.subscribe();
     let (made, _) = app
         .call(AppCall::CreateThread {
             project: computer,
@@ -2062,10 +2063,9 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
         })
         .await;
     let made: Thread = serde_json::from_value(made.unwrap()).unwrap();
-    let mut tick = tokio::time::interval(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(10), async {
         while rig.hub.db().thread(made.id).await.unwrap().is_none() {
-            tick.tick().await;
+            news.recv().await.unwrap();
         }
     })
     .await
@@ -2177,4 +2177,96 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     let threads = rig.hub.db().threads().await.unwrap();
     assert_eq!(threads.len(), 2, "{threads:?}");
     abort_runner(runner).await;
+}
+
+async fn hub_news(
+    news: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<corra_hub::hub::Outbound>>,
+    what: &str,
+    mut there: impl FnMut() -> bool,
+) {
+    while !there() {
+        tokio::time::timeout(Duration::from_secs(10), news.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{what} never happened"))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_removed_computer_keeps_no_key_its_threads_were_allowed() {
+    let mut env = crate::EnvGuard::lock().await;
+    for connected in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        env.set("HOME", home.path());
+        write_fake_claude(&mut env, home.path());
+        let rig = rig().await;
+        rig.hub
+            .save_env(None, "Cloud token", "CLOUD_TOKEN", Some("v"))
+            .await
+            .unwrap();
+        let mut news = rig.hub.subscribe();
+        let runner = spawn_runner(&rig, home.path().join("data"), home.path().join("r.sock")).await;
+        let hub = rig.hub.clone();
+        hub_news(&mut news, "the runner connecting", || {
+            hub.runner_connected(rig.laptop)
+        })
+        .await;
+        let t = add_thread(&rig, Some(rig.laptop), "local").await;
+        let saved = rig.hub.env_secrets().await.unwrap().remove(0);
+        let ask = AccessAsk {
+            project: "p".into(),
+            things: vec![AccessThing::Env {
+                key: saved.key,
+                label: saved.label,
+                var: saved.var,
+            }],
+            why: "deploy".into(),
+            hours: 2,
+            always: true,
+        };
+        let asked = corra_hub::hub::access::Asked {
+            ask: ask.clone(),
+            hours_given: true,
+        };
+        let card = rig.hub.ask_access(t.id, "t1", asked).await.unwrap();
+        let answer = AppCall::Respond {
+            thread: t.id,
+            request: card["request"].as_str().unwrap().into(),
+            response: RequestResponse::Allow { always: false },
+            shown: Some(ask),
+        };
+        corra_hub::calls::exec_call(&rig.hub, answer).await.unwrap();
+        let keys = || {
+            std::fs::read_dir(corra_runner::access::dir()).map_or(0, |files| {
+                files
+                    .filter(|f| {
+                        f.as_ref()
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .ends_with(".env")
+                    })
+                    .count()
+            })
+        };
+        hub_news(&mut news, "the file arriving", || keys() == 1).await;
+        if !connected {
+            rig.gate.set(false);
+            hub_news(&mut news, "the connection dropping", || {
+                !hub.runner_connected(rig.laptop)
+            })
+            .await;
+        }
+        corra_hub::lifecycle::remove_paired(&rig.hub, rig.laptop)
+            .await
+            .unwrap();
+        if connected {
+            assert_eq!(keys(), 0, "the key outlived the removal");
+        } else {
+            assert_eq!(keys(), 1);
+            rig.gate.set(true);
+            wait_until("the file going", || (keys() == 0).then_some(())).await;
+        }
+        abort_runner(runner).await;
+    }
 }
