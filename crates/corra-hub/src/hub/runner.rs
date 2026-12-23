@@ -409,8 +409,14 @@ impl Hub {
             crate::phone::turn_ended(self, thread).await;
         }
         if let Some(hub) = self.me() {
-            let done = if matches!(event, Event::TurnCompleted { .. }) {
-                match hub.turn_heard(thread).await {
+            let done = if let Event::TurnStarted { turn, .. } = event {
+                hub.notes_heard(thread, Some(turn)).await
+            } else if let Event::TurnCompleted { outcome, .. } = event {
+                let heard = match outcome {
+                    TurnOutcome::Completed => hub.notes_heard(thread, None).await,
+                    TurnOutcome::Interrupted | TurnOutcome::Failed => Ok(()),
+                };
+                match heard {
                     Ok(()) => Box::pin(hub.turn_ended_access(thread)).await,
                     Err(e) => Err(e),
                 }

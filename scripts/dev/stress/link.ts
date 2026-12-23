@@ -3,6 +3,7 @@ import net from "node:net";
 type Way = "up" | "down";
 
 const HELD = 256 * 1024;
+const LIVE = /^GET \S+ HTTP\/1\.1\r\n[^]*\r\nupgrade: websocket\r\n/i;
 
 class Side {
   queued: Buffer[] = [];
@@ -22,6 +23,7 @@ class Side {
 
 class Pair {
   deaf = false;
+  live = false;
   readonly near: net.Socket;
   readonly far: net.Socket;
   readonly sides: Side[];
@@ -34,6 +36,9 @@ class Pair {
     this.sides = [new Side(near, far, "up"), new Side(far, near, "down")];
     for (const side of this.sides) {
       side.from.on("data", (chunk) => {
+        if (this.deaf) return;
+        if (side.way === "up" && LIVE.test(chunk.toString("latin1")))
+          this.live = true;
         side.queued.push(chunk as Buffer);
         side.bytes += chunk.length;
         if (side.bytes > HELD) side.from.pause();
@@ -81,6 +86,7 @@ class Pair {
     this[which].destroy();
     const other = which === "near" ? this.far : this.near;
     other.once("close", () => this.link.pairs.delete(this));
+    other.resume();
   }
 }
 
@@ -117,7 +123,7 @@ export class Link {
   }
 
   get halfCut(): boolean {
-    return [...this.pairs].some((p) => p.deaf);
+    return [...this.pairs].some((p) => p.deaf && p.live);
   }
 
   private take(near: net.Socket) {

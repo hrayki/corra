@@ -240,12 +240,13 @@ impl Hub {
             .await
     }
 
-    pub(super) async fn turn_heard(&self, thread: ThreadId) -> Result<()> {
+    pub(super) async fn notes_heard(&self, thread: ThreadId, starting: Option<&str>) -> Result<()> {
+        let starting = starting.map(str::to_string);
         self.db
             .write(move |c| {
                 c.execute(
-                    "DELETE FROM hub_notes WHERE thread = ?1 AND state = 'read'",
-                    [thread.to_string()],
+                    "DELETE FROM hub_notes WHERE thread = ?1 AND state = 'read' AND id IS NOT ?2",
+                    params![thread.to_string(), starting],
                 )
                 .map(drop)
             })

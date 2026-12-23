@@ -194,6 +194,7 @@ impl Hub {
     }
 
     pub async fn took(&self, delivery: &str) {
+        self.handed.lock().unwrap().remove(delivery);
         let id = delivery.to_string();
         let taken = self
             .db
@@ -300,7 +301,9 @@ impl Hub {
 
     pub async fn redeliver_left(self: &Arc<Self>) {
         for (id, d) in self.deliveries().await {
-            if !self.unhanded.lock().unwrap().contains_key(&id) {
+            let going = self.unhanded.lock().unwrap().contains_key(&id);
+            let handed = self.handed.lock().unwrap().contains(&id);
+            if !going && !handed {
                 self.redeliver(id, d);
             }
         }
@@ -813,10 +816,28 @@ impl Hub {
             .await
     }
 
+    async fn wait_for_computer(&self, thread: ThreadId, machine: MachineId) -> Result<()> {
+        let waiting = self
+            .db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE queue SET waits_for = ?1 WHERE thread = ?2 AND waits_for IS NULL",
+                    params![machine.to_string(), thread.to_string()],
+                )
+            })
+            .await?;
+        if waiting > 0 {
+            self.publish_queue(thread).await;
+        }
+        Ok(())
+    }
+
     async fn promote_queued(self: &Arc<Self>, thread: ThreadId, id: Option<&str>) -> Result<()> {
         let _guard = lock_of(&self.sends, thread).await;
-        if self.offline_computer(thread).await?.is_some()
-            || self.removed_computer(thread).await?.is_some()
+        if let Some(away) = self.offline_computer(thread).await? {
+            return self.wait_for_computer(thread, away.id).await;
+        }
+        if self.removed_computer(thread).await?.is_some()
             || self.busy(thread).await
             || self.delivering(thread).await
             || self.is_stopping(thread)
@@ -1385,14 +1406,19 @@ impl Hub {
             .version_for(spec.agent, spec.settings.model.as_ref())
             .await;
         drop(unhanded);
-        self.send_runner(
+        self.handed.lock().unwrap().insert(delivery.clone());
+        let sent = self.send_runner(
             machine,
             HubMsg::Prompt {
                 spec: Box::new(spec),
                 input,
-                delivery,
+                delivery: delivery.clone(),
             },
-        )?;
+        );
+        if sent.is_err() {
+            self.handed.lock().unwrap().remove(&delivery);
+        }
+        sent?;
         self.now_live(machine, thread);
         if let Some(hub) = self.me() {
             hub.tell_running(thread).await?;

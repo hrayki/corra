@@ -502,6 +502,56 @@ async fn a_note_the_agent_gave_back_unread_is_told_in_the_next_turn() {
 }
 
 #[tokio::test]
+async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next_turn() {
+    for unread in [true, false] {
+        let mut r = rig().await;
+        turn_starts(&r.hub, r.asker.id, "t1").await;
+        let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
+        respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
+        let (text, id) = loop {
+            if let HubMsg::Prompt {
+                input, delivery, ..
+            } = heard(&mut r).await
+            {
+                break (input, delivery);
+            }
+        };
+        let item = format!("{id}:input");
+        let read = Event::ItemCompleted {
+            turn: "t1".into(),
+            item: Item {
+                id: item.clone(),
+                parent: None,
+                body: ItemBody::UserMessage { content: text },
+            },
+        };
+        let cut = Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Interrupted,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+            session_lost: false,
+        };
+        let given_back = unread.then_some(Event::Unread { item });
+        for event in [Some(read), Some(cut), given_back].into_iter().flatten() {
+            r.hub
+                .append(r.asker.id, None, now_ms(), event)
+                .await
+                .unwrap();
+        }
+        assert_eq!(quiet(&mut r).await, [""; 0]);
+        turn_starts(&r.hub, r.asker.id, "t2").await;
+        if unread {
+            assert!(told(&mut r).await.contains("The user allowed Cloud token"));
+        }
+        assert_eq!(quiet(&mut r).await, [""; 0]);
+    }
+}
+
+#[tokio::test]
 async fn access_ends_when_its_env_var_becomes_another_one() {
     let r = rig().await;
     let saved = r.hub.env_secrets().await.unwrap();
@@ -704,6 +754,36 @@ async fn an_answer_whose_machine_drops_as_it_goes_out_is_told_once() {
     turn_starts(&r.hub, r.asker.id, "t2").await;
     turn_ends(&r.hub, r.asker.id, "t2").await;
     assert_eq!(quiet(&mut r).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn an_answer_on_its_way_to_a_connected_machine_is_not_sent_again_after_a_restart() {
+    let mut r = rig().await;
+    turn_ends(&r.hub, r.asker.id, "t1").await;
+    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
+    loop {
+        let msg = raw(&mut r).await;
+        if let HubMsg::Request { id, .. } = msg {
+            r.hub.resolve_pending(r.cloud, id, Ok(json!({})));
+        } else if let HubMsg::Prompt { input, .. } = msg {
+            assert!(text_of(&input).contains("&& command )"));
+            break;
+        }
+    }
+    r.hub.redeliver_left().await;
+    crate::all_quiet().await;
+    let mut again = 0;
+    while let Ok(msg) = r.runner.try_recv() {
+        again += i32::from(matches!(
+            msg,
+            HubMsg::Prompt { .. }
+                | HubMsg::Request {
+                    body: RunnerRequest::GiveAccess { .. },
+                    ..
+                }
+        ));
+    }
+    assert_eq!(again, 0, "the answer went out twice");
 }
 
 #[tokio::test]
