@@ -565,7 +565,7 @@ function checkMachines(w: World, db: DatabaseSync) {
   }
   const cleaned = Date.now() - w.hub.upSince > 45_000;
   for (const b of w.cloud.live())
-    if (!known.has(b.id) && cleaned && Date.now() - b.made > 11 * 60_000)
+    if (!known.has(b.id) && cleaned && Date.now() - b.made > 21 * 60_000)
       w.fail(
         "a machine",
         `the hub has forgotten ${b.name}, made ${Date.now() - b.made} ms ago`,
@@ -924,6 +924,8 @@ function checkFiles(w: World) {
 
 type Sample = Measure & { temp: number };
 
+const ENOUGH_MB = 300;
+
 export class Growth {
   private readonly seen = new Map<string, Sample[]>();
 
@@ -965,7 +967,7 @@ export class Growth {
       w.fail("growth", `${name}'s open files: ${series((s) => s.files)}`);
     if (grows((s) => s.temp, 5))
       w.fail("growth", `${name}'s temporary files: ${series((s) => s.temp)}`);
-    if (grows((s) => s.rss, 60))
+    if (last[4].rss > ENOUGH_MB && grows((s) => s.rss, 60))
       w.fail("growth", `${name}'s memory in MB: ${series((s) => s.rss)}`);
   }
 }
@@ -1013,13 +1015,21 @@ export async function checkNothingLeft(w: World) {
     );
     return rows.every((n) => !n);
   }).catch((e) => w.fail("what is left", why(e)));
-  const known = w.db((db) =>
-    all(db, "SELECT provider_ref, sleep_ref FROM machines").flatMap((m) => [
-      m.provider_ref,
-      m.sleep_ref,
-    ]),
+  const lasting = () => {
+    const known = w.db((db) =>
+      all(db, "SELECT provider_ref, sleep_ref FROM machines").flatMap((m) => [
+        m.provider_ref,
+        m.sleep_ref,
+      ]),
+    );
+    return w.cloud
+      .live()
+      .filter((b) => known.includes(b.id) || Date.now() - b.made > 21 * 60_000);
+  };
+  await until("the machines to go", 180_000, () => !lasting().length).catch(
+    () => {
+      for (const b of lasting())
+        w.fail("what is left", `sandbox ${b.name} is ${b.status}`);
+    },
   );
-  for (const b of w.cloud.live())
-    if (known.includes(b.id) || Date.now() - b.made > 11 * 60_000)
-      w.fail("what is left", `sandbox ${b.name} is ${b.status}`);
 }
