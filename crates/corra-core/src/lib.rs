@@ -4,6 +4,7 @@ pub mod changes;
 pub mod clock;
 pub mod events;
 pub mod find;
+pub mod notes;
 pub mod schema;
 pub mod threads;
 pub mod versions;

@@ -397,6 +397,7 @@ fn start(
     mutate(&mut spec);
     let ctx = crate::agents::SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens,
         hub_url: String::new(),
         git_token: String::new(),
@@ -411,6 +412,7 @@ fn start(
         initial: Some(crate::agents::Message {
             id: corra_proto::message_id(None),
             input: initial,
+            note: None,
         }),
     };
     let handle = tokio::spawn(super::session::run(ctx));
@@ -523,6 +525,10 @@ fn replies(log: &[Value], id: u64) -> Vec<Value> {
 
 fn say(text: &str) -> Vec<InputPart> {
     vec![InputPart::Text { text: text.into() }]
+}
+
+fn is_end(event: &AgentOut) -> bool {
+    matches!(event, AgentOut::Event(Event::TurnCompleted { .. }))
 }
 
 fn turn_completed(events: &[AgentOut]) -> bool {
@@ -766,6 +772,7 @@ async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
             id: corra_proto::message_id(None),
             input: say("second"),
             settings: None,
+            note: None,
         })
         .unwrap();
     rig.until(|events| {
@@ -823,6 +830,36 @@ async fn an_image_a_corra_tool_returned_shows_on_its_call() {
         None
     });
     assert_eq!(shown, Some(vec![InputPart::StoredImage(image)]));
+}
+
+#[tokio::test]
+async fn codex_reads_corras_note_before_the_message_and_the_turn_shows_only_the_message() {
+    let mut rig = start(
+        "basic",
+        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        |_| {},
+        say("/compact"),
+    );
+    rig.until(turn_completed).await;
+    rig.cmds
+        .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
+            input: say("second"),
+            settings: None,
+            note: Some("[corra] Corra pulled.".into()),
+        })
+        .unwrap();
+    rig.until(|events| events.iter().filter(|e| is_end(e)).count() == 2)
+        .await;
+    let (events, log, _) = rig.finish().await;
+    let input = &logged(&log, "turn/start")[0]["params"]["input"];
+    assert_eq!(input[0]["text"], "[corra] Corra pulled.");
+    assert_eq!(input[1]["text"], "second");
+    let shown = events.iter().filter_map(|e| match e {
+        AgentOut::Event(Event::TurnStarted { input, .. }) => Some(corra_core::find::typed(input)),
+        _ => None,
+    });
+    assert_eq!(shown.collect::<Vec<_>>(), ["/compact", "second"]);
 }
 
 #[tokio::test]
@@ -906,6 +943,7 @@ async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
             id: corra_proto::message_id(None),
             input: say("/compact"),
             settings: None,
+            note: None,
         })
         .unwrap();
     rig.until(|events| {
@@ -932,6 +970,7 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
             id: corra_proto::message_id(None),
             input: say("hello again"),
             settings: None,
+            note: None,
         })
         .unwrap();
     rig.until(|events| {
@@ -1044,7 +1083,7 @@ fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
     };
     let blob = shelf.path(&sha256).unwrap();
     assert_eq!(
-        user_input(&[image(sha256)], &shelf),
+        user_input(None, &[image(sha256)], &shelf),
         [
             json!({
                 "type": "text",
@@ -1054,7 +1093,7 @@ fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
             json!({ "type": "localImage", "path": blob }),
         ]
     );
-    let gone = user_input(&[image("0".repeat(64))], &shelf);
+    let gone = user_input(None, &[image("0".repeat(64))], &shelf);
     assert_eq!(gone.len(), 1);
     assert!(
         gone[0]["text"]

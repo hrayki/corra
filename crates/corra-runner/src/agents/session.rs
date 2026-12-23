@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use corra_core::notes::NOTE;
 use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -395,12 +396,25 @@ fn image_blocks(
     out
 }
 
+pub fn after_note(parts: &[Value]) -> &[Value] {
+    match parts {
+        [note, rest @ ..]
+            if !rest.is_empty() && note["text"].as_str().is_some_and(|t| t.starts_with(NOTE)) =>
+        {
+            rest
+        }
+        _ => parts,
+    }
+}
+
 pub fn content(
+    note: Option<&str>,
     input: &[InputPart],
     shelf: &crate::images::Shelf,
     image: impl Fn(&ImageRef, &crate::images::Shelf) -> Result<Value>,
 ) -> Vec<Value> {
-    input
+    let note = note.map(|text| json!({ "type": "text", "text": text }));
+    let said = input
         .iter()
         .flat_map(|p| match p {
             InputPart::Text { text } => vec![json!({ "type": "text", "text": text })],
@@ -410,8 +424,8 @@ pub fn content(
             } => {
                 vec![json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })]
             }
-        })
-        .collect()
+        });
+    note.into_iter().chain(said).collect()
 }
 
 fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {

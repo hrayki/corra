@@ -824,7 +824,11 @@ impl Runner {
             self.git_proxy_url().map(str::to_string),
         );
         let self_token_client = self.token_client.clone();
+        let pulls = self.pulls.clone();
         tokio::spawn(async move {
+            if let RunnerRequest::WorktreeAdd { cwd, repos, .. } = &body {
+                pulls.refresh(&files::expand(cwd), repos).await;
+            }
             let r = files::handle_with_git_proxy(
                 body,
                 &hub_url,

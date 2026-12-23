@@ -63,9 +63,9 @@ pub async fn handle_with_git_proxy(
             Ok(json!({ "repos": done }))
         }
         RunnerRequest::Changes { cwd } => to_value(crate::git::uncommitted(&expand(&cwd)).await),
-        RunnerRequest::WorktreeAdd { cwd, name, branch } => {
-            crate::worktree::add(&expand(&cwd), &crate::paths::worktree(&name)?, &branch).await
-        }
+        RunnerRequest::WorktreeAdd {
+            cwd, name, branch, ..
+        } => crate::worktree::add(&expand(&cwd), &crate::paths::worktree(&name)?, &branch).await,
         RunnerRequest::WorktreeRemove {
             cwd,
             dest,

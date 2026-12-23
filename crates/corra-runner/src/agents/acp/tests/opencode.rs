@@ -332,6 +332,7 @@ async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() 
             text: "again".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     let second = oc.expect("session/prompt").await;
@@ -401,6 +402,7 @@ fn again(cmd: &mpsc::UnboundedSender<SessionCmd>) {
             text: "again".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
 }
@@ -1163,6 +1165,7 @@ fn second_shared_ctx(project: ProjectId) -> SessionCtx {
     let (_, cmds) = mpsc::unbounded_channel();
     SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),

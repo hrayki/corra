@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::files::{config_dir, session_base};
+use crate::agents::session::after_note;
 use crate::agents::{Brought, Wanted};
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,7 +52,7 @@ fn prompt_text(v: &Value) -> Option<String> {
     }
     let text = match &v["message"]["content"] {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
+        Value::Array(parts) => after_note(parts)
             .iter()
             .filter(|p| p["type"] == "text")
             .filter_map(|p| p["text"].as_str())

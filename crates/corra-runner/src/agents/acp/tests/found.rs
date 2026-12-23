@@ -66,6 +66,7 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
         assert_eq!(load["params"]["sessionId"], "s1");
         assert_eq!(load["params"]["cwd"], there.as_str());
         for u in [
+            json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "[corra] Corra pulled.", "annotations": { "audience": ["assistant"] } } }),
             json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Fix the " } }),
             json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "build" } }),
             json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }),

@@ -267,6 +267,7 @@ async fn start_one(
                     cwd: caller.cwd.clone(),
                     name: short(n.id),
                     branch: branch.clone(),
+                    repos: batch.project.repos.clone(),
                 },
                 120,
             )

@@ -653,6 +653,7 @@ struct State {
     pending: HashMap<u64, Value>,
     reserved: Option<(String, Vec<InputPart>)>,
     held: VecDeque<(String, Vec<InputPart>)>,
+    note: Option<String>,
     wake_until: Option<tokio::time::Instant>,
     slash: Vec<String>,
     step_calls: HashSet<String>,
@@ -678,6 +679,12 @@ struct State {
 }
 
 impl State {
+    fn noted(&mut self, note: Option<String>) {
+        if note.is_some() {
+            self.note = note;
+        }
+    }
+
     fn new(ctx: &SessionCtx, agent: &'static dyn AcpAgent, servers: &[Value]) -> State {
         State {
             session: String::new(),
@@ -701,6 +708,7 @@ impl State {
             pending: HashMap::new(),
             reserved: None,
             held: VecDeque::new(),
+            note: None,
             wake_until: None,
             slash: vec![],
             step_calls: HashSet::new(),
@@ -821,6 +829,7 @@ async fn talk(
     initialize_acp(acp, &mut st).await?;
     let initial = ctx.initial.take();
     if let Some(msg) = &initial {
+        st.noted(msg.note.clone());
         st.reserved = Some((msg.id.clone(), msg.input.clone()));
     } else {
         ctx.out.status(ThreadStatus::Idle);
@@ -873,7 +882,7 @@ async fn connect(
 }
 
 fn refuse(ctx: &SessionCtx, st: &mut State, msg: Message, text: String) {
-    let Message { id, input } = msg;
+    let Message { id, input, .. } = msg;
     match st.turns.open().cloned() {
         Some(running) => {
             ctx.out.notice(NoticeLevel::Error, text);
@@ -1050,8 +1059,9 @@ async fn on_command(
             id,
             input,
             settings,
+            note,
         } => {
-            let msg = Message { id, input };
+            let msg = Message { id, input, note };
             send_command(ctx, acp, bin, servers, st, msg, settings).await?;
         }
         SessionCmd::Interrupt => interrupt_command(ctx, acp, bin, servers, st).await?,
@@ -1104,6 +1114,7 @@ async fn send_command(
     }
     match st.turns.open().cloned() {
         None => {
+            st.noted(msg.note);
             start_turn(ctx, st, msg.id, msg.input.clone());
             prompt(acp, st, &msg.input).await?;
         }

@@ -179,6 +179,7 @@ fn launch_out(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -216,6 +217,7 @@ fn launch_out(
             input: vec![InputPart::Text {
                 text: "fix the build".into(),
             }],
+            note: None,
         }),
     };
     edit(&mut ctx.spec);
@@ -285,6 +287,7 @@ fn launch_shared(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -322,6 +325,7 @@ fn launch_shared(
             input: vec![InputPart::Text {
                 text: input.to_string(),
             }],
+            note: None,
         }),
     };
     edit(&mut ctx.spec);
@@ -559,6 +563,41 @@ async fn an_approval_goes_to_the_app_and_its_answer_back_to_antigravity() {
 }
 
 #[tokio::test]
+async fn a_note_goes_before_the_message_as_not_the_users_and_waits_out_a_slash_command() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let p = agy.expect("session/prompt").await;
+    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    drain(&mut rx, ended).await;
+    let note = Some("[corra] Corra pulled.".to_string());
+    let mut asked = vec![];
+    for (text, note) in [("/review it", note), ("go on", None), ("more", None)] {
+        cmd.send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text { text: text.into() }],
+            settings: None,
+            note,
+        })
+        .unwrap();
+        let p = agy.expect("session/prompt").await;
+        asked.push(p["params"]["prompt"].clone());
+        agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+        drain(&mut rx, ended).await;
+    }
+    assert_eq!(
+        asked,
+        [
+            json!([{ "type": "text", "text": "/review it" }]),
+            json!([
+                { "type": "text", "text": "[corra] Corra pulled.", "annotations": { "audience": ["assistant"] } },
+                { "type": "text", "text": "go on" },
+            ]),
+            json!([{ "type": "text", "text": "more" }]),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
     let (mut agy, mut rx, cmd) = start(AgentSettings::default());
     open(&mut agy).await;
@@ -575,6 +614,7 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
             text: "and this".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     cmd.send(SessionCmd::Interrupt).unwrap();
@@ -878,6 +918,7 @@ async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
             text: "next after idle stop".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     let next = agy.next().await;
@@ -911,6 +952,7 @@ async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
             text: "cancelled steer".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -961,6 +1003,7 @@ async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_pro
             text: "also update the docs".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -1021,6 +1064,7 @@ async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on(
             text: "also update the docs".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -1554,6 +1598,7 @@ fn launch_with_bin(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
     let mut ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -1591,6 +1636,7 @@ fn launch_with_bin(
             input: vec![InputPart::Text {
                 text: "fix the build".into(),
             }],
+            note: None,
         }),
     };
     edit(&mut ctx.spec);
@@ -1679,6 +1725,7 @@ async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
             text: "queued during sign in".into(),
         }],
         settings: None,
+        note: None,
     })
     .unwrap();
     cmd.send(SessionCmd::Respond {

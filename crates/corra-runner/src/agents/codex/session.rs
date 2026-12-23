@@ -39,6 +39,7 @@ struct Msg {
     id: String,
     seq: u64,
     input: Vec<InputPart>,
+    note: Option<String>,
     shown: bool,
 }
 
@@ -68,12 +69,13 @@ struct Driver {
 
 impl Driver {
     fn msg(&mut self, msg: Message) -> Msg {
-        let Message { id, input } = msg;
+        let Message { id, input, note } = msg;
         self.seq += 1;
         Msg {
             id,
             seq: self.seq,
             input,
+            note,
             shown: false,
         }
     }
@@ -447,7 +449,7 @@ async fn begin(
     driver.after = None;
     driver.kids.resume();
     start_turn(ctx, st, msg.id, msg.input.clone());
-    prompt(ctx, rpc, st, driver, &msg.input).await
+    prompt(ctx, rpc, st, driver, msg.note.as_deref(), &msg.input).await
 }
 
 async fn prompt(
@@ -455,6 +457,7 @@ async fn prompt(
     rpc: &mut Rpc,
     st: &mut State,
     driver: &mut Driver,
+    note: Option<&str>,
     input: &[InputPart],
 ) -> Result<()> {
     driver.native = Native::Awaiting;
@@ -477,7 +480,7 @@ async fn prompt(
     })?;
     let mut params = json!({
         "threadId": driver.thread_id,
-        "input": user_input(input, &crate::images::Shelf::here()),
+        "input": user_input(note, input, &crate::images::Shelf::here()),
         "approvalPolicy": policy.approval,
         "approvalsReviewer": policy.reviewer,
         "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd, &ctx.extra_dirs),
@@ -518,7 +521,7 @@ async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -
             "turn/steer",
             json!({
                 "threadId": driver.thread_id,
-                "input": user_input(&msg.input, &crate::images::Shelf::here()),
+                "input": user_input(msg.note.as_deref(), &msg.input, &crate::images::Shelf::here()),
                 "expectedTurnId": expected,
                 "clientUserMessageId": msg.id,
             }),
@@ -637,8 +640,9 @@ async fn on_command(
             id,
             input,
             settings,
+            note,
         } => {
-            let msg = Message { id, input };
+            let msg = Message { id, input, note };
             if let Some(text) = settings
                 .as_ref()
                 .and_then(|s| refused_mode(s.permission_mode.as_deref()))

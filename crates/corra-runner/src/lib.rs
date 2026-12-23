@@ -13,6 +13,7 @@ pub mod local;
 pub mod mise;
 pub mod paths;
 pub mod phone;
+pub mod pull;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;

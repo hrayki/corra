@@ -50,6 +50,7 @@ async fn no_mode_runs_auto_review_and_every_start_resume_and_turn_names_the_revi
                     permission_mode: Some("workspace-write".into()),
                     ..Default::default()
                 }),
+                note: None,
             })
             .unwrap();
         rig.until(|e| ended(e) == 2).await;
@@ -119,6 +120,7 @@ async fn a_mode_codex_doesnt_offer_fails_the_turn_instead_of_running_with_worksp
                 permission_mode: Some("default".into()),
                 ..Default::default()
             }),
+            note: None,
         })
         .unwrap();
     rig.until(|e| ended(e) == 2).await;

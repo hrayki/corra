@@ -341,8 +341,12 @@ fn thread_params(
     Ok(params)
 }
 
-fn user_input(input: &[corra_proto::InputPart], shelf: &crate::images::Shelf) -> Vec<Value> {
-    let mut out = super::session::content(input, shelf, |i, shelf| {
+fn user_input(
+    note: Option<&str>,
+    input: &[corra_proto::InputPart],
+    shelf: &crate::images::Shelf,
+) -> Vec<Value> {
+    let mut out = super::session::content(note, input, shelf, |i, shelf| {
         let path = shelf
             .path(&i.sha256)
             .filter(|p| p.is_file())

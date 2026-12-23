@@ -404,7 +404,10 @@ async fn a_worktree_thread_gets_its_own_folder_and_branch_and_deleting_removes_i
     while asked.is_none() || spec.is_none() {
         match tokio::time::timeout(Duration::from_secs(3), seen.recv()).await {
             Ok(Some(HubMsg::Request {
-                body: RunnerRequest::WorktreeAdd { cwd, name, branch },
+                body:
+                    RunnerRequest::WorktreeAdd {
+                        cwd, name, branch, ..
+                    },
                 ..
             })) => asked = Some((cwd, name, branch)),
             Ok(Some(HubMsg::Prompt { spec: s, .. })) if s.thread == api => spec = Some(s),

@@ -678,6 +678,7 @@ mod context_tests {
         let (_, cmds) = mpsc::unbounded_channel();
         SessionCtx {
             baseline: Default::default(),
+            pulls: Default::default(),
             tokens: None,
             hub_url: String::new(),
             git_token: String::new(),

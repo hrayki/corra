@@ -5,7 +5,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::SessionCtx;
-use super::super::session::{Asks, Turns};
+use super::super::session::{Asks, Turns, after_note};
 use super::spend::{Limits, Meter};
 
 pub struct ToolInfo {
@@ -489,7 +489,10 @@ pub fn input_of_turn(turn: &Value) -> Vec<InputPart> {
         if item["type"] != "userMessage" {
             continue;
         }
-        for part in item["content"].as_array().into_iter().flatten() {
+        for part in item["content"]
+            .as_array()
+            .map_or(&[][..], |c| after_note(c))
+        {
             match part["type"].as_str().unwrap_or("") {
                 "text" => {
                     if let Some(t) = part["text"].as_str() {

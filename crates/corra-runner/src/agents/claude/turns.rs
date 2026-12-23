@@ -43,14 +43,23 @@ pub(super) async fn send_user(
     proc: &mut Proc,
     msg: Message,
 ) -> Result<()> {
-    let Message { id: turn, input } = msg;
-    let content = session::content(&input, &crate::images::Shelf::here(), |i, shelf| {
-        let data = session::image_data(i, shelf)?;
-        Ok(json!({
-            "type": "image",
-            "source": { "type": "base64", "media_type": i.media_type, "data": data }
-        }))
-    });
+    let Message {
+        id: turn,
+        input,
+        note,
+    } = msg;
+    let content = session::content(
+        note.as_deref(),
+        &input,
+        &crate::images::Shelf::here(),
+        |i, shelf| {
+            let data = session::image_data(i, shelf)?;
+            Ok(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": i.media_type, "data": data }
+            }))
+        },
+    );
     proc.write(&json!({
         "type": "user",
         "uuid": turn,

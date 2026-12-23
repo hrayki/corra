@@ -13,12 +13,15 @@ pub mod title;
 pub mod updates;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use corra_core::notes::NOTE;
 use corra_proto::*;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
+use crate::pull::Pulls;
 use corra_proto::reply::{AgentSessions, FoundSession, Missed};
 use corra_proto::runner::AgentEnv;
 use updates::{Found, Places, Release};
@@ -351,6 +354,8 @@ pub enum SessionCmd {
         id: String,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Interrupt,
     StopTask {
@@ -390,6 +395,7 @@ pub enum AgentOut {
 pub struct Message {
     pub id: String,
     pub input: Vec<InputPart>,
+    pub note: Option<String>,
 }
 
 pub struct HubCall {
@@ -401,7 +407,8 @@ pub struct HubCall {
 }
 
 pub struct SessionCtx {
-    pub baseline: std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
+    pub baseline: crate::git::Baseline,
+    pub pulls: Arc<Pulls>,
     pub hub_url: String,
     pub git_token: String,
     pub git_proxy: Option<String>,
@@ -552,6 +559,7 @@ fn prepare_sends(ctx: &mut SessionCtx) {
     let out = ctx.out.clone();
     let agent = ctx.spec.agent;
     let shelf = crate::images::Shelf::here();
+    let (pulls, thread) = (ctx.pulls.clone(), ctx.spec.thread);
     tokio::spawn(async move {
         loop {
             let cmd = tokio::select! {
@@ -567,12 +575,23 @@ fn prepare_sends(ctx: &mut SessionCtx) {
                     id,
                     input,
                     settings,
+                    ..
                 } => {
                     out.uses_model(settings.as_ref().and_then(|s| s.model.as_ref()));
+                    let begun = async {
+                        if !pulls.starts_turn(thread) {
+                            return None;
+                        }
+                        out.status(ThreadStatus::Running);
+                        begin_turn(&pulls, thread, &input, &out).await
+                    };
+                    let (note, input) =
+                        tokio::join!(begun, prepare_input(input.clone(), &out, &shelf, agent));
                     SessionCmd::Send {
                         id,
-                        input: prepare_input(input, &out, &shelf, agent).await,
+                        input,
                         settings,
+                        note,
                     }
                 }
                 SessionCmd::Settings(s) => {
@@ -588,6 +607,19 @@ fn prepare_sends(ctx: &mut SessionCtx) {
     });
 }
 
+async fn begin_turn(
+    pulls: &Pulls,
+    thread: ThreadId,
+    input: &[InputPart],
+    out: &session::Out,
+) -> Option<String> {
+    let told = pulls.begin(thread, input).await?;
+    if told.news {
+        out.notice(NoticeLevel::Info, told.text.clone());
+    }
+    Some(format!("{NOTE}{}", told.text))
+}
+
 pub struct Ready {
     pub saying: Option<String>,
     pub done: BoxFuture<'static, Option<String>>,
@@ -595,35 +627,14 @@ pub struct Ready {
 
 pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
     tokio::spawn(async move {
-        if let Some(Ready { saying, done }) = ready {
-            if let Some(text) = saying {
-                ctx.out.notice(NoticeLevel::Info, text);
-            }
-            if let Some(text) = done.await {
-                ctx.out.notice(NoticeLevel::Warning, text);
-            }
-        }
         ctx.out.uses_model(ctx.spec.settings.model.as_ref());
         prepare_sends(&mut ctx);
-        if let Some(Message { id, input }) = ctx.initial.take() {
-            let shelf = crate::images::Shelf::here();
-            let input = prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent).await;
-            ctx.initial = Some(Message { id, input });
-        }
-        for p in crate::git::ensure_repos_with_proxy(
-            &ctx.cwd,
-            &ctx.hub_url,
-            &ctx.git_token,
-            ctx.git_proxy.as_deref(),
-            &ctx.spec.repos,
-        )
-        .await
-        {
-            ctx.out.notice(NoticeLevel::Warning, p);
-        }
-        if let Some(sync) = ctx.sync.clone() {
-            restore(&ctx, &sync).await;
-        }
+        let first = ctx.initial.take();
+        let (note, input) = tokio::join!(
+            up_to_date(&ctx, first.as_ref()),
+            ready_to_run(&ctx, ready, first.as_ref()),
+        );
+        ctx.initial = first.map(|m| Message { input, note, ..m });
         {
             let mut b = ctx.baseline.lock().await;
             for (name, path) in crate::git::repos(&ctx.cwd) {
@@ -634,6 +645,47 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
         }
         harness(ctx.spec.agent).run(ctx).await;
     });
+}
+
+async fn up_to_date(ctx: &SessionCtx, first: Option<&Message>) -> Option<String> {
+    for p in crate::git::ensure_repos_with_proxy(
+        &ctx.cwd,
+        &ctx.hub_url,
+        &ctx.git_token,
+        ctx.git_proxy.as_deref(),
+        &ctx.spec.repos,
+    )
+    .await
+    {
+        ctx.out.notice(NoticeLevel::Warning, p);
+    }
+    begin_turn(&ctx.pulls, ctx.spec.thread, &first?.input, &ctx.out).await
+}
+
+async fn ready_to_run(
+    ctx: &SessionCtx,
+    ready: Option<Ready>,
+    first: Option<&Message>,
+) -> Vec<InputPart> {
+    if let Some(Ready { saying, done }) = ready {
+        if let Some(text) = saying {
+            ctx.out.notice(NoticeLevel::Info, text);
+        }
+        if let Some(text) = done.await {
+            ctx.out.notice(NoticeLevel::Warning, text);
+        }
+    }
+    let input = match first {
+        Some(m) => {
+            let shelf = crate::images::Shelf::here();
+            prepare_initial_input(m.input.clone(), &ctx.out, &shelf, ctx.spec.agent).await
+        }
+        None => vec![],
+    };
+    if let Some(sync) = ctx.sync.clone() {
+        restore(ctx, &sync).await;
+    }
+    input
 }
 
 pub use crate::paths::on_path;
@@ -769,7 +821,7 @@ mod tests {
         let said = notices(&mut rx);
         assert!(said.iter().any(|n| n.contains("broken.png")), "{said:?}");
 
-        let blocks = session::content(&got, &shelf, |i, _| {
+        let blocks = session::content(None, &got, &shelf, |i, _| {
             Ok(serde_json::json!({ "image": i.media_type }))
         });
         assert!(blocks[0]["text"].as_str().unwrap().contains("shot.png"));
@@ -778,7 +830,7 @@ mod tests {
             sha256: "0".repeat(64),
             ..image.clone()
         });
-        let missing = session::content(&[gone], &shelf, |i, shelf| {
+        let missing = session::content(None, &[gone], &shelf, |i, shelf| {
             Ok(serde_json::json!(session::image_data(i, shelf)?))
         });
         assert!(
@@ -814,11 +866,12 @@ mod tests {
         );
     }
 
-    fn session(cmds: mpsc::UnboundedReceiver<SessionCmd>) -> SessionCtx {
+    pub(super) fn session(cmds: mpsc::UnboundedReceiver<SessionCmd>) -> SessionCtx {
         let (out_tx, _) = mpsc::unbounded_channel();
         let (hub_tx, _) = mpsc::unbounded_channel();
         SessionCtx {
             baseline: Default::default(),
+            pulls: Default::default(),
             tokens: None,
             hub_url: String::new(),
             git_token: String::new(),
@@ -872,6 +925,7 @@ mod tests {
                 id: corra_proto::message_id(None),
                 input: vec![image_file(dir.path(), "wide.png", 2400, 600)],
                 settings: None,
+                note: None,
             })
             .unwrap();
             assert!(matches!(

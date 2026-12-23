@@ -513,7 +513,9 @@ fn refused_mode(mode: Option<&str>) -> Option<String> {
 }
 
 fn refuse(ctx: &SessionCtx, st: &mut State, msg: Message, text: String) {
-    let Message { id: turn, input } = msg;
+    let Message {
+        id: turn, input, ..
+    } = msg;
     match st.turns.open().cloned() {
         Some(running) => {
             ctx.out.notice(NoticeLevel::Error, text);
@@ -609,6 +611,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     id: msg.id.clone(),
                     input: msg.input.clone(),
                     settings: None,
+                    note: msg.note.clone(),
                 },
                 true,
             );
@@ -652,8 +655,8 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     r.app(&cmd, false);
                 }
                 match cmd {
-                    SessionCmd::Send { id, input, settings } => {
-                        let msg = Message { id, input };
+                    SessionCmd::Send { id, input, settings, note } => {
+                        let msg = Message { id, input, note };
                         if let Some(text) = settings.as_ref().and_then(|s| refused_mode(s.permission_mode.as_deref())) {
                             refuse(ctx, st, msg, text);
                             continue;
@@ -778,6 +781,7 @@ mod env_tests {
             let (hub_tx, _hub_rx) = tokio::sync::mpsc::unbounded_channel();
             let ctx = SessionCtx {
                 baseline: Default::default(),
+                pulls: Default::default(),
                 tokens: None,
                 hub_url: String::new(),
                 git_token: String::new(),
@@ -816,6 +820,7 @@ mod env_tests {
                 initial: Some(Message {
                     id: corra_proto::message_id(None),
                     input: vec![InputPart::Text { text: "hi".into() }],
+                    note: None,
                 }),
             };
             run(ctx).await;

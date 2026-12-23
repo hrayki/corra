@@ -7,7 +7,6 @@ use crate::db::Db;
 use crate::hub::{Hub, HubRef};
 use corra_core::uuid;
 
-pub const CONTINUE: &str = "Your usage limit has reset. Continue where you left off.";
 const AFTER_RESET_MS: i64 = 60 * 1000;
 const MAX_TRIES: u32 = 2;
 
@@ -242,7 +241,7 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
     Ok(())
 }
 
-pub const COMPACT: &str = "/compact";
+pub use corra_core::notes::{COMPACT, CONTINUE};
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 fn cache_ttl(agent: AgentKind, saved: &[String]) -> Option<i64> {

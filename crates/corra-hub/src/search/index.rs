@@ -1,10 +1,10 @@
-use corra_core::find::{NOTE, typed};
+use corra_core::find::typed;
+use corra_core::notes::{NOTE, compacts, is_message};
 use corra_proto::app::Speaker;
 use corra_proto::{Event, ItemBody, ThreadId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::words::each_word;
-use crate::schedule::{COMPACT, CONTINUE};
 
 const THREAD_AT: u32 = 34;
 const SEQ_AT: u32 = 2;
@@ -65,13 +65,8 @@ pub fn said(event: &Event) -> Option<(Speaker, String)> {
     };
     let left_out = text.trim().is_empty()
         || text.starts_with(NOTE)
-        || who == Speaker::User && (compacts(&text) || text == CONTINUE);
+        || who == Speaker::User && !is_message(&text);
     (!left_out).then_some((who, text))
-}
-
-fn compacts(text: &str) -> bool {
-    let after = text.trim().strip_prefix(COMPACT);
-    after.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
 struct Started {

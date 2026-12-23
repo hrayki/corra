@@ -4,10 +4,10 @@ use corra_proto::app::{FindHit, Found};
 use corra_proto::{Event, InputPart, ItemBody, StoredEvent, ThreadId};
 
 use crate::events::EventSource;
+use crate::notes::NOTE;
 
 const LIMIT: u32 = 1000;
 const CHUNK: i64 = 2000;
-pub const NOTE: &str = "[corra] ";
 
 pub fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()

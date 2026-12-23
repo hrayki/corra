@@ -80,6 +80,7 @@ fn runner_with(log: EventLog) -> Runner {
         git_token: None,
         git_proxy: None,
         git_cred: Default::default(),
+        pulls: Default::default(),
         agents: AgentWatch::new(false),
         terms: term::Terms::default(),
         phone,

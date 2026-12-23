@@ -5,6 +5,11 @@ use corra_proto::reply::{ChangedFile, RepoChanges};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
 use tokio::process::Command;
 
+pub type Checkpoints = Vec<(String, String)>;
+pub type Baseline = std::sync::Arc<tokio::sync::Mutex<Checkpoints>>;
+
+const PULL: &str = "corra pull";
+
 pub(crate) async fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let mut c = Command::new("git");
     c.arg("-C")
@@ -40,6 +45,90 @@ pub fn repos(root: &Path) -> Vec<(String, PathBuf)> {
     }
     out.sort();
     out
+}
+
+#[derive(Debug, Default)]
+pub struct Standing {
+    pub branch: String,
+    pub upstream: String,
+    pub head: String,
+    pub ahead: u64,
+    pub behind: u64,
+    pub changed: bool,
+}
+
+pub async fn standing(repo: &Path) -> Option<Standing> {
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ahead-behind",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ];
+    let mut at = Standing::default();
+    for line in git(repo, &args, &[]).await.ok()?.lines() {
+        let Some(header) = line.strip_prefix("# ") else {
+            at.changed = true;
+            continue;
+        };
+        match header.split_once(' ')? {
+            ("branch.oid", head) => at.head = head.into(),
+            ("branch.head", branch) => at.branch = branch.into(),
+            ("branch.upstream", upstream) => at.upstream = upstream.into(),
+            ("branch.ab", counts) => {
+                let (ahead, behind) = counts.split_once(' ')?;
+                at.ahead = ahead.strip_prefix('+')?.parse().ok()?;
+                at.behind = behind.strip_prefix('-')?.parse().ok()?;
+            }
+            _ => {}
+        }
+    }
+    (at.behind > 0 && at.upstream.starts_with("origin/")).then_some(at)
+}
+
+pub async fn in_progress(repo: &Path) -> Option<&'static str> {
+    let dir = git(repo, &["rev-parse", "--absolute-git-dir"], &[]).await;
+    let dir = PathBuf::from(dir.ok()?);
+    [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("sequencer", "cherry-pick or revert"),
+        ("BISECT_LOG", "bisect"),
+    ]
+    .into_iter()
+    .find_map(|(mark, what)| dir.join(mark).exists().then_some(what))
+}
+
+pub async fn fast_forward(repo: &Path) -> std::result::Result<(), String> {
+    let args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+        "merge",
+        "--quiet",
+        "--ff-only",
+        "--no-autostash",
+        "--no-overwrite-ignore",
+        "@{upstream}",
+    ];
+    let env = [("GIT_REFLOG_ACTION", PULL), ("LC_ALL", "C")];
+    let Err(e) = git(repo, &args, &env).await else {
+        return Ok(());
+    };
+    let e = e.to_string();
+    tracing::warn!("couldn't fast-forward {}: {e}", repo.display());
+    Err(if e.contains("untracked working tree files would be") {
+        "files git doesn't track are in the way".into()
+    } else if e.contains("local changes") {
+        "it has uncommitted changes".into()
+    } else {
+        "git refused to move it".into()
+    })
 }
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -527,6 +616,74 @@ async fn undo_clone(dir: &Path, existed: bool) {
     }
 }
 
+fn names(out: &str) -> impl Iterator<Item = String> {
+    out.split('\0').filter(|f| !f.is_empty()).map(String::from)
+}
+
+async fn put_back(
+    repo: &Path,
+    source: &str,
+    files: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let tree = git(repo, &["ls-tree", "-r", "--name-only", "-z", source], &[]).await?;
+    let there: std::collections::HashSet<String> = names(&tree).collect();
+    let (keep, gone): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| there.contains(*f));
+    let source = format!("--source={source}");
+    for chunk in keep.chunks(200) {
+        let mut args = vec!["restore", source.as_str(), "--worktree", "--"];
+        args.extend(chunk.iter().map(|f| f.as_str()));
+        git(repo, &args, &[]).await?;
+    }
+    for f in gone {
+        let _ = tokio::fs::remove_file(repo.join(f)).await;
+    }
+    Ok(())
+}
+
+async fn pulls(repo: &Path) -> Vec<(String, String)> {
+    let args = ["log", "--walk-reflogs", "--format=%H %gs", "HEAD"];
+    let log = git(repo, &args, &[]).await.unwrap_or_default();
+    let moves: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once(' ')).collect();
+    moves
+        .windows(2)
+        .filter(|w| w[0].1.starts_with(PULL))
+        .map(|w| (w[1].0.to_string(), w[0].0.to_string()))
+        .collect()
+}
+
+async fn pulled_since(
+    repo: &Path,
+    turns: &[(String, String)],
+) -> Result<Vec<(Option<String>, std::collections::BTreeSet<String>)>> {
+    let pulls = pulls(repo).await;
+    if pulls.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut out = vec![];
+    for (i, (_, ended)) in turns.iter().enumerate() {
+        let (kept, came) = match turns.get(i + 1) {
+            Some((next, _)) => (Some(next.clone()), format!("{ended}^..{next}^")),
+            None => (None, format!("{ended}^..HEAD")),
+        };
+        let Ok(came) = git(repo, &["rev-list", &came], &[]).await else {
+            continue;
+        };
+        let came: std::collections::HashSet<&str> = came.lines().collect();
+        let mut files = std::collections::BTreeSet::new();
+        for (from, to) in pulls.iter().filter(|(_, to)| came.contains(to.as_str())) {
+            let args = ["diff", "--name-only", "--no-renames", "-z", from, to];
+            files.extend(names(&git(repo, &args, &[]).await?));
+        }
+        if !files.is_empty() {
+            out.push((kept, files));
+        }
+    }
+    Ok(out)
+}
+
 pub async fn rewind_all(
     root: &Path,
     thread: &str,
@@ -554,6 +711,7 @@ pub async fn rewind_all(
             continue;
         };
         let mut touched = std::collections::BTreeSet::new();
+        let mut spans = vec![];
         for t in &turns {
             let (Some(b), Some(a)) = (
                 rev(format!("refs/corra/{thread}/{t}.before")).await,
@@ -567,28 +725,24 @@ pub async fn rewind_all(
                 &[],
             )
             .await?;
-            touched.extend(out.split('\0').filter(|f| !f.is_empty()).map(String::from));
+            touched.extend(names(&out));
+            spans.push((b, a));
         }
         if touched.is_empty() {
             continue;
         }
-        let in_target: std::collections::HashSet<String> =
-            git(&path, &["ls-tree", "-r", "--name-only", "-z", &target], &[])
-                .await?
-                .split('\0')
-                .filter(|f| !f.is_empty())
-                .map(String::from)
-                .collect();
-        let (keep, gone): (Vec<&String>, Vec<&String>) =
-            touched.iter().partition(|f| in_target.contains(*f));
-        for chunk in keep.chunks(200) {
-            let source = format!("--source={target}");
-            let mut args = vec!["restore", source.as_str(), "--worktree", "--"];
-            args.extend(chunk.iter().map(|f| f.as_str()));
-            git(&path, &args, &[]).await?;
+        let mut back_to = vec![(Some(target), touched)];
+        for (kept, pulled) in pulled_since(&path, &spans).await? {
+            let mut newer = std::collections::BTreeSet::new();
+            for (_, files) in &mut back_to {
+                newer.extend(files.extract_if(.., |f| pulled.contains(f)));
+            }
+            back_to.push((kept, newer));
         }
-        for f in gone {
-            let _ = tokio::fs::remove_file(path.join(f)).await;
+        for (source, files) in back_to {
+            if let Some(source) = source {
+                put_back(&path, &source, &files).await?;
+            }
         }
         if let Ok(now) = snapshot(&path).await {
             let _ = git(

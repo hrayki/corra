@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use super::login::Login;
 use super::open::{initialize_acp, is_replay_update};
-use super::turn::{finish_turn, start_turn};
+use super::turn::{NOT_THE_USER, finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
 use crate::agents::{AgentOut, Brought, Env, SessionCtx, SignedOut, Wanted};
 
@@ -24,6 +24,7 @@ pub(super) fn detached(
     let (_, cmds) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -244,7 +245,8 @@ pub(super) fn replay(ctx: &SessionCtx, st: &mut State, msgs: impl IntoIterator<I
         }
         let u = &msg["params"]["update"];
         if u["sessionUpdate"] == "user_message_chunk" {
-            if let Some(text) = u["content"]["text"].as_str() {
+            let ours = u["content"]["annotations"]["audience"] == json!([NOT_THE_USER]);
+            if let Some(text) = u["content"]["text"].as_str().filter(|_| !ours) {
                 said.push_str(text);
             }
             continue;

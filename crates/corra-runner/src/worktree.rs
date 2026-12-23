@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use crate::git::{git, repos};
+use crate::git::{git, repos, standing};
 
 fn place(dest: &Path, repo: &str) -> PathBuf {
     if repo == "." {
@@ -55,9 +55,13 @@ pub async fn add(root: &Path, dest: &Path, branch: &str) -> Result<Value> {
 }
 
 async fn add_one(repo: &Path, wt: &Path, branch: &str) -> Result<String> {
-    let base = git(repo, &["rev-parse", "--verify", "-q", "HEAD"], &[])
+    let head = git(repo, &["rev-parse", "--verify", "-q", "HEAD"], &[])
         .await
         .map_err(|_| anyhow!("{} has no commits yet", repo.display()))?;
+    let base = match standing(repo).await {
+        Some(at) if at.ahead == 0 => git(repo, &["rev-parse", "@{upstream}"], &[]).await?,
+        _ => head,
+    };
     git(
         repo,
         &["worktree", "add", "-q", "-b", branch, &text(wt), &base],

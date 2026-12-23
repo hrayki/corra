@@ -6,18 +6,34 @@ use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
 use crate::agents::session;
 use crate::agents::{Message, SessionCtx};
 
-pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
-    session::content(input, &crate::images::Shelf::here(), |i, shelf| {
+pub(super) const NOT_THE_USER: &str = "assistant";
+
+pub(super) fn content(note: Option<&str>, input: &[InputPart]) -> Vec<Value> {
+    let shelf = crate::images::Shelf::here();
+    let mut out = session::content(note, input, &shelf, |i, shelf| {
         let data = session::image_data(i, shelf)?;
         Ok(json!({ "type": "image", "mimeType": i.media_type, "data": data }))
-    })
+    });
+    if note.is_some() {
+        out[0]["annotations"] = json!({ "audience": [NOT_THE_USER] });
+    }
+    out
+}
+
+fn is_command(input: &[InputPart]) -> bool {
+    corra_core::find::typed(input).trim_start().starts_with('/')
 }
 
 pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<u64> {
+    let note = if is_command(input) {
+        None
+    } else {
+        st.note.take()
+    };
     let id = acp
         .request(
             "session/prompt",
-            json!({ "sessionId": st.session, "prompt": content(input) }),
+            json!({ "sessionId": st.session, "prompt": content(note.as_deref(), input) }),
         )
         .await?;
     st.prompts.push(id);
@@ -201,7 +217,8 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
 }
 
 pub(super) fn hold(ctx: &SessionCtx, st: &mut State, msg: Message) {
-    let Message { id, input } = msg;
+    let Message { id, input, note } = msg;
+    st.noted(note);
     if let Some(turn) = st.turns.open().cloned() {
         close_text(ctx, st);
         ctx.out.user_message(&turn, &id, input.clone());

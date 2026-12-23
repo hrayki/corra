@@ -167,7 +167,11 @@ async fn replay_and_stay(
         .find(|e| e["from"] == "app" && e["initial"] == true)
         .and_then(|e| command(&e["cmd"]).ok())
         .and_then(|c| match c {
-            SessionCmd::Send { id, input, .. } => Some(crate::agents::Message { id, input }),
+            SessionCmd::Send { id, input, .. } => Some(crate::agents::Message {
+                id,
+                input,
+                note: None,
+            }),
             _ => None,
         });
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
@@ -202,6 +206,7 @@ async fn replay_and_stay(
     };
     let ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -516,6 +521,45 @@ async fn written(
 }
 
 #[tokio::test]
+async fn claude_code_reads_corras_note_before_the_message_and_the_turn_shows_only_the_message() {
+    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut ctx = super::tests::session(cmd_rx);
+    ctx.out = super::session::Out::new(out_tx);
+    ctx.initial = Some(crate::agents::Message {
+        id: corra_proto::message_id(None),
+        input: vec![InputPart::Text {
+            text: "/review it".into(),
+        }],
+        note: Some("[corra] Corra pulled.".into()),
+    });
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (runner_reads, runner_writes) = tokio::io::split(theirs);
+    let (claude_reads, _claude_writes) = tokio::io::split(ours);
+    let session = tokio::spawn(super::claude::replay(
+        ctx,
+        Box::new(runner_reads),
+        Box::new(runner_writes),
+    ));
+    let mut from_runner = BufReader::new(claude_reads).lines();
+    let sent = written(&mut from_runner, "user").await;
+    assert_eq!(
+        sent["message"]["content"],
+        json!([
+            { "type": "text", "text": "[corra] Corra pulled." },
+            { "type": "text", "text": "/review it" },
+        ])
+    );
+    let shown = loop {
+        if let AgentOut::Event(Event::TurnStarted { input, .. }) = out.recv().await.unwrap() {
+            break input;
+        }
+    };
+    assert_eq!(corra_core::find::typed(&shown), "/review it");
+    session.abort();
+}
+
+#[tokio::test]
 async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and_answers() {
     let (out_tx, _out) = mpsc::unbounded_channel();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -523,6 +567,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
     let thread = new_id();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -564,6 +609,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
             input: vec![InputPart::Text {
                 text: "list my threads".into(),
             }],
+            note: None,
         }),
     };
     let (ours, theirs) = tokio::io::duplex(1 << 20);
@@ -1237,6 +1283,7 @@ async fn record_with(
     });
     let ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -1274,6 +1321,7 @@ async fn record_with(
             input: vec![InputPart::Text {
                 text: prompt.into(),
             }],
+            note: None,
         }),
     };
     let session = tokio::spawn(super::claude::Claude.run(ctx));
@@ -1319,6 +1367,7 @@ async fn record_with(
                         id: corra_proto::message_id(None),
                         input: vec![InputPart::Text { text: (*t).into() }],
                         settings: None,
+                        note: None,
                     },
                     Then::SendIn(mode, t) => SessionCmd::Send {
                         id: corra_proto::message_id(None),
@@ -1327,6 +1376,7 @@ async fn record_with(
                             permission_mode: Some((*mode).into()),
                             ..Default::default()
                         }),
+                        note: None,
                     },
                     Then::Allow => SessionCmd::Respond {
                         request: last_request.clone().unwrap(),
@@ -1385,6 +1435,7 @@ async fn session_left_with_a_background_command(
     let (hub_tx, _hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let ctx = SessionCtx {
         baseline: Default::default(),
+        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),
@@ -1419,7 +1470,7 @@ async fn session_left_with_a_background_command(
         cmds: cmd_rx,
         initial: Some(crate::agents::Message { id: corra_proto::message_id(None), input: vec![InputPart::Text {
             text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),
-        }] }),
+        }], note: None }),
     };
     let run = tokio::spawn(super::claude::Claude.run(ctx));
     let mut session = None;

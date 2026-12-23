@@ -10,6 +10,7 @@ fn send(rig: &Rig, text: &str) {
             id: corra_proto::message_id(None),
             input: say(text),
             settings: None,
+            note: None,
         })
         .unwrap();
 }
