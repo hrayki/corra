@@ -421,6 +421,96 @@ async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped
     );
 }
 
+fn asks(thread: ThreadId, turn: &str, seq: i64, id: &str) -> RunnerMsg {
+    RunnerMsg::Event {
+        thread,
+        seq,
+        ts: now_ms(),
+        event: Event::Request {
+            id: id.into(),
+            turn: turn.into(),
+            request: AgentRequest::ToolApproval {
+                tool: "Bash".into(),
+                input: serde_json::json!({}),
+                reason: None,
+                tool_call: None,
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_answer_lost_with_its_connection_goes_again_while_the_agent_still_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    let yes = RequestResponse::Allow { always: false };
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    report(&hub, machine, asks(thread, "a", 2, "perm-1")).await;
+    hub.respond(thread, "perm-1".into(), yes.clone())
+        .await
+        .unwrap();
+    assert!(matches!(got(&mut rx).await, HubMsg::Respond { .. }));
+    report(&hub, machine, status(thread, ThreadStatus::Waiting)).await;
+    assert!(rx.try_recv().is_err(), "it went twice on one connection");
+
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, status(thread, ThreadStatus::Waiting)).await;
+    let again = rx.try_recv().expect("the answer was lost");
+    assert!(
+        matches!(&again, HubMsg::Respond { request, response, .. } if request == "perm-1" && *response == yes),
+        "{again:?}"
+    );
+    report(&hub, machine, status(thread, ThreadStatus::Waiting)).await;
+    assert!(rx.try_recv().is_err(), "it went twice on one connection");
+
+    report(
+        &hub,
+        machine,
+        RunnerMsg::Event {
+            thread,
+            seq: 3,
+            ts: now_ms(),
+            event: Event::RequestResolved {
+                id: "perm-1".into(),
+                response: yes,
+            },
+        },
+    )
+    .await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    assert!(rx.try_recv().is_err(), "a settled request was answered");
+}
+
+#[tokio::test]
+async fn a_stop_lost_with_its_connection_goes_again_while_the_turn_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    hub.interrupt(thread).await.unwrap();
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    assert!(
+        matches!(rx.try_recv(), Ok(HubMsg::Interrupt { .. })),
+        "the stop was lost"
+    );
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    assert!(rx.try_recv().is_err(), "it went twice on one connection");
+
+    report(
+        &hub,
+        machine,
+        turn_event(thread, "a", 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    report(&hub, machine, turn_event(thread, "b", 3, None)).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    assert!(rx.try_recv().is_err(), "a later turn was stopped");
+}
+
 #[derive(Clone, Copy)]
 enum Through {
     App,

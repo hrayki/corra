@@ -239,7 +239,7 @@ impl Hub {
     }
 
     pub(crate) fn is_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().contains(&thread)
+        self.stopping.lock().unwrap().contains_key(&thread)
     }
 
     pub(crate) fn clear_stopping(&self, thread: ThreadId) {
@@ -247,7 +247,17 @@ impl Hub {
     }
 
     pub(crate) fn take_stopping(&self, thread: ThreadId) -> bool {
-        self.stopping.lock().unwrap().remove(&thread)
+        self.stopping.lock().unwrap().remove(&thread).is_some()
+    }
+
+    pub(super) fn stop_was_before(&self, thread: ThreadId, conn: u64) -> bool {
+        match self.stopping.lock().unwrap().get_mut(&thread) {
+            Some(sent_on) if *sent_on != conn => {
+                *sent_on = conn;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -957,7 +967,8 @@ impl Hub {
         ) || self.delivering(thread).await
             || open;
         if active {
-            self.stopping.lock().unwrap().insert(thread);
+            let conn = self.runner_conn(m).unwrap_or_default();
+            self.stopping.lock().unwrap().insert(thread, conn);
         }
         let reached = self.send_runner(m, HubMsg::Interrupt { thread });
         if let Err(e) = &reached {
@@ -1890,6 +1901,7 @@ impl Hub {
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
         self.clear_stopping(thread);
+        self.requests.forget_answers(thread);
         self.db.delete_thread_at(thread, at).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.status_paces.lock().unwrap().remove(&thread);

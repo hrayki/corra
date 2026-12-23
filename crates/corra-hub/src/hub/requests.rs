@@ -126,11 +126,20 @@ pub type PushAnswer = watch::Receiver<Option<Result<(), String>>>;
 
 type RunnerReply = oneshot::Sender<Result<Value, String>>;
 
+struct Answered {
+    thread: ThreadId,
+    response: RequestResponse,
+    conn: u64,
+    at: Instant,
+}
+
+const ANSWER_STANDS_FOR: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(super) struct Requests {
     open: Mutex<HashMap<uuid::Uuid, Open>>,
     attached: Notify,
-    answered: Mutex<HashMap<String, Instant>>,
+    answered: Mutex<HashMap<String, Answered>>,
     pushes: tokio::sync::Mutex<HashMap<String, PushAnswer>>,
     pub(super) access: tokio::sync::Mutex<()>,
     runner: Mutex<HashMap<u64, (MachineId, RunnerReply)>>,
@@ -225,14 +234,55 @@ impl Requests {
         }
     }
 
-    pub(super) fn answer_once(&self, agent: &str) -> bool {
+    pub(super) fn answer_once(
+        &self,
+        request: &str,
+        thread: ThreadId,
+        response: &RequestResponse,
+        conn: u64,
+    ) -> bool {
         let mut answered = self.answered.lock().unwrap();
-        answered.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        answered.insert(agent.to_string(), Instant::now()).is_none()
+        if answered
+            .get(request)
+            .is_some_and(|a| a.at.elapsed() < ANSWER_STANDS_FOR)
+        {
+            return false;
+        }
+        let answer = Answered {
+            thread,
+            response: response.clone(),
+            conn,
+            at: Instant::now(),
+        };
+        answered.insert(request.to_string(), answer);
+        true
     }
 
-    pub(super) fn unanswer(&self, agent: &str) {
-        self.answered.lock().unwrap().remove(agent);
+    pub(super) fn unanswer(&self, request: &str) {
+        self.answered.lock().unwrap().remove(request);
+    }
+
+    pub(super) fn forget_answers(&self, thread: ThreadId) {
+        self.answered
+            .lock()
+            .unwrap()
+            .retain(|_, a| a.thread != thread);
+    }
+
+    pub(super) fn answers_before(
+        &self,
+        thread: ThreadId,
+        conn: u64,
+    ) -> Vec<(String, RequestResponse)> {
+        let mut answered = self.answered.lock().unwrap();
+        answered
+            .iter_mut()
+            .filter(|(_, a)| a.thread == thread && a.conn != conn)
+            .map(|(request, a)| {
+                a.conn = conn;
+                (request.clone(), a.response.clone())
+            })
+            .collect()
     }
 
     pub(super) async fn push(

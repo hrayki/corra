@@ -311,6 +311,9 @@ impl Hub {
                 self.saw_choices(t.agent, seen).await;
             }
         }
+        if let Event::RequestResolved { id, .. } = &event {
+            self.requests.unanswer(id);
+        }
         let settled = if let Event::RequestResolved { id, .. } = &event
             && !self.asked_access(thread, id).await?
         {
@@ -997,7 +1000,10 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        if !self.request_open(thread, &request).await? || !self.requests.answer_once(&request) {
+        let conn = self.runner_conn(m).ok_or(NoAnswer::Gone)?;
+        if !self.request_open(thread, &request).await?
+            || !self.requests.answer_once(&request, thread, &response, conn)
+        {
             bail!("That request is no longer waiting.");
         }
         let sent = self.send_runner(
@@ -1012,6 +1018,28 @@ impl Hub {
             self.requests.unanswer(&request);
         }
         sent
+    }
+
+    async fn press_again(&self, machine: MachineId, thread: ThreadId) -> Result<()> {
+        let Some(conn) = self.runner_conn(machine) else {
+            return Ok(());
+        };
+        for (request, response) in self.requests.answers_before(thread, conn) {
+            if self.request_open(thread, &request).await? {
+                self.send_runner(
+                    machine,
+                    HubMsg::Respond {
+                        thread,
+                        request,
+                        response,
+                    },
+                )?;
+            }
+        }
+        if self.stop_was_before(thread, conn) {
+            self.send_runner(machine, HubMsg::Interrupt { thread })?;
+        }
+        Ok(())
     }
 
     pub async fn open_term(&self, thread: ThreadId, cols: u16, rows: u16) -> Result<String> {
@@ -1192,6 +1220,14 @@ impl Hub {
             .unwrap()
             .get(&machine)
             .is_some_and(|c| c.ready)
+    }
+
+    pub(super) fn runner_conn(&self, machine: MachineId) -> Option<u64> {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .map(|c| c.conn_id)
     }
 
     pub(super) fn runner_api(&self, machine: MachineId) -> Option<u32> {
@@ -1692,6 +1728,9 @@ impl Hub {
             }
             RunnerMsg::ThreadStatus { thread, status } if owned => {
                 self.runner_status(thread, status).await?;
+                if !matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
+                    self.press_again(machine, thread).await?;
+                }
             }
             RunnerMsg::Status { thread, status } if owned => {
                 match serde_json::from_value::<Event>(status) {
