@@ -519,6 +519,12 @@ function checkDatabase(w: World, db: DatabaseSync) {
     );
   for (const t of all(
     db,
+    "SELECT id FROM threads t WHERE session_id IS NULL AND EXISTS (SELECT 1 FROM events e WHERE e.thread = t.id AND e.kind = 'session' AND e.runner_seq IS NOT NULL)",
+  ))
+    if (!w.ledger.reasons.some((r) => r.thread === t.id && r.why === "rewound"))
+      w.fail("a thread's row", `${t.id} has a session and doesn't know it`);
+  for (const t of all(
+    db,
     "SELECT t.id, t.last_seq, t.status, (SELECT max(seq) FROM events e WHERE e.thread = t.id) AS top FROM threads t",
   ))
     if ((t.top ?? 0) !== t.last_seq)
