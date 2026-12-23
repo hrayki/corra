@@ -1842,6 +1842,40 @@ async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it
 }
 
 #[tokio::test]
+async fn a_stop_before_a_thread_has_its_machine_gives_the_message_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, fake, p) = serve(dir.path()).await;
+    let gate = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *fake.create_gate.lock().unwrap() = Some(gate.clone());
+    let mut threads = vec![];
+    for says in ["first", "second"] {
+        let new = corra_hub::hub::NewThread::new(p.id, AgentKind::Claude);
+        let t = hub.create_thread_once(new, text(says), None).await.unwrap();
+        threads.push(t.id);
+        if says == "first" {
+            gate.0.notified().await;
+        }
+    }
+    let second = threads[1];
+    let row = hub.db().thread(second).await.unwrap().unwrap();
+    assert_eq!(row.machine, None);
+    let unsent = hub.interrupt(second).await.unwrap();
+    assert_eq!(
+        unsent.into_iter().map(|q| q.input).collect::<Vec<_>>(),
+        [text("second")]
+    );
+    until("the delivery ending", async || {
+        !hub.delivering(second).await
+    })
+    .await;
+    assert_eq!(thread_status(&hub, second).await, ThreadStatus::Idle);
+    gate.1.notify_one();
+}
+
+#[tokio::test]
 async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;

@@ -673,6 +673,8 @@ impl Hub {
         }
         if stopped && status == ThreadStatus::Idle {
             self.send_next_queued(thread).await;
+        } else if status == ThreadStatus::Idle {
+            self.send_left_queued(thread).await?;
         }
         Ok(())
     }

@@ -445,14 +445,8 @@ impl Hub {
                             .await?;
                     }
                 }
-                ThreadStatus::Idle
-                    if t.hidden_at.is_none()
-                        && !self.queued(t.id).await.is_empty()
-                        && self.db.last_outcome(t.id).await? != Some(TurnOutcome::Failed) =>
-                {
-                    self.send_next_queued(t.id).await;
-                }
-                _ => {}
+                ThreadStatus::Idle => self.send_left_queued(t.id).await?,
+                ThreadStatus::Error => {}
             }
         }
         Ok(())
@@ -971,6 +965,18 @@ impl Hub {
         }
     }
 
+    pub(crate) async fn send_left_queued(&self, thread: ThreadId) -> Result<()> {
+        if !self.queued(thread).await.is_empty()
+            && let Some(t) = self.db.thread(thread).await?
+            && t.status == ThreadStatus::Idle
+            && t.hidden_at.is_none()
+            && self.db.last_outcome(thread).await? != Some(TurnOutcome::Failed)
+        {
+            self.send_next_queued(thread).await;
+        }
+        Ok(())
+    }
+
     pub async fn interrupt(&self, thread: ThreadId) -> Result<Vec<Queued>> {
         let _guard = lock_of(&self.sends, thread).await;
         let t = self
@@ -978,7 +984,6 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
         let unhanded = self.unhanded_of(thread);
         let open = self.db.open_turn(thread).await?.is_some();
         let active = matches!(
@@ -987,10 +992,14 @@ impl Hub {
         ) || self.delivering(thread).await
             || open;
         if active {
-            let conn = self.runner_conn(m).unwrap_or_default();
+            let conn = t.machine.and_then(|m| self.runner_conn(m));
+            let conn = conn.unwrap_or_default();
             self.stopping.lock().unwrap().insert(thread, conn);
         }
-        let reached = self.send_runner(m, HubMsg::Interrupt { thread });
+        let reached = match t.machine {
+            Some(m) => self.send_runner(m, HubMsg::Interrupt { thread }),
+            None => Err(anyhow!("thread has no machine")),
+        };
         if let Err(e) = &reached {
             if active {
                 self.stopping.lock().unwrap().remove(&thread);
@@ -1452,7 +1461,9 @@ impl Hub {
         approved: Option<Approved>,
     ) -> Result<bool> {
         let guard = lock_of(&self.sends, thread).await;
-        if !self.pending_delivery(&delivery).await? || !self.note_goes(thread, &delivery).await? {
+        if !self.still_delivering(thread, &delivery).await?
+            || !self.note_goes(thread, &delivery).await?
+        {
             return Ok(false);
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
@@ -1629,12 +1640,19 @@ impl Hub {
                 Applied::Unchanged(_) => None,
                 Applied::Gone | Applied::Missing => bail!("no such thread"),
             };
-            if let Some((_, fields)) = &t
+            if let Some((t, fields)) = &t
                 && c.settled == Some(true)
                 && fields.iter().any(|s| s == "settled")
             {
                 self.publish_queue(thread).await;
                 self.publish_taken_back(thread, dropped);
+                let live = t
+                    .machine
+                    .is_some_and(|m| self.session_on(m, thread) == Session::Live);
+                if !live && !self.delivering(thread).await {
+                    self.change_status_from(thread, ThreadStatus::Starting, ThreadStatus::Idle)
+                        .await?;
+                }
             }
             drop(guard);
             if let Some((t, fields)) = t {

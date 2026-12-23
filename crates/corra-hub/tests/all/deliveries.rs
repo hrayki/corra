@@ -1249,6 +1249,65 @@ async fn a_message_going_out_as_its_thread_is_deleted_leaves_no_agent() {
     assert_eq!(running.len(), 0, "agents of deleted threads still run");
 }
 
+async fn settle(hub: &HubRef, thread: ThreadId) {
+    let change = corra_hub::hub::ThreadChange {
+        settled: Some(true),
+        ..Default::default()
+    };
+    hub.change_thread(thread, change).await.unwrap();
+}
+
+async fn status_of(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
+    hub.db().thread(thread).await.unwrap().unwrap().status
+}
+
+#[tokio::test]
+async fn a_thread_settled_before_its_message_goes_again_is_idle() {
+    for picked_up in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread, machine) = setup(dir.path()).await;
+        hub.set_thread_status(thread, ThreadStatus::Starting)
+            .await
+            .unwrap();
+        crate::db_file(dir.path())
+            .execute(
+                "INSERT INTO deliveries (id, thread, input, at) VALUES ('left', ?1, '[]', ?2)",
+                rusqlite::params![thread.to_string(), now_ms()],
+            )
+            .unwrap();
+        if picked_up {
+            hub.redeliver_to(machine).await;
+        }
+        settle(&hub, thread).await;
+        while hub.delivering(thread).await {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            status_of(&hub, thread).await,
+            ThreadStatus::Idle,
+            "{picked_up}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    hub.send(thread, text("fails"), None, false).await.unwrap();
+    got(&mut rx).await;
+    assert!(queued(&hub, thread, "next").await);
+    crate::db_file(dir.path())
+        .execute("DELETE FROM deliveries", [])
+        .unwrap();
+    hub.set_thread_status(thread, ThreadStatus::Error)
+        .await
+        .unwrap();
+    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
+    let next = got(&mut rx).await;
+    assert!(matches!(&next, HubMsg::Prompt { input, .. } if *input == text("next")));
+}
+
 #[tokio::test]
 async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
     let dir = tempfile::tempdir().unwrap();
