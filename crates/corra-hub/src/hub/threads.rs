@@ -33,6 +33,7 @@ pub(crate) use stopping::Pressed;
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
+const MACHINES_PER_MESSAGE: i64 = 3;
 pub(super) const AGENT_GONE: &str = "The machine restarted; the agent stopped mid-turn.";
 
 pub enum Cwd {
@@ -237,13 +238,64 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn redeliver_untaken(self: &Arc<Self>, machine: MachineId) {
+    async fn untaken_on(&self, machine: MachineId) -> Vec<(String, Delivery)> {
+        let mut untaken = vec![];
         for (id, d) in self.deliveries().await {
             let going = self.unhanded.lock().unwrap().contains_key(&id);
             if !going && self.machine_of(d.thread).await == Some(machine) {
-                self.redeliver(id, d);
+                untaken.push((id, d));
             }
         }
+        untaken
+    }
+
+    pub(crate) async fn redeliver_untaken(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.untaken_on(machine).await {
+            self.redeliver(id, d);
+        }
+    }
+
+    pub(crate) async fn redeliver_after_loss(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.untaken_on(machine).await {
+            match self.cost_a_machine(&id).await {
+                Ok(true) => {
+                    let e = anyhow!(
+                        "{MACHINES_PER_MESSAGE} machines in a row stopped before the agent took this message, so Corra won't start another for it. Send it again to try once more."
+                    );
+                    self.give_up(id, d, &e).await;
+                }
+                Ok(false) => self.redeliver(id, d),
+                Err(e) => {
+                    tracing::warn!(thread = %d.thread, "couldn't count what a message cost, so it waits: {e:#}");
+                }
+            }
+        }
+    }
+
+    async fn cost_a_machine(&self, id: &str) -> Result<bool> {
+        let id = id.to_string();
+        self.db
+            .write(move |c| -> rusqlite::Result<bool> {
+                let lost: Option<i64> = c
+                    .query_row(
+                        "UPDATE deliveries SET machines_lost = machines_lost + 1 WHERE id = ?1 RETURNING machines_lost",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let spent = lost.is_some_and(|n| n >= MACHINES_PER_MESSAGE);
+                if spent {
+                    c.execute("DELETE FROM deliveries WHERE id = ?1", [&id])?;
+                }
+                Ok(spent)
+            })
+            .await
+    }
+
+    async fn give_up(&self, id: String, d: Delivery, e: &anyhow::Error) {
+        let from_app = !self.sent_by_thread(d.thread, &id).await;
+        self.not_delivered(d.thread, from_app.then_some(id), d.input, e)
+            .await;
     }
 
     pub async fn redeliver_left(self: &Arc<Self>) {
@@ -266,11 +318,8 @@ impl Hub {
     fn redeliver(self: &Arc<Self>, id: String, d: Delivery) {
         let hub = self.clone();
         tokio::spawn(async move {
-            let (thread, input) = (d.thread, d.input.clone());
-            if let Err(e) = hub.deliver_tracked(id.clone(), d).await {
-                let from_app = !hub.sent_by_thread(thread, &id).await;
-                hub.not_delivered(thread, from_app.then_some(id), input, &e)
-                    .await;
+            if let Err(e) = hub.deliver_tracked(id.clone(), d.clone()).await {
+                hub.give_up(id, d, &e).await;
             }
         });
     }

@@ -160,10 +160,7 @@ async fn setup(dir: &std::path::Path, status: ProviderStatus) -> (HubRef, Arc<Fa
     (built.state.hub, fake, p)
 }
 
-async fn build(
-    dir: &std::path::Path,
-    status: ProviderStatus,
-) -> (corra_hub::Built, Arc<Fake>, Project) {
+async fn faked(dir: &std::path::Path, status: ProviderStatus) -> (corra_hub::Built, Arc<Fake>) {
     let built = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
@@ -194,6 +191,15 @@ async fn build(
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
+    (built, fake)
+}
+
+async fn build(
+    dir: &std::path::Path,
+    status: ProviderStatus,
+) -> (corra_hub::Built, Arc<Fake>, Project) {
+    let (built, fake) = faked(dir, status).await;
+    let hub = built.state.hub.clone();
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -335,9 +341,7 @@ async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
     );
 }
 
-async fn serve(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>, Project) {
-    let (built, fake, p) = build(dir, ProviderStatus::Stopped).await;
-    let hub = built.state.hub.clone();
+async fn listen(built: corra_hub::Built) -> String {
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/runner", listener.local_addr().unwrap());
@@ -349,7 +353,19 @@ async fn serve(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>, Project) {
         .await
         .unwrap();
     });
-    (url, hub, fake, p)
+    url
+}
+
+async fn serve(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>, Project) {
+    let (built, fake, p) = build(dir, ProviderStatus::Stopped).await;
+    let hub = built.state.hub.clone();
+    (listen(built).await, hub, fake, p)
+}
+
+async fn serve_again(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>) {
+    let (built, fake) = faked(dir, ProviderStatus::Stopped).await;
+    let hub = built.state.hub.clone();
+    (listen(built).await, hub, fake)
 }
 
 async fn machine(hub: &HubRef, p: &Project, status: MachineStatus, token: &str) -> MachineId {
@@ -895,6 +911,68 @@ async fn a_message_its_machine_never_took_wakes_it_once_it_sleeps() {
     let token = fake.wakes().await;
     let mut ws = fresh_runner(&url, &token).await;
     assert_eq!(message_for(&mut ws, t).await, text("water the plants"));
+}
+
+#[tokio::test]
+async fn a_message_that_costs_three_machines_is_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut url, mut hub, mut fake, p) = serve(dir.path()).await;
+    let mut token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let t = thread(&hub, &p, m).await;
+    let id = new_id().to_string();
+    let mut ws = fresh_runner(&url, &token).await;
+    hub.send_once(t, text("eat all memory"), None, false, Some(id.clone()))
+        .await
+        .unwrap();
+    for cost in 1..=3 {
+        assert_eq!(message_for(&mut ws, t).await, text("eat all memory"));
+        drop(ws);
+        while hub.runner_connected(m) {
+            tokio::task::yield_now().await;
+        }
+        if cost == 2 {
+            hub.begin_shutdown();
+            (url, hub, fake) = serve_again(dir.path()).await;
+        }
+        hub.offline_if_gone(m).await.unwrap();
+        crate::db_file(dir.path())
+            .execute("UPDATE machines SET last_seen = last_seen - 3600000", [])
+            .unwrap();
+        let mut apps = hub.subscribe();
+        corra_hub::lifecycle::sweep(&hub).await.unwrap();
+        if cost < 3 {
+            fake.asked_to_wake().await;
+            token = fake.wakes().await;
+            ws = fresh_runner(&url, &token).await;
+            continue;
+        }
+        crate::until(&hub, "the message coming back", || async {
+            hub.deliveries().await.is_empty() && thread_status(&hub, t).await == ThreadStatus::Error
+        })
+        .await;
+        crate::all_quiet().await;
+        let back: Vec<_> = std::iter::from_fn(|| apps.try_recv().ok())
+            .filter_map(|out| {
+                let Outbound::Thread(
+                    _,
+                    HubToApp::NotSent {
+                        client_id, input, ..
+                    },
+                ) = &*out
+                else {
+                    return None;
+                };
+                Some((client_id.clone(), input.clone()))
+            })
+            .collect();
+        assert_eq!(back, [(id.clone(), text("eat all memory"))]);
+        let said = notices(&hub, t).await;
+        assert!(said.last().unwrap().contains("3 machines"), "{said:?}");
+        let woken = fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(woken, 1, "a fourth machine was started for it");
+        return;
+    }
 }
 
 #[tokio::test]

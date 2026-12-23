@@ -748,7 +748,12 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) -> bool {
     }
     hub.end_sleep(m.id).await;
     if !hub.runner_connected(m.id) {
-        hub.redeliver_untaken(m.id).await;
+        let now = hub.db().machine(m.id).await.ok().flatten();
+        if now.is_some_and(|m| m.status == MachineStatus::Offline) {
+            hub.redeliver_untaken(m.id).await;
+        } else {
+            hub.redeliver_after_loss(m.id).await;
+        }
     }
     true
 }
