@@ -57,16 +57,16 @@ function closestEffort(wanted: string | undefined, offered: Choice[]): string | 
   return (below ?? ranked[0] ?? offered[0]).id
 }
 
-export type Session = { version?: string; model?: string; models?: Choice[]; modes?: Choice[] }
+export type Session = { model?: string; models?: Choice[]; modes?: Choice[] }
 
-export function offered(all: AgentChoices[], agent: AgentKind, machine?: Machine, session: Session = {}): Omit<Session, 'version'> {
+export function offered(all: AgentChoices[], agent: AgentKind, machine?: Machine, session: Session = {}): Session {
   const installed = machine?.info?.agents.find((a) => a.kind === agent)
   const stuck = installed?.update?.state === 'outdated' ? installed.version : undefined
   const mine = all.filter((c) => c.agent === agent)
   const listed = mine.find((c) => c.version === stuck) ?? mine[0]
   const model = session.model ?? listed?.model
   const modes = session.modes?.length ? session.modes : listed?.modes
-  if (!listed || (session.models?.length && session.version === listed.version)) return { model, modes, models: session.models }
+  if (!listed) return { model, modes, models: session.models }
   const own = (session.models ?? []).filter((m) => !listed.models.some((l) => l.id === m.id))
   return { model, modes, models: [...listed.models, ...own] }
 }

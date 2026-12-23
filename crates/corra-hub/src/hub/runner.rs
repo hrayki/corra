@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply};
 use corra_proto::runner::{
     GhSignIn, GithubAccount, HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread,
     WaitingCall,
@@ -13,7 +12,6 @@ use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
 
 use super::choices::Listed;
 use super::requests::RequestId;
@@ -22,6 +20,26 @@ use corra_core::{from_json, json, uuid};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoAnswer {
+    Gone,
+    TooLong,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoAnswer::Gone => "The machine disconnected. Try again once it's back.",
+            NoAnswer::TooLong => "The machine is taking too long to answer. Try again in a moment.",
+        })
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+const OLDER_RUNNER: &str =
+    "This machine can't do that until its runner updates, which it does once its threads finish.";
 
 pub struct LocalThreadSync {
     pub thread: ThreadId,
@@ -190,10 +208,7 @@ impl Hub {
 
     pub(crate) fn send_runner(&self, machine: MachineId, msg: HubMsg) -> Result<()> {
         let runners = self.runners.lock().unwrap();
-        runners
-            .get(&machine)
-            .ok_or_else(|| anyhow!("machine is not connected"))?
-            .send(msg)
+        runners.get(&machine).ok_or(NoAnswer::Gone)?.send(msg)
     }
 
     pub async fn runner_request(&self, machine: MachineId, body: RunnerRequest) -> Result<Value> {
@@ -207,7 +222,7 @@ impl Hub {
         body: RunnerRequest,
         timeout: Duration,
     ) -> Result<Value> {
-        self.runner_request_until(machine, body, tokio::time::sleep(timeout), Some(timeout))
+        self.runner_request_until(machine, body, tokio::time::sleep(timeout))
             .await
     }
 
@@ -216,7 +231,6 @@ impl Hub {
         machine: MachineId,
         body: RunnerRequest,
         give_up: impl std::future::Future<Output = ()>,
-        limit: Option<Duration>,
     ) -> Result<Value> {
         let id = self.next_id();
         let rx = self.requests.send_runner(id, machine);
@@ -228,24 +242,11 @@ impl Hub {
             answer = rx => match answer {
                 Ok(Ok(v)) => Ok(v),
                 Ok(Err(e)) => Err(anyhow!(e)),
-                Err(_) => Err(anyhow!("machine disconnected")),
+                Err(_) => Err(NoAnswer::Gone.into()),
             },
             () = give_up => {
                 self.requests.drop_runner(id);
-                let within = limit.map_or_else(String::new, |d| {
-                    let secs = d.as_secs();
-                    format!(
-                        " within {}",
-                        if secs == 60 {
-                            "1 minute".to_string()
-                        } else if secs.is_multiple_of(60) {
-                            format!("{} minutes", secs / 60)
-                        } else {
-                            format!("{secs} seconds")
-                        }
-                    )
-                });
-                Err(anyhow!("machine did not answer in time{within}"))
+                Err(NoAnswer::TooLong.into())
             }
         }
     }
@@ -289,7 +290,7 @@ impl Hub {
             if let Some(m) = t.machine {
                 self.touch_machine(m);
             }
-            if let Some(seen) = Listed::of(&event) {
+            if let Some(seen) = Listed::of(&event, ts) {
                 self.saw_choices(t.agent, seen).await;
             }
         }
@@ -955,33 +956,70 @@ impl Hub {
         self.used_beyond_compacting(m);
         let manager = self.db.project(t.project).await?.is_some_and(|p| p.trusted);
         self.github_recheck().await;
-        let term = format!("t{}", new_id().simple());
-        self.terms.lock().unwrap().insert(term.clone(), (thread, m));
-        let opened = self
-            .runner_request(
-                m,
-                RunnerRequest::TermOpen {
-                    term: term.clone(),
-                    cwd: t.cwd,
-                    cols,
-                    rows,
-                    project: Some(t.project),
-                    github_sign_in: manager,
-                },
-            )
-            .await;
-        if let Err(e) = opened {
-            self.terms.lock().unwrap().remove(&term);
-            return Err(e);
-        }
+        let term = terminal_of(thread);
+        self.runner_request(
+            m,
+            RunnerRequest::TermOpen {
+                term: term.clone(),
+                cwd: t.cwd,
+                cols,
+                rows,
+                project: Some(t.project),
+                github_sign_in: manager,
+            },
+        )
+        .await?;
         Ok(term)
     }
 
-    pub fn term_machine(&self, thread: ThreadId, term: &str) -> Result<MachineId> {
-        match self.terms.lock().unwrap().get(term) {
-            Some((t, m)) if *t == thread => Ok(*m),
-            _ => Err(anyhow!("that terminal has closed")),
+    pub async fn term_machine(&self, thread: ThreadId, term: &str) -> Result<MachineId> {
+        let machine = self.machine_of(thread).await;
+        machine
+            .filter(|_| term == terminal_of(thread))
+            .ok_or_else(|| anyhow!("That terminal has closed."))
+    }
+
+    pub(super) fn close_term(&self, t: &Thread) {
+        if let Some(m) = t.machine
+            && let Err(e) = self.send_runner(
+                m,
+                HubMsg::TermClose {
+                    term: terminal_of(t.id),
+                },
+            )
+        {
+            tracing::debug!(thread = %t.id, "couldn't close the thread's terminal: {e:#}");
         }
+    }
+
+    async fn sort_terminals(&self, machine: MachineId, open: Vec<String>) -> Result<()> {
+        let threads = self.db.threads_on_machine(machine).await?;
+        for t in &threads {
+            let term = terminal_of(t.id);
+            if !open.contains(&term) && self.watched(&[t]) {
+                let thread = t.id;
+                self.publish(Outbound::Thread(
+                    thread,
+                    HubToApp::TermExit { thread, term },
+                ));
+            }
+        }
+        for term in open {
+            if !self.keeps_terminal(machine, &term).await? {
+                self.send_runner(machine, HubMsg::TermClose { term })?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn keeps_terminal(&self, machine: MachineId, term: &str) -> Result<bool> {
+        let Some(thread) = thread_of_terminal(term) else {
+            return Ok(false);
+        };
+        Ok(match self.db.thread(thread).await? {
+            Some(t) => t.machine == Some(machine) && t.is_open(),
+            None => !self.db.thread_deleted(thread).await?,
+        })
     }
 
     pub async fn makes_machine(&self, machine: MachineId) -> bool {
@@ -1050,8 +1088,14 @@ pub(super) enum Session {
     Unknown,
 }
 
+struct Holding {
+    threads: Vec<RunningThread>,
+    waiting: Vec<WaitingCall>,
+    terms: Vec<String>,
+}
+
 pub struct RunnerConn {
-    pub(super) tx: mpsc::UnboundedSender<HubMsg>,
+    tx: mpsc::UnboundedSender<HubMsg>,
     live: HashSet<ThreadId>,
     prepared: HashSet<ProjectId>,
     pub(super) conn_id: u64,
@@ -1067,9 +1111,10 @@ impl RunnerConn {
     }
 
     pub(super) fn send(&self, msg: HubMsg) -> Result<()> {
-        self.tx
-            .send(msg)
-            .map_err(|_| anyhow!("machine connection closed"))
+        if msg.since() > self.api {
+            bail!(OLDER_RUNNER);
+        }
+        Ok(self.tx.send(msg).map_err(|_| NoAnswer::Gone)?)
     }
 
     pub(super) fn open(&self) -> bool {
@@ -1264,6 +1309,7 @@ impl Hub {
             unsaved,
             fresh,
             copy,
+            terms,
         } = hello
         else {
             bail!("expected hello");
@@ -1282,7 +1328,17 @@ impl Hub {
         }
         self.hello_unsaved(machine, unsaved);
         if let Err(e) = self
-            .welcome(machine, conn_id, tx, info, threads, waiting)
+            .welcome(
+                machine,
+                conn_id,
+                tx,
+                info,
+                Holding {
+                    threads,
+                    waiting,
+                    terms,
+                },
+            )
             .await
         {
             self.release_runner(machine, conn_id);
@@ -1307,9 +1363,13 @@ impl Hub {
         conn_id: u64,
         tx: &mpsc::UnboundedSender<HubMsg>,
         info: MachineInfo,
-        threads: Vec<RunningThread>,
-        waiting: Vec<WaitingCall>,
+        holding: Holding,
     ) -> Result<()> {
+        let Holding {
+            threads,
+            waiting,
+            terms,
+        } = holding;
         {
             let _connecting = self.connecting.lock().await;
             if !self.runner_is_current(machine, conn_id) {
@@ -1358,6 +1418,11 @@ impl Hub {
         }
         drop(handing);
         self.runner_up.notify_waiters();
+        if !self.runner_outdated(machine)
+            && let Err(e) = self.sort_terminals(machine, terms).await
+        {
+            tracing::warn!(%machine, "couldn't sort out the machine's terminals: {e:#}");
+        }
         self.welcomed(machine, waited).await;
         Ok(())
     }
@@ -1560,8 +1625,8 @@ impl Hub {
             RunnerMsg::Delta { .. } | RunnerMsg::ThreadStatus { .. } | RunnerMsg::Status { .. } => {
             }
             RunnerMsg::Agents { agents } => self.runner_agents(machine, agents).await?,
-            RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data),
-            RunnerMsg::TermExit { term } => self.term_exit(machine, term),
+            RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data).await,
+            RunnerMsg::TermExit { term } => self.term_exit(machine, term).await,
             RunnerMsg::Took { delivery } => self.took(&delivery).await,
             RunnerMsg::Saved { thread, ok, error } => self.saved(machine, thread, ok, error).await,
             RunnerMsg::ThreadEnded { thread, error } => {
@@ -1621,11 +1686,13 @@ impl Hub {
         }
     }
 
-    fn term_output(&self, machine: MachineId, term: String, data: String) {
-        let owner = self.terms.lock().unwrap().get(&term).copied();
-        if let Some((thread, m)) = owner
-            && m == machine
-        {
+    async fn thread_of_term(&self, machine: MachineId, term: &str) -> Option<ThreadId> {
+        let thread = thread_of_terminal(term)?;
+        self.owns(machine, thread).await.then_some(thread)
+    }
+
+    async fn term_output(&self, machine: MachineId, term: String, data: String) {
+        if let Some(thread) = self.thread_of_term(machine, &term).await {
             self.touch_machine(machine);
             self.publish(Outbound::Thread(
                 thread,
@@ -1634,11 +1701,8 @@ impl Hub {
         }
     }
 
-    fn term_exit(&self, machine: MachineId, term: String) {
-        let owner = self.terms.lock().unwrap().remove(&term);
-        if let Some((thread, m)) = owner
-            && m == machine
-        {
+    async fn term_exit(&self, machine: MachineId, term: String) {
+        if let Some(thread) = self.thread_of_term(machine, &term).await {
             self.publish(Outbound::Thread(
                 thread,
                 HubToApp::TermExit { thread, term },
@@ -1691,9 +1755,6 @@ pub(crate) fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
         tracing::debug!("a runner went away before the hub's answer reached it");
     }
 }
-
-const NUDGE_EVERY: Duration = Duration::from_secs(15);
-const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 
 const GITHUB_SHARED: &str = "gh has no GitHub sign-in here: this machine also runs threads of projects that aren't managers, and Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads. Settle those threads and let their turns end, or move them to another machine.";
 const GITHUB_NO_MANAGER: &str = "gh has no GitHub sign-in here: Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads, and no open manager thread runs on this machine.";
@@ -1784,7 +1845,7 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, c)| c.ready && c.api == RUNNER_API)
+            .filter(|(_, c)| c.ready)
             .map(|(m, _)| *m)
             .collect();
         for m in machines {
@@ -1805,112 +1866,11 @@ impl Hub {
         }
     }
 
-    pub(crate) fn runner_behind(&self, machine: MachineId) -> bool {
-        self.runner_api(machine)
-            .is_some_and(|api| api != RUNNER_API)
-    }
-
-    pub(crate) async fn current_runner(
-        &self,
-        machine: MachineId,
-        project: ProjectId,
-    ) -> Result<()> {
-        if !self.runner_behind(machine) {
-            return Ok(());
-        }
-        let name = self
-            .db
-            .machine(machine)
-            .await?
-            .map(|m| m.name)
-            .unwrap_or_default();
-        let waited = self.wait_for_update(machine, project, &name).await;
-        self.set_project_stage(project, None).await;
-        waited
-    }
-
-    async fn wait_for_update(
-        &self,
-        machine: MachineId,
-        project: ProjectId,
-        name: &str,
-    ) -> Result<()> {
-        let mut behind_at = Instant::now();
-        let mut asked: Option<Instant> = None;
-        loop {
-            let up = self.runner_up();
-            tokio::pin!(up);
-            up.as_mut().enable();
-            if self.runner_behind(machine) {
-                behind_at = Instant::now();
-                if asked.is_none_or(|a| a.elapsed() >= NUDGE_EVERY) {
-                    asked = Some(Instant::now());
-                    let stage = self.ask_update(machine, name).await?;
-                    self.set_project_stage(project, Some(stage)).await;
-                }
-            } else if self.runner_connected(machine) || behind_at.elapsed() >= RECONNECT_WAIT {
-                return Ok(());
-            }
-            tokio::select! {
-                () = up => {}
-                () = tokio::time::sleep(Duration::from_secs(5)) => {}
-            }
-        }
-    }
-
-    async fn ask_update(&self, machine: MachineId, name: &str) -> Result<String> {
-        let reply = self
-            .runner_request_timeout(machine, RunnerRequest::UpdateRunner, NUDGE_EVERY)
-            .await;
-        if let Ok(v) = reply
-            && let Ok(RunnerUpdateReply {
-                status: RunnerUpdate::UpToDate,
-                failed,
-            }) = serde_json::from_value(v)
-        {
-            bail!(
-                "The runner on {name} couldn't update to this hub's version, so it can't take work: {}",
-                failed.unwrap_or_else(
-                    || "it has no update to install; restarting it tries again".into()
-                )
-            );
-        }
-        let busy: Vec<String> = self
-            .db
-            .threads_on_machine(machine)
-            .await?
-            .into_iter()
-            .filter(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting))
-            .map(|t| t.title)
-            .collect();
-        Ok(match &busy[..] {
-            [] => format!("Updating the runner on {name}"),
-            [one] => {
-                format!("Waiting for “{one}” to end its turn, so the runner on {name} can update")
-            }
-            [first, rest @ ..] => format!(
-                "Waiting for “{first}” and {} more to end their turns, so the runner on {name} can update",
-                rest.len()
-            ),
-        })
-    }
-
     async fn redeliver_if_current(self: &Arc<Self>, machine: MachineId) {
-        if self.runner_behind(machine) {
-            self.nudge_update(machine);
-        } else {
+        if !self.runner_behind(machine) {
             self.redeliver_to(machine).await;
         }
-    }
-
-    pub(crate) fn nudge_update(&self, machine: MachineId) {
-        let request = HubMsg::Request {
-            id: self.next_id(),
-            body: RunnerRequest::UpdateRunner,
-        };
-        if let Err(e) = self.send_runner(machine, request) {
-            tracing::debug!(%machine, "couldn't ask the runner to update: {e:#}");
-        }
+        self.update_after_connecting(machine).await;
     }
 
     pub(crate) fn hello_unsaved(&self, machine: MachineId, threads: Vec<ThreadId>) {
@@ -1956,7 +1916,7 @@ impl Hub {
     }
 
     pub fn holds_files(&self, m: &Machine) -> bool {
-        if m.info.as_ref().is_some_and(|i| i.api() != RUNNER_API) {
+        if m.info.as_ref().is_some_and(|i| !i.takes_work()) {
             return true;
         }
         self.unsaved

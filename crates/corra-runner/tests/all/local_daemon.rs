@@ -356,22 +356,6 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     .await;
     assert_eq!(found["hits"].as_array().unwrap().len(), 1);
 
-    let (said, _) = call_app(
-        &mut reader,
-        &mut wh,
-        5,
-        AppCall::Said {
-            thread: offline_tid,
-        },
-    )
-    .await;
-    assert!(
-        said.as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["text"].as_str().unwrap().contains("searchterm"))
-    );
-
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     let (sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
         .await

@@ -2,9 +2,9 @@ import { Show, type JSX } from 'solid-js'
 import ExternalLink from 'lucide-solid/icons/external-link'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import { desktop } from '../lib/bridge'
+import { totals } from '../lib/changes'
 import { poppedOut } from '../lib/layout'
-import { besideChat, lastTab, panel, setPanel } from '../lib/panel'
-import type { ThreadFacts } from '../lib/threadFacts'
+import { lastTab, panel, setPanel } from '../lib/panel'
 import { IconBtn } from './controls'
 
 let takesFocus = false
@@ -20,7 +20,7 @@ export function PanelToggle(props: { children?: JSX.Element }) {
         takesFocus = false
         queueMicrotask(() => el.focus({ preventScroll: true }))
       }}
-      class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-mute hover:bg-ink/5 hover:text-ink max-md:h-10 max-md:px-3"
+      class="flex h-[26px] shrink-0 items-center gap-2 rounded-md px-1.5 text-mute hover:bg-ink/5 hover:text-ink max-md:h-11 max-md:px-3.5"
       classList={{ 'bg-ink/5 text-ink': !!panel() }}
       aria-label={label()}
       aria-expanded={!!panel()}
@@ -36,12 +36,13 @@ export function PanelToggle(props: { children?: JSX.Element }) {
   )
 }
 
-export function Changed(props: { facts: ThreadFacts }) {
-  const t = () => props.facts.changed()
+export function Changed(props: { thread: string }) {
+  const t = () => totals(props.thread)
   return (
     <Show when={t().files > 0}>
-      <span class="num font-mono text-[11.5px] text-ok">+{t().added}</span>
-      <span class="num font-mono text-[11.5px] text-bad">−{t().removed}</span>
+      <span class="num font-mono text-[12px] whitespace-nowrap">
+        <span class="text-ok">+{t().added}</span> <span class="text-bad">−{t().removed}</span>
+      </span>
     </Show>
   )
 }
@@ -54,19 +55,6 @@ export function PopOut(props: { thread: string }) {
           <ExternalLink size={15} />
         </IconBtn>
       )}
-    </Show>
-  )
-}
-
-export function PanelCorner(props: { thread: string }) {
-  return (
-    <Show when={!panel()}>
-      <div class="absolute top-[9.5px] right-3 z-20 flex">
-        <Show when={besideChat().sides === 'full'}>
-          <PopOut thread={props.thread} />
-        </Show>
-        <PanelToggle />
-      </div>
     </Show>
   )
 }

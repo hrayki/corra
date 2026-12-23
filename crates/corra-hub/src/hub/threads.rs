@@ -1464,6 +1464,7 @@ impl Hub {
         if (changed("settled") && c.settled == Some(true))
             || (changed("hidden") && c.hidden == Some(true))
         {
+            self.close_term(t);
             let hub = self.clone();
             tokio::spawn(async move {
                 crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
@@ -1674,6 +1675,7 @@ impl Hub {
     async fn discard_thread_at(self: &Arc<Self>, t: &Thread, at: Option<Hlc>) -> Result<()> {
         crate::reminders::clear_thread(self, t.id).await;
         self.stop_live(t);
+        self.close_term(t);
         self.cleanup_uploads(t);
         crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
         self.remove_thread_at(t.id, at).await
@@ -1718,6 +1720,7 @@ impl Hub {
                     })
                     .await?
             {
+                self.close_term(&t);
                 self.publish_thread(&t);
                 n += 1;
             }

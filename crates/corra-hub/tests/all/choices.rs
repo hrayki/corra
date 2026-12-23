@@ -157,3 +157,85 @@ async fn the_models_an_older_hub_last_saw_are_there_before_any_machine_wakes() {
     let shown = versions_shown(&hub, &[""]).await;
     assert_eq!(shown[0].models[0].name, "Opus");
 }
+
+fn session(version: &str, opus: &str) -> Event {
+    let mut e = super::schema_fixture::fixture_session(Some(version));
+    if let Event::Session { models, .. } = &mut e {
+        models[0].name = opus.into();
+    }
+    e
+}
+
+async fn opus_shown(hub: &HubRef, agent: AgentKind) -> Option<String> {
+    let HubToApp::Snapshot { choices, .. } = hub.snapshot().await.unwrap() else {
+        panic!("not a snapshot");
+    };
+    let listed = choices.into_iter().find(|c| c.agent == agent)?;
+    listed
+        .models
+        .into_iter()
+        .find(|m| m.id == "opus")
+        .map(|m| m.name)
+}
+
+#[tokio::test]
+async fn a_thread_that_reports_a_renamed_model_renames_it_for_every_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path()).await;
+    let (project, machine, _rx) = setup(&hub).await;
+    for agent in AgentKind::ALL {
+        let t = hub
+            .create_thread(
+                corra_hub::hub::NewThread {
+                    machine: Some(machine),
+                    ..corra_hub::hub::NewThread::new(project, agent)
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        for (at, says, shows) in [
+            (1_000, "Opus 5.5", "Opus 5.5"),
+            (3_000, "Opus 5.6", "Opus 5.6"),
+            (2_000, "Opus 5.5", "Opus 5.6"),
+        ] {
+            hub.append(t.id, None, at, session("9.9.9", says))
+                .await
+                .unwrap();
+            assert_eq!(opus_shown(&hub, agent).await.as_deref(), Some(shows));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_list_an_older_hub_kept_is_asked_for_again_and_shown_until_then() {
+    let dir = super::schema::fixture_of("corra-v65.db");
+    let hub = super::schema::migrate(dir.path()).await;
+    let kept = versions_shown(&hub, &["2.1.9"]).await;
+    let (_, machine, mut rx) = setup(&hub).await;
+    let info: MachineInfo = serde_json::from_value(json!({
+        "hostname": "h", "os": "Linux", "cpus": 2, "memory_mb": 4096,
+        "runner_version": "0.1.0", "home": "/root", "agents": []
+    }))
+    .unwrap();
+    hub.db().set_machine_info(machine, &info).await.unwrap();
+    assert_eq!(
+        kept[0].models[0].resolved_model.as_deref(),
+        Some("claude-opus-5-6")
+    );
+
+    reports(&hub, machine, claude("2.1.9", None)).await;
+    let id = models_asked(&mut rx).await;
+    hub.resolve_pending(machine, id, Ok(listed("2.1.9", "claude-opus-6")));
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while versions_shown(&hub, &["2.1.9"]).await[0].models[0]
+            .resolved_model
+            .as_deref()
+            != Some("claude-opus-6")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the corrected list never reached the app");
+}

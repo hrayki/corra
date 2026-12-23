@@ -151,6 +151,7 @@ async fn connect(base_ws: &str, token: &str, copy: bool) -> Ws {
         unsaved: vec![],
         fresh: false,
         copy,
+        terms: vec![],
     };
     send(&mut ws, &hello).await;
     wait_for(&mut ws, |m| {

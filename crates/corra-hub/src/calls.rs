@@ -1,8 +1,6 @@
-use std::time::Duration;
-
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{AppCall, Found, HubSettings, Said, SkillDetails, UsageReport};
+use corra_proto::app::{AppCall, Found, HubSettings, SkillDetails, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -212,7 +210,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
         c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
-        c @ AppCall::Said { .. } => to(said(hub, c), |r| r.said),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
         c @ AppCall::RemoveRepo { .. } => to(remove_repo(hub, c), |r| r.remove_repo),
@@ -302,7 +299,7 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
         AppCall::CheckAgents => to(check_agents(hub), |r| r.check_agents),
         AppCall::UpdateAgent { machine, agent } => {
-            to(update_agent(hub, machine, agent), |r| r.update_agent)
+            to(hub.update_agent(machine, agent), |r| r.update_agent)
         }
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
         AppCall::Sessions => to(crate::auth::list_sessions(hub, None), |r| r.sessions),
@@ -423,13 +420,6 @@ async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {
         return Err(misrouted());
     };
     hub.find(thread, &query).await
-}
-
-async fn said(hub: &HubRef, call: AppCall) -> Result<Vec<Said>> {
-    let AppCall::Said { thread } = call else {
-        return Err(misrouted());
-    };
-    hub.said(thread).await
 }
 
 async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
@@ -845,40 +835,15 @@ async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
     Ok(())
 }
 
-async fn update_runner(hub: &HubRef, call: AppCall) -> Result<RunnerUpdateReply> {
+async fn update_runner(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::UpdateRunner { machine } = call else {
         return Err(misrouted());
     };
-    Ok({
-        if !hub.runner_connected(machine) {
-            anyhow::bail!("that machine isn't connected");
-        }
-        serde_json::from_value(
-            hub.runner_request_timeout(
-                machine,
-                RunnerRequest::UpdateRunner,
-                Duration::from_secs(15),
-            )
-            .await?,
-        )?
-    })
+    hub.update_runner(machine).await
 }
 
 async fn check_agents(hub: &HubRef) -> Result<()> {
     hub.check_agents().await;
-    Ok(())
-}
-
-async fn update_agent(hub: &HubRef, machine: MachineId, agent: AgentKind) -> Result<()> {
-    if !hub.runner_connected(machine) {
-        anyhow::bail!("that machine isn't connected");
-    }
-    hub.runner_request_timeout(
-        machine,
-        RunnerRequest::UpdateAgent { agent },
-        Duration::from_secs(45),
-    )
-    .await?;
     Ok(())
 }
 
@@ -912,7 +877,7 @@ async fn term_attach(hub: &HubRef, call: AppCall) -> Result<TermScreen> {
         return Err(misrouted());
     };
     Ok({
-        let m = hub.term_machine(thread, &term)?;
+        let m = hub.term_machine(thread, &term).await?;
         ask(hub, m, RunnerRequest::TermAttach { term }).await?
     })
 }
@@ -921,7 +886,7 @@ async fn term_input(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::TermInput { thread, term, data } = call else {
         return Err(misrouted());
     };
-    let m = hub.term_machine(thread, &term)?;
+    let m = hub.term_machine(thread, &term).await?;
     hub.send_runner_pub(m, HubMsg::TermInput { term, data })?;
     Ok(())
 }
@@ -936,7 +901,7 @@ async fn term_resize(hub: &HubRef, call: AppCall) -> Result<()> {
     else {
         return Err(misrouted());
     };
-    let m = hub.term_machine(thread, &term)?;
+    let m = hub.term_machine(thread, &term).await?;
     hub.send_runner_pub(m, HubMsg::TermResize { term, cols, rows })?;
     Ok(())
 }
@@ -945,7 +910,7 @@ async fn term_close(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::TermClose { thread, term } = call else {
         return Err(misrouted());
     };
-    let m = hub.term_machine(thread, &term)?;
+    let m = hub.term_machine(thread, &term).await?;
     hub.send_runner_pub(m, HubMsg::TermClose { term })?;
     Ok(())
 }

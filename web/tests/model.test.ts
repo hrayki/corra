@@ -125,6 +125,15 @@ test('a thread on the runner machine is the laptop and other threads are not', (
   assert.equal(isLocalThread(s, 't-own'), false)
 })
 
+test('a machine that is done updating stops saying so', () => {
+  const s = initialState()
+  const m = machine('m-cloud', 'connected')
+  reduce(s, snapshot([], [{ ...m, updating: { state: 'updating' }, agents_wanted: ['claude'] }], []))
+  reduce(s, { t: 'machine', machine: m })
+  assert.equal(s.machines['m-cloud'].updating, undefined)
+  assert.equal(s.machines['m-cloud'].agents_wanted, undefined)
+})
+
 test('a hub machine update does not override a connected runner machine', () => {
   const s = initialState()
   s.connection = 'runner-linked'

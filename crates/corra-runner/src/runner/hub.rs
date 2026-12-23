@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use corra_proto::runner::{
     CopiedEvent, CopyItem, GhSignIn, HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg,
-    RunnerRequest, RunningThread,
+    RunnerRequest, RunnerUpdateReply, RunningThread,
 };
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -18,7 +18,7 @@ use super::{Ending, Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 use crate::agents::updates::Ask;
 use crate::{agents, files};
-use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
+use corra_proto::reply::{TermOpened, TermScreen};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -27,7 +27,17 @@ const REPLAY_BATCH: usize = 256;
 const UNREACHABLE: &str = "Corra's hub is unreachable right now";
 const HUB_SILENCE_MARGIN: Duration = HUB_PING_INTERVAL;
 
-enum Frame {
+const UNKNOWN_REQUEST: &str =
+    "The machine's runner doesn't know how to do that. Update it and try again.";
+
+#[derive(serde::Deserialize)]
+struct Asked {
+    id: u64,
+    #[serde(rename = "body")]
+    _body: serde::de::IgnoredAny,
+}
+
+pub(super) enum Frame {
     Welcomed,
     Ended(Result<()>),
     Handled,
@@ -140,6 +150,7 @@ impl Runner {
             unsaved: self.unsaved.lock().unwrap().iter().copied().collect(),
             fresh: self.fresh,
             copy: self.copy.is_some(),
+            terms: self.terms.ids(),
         })
     }
 
@@ -208,7 +219,7 @@ impl Runner {
         result
     }
 
-    fn on_frame(
+    pub(super) fn on_frame(
         &mut self,
         frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
         out: &OutTx,
@@ -237,6 +248,9 @@ impl Runner {
             }
             Err(e) => {
                 tracing::warn!("bad hub message: {e}");
+                if let Ok(asked) = serde_json::from_str::<Asked>(&text) {
+                    reply(out, asked.id, Err::<(), _>(UNKNOWN_REQUEST.into()));
+                }
                 Frame::Handled
             }
         }
@@ -710,23 +724,18 @@ impl Runner {
     }
 
     fn update_on_request(&mut self, id: u64, out: &OutTx) {
-        let busy = self.sessions.values().any(|s| s.busy());
         let r = if !self.upgrade.has_newer() {
-            Ok(RunnerUpdateReply {
-                status: RunnerUpdate::UpToDate,
-                failed: self.upgrade.failed(),
-            })
-        } else if busy {
-            Err("A thread is active on this machine; wait for it to finish before updating the runner.".into())
+            RunnerUpdateReply::UpToDate {
+                failed: self.upgrade.take_failure(),
+            }
+        } else if let Some(on) = self.update_waits_on() {
+            RunnerUpdateReply::Waiting { on }
         } else {
             self.upgrade.soon();
             self.update();
-            Ok(RunnerUpdateReply {
-                status: RunnerUpdate::Updating,
-                failed: None,
-            })
+            RunnerUpdateReply::Updating
         };
-        reply(out, id, r);
+        reply(out, id, Ok(r));
     }
 
     fn handle_in_background(&self, id: u64, body: RunnerRequest, out: &OutTx) {

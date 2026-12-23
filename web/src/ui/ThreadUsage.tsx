@@ -27,28 +27,13 @@ function threadCost(thread: () => string) {
   return { report, label }
 }
 
-export function ThreadCost(props: { thread: string; children: (cost: () => string) => JSX.Element }) {
-  const { label } = threadCost(() => props.thread)
-  return <Show when={label()}>{props.children(label)}</Show>
-}
-
-export function ThreadUsage(props: {
-  thread: string
-  class: string
-  before?: JSX.Element
-  children: (cost: () => string) => JSX.Element
-  onOpen?: (open: boolean) => void
-}) {
+export function ThreadUsage(props: { thread: string; class: string; children: (cost: () => string) => JSX.Element }) {
   const { report, label } = threadCost(() => props.thread)
   const by = () => {
     const t = state.threads[props.thread]
     return t ? harnessOf(t.agent).name : undefined
   }
-  const [open, setOpenRaw] = createSignal(false)
-  const setOpen = (v: boolean) => {
-    setOpenRaw(v)
-    props.onOpen?.(v)
-  }
+  const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
@@ -73,7 +58,6 @@ export function ThreadUsage(props: {
   }
   return (
     <Show when={label()}>
-      {props.before}
       <button
         data-ui="button"
         ref={btn}

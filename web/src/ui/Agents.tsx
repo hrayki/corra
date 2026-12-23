@@ -9,7 +9,7 @@ import { call } from '../lib/transport'
 import { liveStatus, state, threadHarness } from '../lib/state'
 import { setPanel } from '../lib/panel'
 import { ago, duration, tokens } from '../lib/format'
-import { EFFORTS, modelLabel } from '../lib/choices'
+import { EFFORTS, modelLabel, offered } from '../lib/choices'
 import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, startedThread, type AgentInfo } from '../lib/agents'
 import type { ItemView } from '../lib/timeline'
 import { toolSummary } from './tools'
@@ -61,7 +61,9 @@ export function stats(a: AgentInfo): string[] {
 }
 
 export function who(a: AgentInfo, thread?: string, effort = false): string {
-  const model = modelLabel(a.model, thread ? state.views[thread]?.models : undefined)
+  const t = thread ? state.threads[thread] : undefined
+  const listed = t && offered(state.choices, t.agent, t.machine ? state.machines[t.machine] : undefined, state.views[t.id])
+  const model = modelLabel(a.model, listed?.models)
   const e = effort && a.effort ? (EFFORTS[a.effort] ?? a.effort) : ''
   return [a.kind, [model, e].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
 }

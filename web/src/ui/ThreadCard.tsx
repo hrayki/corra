@@ -1,11 +1,7 @@
-import { For, Show, type JSX } from 'solid-js'
+import { For, Show } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import CircleDollarSign from 'lucide-solid/icons/circle-dollar-sign'
-import FileDiff from 'lucide-solid/icons/file-diff'
-import Gauge from 'lucide-solid/icons/gauge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitFork from 'lucide-solid/icons/git-fork'
-import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import Check from 'lucide-solid/icons/check'
 import Pencil from 'lucide-solid/icons/pencil'
 import Pin from 'lucide-solid/icons/pin'
@@ -15,26 +11,19 @@ import Search from 'lucide-solid/icons/search'
 import Trash from 'lucide-solid/icons/trash'
 import { paired, providerLabel } from '../lib/catalog'
 import { clock } from '../lib/format'
-import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { machineLook, threadPlace } from '../lib/machines'
-import { panel, setPanel } from '../lib/panel'
+import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
 import { harnessOf, liveStatus } from '../lib/state'
 import { statusTone, toneText } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
-import { AgentIcon, ProviderIcon } from './icons'
-import { Changed } from './PanelToggle'
-import { createPeek } from './peek'
-import { StatusMark } from './status'
-import { ThreadCost, ThreadUsage } from './ThreadUsage'
+import { ProviderIcon } from './icons'
+import { Changed, PopOut } from './PanelToggle'
+import { ThreadUsage } from './ThreadUsage'
 
-export const fits = 'max-h-[calc(100cqh-1.25rem)] overflow-y-auto'
-
-const card = 'rounded-xl border border-line bg-raised text-[13px]'
-const row = 'flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
+const row = 'flex h-8 max-md:h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
 const link = `${row} hover:bg-ink/[0.04]`
-const small = 'flex h-7 min-w-0 items-center gap-2 px-2'
 
 function Name(props: { children: string }) {
   return <span class="w-[78px] shrink-0 text-mute">{props.children}</span>
@@ -42,7 +31,7 @@ function Name(props: { children: string }) {
 
 const chevron = () => <ChevronRight size={14} class="ml-auto shrink-0 text-faint" />
 
-function Machine(props: { facts: ThreadFacts }) {
+export function Machine(props: { facts: ThreadFacts }) {
   return (
     <Show when={props.facts.machine()} fallback={<span class="truncate text-mute">No machine yet</span>}>
       {(m) => (
@@ -62,43 +51,30 @@ function Machine(props: { facts: ThreadFacts }) {
   )
 }
 
-function Context(props: { facts: ThreadFacts }) {
+export function Meter(props: { full: number; class: string }) {
   return (
-    <Show when={props.facts.context()}>
-      {(c) => (
-        <>
-          <span class="num shrink-0">{c().used}</span>
-          <Show when={c().full}>
-            {(full) => (
-              <span class="h-1 min-w-4 flex-1 overflow-hidden rounded-full bg-ink/10">
-                <span
-                  class={`block h-full rounded-full ${full() >= 0.8 ? 'bg-warn' : 'bg-mute'}`}
-                  style={{ width: `${Math.min(100, full() * 100)}%` }}
-                />
-              </span>
-            )}
-          </Show>
-        </>
-      )}
-    </Show>
+    <span class={`h-1 overflow-hidden rounded-full bg-ink/10 ${props.class}`}>
+      <span
+        class={`block h-full rounded-full ${props.full >= 0.8 ? 'bg-warn' : 'bg-mute'}`}
+        style={{ width: `${Math.min(100, props.full * 100)}%` }}
+      />
+    </span>
   )
 }
 
-export function ThreadCard(props: {
-  facts: ThreadFacts
-  onFind: () => void
-  onError: (message: string) => void
-  onPopover?: (open: boolean) => void
-  class?: string
-}) {
+export function ThreadCard(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void; onLeave: () => void }) {
   const f = () => props.facts
   const thread = () => f().thread()!
   const acts = () => threadActs(thread(), props.onError)
+  const leaving = (act: () => void) => () => {
+    props.onLeave()
+    act()
+  }
   const buttons = () => {
     const a = acts()
     return [
-      { label: 'Find', icon: Search, act: { label: 'Find in thread', onSelect: props.onFind } },
-      { label: 'Rename', icon: Pencil, act: a.rename },
+      { label: 'Find', icon: Search, act: { label: 'Find in thread', onSelect: leaving(props.onFind) } },
+      { label: 'Rename', icon: Pencil, act: { ...a.rename, onSelect: leaving(a.rename.onSelect) } },
       { label: a.pin.label, icon: thread().pinned_at ? PinOff : Pin, act: a.pin },
       { label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle },
       ...(a.fork ? [{ label: 'Fork', icon: GitFork, act: a.fork }] : []),
@@ -106,12 +82,20 @@ export function ThreadCard(props: {
     ]
   }
   return (
-    <section data-ui="thread-card" aria-label="Thread details" class={`${card} p-1.5 ${props.class ?? ''}`}>
-      <div class="flex min-h-7 flex-col justify-center pt-1 pb-1.5 pl-2.5" classList={{ 'pr-8': !panel(), 'pr-2.5': !!panel() }}>
-        <h1 class="line-clamp-3 text-[14px] leading-5 font-semibold wrap-anywhere">{thread().title}</h1>
-        <Show when={f().word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
-          <span class={statusTone[liveStatus(thread())]}>{f().word()}</span>
-        </Show>
+    <section
+      data-ui="thread-card"
+      role="dialog"
+      aria-label="Thread details"
+      class="min-h-0 overflow-y-auto rounded-xl border border-line p-1.5 text-[13px] shadow-[var(--shadow)]"
+    >
+      <div class="flex items-start gap-2 pt-1 pb-1.5 pl-2.5">
+        <div class="min-w-0 flex-1 pr-2.5">
+          <h2 class="text-[14px] leading-5 font-semibold wrap-anywhere">{thread().title}</h2>
+          <Show when={f().word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
+            <span class={statusTone[liveStatus(thread())]}>{f().word()}</span>
+          </Show>
+        </div>
+        <PopOut thread={thread().id} />
       </div>
       <a href={href({ kind: 'project', id: thread().project })} class={link}>
         <Name>Project</Name>
@@ -147,9 +131,9 @@ export function ThreadCard(props: {
         )}
       </Show>
       <Show when={f().changed().files > 0}>
-        <button data-ui="button" type="button" class={link} onClick={() => setPanel({ kind: 'diff' })}>
+        <button data-ui="button" type="button" class={link} onClick={leaving(() => setPanel({ kind: 'diff' }))}>
           <Name>Changes</Name>
-          <Changed facts={f()} />
+          <Changed thread={thread().id} />
           {chevron()}
         </button>
       </Show>
@@ -157,14 +141,15 @@ export function ThreadCard(props: {
         {(c) => (
           <div class={row} title={c().hint}>
             <Name>Context</Name>
-            <Context facts={f()} />
+            <span class="num shrink-0">{c().used}</span>
+            <Show when={c().full}>{(full) => <Meter full={full()} class="min-w-4 flex-1" />}</Show>
             <Show when={c().window}>
               <span class="num shrink-0 text-mute">{c().window}</span>
             </Show>
           </div>
         )}
       </Show>
-      <ThreadUsage thread={thread().id} class={link} onOpen={props.onPopover}>
+      <ThreadUsage thread={thread().id} class={link}>
         {(cost) => (
           <>
             <Name>Cost</Name>
@@ -192,77 +177,5 @@ export function ThreadCard(props: {
         </For>
       </div>
     </section>
-  )
-}
-
-export function SmallCard(props: { facts: ThreadFacts; onFind: () => void; onError: (message: string) => void }) {
-  const f = () => props.facts
-  const thread = () => f().thread()!
-  const full = createPeek()
-  const titled = () => poppedOut() || sidebarCollapsed()
-  const line = (icon: JSX.Element, value: JSX.Element) => (
-    <span class={small}>
-      <span class="flex w-3.5 shrink-0 justify-center text-faint">{icon}</span>
-      {value}
-    </span>
-  )
-  return (
-    <div ref={full.root} class="relative" {...full.pointer}>
-      <h1 class="sr-only">{thread().title}</h1>
-      <button
-        data-ui="thread-card"
-        type="button"
-        aria-label="Thread details"
-        aria-expanded={full.open()}
-        class={`${card} block w-full p-1 text-left text-[12.5px]`}
-        onClick={() => full.toggle()}
-      >
-        <Show when={titled()}>
-          <span class="mt-1 mr-8 mb-0.5 ml-2 line-clamp-2 text-[13px] leading-[18px] font-semibold wrap-anywhere">{thread().title}</span>
-        </Show>
-        <span class={small} classList={{ 'pr-6': !panel() && !titled() }}>
-          <Show
-            when={f().word()}
-            fallback={
-              <>
-                <AgentIcon agent={thread().agent} size={14} />
-                <span class="truncate">{harnessOf(thread().agent).name}</span>
-              </>
-            }
-          >
-            <StatusMark status={liveStatus(thread())} />
-            <span class={`truncate ${statusTone[liveStatus(thread())]}`}>{f().word()}</span>
-          </Show>
-        </span>
-        <Show when={!f().awake() && f().machine()}>
-          {(m) =>
-            line(
-              <ProviderIcon provider={m().provider} mono size={13} />,
-              <span class={`truncate ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>,
-            )
-          }
-        </Show>
-        <Show when={f().branch()}>{(b) => line(<GitBranch size={13} />, <span class="truncate font-mono text-[12px]">{b()}</span>)}</Show>
-        <Show when={f().pr()}>
-          {(p) =>
-            line(
-              <GitPullRequest size={13} />,
-              <>
-                <span class="num">#{p().number}</span>
-                <span class={`size-1.5 shrink-0 rounded-full ${checkDot[p().tone]}`} />
-              </>,
-            )
-          }
-        </Show>
-        <Show when={f().changed().files > 0}>{line(<FileDiff size={13} />, <Changed facts={f()} />)}</Show>
-        <Show when={f().context()}>{line(<Gauge size={13} />, <Context facts={f()} />)}</Show>
-        <ThreadCost thread={thread().id}>{(cost) => line(<CircleDollarSign size={13} />, <span class="num">{cost()}</span>)}</ThreadCost>
-      </button>
-      <Show when={full.open()}>
-        <div class="absolute top-0 right-0 z-10 w-[264px]">
-          <ThreadCard {...props} onPopover={full.hold} class={`${fits} shadow-[var(--shadow)]`} />
-        </div>
-      </Show>
-    </div>
   )
 }

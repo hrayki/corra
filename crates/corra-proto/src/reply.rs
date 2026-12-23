@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::app::{Found, HubSettings, Said, SkillDetails, UsageReport};
+use crate::app::{Found, HubSettings, SkillDetails, UsageReport};
 use crate::{
     AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock, GithubSignIn,
     HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
@@ -153,25 +153,6 @@ pub struct PairingCode {
     pub expires_in: u64,
     pub hub_url: String,
     pub command: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", ts(export))]
-pub enum RunnerUpdate {
-    UpToDate,
-    Updating,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[cfg_attr(feature = "ts", ts(export))]
-pub struct RunnerUpdateReply {
-    pub status: RunnerUpdate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,7 +313,6 @@ pub struct AppReplies {
     pub subscribe: Subscribed,
     pub earlier: History,
     pub find: Found,
-    pub said: Vec<Said>,
     pub event_detail: StoredEvent,
     pub fold_events: Vec<StoredEvent>,
     pub unsubscribe: (),
@@ -353,7 +333,7 @@ pub struct AppReplies {
     pub delete_env: (),
     pub update_machine: (),
     pub create_pairing_code: PairingCode,
-    pub update_runner: RunnerUpdateReply,
+    pub update_runner: (),
     pub fork_thread: Thread,
     pub rewind_thread: (),
     pub db_stats: DbStats,

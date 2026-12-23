@@ -1,5 +1,6 @@
 import '../../src/index.css'
 import { Show } from 'solid-js'
+import { produce } from 'solid-js/store'
 import { render } from 'solid-js/web'
 import { SidePanel } from '../../src/ui/Panel'
 import { panel, setPanel } from '../../src/lib/panel'
@@ -64,12 +65,21 @@ const child = thread('t2', 'Started from root', { started_by: root.id, nested: t
 
 setState({
   hubLoaded: true,
-  conn: 'none',
+  conn: 'open',
   projects: { [project.id]: project },
   machines: { [machine.id]: machine },
   threads: { [root.id]: root, [child.id]: child },
 })
 setPanel({ kind: 'threads' })
+
+declare global {
+  interface Window {
+    machineIs: (status: Machine['status']) => void
+    snapshotAgain: () => void
+  }
+}
+window.machineIs = (status) => setState('machines', machine.id, 'status', status)
+window.snapshotAgain = () => setState(produce((s) => void (s.machines = { [machine.id]: { ...machine } })))
 
 const failedAgent = new URLSearchParams(location.search).get('agent')
 if (failedAgent) {

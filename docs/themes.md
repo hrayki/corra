@@ -59,10 +59,11 @@ theme up to 48 MB.
 scripts/theme harbor /tmp/shelf
 ```
 
-This opens the theme on real pages, in each mode, on a wide window and a phone, and compares every text with the pixels
-behind it. Text needs a contrast of 4.5:1, and hints and status colours 3:1. It also refuses a theme that hides or
-covers a request. A theme that passes is packed into the shelf at `/tmp/shelf`, with the swatches Settings shows. When
-text is hard to read, raise the veil under it or strengthen its colour.
+This opens the theme on real pages, in each mode, in a small and a wide window, with the side panel open and on a phone.
+It scrolls the thread and compares every text with the pixels behind it, down to the small grey text that shows on
+hover. Text needs a contrast of 4.5:1, and hints and status colours 3:1. It also refuses a theme that hides or covers a
+request. A theme that passes is packed into the shelf at `/tmp/shelf`, with the swatches Settings shows. When text is
+hard to read, strengthen its colour, move the bright or busy part of the picture, or raise the veil.
 
 To use it, start a hub with `CORRA_THEMES=file:///tmp/shelf`. `CORRA_THEMES=file:///tmp/shelf scripts/dev-hub up --seed`
 starts a throwaway one.
@@ -101,13 +102,15 @@ Each part of the app has values of its own. Left out, each follows the value in 
 | `--sidebar-row-hover`, `--sidebar-row-selected` | a thread row under the pointer, and the open one | a tint of `--ink` |
 | `--chat-bg` | behind the messages and every other page | `--bg` |
 | `--card-bg` | cards in the sidebar and on a page | `--raised` |
-| `--composer-bg`, `--composer-border` | the composer | `--raised`, `--line` |
+| `--composer-bg`, `--composer-border` | the composer, always solid | `--raised`, `--line` |
 | `--composer-focus` | the composer's border while you type | `--faint` |
 | `--user-message-bg`, `--user-message-text` | your messages | `--panel`, `--ink` |
 | `--agent-message-bg` | the agent's messages | transparent |
 | `--code-bg` | code blocks | `--panel` |
-| `--menu-bg` | menus | `--raised` |
-| `--dialog-bg` | dialogs and the command palette | `--raised` |
+| `--menu-bg` | menus, always solid | `--raised` |
+| `--dialog-bg` | dialogs and the command palette, always solid | `--raised` |
+
+Only the sidebar's cards can be see-through. Corra makes everything else that `--raised` and `--card-bg` colour solid.
 
 The rest aren't colours:
 
@@ -116,19 +119,13 @@ The rest aren't colours:
   folder and name it in an `@font-face`.
 - `--art` takes a `url()` to a picture in the theme's folder. It covers the whole window, behind everything.
   `--art-position` is the part that stays in view when the window crops it, like `50% 30%`.
-- Three veils lay an area's own colour over the picture, from `0` (the picture at full strength) to `1` (hidden).
-  `--text-veil` is for the column of messages or a page's text, `--edge-veil` for the left and right edges beside it,
-  and `--sidebar-veil` for the sidebar. The veil fades from the edges to the column. Without a picture, leave all three
-  out.
+- Two veils lay an area's own colour over the picture, from `0` (the picture at full strength) to `1` (hidden).
+  `--text-veil` covers a thread or a page, and `--sidebar-veil` the sidebar. Each is one even tone from edge to edge.
+  Without a picture, leave both out.
 - `--page-veil` takes the place of `--text-veil` on pages of small text, like Settings and Usage. It is at least `0.78`
   unless you set it.
-- `--text-tone` is a list of filters, like `contrast(0.5) brightness(1.4)`, for the picture under the column of text. It
-  calms the picture where a heavier veil would hide it.
 - `--text-halo` is a `text-shadow` for text that sits on the picture. Bubbles, cards, menus and the composer leave it
   out.
-- `--glass-blur` is a length. It blurs what's behind the composer and menus, and behind the sidebar on a phone. Give
-  those areas a see-through colour for it to show. Dialogs and the command palette sit on a scrim that is already
-  blurred, so keep `--dialog-bg` solid.
 - `--motion` is `1`, and `0` when the system asks for reduced motion. Write every duration as `calc(9s *
   var(--motion))`, so the theme holds still for people who asked for that.
 
@@ -145,9 +142,10 @@ markup changes, so select on these, not on class names:
 | `project-card` | a project and its threads in the sidebar |
 | `thread-row` | a thread in a list; the open one also has `data-selected="true"` |
 | `project-icon` | a project's icon |
-| `thread-card` | the thread's name and details, floating over the chat |
-| `message-list` | your messages, listed on the left of a wide thread |
 | `chat`, `timeline` | a thread's page, and its messages |
+| `content` | everything written on a thread or the New thread page, so a scene knows where the empty space is |
+| `header` | the bar at the top of a thread, always solid |
+| `thread-card` | the thread's details, which open from its name in the bar |
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
 | `composer` | the box you type in |
@@ -158,7 +156,8 @@ markup changes, so select on these, not on class names:
 `thread-row`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own way.
 
 `url()` takes a file in the theme's folder by its name. Draw what moves on `art` with `::before` and `::after`: the
-veils cover it too, and it never blocks a click.
+veils cover it too, and it never blocks a click. What should stay beside the text, like a moon, goes on `chat` instead,
+with `z-index: -1` and a place measured from the middle, like `left: calc(50% - 450px)`.
 
 ## Scenes
 
@@ -191,21 +190,22 @@ scene(({ canvas, files, mode, layer, still, move }) => {
 | `resize({ width, height, ratio })`, `mode(mode)` | when the window or the mode changes |
 | `pointer(x, y)`, `press(x, y)` | when the pointer moves or presses |
 | `working(count)` | when the number of working threads changes |
-| `surfaces(list)` | when the app's parts move, with each one's `id`, `kind`, `box` as `[x, y, width, height]`, corner radius `round`, and `within`, the box of the scrolling area it's in |
+| `surfaces(list)` | when the app's parts move or change size, in the same frame, with each one's `id`, `kind`, `box` as `[x, y, width, height]`, corner radius `round`, and `within`, the box of the scrolling area it's in |
 | `composer(box)` | the same, for the composer alone |
 | `event(name, box)` | on `typed`, `sent`, `reply`, `step`, `done`, `failed` and `waiting`, with the box of what caused it when there is one |
 | `calm()` | before each picture; return `true` to be drawn 30 times a second instead of 60 |
 
 A surface's `kind` is its `data-ui`, or `request` for an approval. Both layers share one clock, so what `now` moves
-lines up between them. A scene is drawn 15 times a second while the window isn't in use, and at a lower resolution when
-it can't keep up.
+lines up between them. A scene is drawn 15 times a second while the window isn't in use, not at all while its tab is
+hidden, and at a lower resolution when it can't keep up.
 
 ## What a theme can't do
 
 - Its CSS applies to the app but not to requests, sign-in or setup, and it loads only the theme's own files.
 - Its scene runs in a worker inside a sandboxed frame. It can't reach the page, the hub or the network, and knows only
   what the tables above list.
-- The front layer never draws over a request.
+- The front layer never draws over a request, a menu, a dialog or the side panel.
+- What opens over the page, and the composer, is solid whatever the theme's colours say.
 - When a theme hides or covers a request, Corra takes it off, at the latest when you answer.
 
 These keep a careless theme harmless. They don't make a hostile one safe, so point `CORRA_THEMES` only at a shelf you

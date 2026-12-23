@@ -19,6 +19,7 @@ const AGENTS_AFTER_CONNECT: Duration = Duration::from_secs(10);
 
 pub(super) struct Upgrade {
     own_build: Option<String>,
+    offered: Option<String>,
     newer: Option<String>,
     fetching: Option<JoinHandle<Result<PathBuf>>>,
     fetched: Option<PathBuf>,
@@ -31,6 +32,7 @@ impl Upgrade {
     pub(super) fn new(enabled: bool) -> Upgrade {
         Upgrade {
             own_build: if enabled { update::own_build() } else { None },
+            offered: None,
             newer: None,
             fetching: None,
             fetched: None,
@@ -45,12 +47,15 @@ impl Upgrade {
     }
 
     pub(super) fn offered(&mut self, build: Option<String>) {
-        self.newer = build.filter(|b| self.own_build.as_ref().is_some_and(|own| own != b));
+        self.offered = build.filter(|b| self.own_build.as_ref().is_some_and(|own| own != b));
+        self.newer.clone_from(&self.offered);
         self.failed = None;
     }
 
-    pub(super) fn failed(&self) -> Option<String> {
-        self.failed.clone()
+    pub(super) fn take_failure(&mut self) -> Option<String> {
+        let failed = self.failed.take()?;
+        self.newer.clone_from(&self.offered);
+        Some(failed)
     }
 
     pub(super) fn has_newer(&self) -> bool {
@@ -112,6 +117,8 @@ impl Upgrade {
         }
     }
 }
+
+const QUIET_FOR: Duration = Duration::from_secs(120);
 
 const UPDATE_FIRST_FOR: Duration = Duration::from_secs(5 * 60);
 
@@ -186,20 +193,26 @@ impl AgentWatch {
 }
 
 impl Runner {
-    fn ready_to_update(&self) -> bool {
-        if self.upgrade.soon {
-            let busy = self.sessions.values().any(|s| s.busy());
-            return self.upgrade.newer.is_some() && !busy;
+    pub(super) fn update_waits_on(&self) -> Option<UpdateWait> {
+        if self.sessions.values().any(|s| s.busy()) {
+            return Some(UpdateWait::Threads);
         }
-        self.upgrade.newer.is_some()
-            && self.terms.is_empty()
-            && !self.agents.busy()
-            && self.sessions.values().all(|s| {
-                s.pending.is_empty()
-                    && s.held.is_empty()
-                    && (s.ending == Some(Ending::Parking)
-                        || settled(s.background, s.idle_since, Duration::from_secs(120)))
-            })
+        let holding = self.terms.holding_an_update();
+        let thread = holding.iter().find_map(|t| thread_of_terminal(t))?;
+        Some(UpdateWait::Terminal { thread })
+    }
+
+    fn ready_to_update(&self) -> bool {
+        if self.upgrade.newer.is_none() || self.update_waits_on().is_some() {
+            return false;
+        }
+        self.upgrade.soon
+            || self.terms.unused_for(QUIET_FOR)
+                && !self.agents.busy()
+                && self.sessions.values().all(|s| {
+                    s.ending == Some(Ending::Parking)
+                        || settled(s.background, s.idle_since, QUIET_FOR)
+                })
     }
 
     pub(super) fn update(&mut self) {

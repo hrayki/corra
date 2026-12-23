@@ -21,7 +21,9 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 5;
+pub const RUNNER_API: u32 = 6;
+
+pub const WORK_API: u32 = 5;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -30,6 +32,20 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+pub fn takes_work(api: u32) -> bool {
+    (WORK_API..=RUNNER_API).contains(&api)
+}
+
+const TERMINAL: &str = "term-";
+
+pub fn terminal_of(thread: ThreadId) -> String {
+    format!("{TERMINAL}{thread}")
+}
+
+pub fn thread_of_terminal(term: &str) -> Option<ThreadId> {
+    term.strip_prefix(TERMINAL)?.parse().ok()
 }
 
 pub fn new_id() -> uuid::Uuid {
@@ -633,6 +649,10 @@ impl MachineInfo {
     pub fn api(&self) -> u32 {
         self.runner_api.unwrap_or(RELEASED_RUNNER_API)
     }
+
+    pub fn takes_work(&self) -> bool {
+        takes_work(self.api())
+    }
 }
 
 impl ThreadStatus {
@@ -849,6 +869,31 @@ pub struct Machine {
     pub expires_at: Option<i64>,
     pub use_hub_logins: bool,
     pub apply_setup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub updating: Option<UpdateStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<AgentKind>>", optional))]
+    pub agents_wanted: Vec<AgentKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UpdateStep {
+    Updating,
+    Waiting { on: UpdateWait },
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "what", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UpdateWait {
+    Threads,
+    Terminal { thread: ThreadId },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

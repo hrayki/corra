@@ -27,6 +27,7 @@ import { addPending, dropPending, settlePending, stopThread, takeRestored } from
 import { call } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { isLocalThread, textOf } from '../lib/model'
+import { hubNote, readNote } from '../lib/timeline'
 import { state, threadHarness } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
@@ -767,7 +768,12 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
         <ul class="max-h-[30dvh] overflow-y-auto">
           <For each={items()}>
             {(q) => {
-              const text = () => textOfParts(q.input)
+              const text = () => {
+                const told = hubNote(q.input)
+                if (told === null) return textOfParts(q.input)
+                const { title, what } = readNote(told)
+                return [title, what].filter(Boolean).join(' ')
+              }
               const isImageFile = (p: InputPart) => p.type === 'file' && !!p.media_type?.startsWith('image/')
               const pics = () => q.input.filter((p) => isPicture(p) || isImageFile(p)).length
               const attached = () => q.input.filter((p): p is Extract<InputPart, { type: 'file' }> => p.type === 'file' && !isImageFile(p))

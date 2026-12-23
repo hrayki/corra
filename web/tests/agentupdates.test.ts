@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { agentChanges, newerAgent, wantsYou } from '../src/lib/agentupdates.ts'
+import { agentChanges, newerAgent, waitText, wantsYou } from '../src/lib/agentupdates.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { AgentAvailability } from '../src/proto/AgentAvailability.ts'
 
@@ -43,6 +43,31 @@ test('a failed update stays until the machine has that version', () => {
     [['failed', 'no space left', true]],
   )
   assert.deepEqual(at('2.1.10'), [])
+})
+
+test('an update that was asked for says what it waits for until the agent’s own update starts', () => {
+  const behind = claude('2.1.9', { latest: '2.1.10' })
+  const titles = (id: string) => (id === 't1' ? 'Fix the login' : undefined)
+  const at = (extra: Partial<Machine>, agent = behind) =>
+    agentChanges([{ ...machine('m', 'connected', agent), agents_wanted: ['claude'], ...extra }], names).map((c) => [
+      c.state,
+      waitText(c.step, titles) || c.error,
+      wantsYou(c),
+    ])
+  const waiting = (on: object) => ({ updating: { state: 'waiting', on } }) as Partial<Machine>
+  assert.deepEqual(at(waiting({ what: 'threads' })), [['waiting', 'Updates when this machine’s threads finish', false]])
+  assert.deepEqual(at(waiting({ what: 'terminal', thread: 't1' })), [
+    ['waiting', 'Updates when the command in the terminal of “Fix the login” finishes', false],
+  ])
+  assert.deepEqual(at(waiting({ what: 'terminal', thread: 'gone' })), [
+    ['waiting', 'Updates when the command in its terminal finishes', false],
+  ])
+  assert.deepEqual(at({ status: 'offline', updating: { state: 'updating' } }), [['waiting', undefined, false]])
+  assert.deepEqual(at({ updating: { state: 'failed', error: 'no space left' } }), [
+    ['failed', 'Its runner couldn’t update: no space left', true],
+  ])
+  const started = claude('2.1.9', { latest: '2.1.10', update: { state: 'updating', to: '2.1.10' } })
+  assert.deepEqual(at({}, started), [['updating', undefined, false]])
 })
 
 test('versions compare by number, and an unreadable one counts as old', () => {

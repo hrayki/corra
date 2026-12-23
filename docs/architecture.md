@@ -487,17 +487,25 @@ one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside
 the hub downloads that one from `/dist/runner` and restarts into it once nothing has needed it for two minutes and
-nothing runs in the background, or at once on demand. `PROTOCOL_VERSION` in `crates/corra-proto` covers only connecting
-and updating, and stays 1 so that a runner of any age can fetch the hub's. Everything else the hub asks of a runner has
-its own version, `RUNNER_API`, which a runner sends when it connects; one that sends none counts as 1. Bump it with any
-hub change that an older runner can't serve, as chunked session files were. The hub gives a runner on another
-`RUNNER_API` no work: a start, a resume or a setup waits while the hub asks it to update, the thread shows why (the
-runner is updating, or waits for another thread's turn on that machine to end), and if the runner reports that its
-update failed, the message fails with its reason. A runner on another build with the same `RUNNER_API` keeps taking work
-and updates once it is idle. A runner reports each save of a thread's session files, and the hub retires or deletes no
-machine whose runner is on another `RUNNER_API` or whose last save failed, unless the provider has already lost it or
-its time limit is up. When a runner process starts, it saves the sessions that ran since their last save, a few at a
-time, as many as the machine's memory allows.
+nothing runs in the background, or on demand as soon as no turn and no terminal command runs. `PROTOCOL_VERSION` in
+`crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.
+Everything else has its own version, `RUNNER_API`, which a runner sends when it connects; one that sends none counts as
+1. Each hub message names the `RUNNER_API` that brought it (`since` in `runner.rs`), and the hub refuses to send a
+runner one it doesn't know. A new message raises `RUNNER_API`. `WORK_API` is the oldest version that still takes work;
+raise it only when a turn or a setup needs something older runners lack.
+
+A runner between `WORK_API` and `RUNNER_API` keeps working while the hub asks it to update once its threads and their
+background work are done. One outside that range gets no work: a start, a resume or a setup waits, the thread shows why,
+and if the update fails, the message fails with its reason. A runner reports each save of a thread's session files, and
+the hub retires or deletes no machine whose runner is outside that range or whose last save failed, unless the provider
+has already lost it or its time limit is up. When a runner process starts, it saves the sessions that ran since their
+last save, a few at a time, as many as the machine's memory allows.
+
+A thread has one terminal, named after it (`terminal_of`), so every app and device finds the same shell, also after the
+hub restarts. It ends when its shell exits, its thread is settled, trashed or deleted, or its machine sleeps. An idle
+shell doesn't hold a runner's update back. A command in the foreground does, until it ends or nobody has used the
+terminal for a day. When a runner connects it lists its open terminals: the hub closes those whose thread is no longer
+open and tells apps about those that ended.
 
 Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-linux-x64.tar.gz` into `desktop.next`,
 swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.
@@ -508,13 +516,17 @@ install is tried again after a day, or when you ask. For an agent you installed 
 newer version, and Update runs that agent's own updater.
 
 The Update button lists what's newer: Desktop, the hub, and each agent with the machines it's behind on. Update all
-updates everything listed.
+updates everything listed. On a machine whose runner is outdated, Update brings the runner up to date first. Until that
+can happen the button says what it waits for, and the hub keeps the request in `agent_updates_wanted` and carries it out
+by itself.
 
 The model picker works before any thread has run. When a runner reports an agent version the hub hasn't seen, the hub
-asks it for that version's models and keeps them in `agent_choices`, for the newest 30 versions of each agent. For an
-agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also knows the first version
-that lists a model, and sends it with a start (`StartSpec.agent_version`). A runner with an older version updates the
-agent first, and a running session restarts on the newer version when its thread switches to such a model.
+asks it for that version's models and keeps them in `agent_choices`, for the newest 30 versions of each agent. The
+newest report wins: a session that names a model differently renames it everywhere, and a connected machine is asked
+again once a day. For an agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also
+knows the first version that lists a model, and sends it with a start (`StartSpec.agent_version`). A runner with an
+older version updates the agent first, and a running session restarts on the newer version when its thread switches to
+such a model.
 
 ## Threads
 
@@ -751,14 +763,13 @@ sends; a thread with none counts from when it started.
 Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
 its project's threads and opens a menu of them.
 
-A thread uses the space beside its chat. On the right is a card with the thread's details and actions; on the left are
-the messages I sent, with the one being read marked, and picking one jumps to it. `besideChat` in `web/src/lib/panel.ts`
-decides from the chat's width whether both show in full, small (pointing at one opens it in full) or not at all. On a
-phone, in a small window and beside an open side panel there's no room, so a header above the chat shows instead. A wide
-table or code block spreads into the same space, and the card and the list fade out while it passes them.
+A thread has one bar above its chat: its status and title, then the branch, pull request, context, cost and line
+changes. As the chat narrows, the context meter goes first, then the branch, the pull request, the context and the cost,
+so the title keeps its room. Clicking the title opens a card with every detail and action. With the sidebar closed or
+the thread in its own window, the bar also names the project, and the machine's state when it isn't awake. A wide table
+or code block spreads into the space beside the chat.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
-The list of my messages comes from the same walk through the log (`said`), because a thread loads only its end at first.
 
 An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
 unless it's pinned. Settings changes both or turns them off.

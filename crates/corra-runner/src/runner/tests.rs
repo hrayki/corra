@@ -65,7 +65,6 @@ fn runner_with(log: EventLog) -> Runner {
         hub_up: false,
         log,
         copy: None,
-        local_terms: HashMap::new(),
         linked: HashMap::new(),
         link_tx,
         unsaved: Default::default(),
@@ -1329,11 +1328,161 @@ async fn pending_events_hold_off_parking_and_runner_updates() {
             reply,
             RunnerMsg::Reply {
                 id: 42,
+                ok: Some(ref said),
+                ..
+            } if *said == serde_json::json!({ "status": "waiting", "on": { "what": "threads" } })
+        ),
+        "update_on_request accepted an update while events were unpersisted: {reply:?}"
+    );
+}
+
+struct Shell {
+    runner: Runner,
+    thread: ThreadId,
+    out: mpsc::UnboundedReceiver<term::OutItem>,
+    _dir: tempfile::TempDir,
+}
+
+impl Shell {
+    fn open() -> Shell {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runner = test_runner(dir.path());
+        runner.upgrade = Upgrade::new(true);
+        runner.upgrade.offered(Some("other-build".into()));
+        let (tx, out) = mpsc::unbounded_channel();
+        let thread = new_id();
+        let term = terminal_of(thread);
+        let args = ["--norc", "--noprofile", "-i"];
+        let size = (80, 24);
+        runner
+            .terms
+            .open_command(term, "bash", &args, dir.path(), size, tx)
+            .unwrap();
+        Shell {
+            runner,
+            thread,
+            out,
+            _dir: dir,
+        }
+    }
+
+    fn types(&self, text: &str) {
+        self.runner.terms.input(&terminal_of(self.thread), text);
+    }
+
+    async fn prints(&mut self, want: &str) -> String {
+        use base64::Engine;
+        let mut seen = String::new();
+        while !seen.contains(want) {
+            let (msg, _) = self.out.recv().await.expect("the terminal ended");
+            if let RunnerMsg::TermOutput { data, .. } = msg {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(data);
+                seen.push_str(&String::from_utf8_lossy(&bytes.unwrap()));
+            }
+        }
+        seen
+    }
+
+    fn asked_to_update(&mut self) -> serde_json::Value {
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let ask = serde_json::json!({ "t": "request", "id": 7, "body": { "op": "update_runner" } });
+        self.gets(&ask, &OutTx(tx));
+        let said = out.try_recv().unwrap().0;
+        let RunnerMsg::Reply { ok: Some(ok), .. } = said else {
+            panic!("the runner said {said:?}");
+        };
+        ok
+    }
+
+    fn gets(&mut self, frame: &serde_json::Value, out: &OutTx) {
+        let text = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        self.runner.on_frame(Some(Ok(text)), out);
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_holds_an_update_only_while_its_command_runs() {
+    let mut sh = Shell::open();
+    sh.types("sh -c 'echo runs-$((1+1)); exec cat'\n");
+    sh.prints("runs-2").await;
+    let waits = serde_json::json!({
+        "status": "waiting",
+        "on": { "what": "terminal", "thread": sh.thread },
+    });
+    assert_eq!(sh.asked_to_update(), waits);
+    sh.runner.update();
+    assert!(!sh.runner.upgrade.fetching());
+
+    sh.types("\u{4}");
+    sh.types("echo idle-$((1+1))\n");
+    sh.prints("idle-2").await;
+    sh.runner.update();
+    assert!(
+        !sh.runner.upgrade.fetching(),
+        "a terminal someone just typed in was ended without being asked"
+    );
+    assert_eq!(
+        sh.asked_to_update(),
+        serde_json::json!({ "status": "updating" })
+    );
+    assert!(sh.runner.upgrade.fetching());
+}
+
+#[tokio::test]
+async fn closing_a_terminal_ends_what_it_started() {
+    let mut sh = Shell::open();
+    sh.types("sh -c 'echo pid-$$-o''k; exec tail -f /dev/null' &\n");
+    let seen = sh.prints("-ok").await;
+    let (_, pid) = seen.rsplit_once("pid-").unwrap();
+    let pid = pid.split_once("-ok").unwrap().0.parse().unwrap();
+    sh.runner.terms.close(&terminal_of(sh.thread));
+    while !matches!(sh.out.recv().await.unwrap().0, RunnerMsg::TermExit { .. }) {}
+    assert!(sh.runner.terms.is_empty());
+    assert!(
+        crate::testing::exits(pid).await,
+        "the terminal's background job outlived it"
+    );
+}
+
+#[tokio::test]
+async fn an_update_that_failed_says_why_once_and_is_tried_again_when_asked() {
+    let mut sh = Shell::open();
+    let failed = Err(anyhow::anyhow!("no space left"));
+    assert!(!sh.runner.upgrade.landed(Ok(failed)));
+    assert_eq!(
+        sh.asked_to_update(),
+        serde_json::json!({ "status": "up_to_date", "failed": "no space left" })
+    );
+    assert_eq!(
+        sh.asked_to_update(),
+        serde_json::json!({ "status": "updating" })
+    );
+}
+
+#[test]
+fn a_command_nobody_looked_at_for_a_day_no_longer_holds_an_update() {
+    let hour = Duration::from_secs(60 * 60);
+    assert!(term::still_wanted(23 * hour));
+    assert!(!term::still_wanted(24 * hour));
+}
+
+#[tokio::test]
+async fn a_request_from_a_newer_hub_is_refused_instead_of_left_unanswered() {
+    let mut sh = Shell::open();
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let ask = serde_json::json!({ "t": "request", "id": 9, "body": { "op": "from_the_future" } });
+    sh.gets(&ask, &OutTx(tx));
+    let said = out.try_recv().expect("the runner said nothing").0;
+    assert!(
+        matches!(
+            &said,
+            RunnerMsg::Reply {
+                id: 9,
                 err: Some(_),
                 ..
             }
         ),
-        "update_on_request accepted an update while events were unpersisted: {reply:?}"
+        "{said:?}"
     );
 }
 

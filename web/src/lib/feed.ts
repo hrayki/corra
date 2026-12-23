@@ -483,7 +483,3 @@ export async function ensureEvent(thread: string, seq: number): Promise<void> {
 export function findIn(id: string, query: string) {
   return call({ op: 'find', thread: id, query })
 }
-
-export function allSaid(thread: string) {
-  return call({ op: 'said', thread })
-}

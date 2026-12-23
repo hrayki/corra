@@ -380,7 +380,7 @@ export function NewThread(props: { project?: string }) {
         }
       >
         <div class="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 pt-6 pb-4 [mask-image:linear-gradient(to_bottom,transparent,black_1.5rem,black_calc(100%-1rem),transparent)] sm:px-6">
-          <div class="mx-auto w-full max-w-3xl space-y-6">
+          <div data-ui="content" class="mx-auto w-full max-w-3xl space-y-6">
             <Show when={asking().length}>
               <section>
                 <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">

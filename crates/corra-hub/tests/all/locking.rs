@@ -125,6 +125,7 @@ async fn two_runners_with_one_token_never_both_connect() {
         unsaved: vec![],
         fresh: false,
         copy: false,
+        terms: vec![],
     };
     let tries: Vec<_> = (0..8)
         .map(|i| {

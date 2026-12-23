@@ -14,25 +14,31 @@ export function replaceRoute(r: Route) {
 }
 
 const isOver = () => history.state === 'over'
+const layers = new Set<(ours: boolean) => void>()
+let leaving = false
+
+window.addEventListener('popstate', () => {
+  const ours = leaving
+  leaving = false
+  for (const moved of layers) moved(ours)
+})
 
 export function backCloses(open: () => unknown, close: () => void) {
-  let leaving = false
   const shown = () => !!open()
   const enter = () => history.pushState('over', '')
   createEffect(() => {
     if (shown()) {
       if (!leaving && !isOver()) enter()
-    } else if (isOver()) {
+    } else if (!leaving && isOver()) {
       leaving = true
       history.back()
     }
   })
-  const moved = () => {
-    if (leaving) {
-      leaving = false
-      if (shown()) enter()
-    } else if (shown() && !isOver()) close()
+  const moved = (ours: boolean) => {
+    if (!shown()) return
+    if (ours) enter()
+    else if (!isOver()) close()
   }
-  window.addEventListener('popstate', moved)
-  onCleanup(() => window.removeEventListener('popstate', moved))
+  layers.add(moved)
+  onCleanup(() => layers.delete(moved))
 }

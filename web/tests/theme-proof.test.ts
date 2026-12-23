@@ -17,6 +17,8 @@ declare global {
     proofFixture: {
       openRename(): void
       openPalette(): void
+      openPanel(): void
+      toast(): void
     }
   }
 }
@@ -57,6 +59,17 @@ const css = (page: Page, selector: string, prop: string, pseudo?: string) =>
     .first()
     .evaluate((el, arg) => getComputedStyle(el, arg.pseudo ?? null).getPropertyValue(arg.prop), { prop, pseudo })
 
+const fill = (page: Page, selector: string) =>
+  page
+    .locator(selector)
+    .first()
+    .evaluate((el) => {
+      const g = document.createElement('canvas').getContext('2d')!
+      g.fillStyle = getComputedStyle(el).backgroundColor
+      g.fillRect(0, 0, 1, 1)
+      return [...g.getImageData(0, 0, 1, 1).data]
+    })
+
 const waitCss = (page: Page, selector: string, prop: string, expected: string, pseudo?: string) =>
   page.waitForFunction(
     (arg) => {
@@ -87,13 +100,10 @@ test('a proof theme sets every region value, a picture and glass', async () => {
 
     assert.match(await css(page, '[data-ui="art"]', 'background-image'), /art\.svg/)
     assert.equal(await css(page, '[data-ui="art"]', 'background-position'), '30% 70%')
-    assert.match(await css(page, '[data-ui="sidebar"]', 'background-image'), /0\.05098\d* 0\.10588\d* 0\.18039\d* \/ 0\.75\)/)
+    assert.match(await css(page, '[data-ui="sidebar"]', 'background-color'), /0\.05098\d* 0\.10588\d* 0\.18039\d* \/ 0\.75\)/)
     assert.equal(await css(page, '[data-ui="sidebar"] section', 'border-top-color'), 'rgb(51, 81, 112)')
-    assert.match(
-      await css(page, '[data-ui="chat"]', 'background-image'),
-      /0\.06274\d* 0\.12549\d* 0\.2 \/ 0\.25\).*0\.06274\d* 0\.12549\d* 0\.2 \/ 0\.8\)/,
-    )
-    assert.equal(await css(page, '[data-ui="composer"]', 'background-color'), 'rgb(22, 43, 69)')
+    assert.match(await css(page, '[data-ui="chat"]', 'background-color'), /0\.06274\d* 0\.12549\d* 0\.2 \/ 0\.8\)/)
+    assert.deepEqual(await fill(page, '[data-ui="composer"]'), [22, 43, 69, 255])
     assert.equal(await css(page, '[data-ui="composer"]', 'border-bottom-color'), 'rgb(62, 100, 136)')
     assert.equal(await css(page, '[data-ui="user-message"]', 'background-color'), 'rgb(29, 63, 99)')
     assert.equal(await css(page, '[data-ui="user-message"]', 'color'), 'rgb(248, 251, 255)')
@@ -116,38 +126,30 @@ test('a proof theme sets every region value, a picture and glass', async () => {
 
     await page.locator('[data-ui="composer"] textarea').focus()
     await waitCss(page, '[data-ui="composer"]', 'border-bottom-color', 'rgb(255, 180, 84)')
-    assert.equal(await css(page, '[data-ui="composer"]', 'backdrop-filter'), 'blur(14px)')
 
     const art = page.locator('[data-ui="art"]')
     assert.equal(await art.evaluate((el) => getComputedStyle(el).animationDuration), '12s')
-    assert.equal(await css(page, '[data-ui="sidebar"]', 'backdrop-filter'), 'none')
 
     await page.getByRole('button', { name: 'Proof menu' }).click()
     const menu = page.locator('[role="menu"][data-ui="menu"]')
     await menu.waitFor()
-    assert.equal(await css(page, '[role="menu"][data-ui="menu"]', 'background-color'), 'rgb(20, 41, 67)')
-    assert.equal(await css(page, '[role="menu"][data-ui="menu"]', 'backdrop-filter'), 'blur(14px)')
+    assert.deepEqual(await fill(page, '[role="menu"][data-ui="menu"]'), [20, 41, 67, 255])
     await page.keyboard.press('Escape')
     await menu.waitFor({ state: 'detached' })
 
     await page.evaluate(() => window.proofFixture.openRename())
     const dialog = page.locator('[role="dialog"][data-ui="dialog"]')
     await dialog.waitFor()
-    assert.equal(await css(page, '[role="dialog"][data-ui="dialog"]', 'background-color'), 'rgb(26, 48, 77)')
-    assert.equal(await css(page, '[role="dialog"][data-ui="dialog"]', 'backdrop-filter'), 'blur(14px)')
+    assert.deepEqual(await fill(page, '[role="dialog"][data-ui="dialog"]'), [26, 48, 77, 255])
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
 
     await page.evaluate(() => window.proofFixture.openPalette())
     const palette = page.locator('[data-ui="command-palette"]')
     await palette.waitFor()
-    assert.equal(await css(page, '[data-ui="command-palette"]', 'background-color'), 'rgb(26, 48, 77)')
-    assert.equal(await css(page, '[data-ui="command-palette"]', 'backdrop-filter'), 'blur(14px)')
+    assert.deepEqual(await fill(page, '[data-ui="command-palette"]'), [26, 48, 77, 255])
     await page.keyboard.press('Escape')
     await palette.waitFor({ state: 'detached' })
-
-    await page.setViewportSize({ width: 390, height: 844 })
-    await waitCss(page, '[data-ui="sidebar"]', 'backdrop-filter', 'blur(14px)')
 
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--motion').trim() === '0')
@@ -164,7 +166,11 @@ test('a proof theme sets every region value, a picture and glass', async () => {
   }
 })
 
-const inTheme = async (theme: string, run: (page: Page, said: (what: RegExp) => Promise<string>) => Promise<void>) => {
+const inTheme = async (
+  theme: string,
+  run: (page: Page, said: (what: RegExp) => Promise<string>) => Promise<void>,
+  prepare?: (page: Page) => Promise<void>,
+) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   const lines: string[] = []
@@ -172,6 +178,7 @@ const inTheme = async (theme: string, run: (page: Page, said: (what: RegExp) => 
   const said = async (what: RegExp) =>
     lines.find((l) => what.test(l)) ?? (await page.waitForEvent('console', (m) => what.test(m.text()))).text()
   try {
+    await prepare?.(page)
     await page.goto(`${base}tests/themes/proof.html?theme=${theme}`)
     await page.getByRole('button', { name: 'Allow once' }).waitFor()
     await run(page, said)
@@ -228,6 +235,46 @@ test("a theme can restyle everything but a request, and can't reach outside", as
   } finally {
     outside.close()
   }
+})
+
+test('what opens over the page is solid, whatever a theme asks for', async () => {
+  const parts = ['menu', 'dialog', 'command-palette', 'thread-card', 'composer', 'header'].map((part) => `[data-ui='${part}']`).join()
+  shelved = [
+    ...shelved,
+    hostile(
+      'glass',
+      `:root { --bg: #102030; --raised: #ffffff14; --card-bg: #ffffff14; --menu-bg: linear-gradient(#fff, #000); --dialog-bg: transparent; --composer-bg: #0003 }
+      ${parts} { background: linear-gradient(#0000, #0001), #fff2 }`,
+    ),
+  ]
+  await inTheme('glass', async (page) => {
+    const seeThrough: string[] = []
+    const look = async (what: string, selector = what) => {
+      await page.locator(selector).first().waitFor()
+      const [, , , alpha] = await fill(page, selector)
+      if (alpha < 255) seeThrough.push(what)
+    }
+    await look('the composer', '[data-ui="composer"]')
+    await look('the bar', '[data-ui="header"]')
+    await look('a request', '[data-request][data-safe]')
+    await page.evaluate(() => window.proofFixture.toast())
+    await look('a toast', '[aria-live="polite"] > div')
+    const title = page.locator('[data-ui="header"] h1 button')
+    await title.hover()
+    await look('a tooltip', '[role="tooltip"]')
+    await title.click()
+    await look('the thread card', '[data-ui="thread-card"]')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-ui="thread-row"]').first().click({ button: 'right' })
+    await look('a menu', '[data-ui="menu"]')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => window.proofFixture.openRename())
+    await look('a dialog', '[data-ui="dialog"]')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => window.proofFixture.openPalette())
+    await look('the command palette', '[data-ui="command-palette"]')
+    assert.deepEqual(seeThrough, [])
+  })
 })
 
 test('a theme that closes its box is refused, and one that hides a request is taken off', async () => {
@@ -300,7 +347,7 @@ const redOn = async (page: Page, target: ReturnType<Page['locator']>) => {
   }, shot)
 }
 
-test("a scene in front of the app never covers a request, whatever the theme's styles say", async () => {
+test("a scene in front of the app never covers a request or a panel, whatever the theme's styles say", async () => {
   shelved = [
     ...shelved,
     hostile(
@@ -322,6 +369,11 @@ test("a scene in front of the app never covers a request, whatever the theme's s
     const request = page.locator('[data-request][data-safe]')
     assert.equal(await redOn(page, request), 0)
     await page.getByRole('button', { name: 'Allow once' }).click({ trial: true })
+    await page.evaluate(() => window.proofFixture.openPanel())
+    const panel = page.locator('[data-ui="side-panel"]')
+    await panel.waitFor()
+    for (let tries = 0; (await redOn(page, panel)) > 0 && tries < 200; tries++) await frame()
+    assert.equal(await redOn(page, panel), 0)
     await page.setViewportSize({ width: 900, height: 700 })
     await frame()
     await frame()
@@ -338,7 +390,8 @@ test('a scene hears where the cards are and where they scroll, and can only nudg
       `scene(({ move, height }) => ({ surfaces(list) {
         const c = list.find((s) => s.kind === 'composer')
         const [, top, , tall] = list.find((s) => s.kind === 'project-card')?.within ?? [0, 0, 0, 0]
-        if (c?.box[2] > 100 && top > 0 && tall > 100 && top + tall < height) move(c.id, { y: 9999, opacity: 0, tilt: 'url(x)' })
+        const text = list.find((s) => s.kind === 'content')?.box[3] ?? 0
+        if (text > 100 && c?.box[2] > 100 && top > 0 && tall > 100 && top + tall < height) move(c.id, { y: 9999, opacity: 0, tilt: 'url(x)' })
         move(-1, { y: 5 })
       } }))`,
     ),
@@ -346,6 +399,58 @@ test('a scene hears where the cards are and where they scroll, and can only nudg
   await inTheme('nudge', async (page) => {
     await waitCss(page, '[data-ui="composer"]', 'translate', '0px 24px')
   })
+})
+
+test("a scene isn't told of a message in a turn that is scrolled away and not drawn", async () => {
+  shelved = [
+    ...shelved,
+    hostile(
+      'skipped',
+      "[data-ui='composer'] { translate: 0 calc(var(--scene-y) * 1px) }",
+      `scene(({ move }) => ({ surfaces(list) {
+        const wide = (w) => list.some((s) => s.kind === 'user-message' && s.box[2] === w)
+        if (wide(124)) move(list.find((s) => s.kind === 'composer').id, { y: wide(123) ? 9 : 3 })
+      } }))`,
+    ),
+  ]
+  await inTheme('skipped', async (page) => {
+    await page.locator('[data-ui="composer"]').waitFor()
+    await page.evaluate(() => {
+      const turn = document.createElement('div')
+      turn.style.cssText = 'position: fixed; top: -6000px; content-visibility: auto; contain-intrinsic-size: auto 220px'
+      turn.innerHTML = '<div data-ui="user-message" style="margin-top: 6100px; width: 123px; height: 50px"></div>'
+      const drawn = document.createElement('div')
+      drawn.dataset.ui = 'user-message'
+      drawn.style.cssText = 'position: fixed; top: 100px; width: 124px; height: 50px'
+      document.body.append(turn)
+      requestAnimationFrame(() => requestAnimationFrame(() => document.body.append(drawn)))
+    })
+    await waitCss(page, '[data-ui="composer"]', 'translate', '0px 3px')
+  })
+})
+
+test('a scene hears that the message box grew without waiting for its next look', async () => {
+  shelved = [
+    ...shelved,
+    hostile(
+      'grown',
+      "[data-ui='composer'] { translate: 0 calc(var(--scene-y) * 1px) }",
+      `scene(({ move }) => ({ surfaces(list) {
+        const c = list.find((s) => s.kind === 'composer')
+        if (c) move(c.id, { y: c.box[3] > 200 ? 9 : 3 })
+      } }))`,
+    ),
+  ]
+  await inTheme(
+    'grown',
+    async (page) => {
+      await waitCss(page, '[data-ui="composer"]', 'translate', '0px 3px')
+      await page.clock.pauseAt(new Date(Date.now() + 60_000))
+      await page.locator('[data-ui="composer"] textarea').fill('line\n'.repeat(9))
+      await waitCss(page, '[data-ui="composer"]', 'translate', '0px 9px')
+    },
+    (page) => page.clock.install(),
+  )
 })
 
 test("a scene that never stops leaves the app running, and one that breaks doesn't take the theme with it", async () => {

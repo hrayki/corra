@@ -572,6 +572,11 @@ async fn make_the_schema_fixture() {
         [lead.id.to_string()],
     )
     .unwrap();
+    c.execute(
+        "INSERT INTO agent_updates_wanted (machine, agent) VALUES (?1, 'codex')",
+        [laptop.id.to_string()],
+    )
+    .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
         .unwrap();
 }

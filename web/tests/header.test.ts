@@ -7,6 +7,8 @@ import type { ViteDevServer } from 'vite'
 import type { Browser, Locator, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
+const src = path.join(web, 'src')
+const fakeTransport = path.join(web, 'tests', 'header', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
@@ -18,6 +20,13 @@ before(async () => {
     cacheDir: path.join(web, 'node_modules', '.vite-tests', 'header'),
     logLevel: 'error',
     server: { port: 0, strictPort: false, hmr: false },
+    plugins: [
+      {
+        name: 'fake-hub',
+        enforce: 'pre',
+        resolveId: (source, importer) => (/(^|\/)transport$/.test(source) && importer?.startsWith(src) ? fakeTransport : null),
+      },
+    ],
   })
   await server.listen()
   base = server.resolvedUrls!.local[0]
@@ -33,7 +42,6 @@ after(async () => {
   await server?.close()
 })
 
-const CARD = ['Find in thread', 'Rename', 'Pin', 'Settle', 'Fork', 'Move to trash']
 const ACTIONS = ['Pin', 'Settle', 'Rename', 'Mark as unread', 'Fork', 'Move to trash']
 
 async function menuLabels(page: Page): Promise<string[]> {
@@ -55,77 +63,101 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/header/index.html${route}`)
-    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
+    await page.getByRole('heading', { level: 1 }).waitFor()
     await run(page)
   } finally {
     await context.close()
   }
 }
 
-test('where a card has no room, the title floats over the chat, steps aside while you read on, and opens the card', async () => {
-  await withPage({ width: 900, height: 500 }, '?popout=1#/t/a', async (page) => {
-    const title = page.getByRole('button', { name: 'Thread details' })
-    const shown = () => title.evaluate((el) => getComputedStyle(el.closest('.absolute')!).opacity)
-    const chat = page.locator('[data-ui="timeline"] .overflow-y-auto')
-    const scroll = (by: number) =>
-      chat.evaluate(
-        (el, by) =>
-          new Promise<void>((done) => {
-            el.addEventListener('scroll', () => requestAnimationFrame(() => done()), { once: true })
-            el.scrollTop += by
-          }),
-        by,
-      )
-    const settles = (opacity: string) =>
-      page.waitForFunction(
-        (o) => getComputedStyle(document.querySelector('[aria-label="Thread details"]')!.closest('.absolute')!).opacity === o,
-        opacity,
-      )
-    assert.equal(await shown(), '1')
-    await page.locator('[data-ui="timeline"] .max-w-3xl').evaluate((el) => (el.style.minHeight = '3000px'))
-    await page.waitForFunction(() => {
-      const el = document.querySelector('[data-ui="timeline"] .overflow-y-auto')!
-      return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1
-    })
-    await scroll(-5000)
-    await settles('1')
-    await scroll(400)
-    await settles('0')
-    await scroll(-40)
-    await settles('1')
-    await title.click()
-    const card = page.getByRole('region', { name: 'Thread details' })
-    await card.waitFor()
-    for (const name of CARD) assert.equal(await card.getByRole('button', { name }).count(), 1, `${name} is missing`)
-    await page.keyboard.press('Escape')
-    await card.waitFor({ state: 'detached' })
+test('as the bar narrows its details leave in order, and the title keeps a useful width', async () => {
+  const details = {
+    meter: '[aria-label*="tokens of context"] .overflow-hidden',
+    branch: '[aria-label^="Branch "]',
+    'pull request': 'a[href="https://example.com/pull/12034"]',
+    context: '[aria-label*="tokens of context"]',
+    cost: '[aria-label="Usage of this thread: $13.40"]',
+  }
+  const names = Object.keys(details)
+  await withPage({ width: 1300, height: 700 }, '?popout=1#/t/c', async (page) => {
+    const bar = page.locator('[data-ui="header"]')
+    for (const selector of Object.values(details)) await bar.locator(selector).waitFor()
+    const seen: string[] = []
+    for (let width = 1300; width >= 400; width -= 20) {
+      await page.setViewportSize({ width, height: 700 })
+      const { shown, title, spills } = await bar.evaluate((el, details) => {
+        const box = (at: Element) => at.getBoundingClientRect()
+        return {
+          shown: Object.keys(details).filter((name) => box(el.querySelector(details[name as keyof typeof details])!).width > 0),
+          title: box(el.querySelector('h1 button')!).width,
+          spills: [...el.querySelectorAll('*')].some((at) => box(at).right > box(el).right + 0.5),
+        }
+      }, details)
+      assert.deepEqual(shown, names.slice(names.length - shown.length), `the wrong detail left at ${width} px`)
+      assert.ok(title >= 160, `the title has ${title} px at ${width} px`)
+      assert.equal(spills, false, `the bar spills at ${width} px`)
+      if (seen.at(-1) !== shown.join()) seen.push(shown.join())
+    }
+    assert.equal(seen.length, 6, `it went ${seen.join(' then ')}`)
   })
 })
 
-test('beside a wide chat the thread has a card, small until pointed at, in place of the header', async () => {
-  const card = (page: Page) => page.getByRole('region', { name: 'Thread details' })
-  const buttons = (page: Page) => card(page).evaluate((el) => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
-  await withPage({ width: 1400, height: 800 }, '?popout=1#/t/a', async (page) => {
-    const found = await buttons(page)
-    assert.deepEqual(
-      CARD.filter((a) => !found.includes(a)),
-      [],
-    )
+test('the title opens the thread card, and Escape, a click outside and Back close it', async () => {
+  for (const viewport of [
+    { width: 1300, height: 700 },
+    { width: 390, height: 844 },
+  ])
+    await withPage(viewport, '#/t/a', async (page) => {
+      const title = page.getByRole('heading', { level: 1 }).getByRole('button')
+      const card = page.getByRole('dialog', { name: 'Thread details' })
+      const closed = () => card.waitFor({ state: 'detached' })
+      await title.click()
+      await card.getByRole('button', { name: 'Rename' }).waitFor()
+      const [under, over] = [(await page.locator('[data-ui="header"]').boundingBox())!, (await card.boundingBox())!]
+      assert.ok(over.y >= under.y + under.height && over.x >= 0 && over.x + over.width <= viewport.width)
+      await page.keyboard.press('Escape')
+      await closed()
+      assert.equal(await title.evaluate((el) => el === document.activeElement), true)
+      await title.click()
+      await card.waitFor()
+      await page.mouse.click(viewport.width - 20, viewport.height - 20)
+      await closed()
+      await title.focus()
+      await page.keyboard.press('Enter')
+      await card.waitFor()
+      await page.goBack()
+      await closed()
+      assert.match(page.url(), /#\/t\/a$/)
+    })
+})
+
+test('a reload with the thread card open stays on the thread', async () => {
+  await withPage({ width: 1300, height: 700 }, '#/t/b', async (page) => {
+    await page.evaluate(() => (location.hash = '#/t/a'))
+    await page.reload()
+    await page.getByRole('heading', { name: 'Thread a' }).getByRole('button').click()
+    await page.waitForFunction(() => history.state === 'over')
+    await page.reload()
+    await page.waitForFunction(() => history.state === null)
+    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
+    assert.match(page.url(), /#\/t\/a$/)
   })
-  await withPage({ width: 1100, height: 800 }, '?popout=1#/t/a', async (page) => {
-    assert.equal(await card(page).count(), 0)
-    const small = page.getByRole('button', { name: 'Thread details' })
-    await small.hover()
-    await card(page).waitFor()
-    await page.locator('[data-composer]').hover()
-    await card(page).waitFor({ state: 'detached' })
-    await small.focus()
-    await page.keyboard.press('Enter')
-    await page.keyboard.press('Tab')
-    assert.equal(await card(page).evaluate((el) => el.contains(document.activeElement)), true)
-    await page.keyboard.press('Escape')
-    await card(page).waitFor({ state: 'detached' })
-  })
+})
+
+test('the bar names the project and a machine that is not awake only where the sidebar does not', async () => {
+  for (const [route, project, machine] of [
+    ['?popout=1#/t/d', 1, 1],
+    ['?popout=1#/t/c', 1, 0],
+    ['#/t/d', 0, 0],
+  ] as const)
+    await withPage({ width: 1300, height: 700 }, route, async (page) => {
+      const bar = page.locator('[data-ui="header"]')
+      assert.deepEqual(
+        [await bar.getByText('project', { exact: true }).count(), await bar.getByText('Asleep').count()],
+        [project, machine],
+        route,
+      )
+    })
 })
 
 test('the thread actions open by right-click in the sidebar', async () => {

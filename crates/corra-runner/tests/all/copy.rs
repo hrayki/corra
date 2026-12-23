@@ -257,6 +257,7 @@ async fn connect_ws(rig: &Rig) -> Ws {
         unsaved: vec![],
         fresh: false,
         copy: true,
+        terms: vec![],
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await

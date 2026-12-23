@@ -639,6 +639,7 @@ async fn handle_subscribe(
 enum Line {
     Acts(ThreadId),
     Shows(ThreadId),
+    Types(ThreadId),
 }
 
 impl Line {
@@ -651,6 +652,13 @@ impl Line {
             Some(Line::Acts(*thread))
         } else if let AppCall::Subscribe { thread, .. } | AppCall::Unsubscribe { thread } = call {
             Some(Line::Shows(*thread))
+        } else if let AppCall::TermOpen { thread, .. }
+        | AppCall::TermAttach { thread, .. }
+        | AppCall::TermInput { thread, .. }
+        | AppCall::TermResize { thread, .. }
+        | AppCall::TermClose { thread, .. } = call
+        {
+            Some(Line::Types(*thread))
         } else if let AppCall::CreateThread {
             client_id: Some(id),
             ..

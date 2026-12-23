@@ -1821,6 +1821,87 @@ async fn an_unlinked_client_on_a_paired_runner_sees_the_copy_and_cannot_message_
     abort_runner(runner).await;
 }
 
+fn screen(msgs: &[HubToApp]) -> String {
+    use base64::Engine;
+    let shown = msgs.iter().filter_map(|m| {
+        let HubToApp::TermOutput { data, .. } = m else {
+            return None;
+        };
+        let engine = base64::engine::general_purpose::STANDARD;
+        Some(engine.decode(data).unwrap())
+    });
+    String::from_utf8_lossy(&shown.flatten().collect::<Vec<u8>>()).into_owned()
+}
+
+#[tokio::test]
+async fn a_laptop_threads_terminal_is_the_same_in_the_app_and_on_the_web_and_prints_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    env.set("SHELL", "/bin/bash");
+    let rig = rig().await;
+    let data_dir = home.path().join("data");
+    let sock = home.path().join("local.sock");
+    let mut web = rig.hub.subscribe();
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let made = AppCall::CreateThread {
+        project: rig.project,
+        agent: AgentKind::Claude,
+        machine: None,
+        cwd: Some(home.path().to_string_lossy().into()),
+        settings: AgentSettings::default(),
+        input: vec![],
+        fresh: None,
+        max_hours: None,
+        client_id: None,
+    };
+    let made: Thread = serde_json::from_value(app.call(made).await.0.unwrap()).unwrap();
+    let thread = made.id;
+    loop {
+        if let corra_hub::hub::Outbound::All(HubToApp::Thread { thread: t }) =
+            &*web.recv().await.unwrap()
+            && t.id == thread
+        {
+            break;
+        }
+    }
+    let token = rig.app_token.clone();
+    app.call(AppCall::UseHub { token }).await.0.unwrap();
+    app.wait_for(|m| reaches_hub(m) == Some(true)).await;
+    let subscribe = AppCall::Subscribe {
+        thread,
+        after_seq: 0,
+        tail: None,
+        after_ts: None,
+    };
+    app.call(subscribe).await.0.unwrap();
+
+    let (cols, rows) = (80, 24);
+    let open = AppCall::TermOpen { thread, cols, rows };
+    let term = app.call(open).await.0.unwrap()["term"].clone();
+    assert_eq!(rig.hub.open_term(thread, cols, rows).await.unwrap(), term);
+
+    let term = term.as_str().unwrap().to_string();
+    let data = "echo once-$((1+1))\n".to_string();
+    let (_, mut seen) = app.call(AppCall::TermInput { thread, term, data }).await;
+    let mut on_the_web = vec![];
+    while !screen(&on_the_web).contains("once-2") {
+        if let corra_hub::hub::Outbound::Thread(_, m) = &*web.recv().await.unwrap() {
+            on_the_web.push(m.clone());
+        }
+    }
+    while !screen(&seen).contains("once-2") {
+        seen.push(app.next().await);
+    }
+    let (_, after) = app.call(AppCall::Ping).await;
+    seen.extend(after);
+    assert_eq!(screen(&seen).matches("once-2").count(), 1);
+    abort_runner(runner).await;
+}
+
 fn has_turn_completed(msg: &HubToApp, thread: ThreadId) -> bool {
     matches!(
         msg,

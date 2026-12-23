@@ -169,12 +169,6 @@ impl Runner {
                     .and_then(|s| Ok(corra_core::find::find(&s, thread, &query)?)),
             );
         }
-        if let AppCall::Said { thread } = call {
-            return client.answer(
-                self.offline_source(thread)
-                    .and_then(|s| Ok(corra_core::find::said(&s, thread)?)),
-            );
-        }
         needs_hub(client);
     }
 
@@ -271,7 +265,6 @@ impl Runner {
                 | AppCall::EventDetail { .. }
                 | AppCall::FoldEvents { .. }
                 | AppCall::Find { .. }
-                | AppCall::Said { .. }
         ) {
             return self.offline_read_call(client, subs, call);
         }
@@ -494,6 +487,9 @@ impl Runner {
         let Some(updated) = applied.into_thread() else {
             return client.err("no such thread");
         };
+        if change.settled == Some(true) || change.hidden == Some(true) {
+            self.terms.close(&terminal_of(thread));
+        }
         if let Some(s) = change.settings {
             self.change_settings(thread, s);
         }
@@ -510,6 +506,7 @@ impl Runner {
             return client.err(format!("{e:#}"));
         }
         self.cmd(thread, SessionCmd::Stop);
+        self.terms.close(&terminal_of(thread));
         tokio::spawn(files::cleanup_uploads(thread));
         self.push(HubToApp::ThreadRemoved { thread });
         client.ok(Value::Null);

@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
     MachineId, MachineInfo, Project, ProjectId, RequestResponse, SharedSession, StartSpec, Thread,
-    ThreadId, ThreadStatus,
+    ThreadId, ThreadStatus, UpdateWait, WORK_API,
 };
 
 pub const MAX_MESSAGE: usize = 64 << 20;
@@ -75,6 +75,8 @@ pub enum RunnerMsg {
         fresh: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         copy: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terms: Vec<String>,
     },
     Event {
         thread: ThreadId,
@@ -559,6 +561,88 @@ pub enum RunnerRequest {
     AgentSignInStop {
         id: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RunnerUpdateReply {
+    UpToDate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
+    Updating,
+    Waiting {
+        on: UpdateWait,
+    },
+}
+
+impl HubMsg {
+    pub fn since(&self) -> u32 {
+        match self {
+            HubMsg::TunnelOpen { .. }
+            | HubMsg::TunnelData { .. }
+            | HubMsg::TunnelClose { .. }
+            | HubMsg::PhoneInput { .. }
+            | HubMsg::PhoneStop
+            | HubMsg::Welcome { .. }
+            | HubMsg::Ack { .. }
+            | HubMsg::Interrupt { .. }
+            | HubMsg::StopTask { .. }
+            | HubMsg::SignIn { .. }
+            | HubMsg::Respond { .. }
+            | HubMsg::Settings { .. }
+            | HubMsg::Stop { .. }
+            | HubMsg::TermInput { .. }
+            | HubMsg::TermResize { .. }
+            | HubMsg::TermClose { .. }
+            | HubMsg::CallResult { .. } => 1,
+            HubMsg::CallWaits { .. } | HubMsg::CleanupUploads { .. } => 2,
+            HubMsg::SaveSessions { .. } | HubMsg::Github { .. } | HubMsg::AgentToken { .. } => 3,
+            HubMsg::Pulled { .. }
+            | HubMsg::Fetched { .. }
+            | HubMsg::Changed { .. }
+            | HubMsg::ChangeDone { .. } => 4,
+            HubMsg::Prompt { .. } => WORK_API,
+            HubMsg::Shared { .. } => 5,
+            HubMsg::Request { body, .. } => body.since(),
+        }
+    }
+}
+
+impl RunnerRequest {
+    pub fn since(&self) -> u32 {
+        match self {
+            RunnerRequest::ListDir { .. }
+            | RunnerRequest::ReadFile { .. }
+            | RunnerRequest::Git { .. }
+            | RunnerRequest::Rewind { .. }
+            | RunnerRequest::TermOpen { .. }
+            | RunnerRequest::TermAttach { .. }
+            | RunnerRequest::Phone { .. }
+            | RunnerRequest::Secret { .. }
+            | RunnerRequest::Changes { .. }
+            | RunnerRequest::Folders { .. }
+            | RunnerRequest::ImportSession { .. }
+            | RunnerRequest::UpdateRunner => 1,
+            RunnerRequest::StatFile { .. }
+            | RunnerRequest::StreamFile { .. }
+            | RunnerRequest::ReceiveUpload { .. }
+            | RunnerRequest::WorktreeAdd { .. }
+            | RunnerRequest::WorktreeRemove { .. }
+            | RunnerRequest::WorkSummary { .. }
+            | RunnerRequest::Stop { .. }
+            | RunnerRequest::AgentUsage { .. }
+            | RunnerRequest::Title { .. } => 2,
+            RunnerRequest::AgentSessions { .. } => 3,
+            RunnerRequest::AgentSignIn { .. }
+            | RunnerRequest::AgentSignInCode { .. }
+            | RunnerRequest::AgentSignInStop { .. } => 4,
+            RunnerRequest::Prepare { .. } => WORK_API,
+            RunnerRequest::CheckAgents
+            | RunnerRequest::UpdateAgent { .. }
+            | RunnerRequest::AgentModels { .. } => 6,
+        }
+    }
 }
 
 #[cfg(test)]

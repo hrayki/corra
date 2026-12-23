@@ -413,6 +413,7 @@ async fn connect(rig: &Rig, url: &str, waiting: Vec<WaitingCall>) -> (Ws, Vec<Hu
             unsaved: vec![],
             fresh: false,
             copy: false,
+            terms: vec![],
         },
     )
     .await;

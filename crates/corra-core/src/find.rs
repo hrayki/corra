@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use corra_proto::app::{FindHit, Found, Said};
+use corra_proto::app::{FindHit, Found};
 use corra_proto::{Event, InputPart, ItemBody, StoredEvent, ThreadId};
 
 use crate::events::EventSource;
@@ -8,8 +8,6 @@ use crate::events::EventSource;
 const LIMIT: u32 = 1000;
 const CHUNK: i64 = 2000;
 const NOTE: &str = "[corra] ";
-const COMPACT: &str = "/compact";
-const SAID: usize = 200;
 
 pub fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
@@ -46,8 +44,6 @@ struct Shown {
     turn: String,
     start: i64,
     seq: i64,
-    at: i64,
-    said: Option<String>,
     text: String,
     gone: bool,
 }
@@ -65,12 +61,10 @@ impl Messages {
         match e.event {
             Event::TurnStarted { turn, input, .. } => {
                 let mut text = typed(&input);
-                let mut said = Some(format!("{turn}:input"));
                 if input.len() == 1
                     && let Some(note) = text.strip_prefix(NOTE)
                 {
                     text = note.to_string();
-                    said = None;
                 }
                 if !input.is_empty() {
                     self.asked.insert(turn.clone());
@@ -80,20 +74,14 @@ impl Messages {
                     turn,
                     start: e.seq,
                     seq: e.seq,
-                    at: e.ts,
-                    said,
                     text,
                     gone: false,
                 });
             }
             Event::ItemCompleted { turn, item } if item.parent.is_none() => {
-                let (text, said) = match item.body {
-                    ItemBody::UserMessage { content } => {
-                        let text = typed(&content);
-                        let said = (!text.starts_with(NOTE)).then(|| item.id.clone());
-                        (text, said)
-                    }
-                    ItemBody::AgentMessage { text } => (text, None),
+                let text = match item.body {
+                    ItemBody::UserMessage { content } => typed(&content),
+                    ItemBody::AgentMessage { text } => text,
                     ItemBody::Reasoning { .. }
                     | ItemBody::ToolCall { .. }
                     | ItemBody::Todos { .. }
@@ -125,8 +113,6 @@ impl Messages {
                             start: self.starts.get(&turn).copied().unwrap_or(e.seq),
                             turn,
                             seq: e.seq,
-                            at: e.ts,
-                            said,
                             text,
                             gone: false,
                         });
@@ -167,30 +153,13 @@ impl Messages {
         found.hits.reverse();
         found
     }
-
-    pub fn said(mut self) -> Vec<Said> {
-        self.shown.sort_by_key(|s| (s.start, s.seq));
-        self.shown
-            .into_iter()
-            .filter(|s| !s.gone)
-            .filter_map(|s| {
-                let item = s.said?;
-                let text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if text.is_empty() || text == COMPACT {
-                    return None;
-                }
-                Some(Said {
-                    seq: s.seq,
-                    item,
-                    text: text.chars().take(SAID).collect(),
-                    at: s.at,
-                })
-            })
-            .collect()
-    }
 }
 
-fn messages<S: EventSource>(source: &S, thread: ThreadId) -> rusqlite::Result<Messages> {
+pub fn find<S: EventSource>(source: &S, thread: ThreadId, query: &str) -> rusqlite::Result<Found> {
+    let needle = fold(query);
+    if needle.is_empty() {
+        return Ok(Found::default());
+    }
     let last = source.thread_last_seq(thread)?;
     let mut messages = Messages::default();
     let mut after = 0;
@@ -200,19 +169,7 @@ fn messages<S: EventSource>(source: &S, thread: ThreadId) -> rusqlite::Result<Me
         }
         after += CHUNK;
     }
-    Ok(messages)
-}
-
-pub fn find<S: EventSource>(source: &S, thread: ThreadId, query: &str) -> rusqlite::Result<Found> {
-    let needle = fold(query);
-    if needle.is_empty() {
-        return Ok(Found::default());
-    }
-    Ok(messages(source, thread)?.found(&needle))
-}
-
-pub fn said<S: EventSource>(source: &S, thread: ThreadId) -> rusqlite::Result<Vec<Said>> {
-    Ok(messages(source, thread)?.said())
+    Ok(messages.found(&needle))
 }
 
 pub fn turns_down_to<S: EventSource>(

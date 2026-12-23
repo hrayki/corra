@@ -26,13 +26,9 @@ struct Rig {
     build: String,
 }
 
-async fn rig(env: &mut crate::EnvGuard) -> Rig {
-    let dir = tempfile::tempdir().unwrap();
-    let runner = dir.path().join("corra-runner");
-    std::fs::write(&runner, b"the hub's runner").unwrap();
-    env.set("CORRA_RUNNER_BIN", &runner);
+async fn serve(data: &std::path::Path) -> (HubRef, String) {
     let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
+        data: data.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
@@ -51,6 +47,15 @@ async fn rig(env: &mut crate::EnvGuard) -> Rig {
         .await
         .unwrap();
     });
+    (hub, url)
+}
+
+async fn rig(env: &mut crate::EnvGuard) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = dir.path().join("corra-runner");
+    std::fs::write(&runner, b"the hub's runner").unwrap();
+    env.set("CORRA_RUNNER_BIN", &runner);
+    let (hub, url) = serve(dir.path()).await;
     let token = new_token("cm");
     let machine = hub
         .db()
@@ -146,6 +151,24 @@ async fn next(ws: &mut Ws) -> HubMsg {
 }
 
 async fn connect(rig: &Rig, api: Option<u32>, fresh: bool, running: &[ThreadId]) -> Ws {
+    let running = running.iter().map(|t| RunningThread {
+        thread: *t,
+        last_seq: 0,
+        status: ThreadStatus::Running,
+        agents: None,
+        commands: None,
+    });
+    connect_as(rig, api, "another build", fresh, running.collect(), vec![]).await
+}
+
+async fn connect_as(
+    rig: &Rig,
+    api: Option<u32>,
+    build: &str,
+    fresh: bool,
+    threads: Vec<RunningThread>,
+    terms: Vec<String>,
+) -> Ws {
     let mut req = format!("{}/runner", rig.url.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
@@ -159,24 +182,16 @@ async fn connect(rig: &Rig, api: Option<u32>, fresh: bool, running: &[ThreadId])
         &RunnerMsg::Hello {
             protocol: PROTOCOL_VERSION,
             info: MachineInfo {
-                runner_build: Some("another build".into()),
+                runner_build: Some(build.into()),
                 runner_api: api,
                 ..Default::default()
             },
-            threads: running
-                .iter()
-                .map(|t| RunningThread {
-                    thread: *t,
-                    last_seq: 0,
-                    status: ThreadStatus::Running,
-                    agents: None,
-                    commands: None,
-                })
-                .collect(),
+            threads,
             waiting: vec![],
             unsaved: vec![],
             fresh,
             copy: false,
+            terms,
         },
     )
     .await;
@@ -215,6 +230,18 @@ async fn answer(ws: &mut Ws, id: u64, ok: serde_json::Value) {
             id,
             ok: Some(ok),
             err: None,
+        },
+    )
+    .await;
+}
+
+async fn refuse(ws: &mut Ws, id: u64) {
+    send(
+        ws,
+        &RunnerMsg::Reply {
+            id,
+            ok: None,
+            err: Some("A thread is active on this machine".into()),
         },
     )
     .await;
@@ -305,7 +332,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
     else {
         panic!("the runner on the older api got {then:?}");
     };
-    answer(&mut old, id, json!({ "status": "updating" })).await;
+    refuse(&mut old, id).await;
     until("the reason to show", || async {
         rig.hub.project_stage(rig.project).as_deref()
             == Some("Waiting for “the long one” to end its turn, so the runner on box can update")
@@ -449,7 +476,7 @@ async fn a_runner_on_the_previous_api_is_asked_to_update_and_gets_no_work() {
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
     let peer = peer_running(&rig).await;
-    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    let mut old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
     let first = next(&mut old).await;
     assert!(asks_to_update(&first), "{first:?}");
     assert!(kept(&rig).await);
@@ -515,7 +542,7 @@ async fn an_idle_thread_isnt_compacted_while_its_runner_waits_to_update() {
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
     let peer = peer_running(&rig).await;
-    let old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    let old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
     note_cache_use(&rig.hub, rig.thread, 250_000, now_ms()).await;
     let nearly_expired = now_ms() + 52 * 60_000;
 
@@ -550,15 +577,7 @@ async fn told_it_waits(ws: &mut Ws, rig: &Rig) {
             body: RunnerRequest::UpdateRunner,
         } = m
         {
-            send(
-                ws,
-                &RunnerMsg::Reply {
-                    id,
-                    ok: None,
-                    err: Some("A thread is active on this machine".into()),
-                },
-            )
-            .await;
+            refuse(ws, id).await;
         }
     }
 }
@@ -568,7 +587,7 @@ async fn stopping_a_thread_that_waits_for_an_update_frees_it_for_the_next_messag
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
     let peer = peer_running(&rig).await;
-    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    let mut old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
     send_message(&rig).await.unwrap().unwrap();
     told_it_waits(&mut old, &rig).await;
 
@@ -593,7 +612,7 @@ async fn a_waiting_thread_stays_starting_when_the_old_runner_reports_its_session
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
     let peer = peer_running(&rig).await;
-    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[peer]).await;
+    let mut old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
     send_message(&rig).await.unwrap().unwrap();
     told_it_waits(&mut old, &rig).await;
 
@@ -608,4 +627,219 @@ async fn a_waiting_thread_stays_starting_when_the_old_runner_reports_its_session
     })
     .await;
     assert_eq!(status(&rig).await, ThreadStatus::Starting);
+}
+
+async fn shown(rig: &Rig) -> Machine {
+    let corra_proto::app::HubToApp::Snapshot { machines, .. } = rig.hub.snapshot().await.unwrap()
+    else {
+        panic!("not a snapshot");
+    };
+    machines.into_iter().find(|m| m.id == rig.machine).unwrap()
+}
+
+async fn press(rig: &Rig, call: AppCall) -> anyhow::Result<serde_json::Value> {
+    corra_hub::calls::exec_call(&rig.hub, call).await
+}
+
+async fn refusing_until<F: std::future::Future<Output = bool>>(
+    ws: &mut Ws,
+    api: u32,
+    what: &str,
+    check: impl FnMut() -> F,
+) {
+    let done = until(what, check);
+    tokio::pin!(done);
+    loop {
+        let m = tokio::select! {
+            m = next(ws) => m,
+            () = &mut done => return,
+        };
+        assert!(m.since() <= api, "a runner on api {api} got {m:?}");
+        if let HubMsg::Request { id, body } = m
+            && matches!(body, RunnerRequest::UpdateRunner)
+        {
+            refuse(ws, id).await;
+        }
+    }
+}
+
+fn waits(on: UpdateWait) -> Option<UpdateStep> {
+    Some(UpdateStep::Waiting { on })
+}
+
+#[tokio::test]
+async fn an_agent_waits_for_its_older_runner_to_update_even_over_a_hub_restart() {
+    let mut env = crate::EnvGuard::lock().await;
+    let mut rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let older = RUNNER_API - 1;
+    let mut old = connect(&rig, Some(older), false, &[peer]).await;
+    let pressed = AppCall::UpdateAgent {
+        machine: rig.machine,
+        agent: AgentKind::Codex,
+    };
+    let asked = press(&rig, pressed);
+    let (pressed, ()) = tokio::join!(
+        asked,
+        refusing_until(&mut old, older, "the reason to show", || async {
+            let m = shown(&rig).await;
+            m.updating == waits(UpdateWait::Threads) && m.agents_wanted == [AgentKind::Codex]
+        })
+    );
+    pressed.unwrap();
+    drop(old);
+
+    rig.hub.begin_shutdown();
+    (rig.hub, rig.url) = serve(rig._dir.path()).await;
+    let build = rig.build.clone();
+    let mut new = connect_as(&rig, Some(RUNNER_API), &build, false, vec![], vec![]).await;
+    let id = loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::UpdateAgent { agent },
+        } = next(&mut new).await
+        {
+            assert_eq!(agent, AgentKind::Codex);
+            break id;
+        }
+    };
+    answer(&mut new, id, json!({})).await;
+    until("the update to be done with", || async {
+        let m = shown(&rig).await;
+        m.updating.is_none() && m.agents_wanted.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn background_work_is_stopped_for_an_update_only_when_asked() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let works = RunningThread {
+        thread: rig.thread,
+        last_seq: 0,
+        status: ThreadStatus::Idle,
+        agents: Some(0),
+        commands: Some(1),
+    };
+    let api = Some(RUNNER_API - 1);
+    let mut old = connect_as(&rig, api, "another build", false, vec![works], vec![]).await;
+    until("the reason to show", || async {
+        shown(&rig).await.updating == waits(UpdateWait::Threads)
+    })
+    .await;
+    let heard = crate::heard_once_quiet(&mut old).await;
+    assert!(
+        !heard.iter().any(|m| m.contains("update_runner")),
+        "{heard:?}"
+    );
+
+    let machine = rig.machine;
+    let pressed = press(&rig, AppCall::UpdateRunner { machine });
+    let (pressed, ()) = tokio::join!(pressed, async {
+        loop {
+            if let HubMsg::Request { id, body } = next(&mut old).await
+                && matches!(body, RunnerRequest::UpdateRunner)
+            {
+                break answer(&mut old, id, json!({ "status": "updating" })).await;
+            }
+        }
+    });
+    pressed.unwrap();
+    assert_eq!(shown(&rig).await.updating, Some(UpdateStep::Updating));
+}
+
+#[tokio::test]
+async fn an_update_says_which_terminal_it_waits_for() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let mut ws = connect(&rig, Some(RUNNER_API), false, &[]).await;
+    let on = UpdateWait::Terminal { thread: rig.thread };
+    let machine = rig.machine;
+    let pressed = press(&rig, AppCall::UpdateRunner { machine });
+    let (pressed, ()) = tokio::join!(pressed, async {
+        let HubMsg::Request { id, .. } = next(&mut ws).await else {
+            panic!("the runner wasn't asked");
+        };
+        answer(&mut ws, id, json!({ "status": "waiting", "on": on })).await;
+    });
+    pressed.unwrap();
+    assert_eq!(shown(&rig).await.updating, waits(on));
+}
+
+async fn closes(ws: &mut Ws, term: &str) {
+    loop {
+        if let HubMsg::TermClose { term: closed } = next(ws).await {
+            assert_eq!(closed, term);
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_lives_as_long_as_its_thread_is_open() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let settled = another_session(&rig, "settled").await;
+    rig.hub
+        .db()
+        .modify_thread(settled, |t| {
+            t.settled_at = Some(1);
+            true
+        })
+        .await
+        .unwrap();
+    let mut app = rig.hub.subscribe();
+    rig.hub.watch(rig.thread, true);
+    let deleted = another_session(&rig, "deleted").await;
+    rig.hub.remove_thread(deleted).await.unwrap();
+    let started_offline = new_id();
+    let open = [rig.thread, started_offline, settled, deleted];
+    let open = open.map(terminal_of).to_vec();
+    let api = Some(RUNNER_API);
+    let mut ws = connect_as(&rig, api, &rig.build, false, vec![], open).await;
+    closes(&mut ws, &terminal_of(settled)).await;
+    closes(&mut ws, &terminal_of(deleted)).await;
+
+    let size = |thread| AppCall::TermOpen {
+        thread,
+        cols: 80,
+        rows: 24,
+    };
+    let (opened, ()) = tokio::join!(press(&rig, size(rig.thread)), async {
+        loop {
+            if let HubMsg::Request { id, body } = next(&mut ws).await
+                && let RunnerRequest::TermOpen { term, .. } = body
+            {
+                assert_eq!(term, terminal_of(rig.thread));
+                break answer(&mut ws, id, json!({ "term": term })).await;
+            }
+        }
+    });
+    assert_eq!(opened.unwrap()["term"], terminal_of(rig.thread));
+
+    let settle = AppCall::UpdateThread {
+        thread: rig.thread,
+        title: None,
+        pinned: None,
+        settled: Some(true),
+        hidden: None,
+        settings: None,
+    };
+    press(&rig, settle).await.unwrap();
+    closes(&mut ws, &terminal_of(rig.thread)).await;
+    drop(ws);
+
+    until("the runner to be gone", || async {
+        !rig.hub.runner_connected(rig.machine)
+    })
+    .await;
+    let _ws = connect_as(&rig, api, &rig.build, false, vec![], vec![]).await;
+    until("the app to hear the terminal ended", || {
+        let ended = std::iter::from_fn(|| app.try_recv().ok()).any(|m| {
+            matches!(&*m, corra_hub::hub::Outbound::Thread(t, corra_proto::app::HubToApp::TermExit { .. }) if *t == rig.thread)
+        });
+        async move { ended }
+    })
+    .await;
 }

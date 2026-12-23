@@ -9,6 +9,7 @@ import {
   openRequest,
   parts,
   patchItemDetail,
+  readNote,
   type Entry,
 } from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
@@ -452,4 +453,27 @@ test('a request that comes after its turn ended shows after the turn and leaves 
     [['r1', 'allow']],
   )
   assert.equal(openRequest(v), undefined)
+})
+
+test('what the hub says about a thread reads as its title and what happened, with the rest kept to open', () => {
+  const id = '5eedc000-0000-4000-8000-000000000001'
+  const about = (title: string, said: string) => readNote(`The thread "${title}" in website (${id}) ${said}`)
+  assert.deepEqual(about('Ship the "big" page', 'finished its turn.\n\nIts last message:\n\nDone.\n\nAll of it.'), {
+    tone: 'done',
+    title: 'Ship the "big" page',
+    what: 'finished',
+    thread: id,
+    body: 'Done.\n\nAll of it.',
+  })
+  const brief = (n: ReturnType<typeof readNote>) => [n.tone, n.what, n.body]
+  assert.deepEqual(brief(about('A', 'finished its turn. threads.read with final: true returns its reply.')), ['done', 'finished', ''])
+  assert.deepEqual(brief(about('A', 'is waiting for the user: it wants to use Bash.')), ['waiting', 'needs you: it wants to use Bash', ''])
+  const long = `it asks "${'Which one? '.repeat(20)}"`
+  assert.deepEqual(brief(about('A', `is waiting for the user: ${long}.`)), ['waiting', 'needs you', `${long}.`])
+  assert.deepEqual(brief(about('A', 'stopped with an error: no space left.')), ['error', 'failed: no space left', ''])
+  const others = "The others you started with it are still working; you'll hear once when they have all ended."
+  assert.deepEqual(brief(about('A', `stopped with an error. ${others}`)), ['error', 'failed', others])
+  const all = 'All 2 threads you started together have ended:\n\n- The thread "A" in website finished its turn.\n- The thread "B" failed.'
+  assert.deepEqual(brief(readNote(all)), [undefined, 'All 2 threads you started together have ended:', all.split('\n\n')[1]])
+  assert.deepEqual(brief(readNote('Reminder: check the deploy')), [undefined, 'Reminder: check the deploy', ''])
 })

@@ -40,7 +40,7 @@ export function UpdateButton() {
   const checks = () => state.hubUpdate !== null || !!desk() || Object.keys(state.machines).length > 0
   const startable = (): (() => Promise<void>)[] => [
     ...agents()
-      .filter((c) => c.state !== 'updating' && !updatingAgent(c))
+      .filter((c) => (c.state === 'ready' || c.state === 'failed') && !updatingAgent(c))
       .map((c: AgentChange) => () => updateAgent(c)),
     ...(hubUpdate() && !going() ? [() => switchHub(hubUpdate()!.version)] : []),
     ...(hasDeskUpdate() && deskState()?.status === 'available' ? [installApp] : []),

@@ -141,7 +141,7 @@ function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
       </Show>
       <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
         <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
-        <Show when={props.entry.machine?.update_pending}>
+        <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
           <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
         </Show>
         <Actions entry={props.entry} onError={props.onError} />

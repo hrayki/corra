@@ -177,19 +177,21 @@ function putThread(s: State, t: Thread) {
   })
 }
 
+type OptionalKey<T> = { [K in keyof T]-?: undefined extends T[K] ? K : never }[keyof T]
+
+const NO_MACHINE_EXTRAS: Record<OptionalKey<Machine>, undefined> = {
+  kind: undefined,
+  project: undefined,
+  disk_gb: undefined,
+  info: undefined,
+  last_seen: undefined,
+  expires_at: undefined,
+  updating: undefined,
+  agents_wanted: undefined,
+}
+
 function putMachine(s: State, m: Machine) {
-  merge(
-    s.machines,
-    m.id,
-    connectedMachine(s, {
-      kind: undefined,
-      project: undefined,
-      info: undefined,
-      last_seen: undefined,
-      expires_at: undefined,
-      ...m,
-    }),
-  )
+  merge(s.machines, m.id, connectedMachine(s, { ...NO_MACHINE_EXTRAS, ...m }))
 }
 
 function putUsage(s: State, u: AgentUsage) {

@@ -39,19 +39,11 @@ impl Hub {
         };
         let newest = self.newest_choices(agent).await;
         match (own, newest) {
-            (
-                Some(Event::Session {
-                    model,
-                    models,
-                    version,
-                    ..
-                }),
-                newest,
-            ) => Known {
+            (Some(Event::Session { model, models, .. }), newest) => Known {
                 current: model,
                 models: match newest {
-                    Some(n) if version.as_ref() != Some(&n.version) => joined(&n.all(), &models),
-                    _ => models,
+                    Some(n) => joined(&n.all(), &models),
+                    None => models,
                 },
             },
             (_, newest) => Known {

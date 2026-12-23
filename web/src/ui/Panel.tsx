@@ -11,7 +11,7 @@ import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { StartedPanel } from './panel/StartedPanel'
-import { PanelToggle } from './PanelToggle'
+import { Changed, PanelToggle } from './PanelToggle'
 import { IconBtn, LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
@@ -46,7 +46,7 @@ export function SidePanel(props: { thread: string }) {
       style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
-      <div class="flex h-[52px] max-md:h-[61px] shrink-0 items-center gap-1 border-b border-line px-3">
+      <div class="panel-bar flex h-8 max-md:h-11 shrink-0 items-center gap-1 border-b border-line pr-2 pl-2 max-md:pr-0">
         <div
           role="tablist"
           aria-label="Side panel views"
@@ -107,11 +107,13 @@ export function SidePanel(props: { thread: string }) {
           </Show>
         </div>
         <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
-          <IconBtn label="Check for changes again" class="max-md:size-10" onClick={() => void refreshChanges(props.thread)}>
+          <IconBtn label="Check for changes again" class="size-[26px]! max-md:size-10!" onClick={() => void refreshChanges(props.thread)}>
             <RotateCw size={15} />
           </IconBtn>
         </Show>
-        <PanelToggle />
+        <PanelToggle>
+          <Changed thread={props.thread} />
+        </PanelToggle>
       </div>
       <div
         role="tabpanel"
@@ -167,7 +169,7 @@ function Tab(props: { tab: string; active: boolean; onClick: () => void; icon: J
       tabIndex={props.active ? 0 : -1}
       ref={(el) => props.active && queueMicrotask(() => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))}
       aria-label={props.label}
-      class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap max-md:h-10"
+      class="inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-md px-2 text-[12.5px] whitespace-nowrap max-md:h-10 max-md:px-2.5 max-md:text-[13px]"
       classList={{ 'bg-ink/[0.06] font-medium text-ink': props.active, 'text-mute hover:text-ink': !props.active }}
       onClick={props.onClick}
     >

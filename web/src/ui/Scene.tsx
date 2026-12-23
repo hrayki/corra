@@ -1,7 +1,7 @@
 import { Show, createEffect, createSignal, on, onCleanup } from 'solid-js'
 import { mode, theme } from '../lib/theme'
 import { state, liveStatus } from '../lib/state'
-import { boxOf, frames, happened, keepOff, moveSurface, surfaces, tell } from '../lib/scene'
+import { boxOf, frames, happened, keepOff, moveSurface, surfaces, tell, whenResized } from '../lib/scene'
 import { themeFile, type Theme } from '../themes'
 
 const zero = performance.timeOrigin + performance.now()
@@ -136,15 +136,20 @@ function follow() {
   let looking = 0
   let last = ''
   let until = 0
-  const look = (at: number) => {
-    looking = at < until ? requestAnimationFrame(look) : 0
+  const report = () => {
     for (const f of frames) if (f.dataset.layer === 'front') keepOff(f)
     const list = surfaces()
+    resized.follow()
     const now = JSON.stringify(list)
     if (now === last) return
     last = now
     tell({ type: 'surfaces', list })
     tell({ type: 'composer', box: list.find((s) => s.kind === 'composer')?.box })
+  }
+  const resized = whenResized(report)
+  const look = (at: number) => {
+    looking = at < until ? requestAnimationFrame(look) : 0
+    report()
   }
   const soon = () => {
     looking ||= requestAnimationFrame(look)
@@ -169,5 +174,6 @@ function follow() {
     clearInterval(checks)
     cancelAnimationFrame(looking)
     changes.disconnect()
+    resized.stop()
   })
 }

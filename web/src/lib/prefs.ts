@@ -134,7 +134,6 @@ export const prefs = {
   lastProject: optional('last-project'),
   lastAgent: optional('last-agent'),
   lastFolder: (project: string) => optional(`last-folder:${project}`),
-  terminal: (thread: string) => optional(`terminal:${thread}`, 'session'),
   threadPlaces: pref<Record<string, ThreadPlace>>('thread-places', json(isThreadPlaces), {}, JSON.stringify),
   reloadedAt: pref('reloaded-at', number(0, Number.MAX_SAFE_INTEGER), 0, String, 'session'),
 }

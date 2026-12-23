@@ -1995,7 +1995,7 @@ async fn attach_old_runner(
     let hello = RunnerMsg::Hello {
         protocol: PROTOCOL_VERSION,
         info: MachineInfo {
-            runner_api: Some(RUNNER_API - 1),
+            runner_api: Some(WORK_API - 1),
             ..Default::default()
         },
         threads: vec![],
@@ -2003,6 +2003,7 @@ async fn attach_old_runner(
         unsaved: vec![],
         fresh: false,
         copy: false,
+        terms: vec![],
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await

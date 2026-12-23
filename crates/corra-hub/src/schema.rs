@@ -178,6 +178,7 @@ const MIGRATIONS: &[Migration] = &[
     daytona_disks,
     drop_limit_history,
     agent_choices,
+    agent_updates,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2188,6 +2189,18 @@ fn agent_choices(tx: &Transaction) -> Result<()> {
             [&agent],
         )?;
     }
+    Ok(())
+}
+
+fn agent_updates(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE agent_updates_wanted (
+           machine TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+           agent TEXT NOT NULL,
+           PRIMARY KEY (machine, agent)
+         ) WITHOUT ROWID;
+         UPDATE agent_choices SET at = 0;",
+    )?;
     Ok(())
 }
 

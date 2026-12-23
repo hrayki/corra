@@ -52,7 +52,7 @@
     "crates/corra-runner/src/git_proxy.rs": 4,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,
-    "crates/corra-runner/src/term.rs": 7,
+    "crates/corra-runner/src/term.rs": 5,
     "crates/corra-runner/src/update.rs": 2,
     "crates/corra-runner/src/worktree.rs": 6,
     "crates/corra-runner/tests/all/reliability.rs": 5

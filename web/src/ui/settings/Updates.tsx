@@ -144,6 +144,7 @@ function agentStanding(behind: AgentChange[]): { tone: Tone; text: string } {
   const updating = behind.filter(updatingAgent).length
   if (count('failed')) return { tone: 'bad', text: `Didn’t update on ${on(count('failed'))}` }
   if (updating) return { tone: 'accent', text: `Updating on ${on(updating)}…` }
+  if (count('waiting')) return { tone: 'accent', text: `Waiting to update on ${on(count('waiting'))}` }
   if (count('ready')) return { tone: 'accent', text: `Behind on ${on(count('ready'))}` }
   const asleep = behind.filter((c) => c.state === 'away' && c.alone).length
   if (asleep) return { tone: 'off', text: `${on(asleep)} ${asleep === 1 ? 'gets it when it wakes' : 'get it when they wake'}` }

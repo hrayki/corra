@@ -174,3 +174,19 @@ test('a model from a newer agent is offered in every thread, except where the ag
   assert.deepEqual(offered(all, 'claude', theirs).models, [opus('claude-opus-5-5')])
   assert.deepEqual(offered([], 'claude', on(), old).models, old.models)
 })
+
+test('a thread calls its model what the newest list calls it, also on a machine that sleeps', () => {
+  const opus = (name: string) => ({ id: 'opus', name, resolved_model: 'claude-opus-5' })
+  const all: AgentChoices[] = [{ agent: 'claude', version: '2.1.10', models: [opus('Opus 5.6')], modes: [] }]
+  const asleep = { status: 'asleep', info: { agents: [{ kind: 'claude', version: '2.1.10' }] } } as unknown as Machine
+  const list = offered(all, 'claude', asleep, { model: 'claude-opus-5', models: [opus('Opus 5.5')] })
+  for (const model of ['opus', 'claude-opus-5', undefined]) {
+    const s = pickerState({
+      harness: { ...CLAUDE, default_model: undefined },
+      settings: { model },
+      models: list.models!,
+      model: list.model,
+    })
+    assert.equal(s.modelName, 'Opus 5.6')
+  }
+})

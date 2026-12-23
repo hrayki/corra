@@ -67,6 +67,7 @@ fn hello() -> RunnerMsg {
         unsaved: vec![],
         fresh: false,
         copy: false,
+        terms: vec![],
     }
 }
 

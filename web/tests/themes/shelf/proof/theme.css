@@ -21,22 +21,20 @@
   --sidebar-row-hover: #17304d;
   --sidebar-row-selected: #22496f;
   --chat-bg: #102033;
-  --composer-bg: #162b45;
+  --composer-bg: #162b4599;
   --composer-border: #3e6488;
   --composer-focus: #ffb454;
   --user-message-bg: #1d3f63;
   --user-message-text: #f8fbff;
   --agent-message-bg: #13283f;
   --code-bg: #08111d;
-  --menu-bg: #142943;
-  --dialog-bg: #1a304d;
+  --menu-bg: #14294380;
+  --dialog-bg: #1a304dcc;
   --card-bg: #12233bcc;
   --art: url('./art.svg');
   --art-position: 30% 70%;
   --sidebar-veil: 0.75;
   --text-veil: 0.8;
-  --edge-veil: 0.25;
-  --glass-blur: 14px;
   --motion: 1;
   color-scheme: dark;
 }

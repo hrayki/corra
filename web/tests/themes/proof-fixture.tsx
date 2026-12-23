@@ -1,14 +1,17 @@
 import '../../src/index.css'
+import '../../src/lib/tooltip'
 import { Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
-import { RenameDialog } from '../../src/ui/Overlays'
+import { RenameDialog, ToastHost } from '../../src/ui/Overlays'
 import { CommandPalette } from '../../src/ui/CommandPalette'
 import { ContextMenuHost, Menu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
 import { openRename, setPaletteOpen } from '../../src/lib/dialogs'
+import { setPanel } from '../../src/lib/panel'
+import { pushToast } from '../../src/lib/toast'
 import { theme, themeReady } from '../../src/lib/theme'
 import Scene from '../../src/ui/Scene'
 import type { Project } from '../../src/proto/Project'
@@ -23,6 +26,8 @@ declare global {
     proofFixture: {
       openRename(): void
       openPalette(): void
+      openPanel(): void
+      toast(): void
     }
   }
 }
@@ -124,13 +129,18 @@ const threadAValue = makeThread(threadA, 'Proof thread')
 const threadBValue = makeThread(threadB, 'Another thread')
 const failed: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000003', 'A failed thread'), status: 'error', last_reply_seq: 2 }
 const waiting: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000004', 'A thread with a question'), status: 'waiting' }
+const started = ['Check the tide table', 'Draw the harbour map', 'Read the old log'].map((title, i): Thread => ({
+  ...makeThread(`aa000000-0000-4000-8000-0000000000${10 + i}`, title),
+  started_by: threadA,
+  nested: true,
+}))
 const working: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000005', 'A working thread'), status: 'running' }
 
 setState({
   hubLoaded: true,
   conn: 'none',
   projects: { [project.id]: project },
-  threads: Object.fromEntries([threadAValue, threadBValue, failed, waiting, working].map((t) => [t.id, t])),
+  threads: Object.fromEntries([threadAValue, threadBValue, failed, waiting, working, ...started].map((t) => [t.id, t])),
   views: { [threadA]: buildView(events, false) },
   earlier: { [threadA]: null },
 })
@@ -140,14 +150,17 @@ const pane = new URLSearchParams(location.search).get('pane')
 window.proofFixture = {
   openRename: () => openRename(threadAValue),
   openPalette: () => setPaletteOpen(true),
+  openPanel: () => setPanel({ kind: 'threads' }),
+  toast: () => pushToast('Saved'),
 }
+if (pane === 'panel') window.proofFixture.openPanel()
 
 function Fixture() {
   return (
     <div class="isolate flex h-screen w-full">
       <div data-ui="art" aria-hidden="true" />
       <Scene />
-      <div class="h-full w-64 shrink-0" classList={{ hidden: pane === 'thread', 'max-md:w-full': pane === 'sidebar' }}>
+      <div class="h-full w-[268px] shrink-0" classList={{ hidden: pane === 'thread', 'max-md:w-full': pane === 'sidebar' }}>
         <Sidebar />
       </div>
       <main class="flex min-w-0 flex-1 flex-col" classList={{ hidden: pane === 'sidebar' }}>
@@ -161,6 +174,7 @@ function Fixture() {
         </div>
       </Show>
       <RenameDialog />
+      <ToastHost />
       <CommandPalette />
       <ContextMenuHost />
     </div>

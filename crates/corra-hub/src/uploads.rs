@@ -171,7 +171,6 @@ impl crate::hub::Hub {
                     move || moved.load(std::sync::atomic::Ordering::Relaxed),
                     UPLOAD_STALL,
                 ),
-                Some(UPLOAD_STALL),
             )
             .await;
         self.uploads().cancel(&transfer);

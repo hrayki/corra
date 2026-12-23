@@ -166,3 +166,40 @@ test("a failed subagent's pane says it failed and why, even after it spoke", asy
     await context.close()
   }
 })
+
+test('the terminal comes back after its panel closes, and once it ended a new one is offered instead of an error', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const opened = async (act: () => Promise<unknown>) => {
+    const before = await page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_resize').length)
+    await act()
+    await page.waitForFunction((n) => window.panelCalls.filter((c) => c.op === 'term_resize').length > n, before)
+  }
+  try {
+    await page.goto(`${base}tests/panel/index.html`)
+    const side = page.locator('[data-ui="side-panel"]')
+    const tab = (name: string) => side.getByRole('tab', { name })
+    await opened(() => tab('Terminal').click())
+    await tab('Files').click()
+    await opened(() => tab('Terminal').click())
+    assert.equal(await side.getByRole('button', { name: 'New terminal' }).count(), 0)
+
+    const attaches = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_attach').length)
+    const before = await attaches()
+    await page.evaluate(() => window.snapshotAgain())
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    assert.equal(await attaches(), before, 'news about the machine rebuilt the terminal someone types in')
+
+    await page.evaluate(() => {
+      window.machineIs('offline')
+      window.endTerminals()
+      window.machineIs('connected')
+    })
+    await side.getByText('Terminal closed').waitFor()
+    assert.equal(await side.getByText('that terminal has closed').count(), 0)
+    await opened(() => side.getByRole('button', { name: 'New terminal' }).click())
+    await side.getByText('Terminal closed').waitFor({ state: 'detached' })
+  } finally {
+    await context.close()
+  }
+})

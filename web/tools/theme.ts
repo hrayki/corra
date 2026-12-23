@@ -3,7 +3,7 @@ import path from 'node:path'
 import { chromium, type Page } from 'playwright'
 import { createServer } from 'vite'
 import { pack, place, shelf, type Packed, type Swatch } from './pack.ts'
-import { textOnScreen, unreadable } from './readable.ts'
+import { scrollThread, showHoverControls, textOnScreen, unreadable } from './readable.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 
@@ -15,11 +15,14 @@ if (!dir || !out || rest.length) {
   process.exit(2)
 }
 
+const WIDE = { name: 'wide window', width: 1920, height: 1080, scale: 1, pane: '' }
 const VIEWS = [
-  { width: 1920, height: 1080, pane: '' },
-  { width: 390, height: 844, pane: 'thread' },
-  { width: 390, height: 844, pane: 'sidebar' },
+  { name: 'window', width: 1326, height: 644, scale: 1.44, pane: '' },
+  { name: 'window with the panel', width: 1326, height: 644, scale: 1.44, pane: 'panel' },
+  { name: 'phone thread', width: 390, height: 844, scale: 1, pane: 'thread' },
+  { name: 'phone sidebar', width: 390, height: 844, scale: 1, pane: 'sidebar' },
 ]
+const SCROLLED = [1, 0.75, 0.5, 0.25, 0]
 const TOKENS = ['bg', 'panel', 'raised', 'line', 'ink', 'mute', 'faint', 'accent']
 
 let packed: Packed = pack(dir)
@@ -42,6 +45,7 @@ const problems: string[] = []
 async function open(mode: string, view: (typeof VIEWS)[0], still: boolean) {
   const context = await browser.newContext({
     viewport: { width: view.width, height: view.height },
+    deviceScaleFactor: view.scale,
     reducedMotion: still ? 'reduce' : 'no-preference',
   })
   const page = await context.newPage()
@@ -58,30 +62,34 @@ async function open(mode: string, view: (typeof VIEWS)[0], still: boolean) {
     const { hiddenByTheme } = await import(lib)
     return [...document.querySelectorAll('[data-request][data-safe]')].some((el) => hiddenByTheme(el))
   }, '/src/lib/theme.ts')
-  if (hidden) problems.push(`${mode} ${view.width}: it covers or hides a request`)
+  if (hidden) problems.push(`${mode} ${view.name}: it covers or hides a request`)
   await page.waitForLoadState('networkidle')
+  await showHoverControls(page)
   await page.waitForTimeout(scene ? 1500 : 300)
   return page
 }
 
-async function readable(page: Page, where: string) {
-  const bad = await unreadable(page, await textOnScreen(page))
-  problems.push(...bad.map((p) => `${where}: ${p}`))
+async function readable(page: Page, where: string, scrolled: number[]) {
+  for (const part of scrolled) {
+    await scrollThread(page, part, scene ? 600 : 120)
+    const bad = await unreadable(page, await textOnScreen(page))
+    problems.push(...bad.map((p) => `${where}: ${p}`))
+  }
 }
 
 const swatches: Partial<Record<string, Swatch>> = {}
 const previews = new Map<string, Buffer>()
 
 async function look(mode: string) {
-  const page = await open(mode, VIEWS[0], true)
+  const page = await open(mode, WIDE, true)
   swatches[mode] = await page.evaluate((names) => {
     const css = getComputedStyle(document.documentElement)
     return Object.fromEntries(names.map((n) => [n, css.getPropertyValue(`--${n}`).trim()]))
   }, TOKENS)
-  await readable(page, `${mode} 1920`)
+  await readable(page, `${mode} ${WIDE.name}`, SCROLLED)
   await page.addStyleTag({
     content:
-      '[data-ui=art] ~ *:not([data-ui=scene]) { visibility: hidden !important } [data-ui=art] ~ * * { visibility: hidden !important }',
+      '[data-ui=art] ~ *:not([data-ui=scene]) { visibility: hidden !important } [data-ui=art] ~ * * { visibility: hidden !important } [data-ui=chat]::before, [data-ui=chat]::after { visibility: visible !important }',
   })
   await page.setViewportSize({ width: 1280, height: 640 })
   await page.waitForTimeout(scene ? 1200 : 200)
@@ -106,9 +114,9 @@ async function look(mode: string) {
 const checks = [
   ...modes.map((mode) => () => look(mode)),
   ...modes.flatMap((mode) =>
-    VIEWS.slice(1).map((view) => async () => {
+    VIEWS.map((view) => async () => {
       const page = await open(mode, view, true)
-      await readable(page, `${mode} phone ${view.pane}`)
+      await readable(page, `${mode} ${view.name}`, view.pane === 'sidebar' ? [1] : SCROLLED)
       await page.context().close()
     }),
   ),
@@ -117,13 +125,13 @@ const checks = [
     .map((mode) => async () => {
       const page = await open(mode, VIEWS[0], false)
       for (const at of ['', ' later']) {
-        await readable(page, `${mode} moving${at}`)
+        await readable(page, `${mode} moving${at}`, [1, 0.5])
         await page.waitForTimeout(1500)
       }
       await page.context().close()
     }),
 ]
-const AT_ONCE = scene ? 1 : checks.length
+const AT_ONCE = scene ? 1 : 3
 await Promise.all(
   Array.from({ length: AT_ONCE }, async () => {
     for (let check = checks.shift(); check; check = checks.shift()) await check()

@@ -166,7 +166,6 @@ function Main() {
         class="flex min-w-0 flex-1 flex-col"
         classList={{
           page: r().kind !== 'thread',
-          wide: r().kind === 'usage' || r().kind === 'settings',
           'max-md:hidden': r().kind === 'home' && !poppedOut(),
         }}
       >

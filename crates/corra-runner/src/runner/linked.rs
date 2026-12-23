@@ -228,6 +228,7 @@ impl Runner {
     pub(super) fn after_pull(&mut self, pulled: &crate::copy::Pulled) {
         for &thread in &pulled.gone {
             self.cmd(thread, SessionCmd::Stop);
+            self.terms.close(&terminal_of(thread));
             tokio::spawn(crate::files::cleanup_uploads(thread));
         }
         if !self.linked.values().any(|l| !l.online()) {
@@ -705,6 +706,11 @@ impl Runner {
         }
         if let HubToApp::Reply { id, ok, err } = msg {
             self.on_hub_reply(client_id, id, ok, err);
+            return;
+        }
+        if let HubToApp::TermOutput { thread, .. } | HubToApp::TermExit { thread, .. } = &msg
+            && self.is_own_thread(*thread)
+        {
             return;
         }
         if let Some(linked) = self.linked.get(&client_id) {

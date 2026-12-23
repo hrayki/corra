@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import { errorText } from '../lib/action'
-import type { AgentChange } from '../lib/agentupdates'
+import { waitText, type AgentChange } from '../lib/agentupdates'
+import { state } from '../lib/state'
 import { call } from '../lib/transport'
 import { Btn } from './controls'
 import { AgentIcon } from './icons'
@@ -18,7 +19,10 @@ export async function updateAgent(c: AgentChange) {
   }
 }
 
+export const titleOf = (thread: string) => state.threads[thread]?.title
+
 export function changeText(c: AgentChange): string {
+  if (c.state === 'waiting') return waitText(c.step, titleOf) || 'Updating its runner first…'
   if (updatingAgent(c)) return c.from ? `Updating from ${c.from}…` : 'Installing…'
   if (c.state === 'failed') return c.error ?? 'It didn’t update'
   if (c.state === 'away') return c.alone ? `${c.from}, updates when it wakes` : `${c.from}, offline`
@@ -27,7 +31,7 @@ export function changeText(c: AgentChange): string {
 
 export function UpdateAgentButton(props: { change: AgentChange; onError: (message: string) => void }) {
   return (
-    <Show when={props.change.state !== 'away' && !updatingAgent(props.change)}>
+    <Show when={(props.change.state === 'ready' || props.change.state === 'failed') && !updatingAgent(props.change)}>
       <Btn small class="max-md:h-10" onClick={() => void updateAgent(props.change).catch((e) => props.onError(errorText(e)))}>
         {props.change.state === 'failed' ? 'Try again' : 'Update'}
       </Btn>

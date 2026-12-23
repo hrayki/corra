@@ -68,6 +68,7 @@ async fn back(o: &Offline) -> Ws {
         unsaved: vec![],
         fresh: false,
         copy: false,
+        terms: vec![],
     };
     say(&mut ws, &hello).await;
     ws

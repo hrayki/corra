@@ -1350,6 +1350,17 @@ impl Db {
         self.read(corra_core::threads::select_threads).await
     }
 
+    pub async fn thread_deleted(&self, id: ThreadId) -> Result<bool> {
+        self.read(move |c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+        })
+        .await
+    }
+
     pub async fn thread(&self, id: ThreadId) -> Result<Option<Thread>> {
         self.read(move |c| corra_core::threads::thread(c, id)).await
     }
@@ -1967,6 +1978,8 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         expires_at: r.get(11)?,
         use_hub_logins: r.get(12)?,
         apply_setup: r.get(13)?,
+        updating: None,
+        agents_wanted: vec![],
         disk_gb: r.get(14)?,
     })
 }

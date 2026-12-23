@@ -80,7 +80,6 @@ export type ThreadView = {
   modes?: Choice[]
   permissionMode?: string
   harness?: HarnessInfo
-  version?: string
   slashCommands: string[]
   preface: Entry[]
   turns: TurnView[]
@@ -106,6 +105,34 @@ const NOTE = '[corra] '
 export function hubNote(input: InputPart[]): string | null {
   const only = input.length === 1 ? input[0] : undefined
   return only?.type === 'text' && only.text.startsWith(NOTE) ? only.text.slice(NOTE.length) : null
+}
+
+export type Note = { tone?: 'done' | 'error' | 'waiting'; title: string; what: string; thread?: string; body: string }
+
+const ABOUT_THREAD = /^The thread "(.*)" in .+? \(([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\) ([^]+)$/
+const SAYS: [RegExp, Note['tone'], string][] = [
+  [/^finished its turn\.?/, 'done', 'finished'],
+  [/^was stopped mid-turn\.?/, undefined, 'was stopped'],
+  [/^stopped with an error[.:]? ?/, 'error', 'failed'],
+  [/^is waiting for the user[.:]? ?/, 'waiting', 'needs you'],
+]
+const ROOM = 90
+
+export function readNote(text: string): Note {
+  const cut = text.indexOf('\n\n')
+  const head = cut < 0 ? text : text.slice(0, cut)
+  const rest = cut < 0 ? '' : text.slice(cut + 2).replace(/^Its last message:\n\n/, '')
+  const [, title, thread, said] = ABOUT_THREAD.exec(head) ?? []
+  if (!thread) {
+    const fits = head.length <= ROOM * 1.5 && !head.includes('\n')
+    return { title: '', what: head, body: fits ? rest : text }
+  }
+  const [starts, tone, word] = SAYS.find(([says]) => says.test(said)) ?? []
+  const more = starts ? said.replace(starts, '').trim() : said
+  const short = more.length <= ROOM && !more.includes('\n') && tone !== 'done'
+  const what = [word, short && more.replace(/\.$/, '')].filter(Boolean).join(': ') || 'has news'
+  const kept = short || more.startsWith('threads.read') || more.startsWith('Use threads.read') ? '' : more
+  return { tone, title, what, thread, body: [kept, rest].filter(Boolean).join('\n\n') }
 }
 
 export function openRequest(v?: ThreadView): RequestView | undefined {
@@ -242,7 +269,6 @@ export function apply(v: ThreadView, e: StoredEvent) {
       if (e.efforts?.length) v.efforts = e.efforts
       if (e.modes?.length) v.modes = e.modes
       v.permissionMode = e.permission_mode
-      v.version = e.version
       if (e.harness) v.harness = e.harness
       break
     case 'turn_started': {

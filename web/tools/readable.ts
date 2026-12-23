@@ -2,6 +2,20 @@ import type { Page } from 'playwright'
 
 export type Seen = { text: string; colour: number[]; least: number; box: [number, number, number, number] }
 
+export async function scrollThread(page: Page, part: number, settle: number) {
+  await page
+    .locator('[data-ui="timeline"] > div')
+    .first()
+    .evaluate((el, part) => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }))
+      el.scrollTop = part * (el.scrollHeight - el.clientHeight)
+    }, part)
+  await page.waitForTimeout(settle)
+}
+
+export const showHoverControls = (page: Page) =>
+  page.addStyleTag({ content: '[data-ui="timeline"] * { opacity: 1 !important; transition: none !important }' })
+
 export const textOnScreen = (page: Page) =>
   page.evaluate(() => {
     const root = getComputedStyle(document.documentElement)
@@ -33,11 +47,9 @@ export const textOnScreen = (page: Page) =>
         const left = Math.max(full.left, shown.left)
         const r = new DOMRect(left, full.y, Math.min(full.right, shown.right) - left, full.height)
         const [across, down] = [Math.min(3, r.width / 4), Math.min(3, r.height / 4)]
-        const spots = [
-          [r.x + r.width / 2, r.y + r.height / 2],
-          [r.x + across, r.y + down],
-          [r.right - across, r.bottom - down],
-        ]
+        const spots = [r.x + across, r.x + r.width / 2, r.right - across].flatMap((x) =>
+          [r.y + down, r.y + r.height / 2, r.bottom - down].map((y) => [x, y]),
+        )
         if (r.width < 4 || !spots.every(([x, y]) => el.contains(document.elementFromPoint(x, y)))) continue
         if (r.x < 0 || r.y < 0 || r.right > innerWidth || r.bottom > innerHeight) continue
         seen.push({ text: text.slice(0, 40), colour, least, box: [r.x, r.y, r.width, r.height] })
@@ -64,8 +76,10 @@ export const unreadable = async (page: Page, seen: Seen[]) => {
       ctx.drawImage(img, 0, 0)
       const linear = (x: number) => (x <= 10.31475 ? x / 255 / 12.92 : ((x / 255 + 0.055) / 1.055) ** 2.4)
       const light = (r: number, g: number, b: number) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-      return seen.flatMap(({ text, colour, least, box: [x, y, w, h] }) => {
-        const { data } = ctx.getImageData(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)))
+      const scale = img.width / innerWidth
+      return seen.flatMap(({ text, colour, least, box }) => {
+        const [x, y, w, h] = box.map((v) => Math.round(v * scale))
+        const { data } = ctx.getImageData(x, y, Math.max(1, w), Math.max(1, h))
         const ratios: number[] = []
         for (let i = 0; i < data.length; i += 4) {
           const under = [data[i], data[i + 1], data[i + 2]]
@@ -74,7 +88,7 @@ export const unreadable = async (page: Page, seen: Seen[]) => {
           ratios.push((Math.max(a, z) + 0.05) / (Math.min(a, z) + 0.05))
         }
         const worst = ratios.sort((a, z) => a - z)[Math.floor(ratios.length * 0.03)]
-        return worst < least ? [`"${text}" ${worst.toFixed(2)} of ${least} at ${Math.round(x)},${Math.round(y)}`] : []
+        return worst < least ? [`"${text}" ${worst.toFixed(2)} of ${least} at ${Math.round(box[0])},${Math.round(box[1])}`] : []
       })
     },
     { shot, seen },

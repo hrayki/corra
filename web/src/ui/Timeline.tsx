@@ -4,6 +4,7 @@ import Check from 'lucide-solid/icons/check'
 import RotateCcw from 'lucide-solid/icons/rotate-ccw'
 import Circle from 'lucide-solid/icons/circle'
 import CircleDot from 'lucide-solid/icons/circle-dot'
+import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Bell from 'lucide-solid/icons/bell'
 import KeyRound from 'lucide-solid/icons/key-round'
 import Copy from 'lucide-solid/icons/copy'
@@ -20,6 +21,7 @@ import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import {
   hubNote,
+  readNote,
   isCompactCommand,
   isCompaction,
   isSaid,
@@ -47,6 +49,8 @@ import { RequestCard } from './Requests'
 import { arrives } from '../lib/arrived'
 import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
+import { href } from '../lib/route'
+import { StatusMark } from './status'
 import { errorText } from '../lib/action'
 import { download, downloadStarting, startingLabel } from '../lib/download'
 
@@ -473,12 +477,51 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
 }
 
 function HubNote(props: { text: string; find?: string }) {
+  const note = createMemo(() => readNote(props.text))
+  const [open, setOpen] = createSignal(false)
+  const sought = () => !!props.find && findTarget()?.item === props.find
+  const shown = () => open() || sought()
+  const line = () => (
+    <>
+      <Show when={note().tone} fallback={<Bell size={14} class="shrink-0 text-faint" />}>
+        {(tone) => <StatusMark status={tone()} />}
+      </Show>
+      <span class="min-w-0 truncate">
+        <Show when={note().title}>
+          <span class="font-medium text-ink">{note().title}</span>{' '}
+        </Show>
+        {note().what}
+      </span>
+    </>
+  )
+  const row = 'flex h-8 min-w-0 flex-1 items-center gap-2 pl-3 text-left'
   return (
-    <div class="flex gap-2.5 rounded-xl bg-ink/[0.03] px-3.5 py-2.5 text-[13px] text-mute">
-      <Bell size={14} class="mt-[3px] shrink-0 text-faint" />
-      <div class="min-w-0 flex-1 [&_.md]:text-[13px]">
-        <Markdown text={props.text} find={props.find} />
+    <div class="rounded-xl bg-ink/[0.03] text-[13px] text-mute">
+      <div class="flex items-center pr-1.5">
+        <Show when={note().body} fallback={<div class={row}>{line()}</div>}>
+          <button data-ui="button" type="button" class={`${row} hover:text-ink`} aria-expanded={shown()} onClick={() => setOpen(!shown())}>
+            {line()}
+            <ChevronRight size={14} class="shrink-0 text-faint transition-transform duration-100" classList={{ 'rotate-90': shown() }} />
+          </button>
+        </Show>
+        <Show when={note().thread}>
+          {(id) => (
+            <a
+              href={href({ kind: 'thread', id: id() })}
+              aria-label={`Open ${note().title}`}
+              title="Open this thread"
+              class="flex size-7 shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/5 hover:text-ink max-md:size-10"
+            >
+              <ArrowUpRight size={14} />
+            </a>
+          )}
+        </Show>
       </div>
+      <Show when={shown()}>
+        <div class="px-3.5 pt-0.5 pb-3 [&_.md]:text-[13px]">
+          <Markdown text={sought() ? props.text : note().body} find={props.find} />
+        </div>
+      </Show>
     </div>
   )
 }

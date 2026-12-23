@@ -10,6 +10,7 @@ mod requests;
 mod runner;
 mod sessions;
 pub mod threads;
+mod updates;
 mod waits;
 
 use std::collections::{HashMap, HashSet};
@@ -133,7 +134,7 @@ pub struct Hub {
     asked_choices: Mutex<HashMap<String, Instant>>,
     phone_panels: Mutex<PhonePanels>,
     watching: Mutex<HashMap<ThreadId, usize>>,
-    terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
+    updates: updates::Updates,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
     stopping: Mutex<HashSet<ThreadId>>,
@@ -336,7 +337,7 @@ impl Hub {
             asked_choices: Mutex::default(),
             phone_panels: Mutex::new(PhonePanels::default()),
             watching: Mutex::new(HashMap::new()),
-            terms: Mutex::new(HashMap::new()),
+            updates: updates::Updates::default(),
             next_id: AtomicU64::new(1),
         })
     }
@@ -491,6 +492,7 @@ impl Hub {
         let want = crate::files::runner_build();
         m.update_pending = Self::machine_update_pending(m, want.as_deref());
         m.sleeping = self.going_to_sleep(m.id);
+        self.updates.decorate(m);
         let prefs = Self::prefs_of(m);
         m.use_hub_logins = prefs.use_hub_logins;
         m.apply_setup = prefs.apply_setup;
@@ -1464,7 +1466,9 @@ impl Hub {
     fn notify_copies(&self, n: i64) {
         let runners = self.runners.lock().unwrap();
         for c in runners.values().filter(|c| c.ready && c.copy) {
-            tell(&c.tx, HubMsg::Changed { n });
+            if let Err(e) = c.send(HubMsg::Changed { n }) {
+                tracing::debug!("couldn't tell a copy about a change: {e:#}");
+            }
         }
     }
 
@@ -1515,12 +1519,10 @@ impl Hub {
         let shared = self.shared_session();
         let runners = self.runners.lock().unwrap();
         for c in runners.values().filter(|c| c.ready && c.copy) {
-            tell(
-                &c.tx,
-                HubMsg::Shared {
-                    shared: shared.clone(),
-                },
-            );
+            let shared = shared.clone();
+            if let Err(e) = c.send(HubMsg::Shared { shared }) {
+                tracing::debug!("couldn't share the settings with a copy: {e:#}");
+            }
         }
     }
 

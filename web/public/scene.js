@@ -9,6 +9,7 @@ function stage() {
   let size = { width: 1, height: 1, ratio: 1 }
   let still = false
   let focused = true
+  let hidden = false
   let scale = 1
   let last = 0
   let slow = 0
@@ -46,7 +47,7 @@ function stage() {
   }
 
   const loop = () => {
-    if (drawing) return
+    if (drawing || hidden) return
     drawing = true
     next(draw)
   }
@@ -69,6 +70,7 @@ function stage() {
       refit = true
     },
     focus: (m) => (focused = m.on),
+    hidden: (m) => (hidden = m.on),
     mode: (m) => shown.mode?.(m.mode),
     pointer: (m) => shown.pointer?.(m.x, m.y),
     working: (m) => shown.working?.(m.count),
@@ -106,6 +108,7 @@ function start(m) {
     parent.postMessage({ type: 'failed', message: e.message }, '*')
   }
   worker.onmessage = (e) => parent.postMessage(e.data, '*')
+  worker.postMessage({ type: 'hidden', on: document.hidden })
   const drawn = canvas.transferControlToOffscreen()
   const moved = Object.values(m.files).filter((f) => f instanceof ArrayBuffer || f instanceof ImageBitmap)
   worker.postMessage(
@@ -115,6 +118,7 @@ function start(m) {
 }
 
 addEventListener('resize', () => worker?.postMessage({ type: 'resize', size: size() }))
+addEventListener('visibilitychange', () => worker?.postMessage({ type: 'hidden', on: document.hidden }))
 addEventListener('message', (e) => {
   if (e.source !== parent) return
   if (e.data.type === 'start') start(e.data)

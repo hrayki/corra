@@ -140,6 +140,8 @@ impl Runner {
             expires_at: None,
             use_hub_logins: false,
             apply_setup: false,
+            updating: None,
+            agents_wanted: vec![],
         }
     }
 
@@ -225,8 +227,11 @@ impl Runner {
     }
 
     pub(super) fn forward_local_term(&mut self, msg: &RunnerMsg) {
+        if self.linked.is_empty() {
+            return;
+        }
         if let RunnerMsg::TermOutput { term, data } = msg
-            && let Some(&thread) = self.local_terms.get(term)
+            && let Some(thread) = self.own_terminal(term)
         {
             self.push(HubToApp::TermOutput {
                 thread,
@@ -234,13 +239,17 @@ impl Runner {
                 data: data.clone(),
             });
         } else if let RunnerMsg::TermExit { term } = msg
-            && let Some(thread) = self.local_terms.remove(term)
+            && let Some(thread) = self.own_terminal(term)
         {
             self.push(HubToApp::TermExit {
                 thread,
                 term: term.clone(),
             });
         }
+    }
+
+    fn own_terminal(&self, term: &str) -> Option<ThreadId> {
+        thread_of_terminal(term).filter(|t| self.is_own_thread(*t))
     }
 
     pub(super) fn handle_local_call(
@@ -296,7 +305,6 @@ impl Runner {
             client.ok(Value::Null);
         } else if let AppCall::TermClose { term, .. } = call {
             self.terms.close(&term);
-            self.local_terms.remove(&term);
             client.ok(Value::Null);
         }
     }
@@ -496,7 +504,7 @@ impl Runner {
 
     fn open_local_term(&mut self, client: &Client, thread: ThreadId, cols: u16, rows: u16) {
         let cwd = self.thread_cwd_any(thread).unwrap_or_else(|| "~".into());
-        let term = new_id().to_string();
+        let term = terminal_of(thread);
         let opened = self.terms.open(
             term.clone(),
             &files::expand(&cwd),
@@ -506,10 +514,7 @@ impl Runner {
             self.bg_tx.clone(),
         );
         match opened {
-            Ok(()) => {
-                self.local_terms.insert(term.clone(), thread);
-                client.answer(Ok(TermOpened { term }));
-            }
+            Ok(()) => client.answer(Ok(TermOpened { term })),
             Err(e) => client.err(format!("{e:#}")),
         }
     }

@@ -103,11 +103,8 @@
   --art-position: 50% 50%;
   --sidebar-veil: 1;
   --text-veil: 1;
-  --edge-veil: 1;
   --page-veil: max(var(--text-veil), 0.78);
-  --text-tone: none;
   --text-halo: none;
-  --glass-blur: none;
   --motion: 1;
 }
 
@@ -132,10 +129,31 @@
   initial-value: 0;
 }
 
+@property --surface {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: white;
+}
+
+:root {
+  --surface: var(--bg);
+  --solid: rgb(from var(--raised) r g b / 1);
+}
+
 @layer guard {
   [data-safe]:not(iframe) {
     visibility: visible !important;
     pointer-events: auto !important;
+  }
+
+  [data-ui='composer'],
+  [data-ui='menu'],
+  [data-ui='dialog'],
+  [data-ui='command-palette'],
+  [data-ui='thread-card'],
+  [data-ui='header'],
+  .panel-bar {
+    background-color: rgb(from var(--surface) r g b / 1) !important;
   }
 }
 
@@ -166,21 +184,16 @@
   position: relative;
   isolation: isolate;
   --raised: var(--card-bg);
-  --under-text: rgb(from var(--sidebar-bg) r g b / var(--sidebar-veil));
-  background-image: linear-gradient(
-    var(--under-text) 6.5rem,
-    rgb(from var(--sidebar-bg) r g b / calc(var(--sidebar-veil) * var(--sidebar-veil))) 10rem calc(100% - 7rem),
-    var(--under-text) calc(100% - 3.5rem)
-  );
+  background-color: rgb(from var(--sidebar-bg) r g b / var(--sidebar-veil));
   color: var(--sidebar-text);
 }
 
-main {
-  --raised: var(--card-bg);
+body {
+  --raised: var(--solid);
 }
 
-main.wide {
-  --column: 32rem;
+main {
+  --raised: rgb(from var(--card-bg) r g b / 1);
 }
 
 main.page:not([data-page='new'], [data-page='home']) {
@@ -191,50 +204,8 @@ main.page,
 [data-ui='chat'] {
   position: relative;
   isolation: isolate;
+  background-color: rgb(from var(--chat-bg) r g b / var(--text-veil));
   text-shadow: var(--text-halo);
-  --edge: rgb(from var(--chat-bg) r g b / var(--edge-veil));
-  --middle: rgb(from var(--chat-bg) r g b / var(--text-veil));
-  --veiled: calc(var(--text-veil) - var(--edge-veil));
-  --outer: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.16));
-  --half: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.5));
-  --inner: rgb(from var(--chat-bg) r g b / calc(var(--edge-veil) + var(--veiled) * 0.84));
-  --side: calc(50% - var(--column, 25rem));
-  background-image: linear-gradient(
-    90deg,
-    var(--edge),
-    var(--outer) calc(var(--side) * 0.25),
-    var(--half) calc(var(--side) * 0.5),
-    var(--inner) calc(var(--side) * 0.75),
-    var(--middle) var(--side),
-    var(--middle) calc(100% - var(--side)),
-    var(--inner) calc(100% - var(--side) * 0.75),
-    var(--half) calc(100% - var(--side) * 0.5),
-    var(--outer) calc(100% - var(--side) * 0.25),
-    var(--edge)
-  );
-}
-
-main.page::before,
-[data-ui='chat']::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  backdrop-filter: var(--text-tone);
-  mask-image: linear-gradient(
-    90deg,
-    transparent,
-    rgb(0 0 0 / 0.16) calc(var(--side) * 0.25),
-    rgb(0 0 0 / 0.5) calc(var(--side) * 0.5),
-    rgb(0 0 0 / 0.84) calc(var(--side) * 0.75),
-    #000 var(--side),
-    #000 calc(100% - var(--side)),
-    rgb(0 0 0 / 0.84) calc(100% - var(--side) * 0.75),
-    rgb(0 0 0 / 0.5) calc(100% - var(--side) * 0.5),
-    rgb(0 0 0 / 0.16) calc(100% - var(--side) * 0.25),
-    transparent
-  );
 }
 
 main
@@ -243,7 +214,7 @@ main
     [data-ui='composer'],
     [data-ui='code-block'],
     [data-ui='thread-card'],
-    [data-ui='message-list'],
+    [data-ui='header'],
     [data-ui='menu'],
     [data-ui='dialog'],
     .bg-raised,
@@ -255,17 +226,13 @@ main
   text-shadow: none;
 }
 
-[data-ui='message-list'] {
-  background-color: rgb(from var(--card-bg) r g b / min(0.9, (1 - var(--edge-veil)) * 2));
-}
-
 [data-ui='timeline'] {
   position: relative;
   isolation: isolate;
 }
 
 [data-ui='composer'] {
-  background-color: var(--composer-bg);
+  --surface: var(--composer-bg);
   border-color: var(--composer-border);
 }
 
@@ -287,12 +254,22 @@ main
 }
 
 [data-ui='menu'] {
-  background-color: var(--menu-bg);
+  --surface: var(--menu-bg);
 }
 
 [data-ui='dialog'],
 [data-ui='command-palette'] {
-  background-color: var(--dialog-bg);
+  --surface: var(--dialog-bg);
+}
+
+[data-ui='thread-card'],
+[data-ui='header'],
+.panel-bar {
+  --surface: var(--card-bg);
+}
+
+[data-theme-name='corra'] :is([data-ui='header'], .panel-bar) {
+  --surface: var(--chat-bg);
 }
 
 [data-ui='thread-row'][data-selected='true'] {
@@ -301,19 +278,6 @@ main
 
 [data-ui='thread-row']:not([data-selected='true']):hover {
   background-color: var(--sidebar-row-hover);
-}
-
-[data-ui='menu'],
-[data-ui='dialog'],
-[data-ui='command-palette'],
-[data-ui='composer'] {
-  backdrop-filter: blur(var(--glass-blur));
-}
-
-@media (max-width: 767px) {
-  [data-ui='sidebar'] {
-    backdrop-filter: blur(var(--glass-blur));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -642,20 +606,4 @@ input:focus-visible,
 [data-theme='dark'] .shiki,
 [data-theme='dark'] .shiki span {
   color: var(--shiki-dark);
-}
-
-@property --islands {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 0px;
-}
-
-.under-islands {
-  --islands: 4rem;
-  mask-image: linear-gradient(to bottom, transparent calc(var(--islands) * 0.6), black var(--islands));
-  transition: --islands 200ms;
-}
-
-.under-islands.islands-away {
-  --islands: 0px;
 }

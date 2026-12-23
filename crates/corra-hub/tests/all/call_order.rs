@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use corra_hub::hub::NewProject;
+use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -108,4 +109,54 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
         })
         .collect();
     assert_eq!(queued, sent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_someone_types_in_a_terminal_arrives_in_the_order_they_typed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let (project, machine, mut runner) = super::titles::setup(&hub).await;
+    let new = corra_hub::hub::NewThread {
+        machine: Some(machine),
+        ..corra_hub::hub::NewThread::new(project, AgentKind::Codex)
+    };
+    let thread = hub.create_thread(new, vec![]).await.unwrap().id;
+
+    let url = format!("ws://{addr}/app");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let typed: Vec<String> = (0..300).map(|i| i.to_string()).collect();
+    for (id, data) in typed.iter().enumerate() {
+        let key = json!({
+            "id": id, "op": "term_input", "thread": thread, "term": terminal_of(thread), "data": data,
+        });
+        ws.send(Message::Text(key.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let mut arrived = vec![];
+    while arrived.len() < typed.len() {
+        if let HubMsg::TermInput { data, .. } = runner.recv().await.unwrap() {
+            arrived.push(data);
+        }
+    }
+    assert_eq!(arrived, typed);
 }

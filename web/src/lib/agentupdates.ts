@@ -1,6 +1,7 @@
 import type { AgentKind } from '../proto/AgentKind'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { Machine } from '../proto/Machine'
+import type { UpdateStep } from '../proto/UpdateStep'
 
 export type AgentChange = {
   key: string
@@ -10,9 +11,10 @@ export type AgentChange = {
   name: string
   from?: string
   to?: string
-  state: 'ready' | 'updating' | 'failed' | 'away'
+  state: 'ready' | 'waiting' | 'updating' | 'failed' | 'away'
   alone: boolean
   error?: string
+  step?: UpdateStep
 }
 
 export function newerAgent(a: string, b: string): boolean {
@@ -26,6 +28,15 @@ export function newerAgent(a: string, b: string): boolean {
   }
   return false
 }
+
+export function waitText(step: UpdateStep | undefined, title: (thread: string) => string | undefined): string {
+  if (step?.state !== 'waiting') return ''
+  if (step.on.what === 'threads') return 'Updates when this machine’s threads finish'
+  const named = title(step.on.thread)
+  return named ? `Updates when the command in the terminal of “${named}” finishes` : 'Updates when the command in its terminal finishes'
+}
+
+export const runnerFailed = (step: UpdateStep) => (step.state === 'failed' ? `Its runner couldn’t update: ${step.error}` : undefined)
 
 export const keepsAgents = (m: Machine) => m.status === 'connected' || m.status === 'asleep' || m.status === 'offline'
 
@@ -52,6 +63,12 @@ export function agentChanges(machines: Machine[], harnesses: Pick<HarnessInfo, '
         alone: a.update?.state !== 'outdated',
       }
       if (a.version && to && !newerAgent(to, a.version)) return []
+      if (m.agents_wanted?.includes(a.kind) && a.update?.state !== 'updating') {
+        const failed = m.updating?.state === 'failed'
+        return [
+          { ...base, to, state: failed ? 'failed' : 'waiting', error: failed ? runnerFailed(m.updating!) : undefined, step: m.updating },
+        ]
+      }
       if (m.status !== 'connected') return a.version && to ? [{ ...base, to, state: 'away' }] : []
       if (a.update?.state === 'updating') return [{ ...base, to: a.update.to, state: 'updating' }]
       if (a.update?.state === 'failed') return [{ ...base, to: a.update.to ?? to, state: 'failed', error: a.update.error }]

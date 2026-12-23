@@ -16,11 +16,13 @@ use super::{Hub, Outbound};
 const ASKING_FOR: Duration = Duration::from_secs(90);
 const CHECKING_FOR: Duration = Duration::from_secs(45);
 const ASK_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+const LISTS_AGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 const VERSIONS_KEPT: usize = 30;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Listed {
     pub version: String,
+    pub at: i64,
     pub model: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
@@ -28,7 +30,7 @@ pub(super) struct Listed {
 }
 
 impl Listed {
-    pub fn of(event: &Event) -> Option<Listed> {
+    pub fn of(event: &Event, at: i64) -> Option<Listed> {
         let Event::Session {
             version: Some(version),
             model,
@@ -41,6 +43,7 @@ impl Listed {
         };
         Some(Listed {
             version: version.clone(),
+            at: at.min(now_ms()),
             model: model.clone(),
             models: models.clone(),
             modes: modes.clone(),
@@ -88,7 +91,7 @@ fn first_version_with(versions: &[Listed], model: &str) -> Option<String> {
 fn versions(c: &Connection, agent: AgentKind) -> rusqlite::Result<Vec<Listed>> {
     let mut found = c
         .prepare_cached(
-            "SELECT version, model, models, modes, extra FROM agent_choices WHERE agent = ?1",
+            "SELECT version, model, models, modes, extra, at FROM agent_choices WHERE agent = ?1",
         )?
         .query_map([agent.as_str()], |r| {
             Ok(Listed {
@@ -97,6 +100,7 @@ fn versions(c: &Connection, agent: AgentKind) -> rusqlite::Result<Vec<Listed>> {
                 models: from_json(2, r.get(2)?)?,
                 modes: from_json(3, r.get(3)?)?,
                 extra: from_json(4, r.get(4)?)?,
+                at: r.get(5)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -113,7 +117,7 @@ fn save(c: &Connection, agent: AgentKind, l: &Listed) -> rusqlite::Result<()> {
         params![
             agent.as_str(),
             l.version,
-            now_ms(),
+            l.at,
             l.model,
             json(&l.models),
             json(&l.modes),
@@ -129,16 +133,55 @@ fn save(c: &Connection, agent: AgentKind, l: &Listed) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn with_session(known: Option<Listed>, seen: Listed) -> Option<Listed> {
-    let Some(known) = known else {
-        return (!seen.models.is_empty()).then_some(seen);
-    };
-    let extra: Vec<Choice> = seen
-        .models
+fn version_of(c: &Connection, agent: AgentKind, version: &str) -> rusqlite::Result<Option<Listed>> {
+    let found = versions(c, agent)?;
+    Ok(found.into_iter().find(|l| l.version == version))
+}
+
+fn from_machine(known: Option<Listed>, asked: Listed) -> Listed {
+    let brought = known.map(|k| k.extra).unwrap_or_default();
+    let extra = brought
         .into_iter()
-        .filter(|m| !known.models.iter().any(|k| k.id == m.id))
+        .filter(|m| !asked.models.iter().any(|a| a.id == m.id))
         .collect();
-    (!extra.is_empty() && extra != known.extra).then_some(Listed { extra, ..known })
+    Listed { extra, ..asked }
+}
+
+fn renewed(known: &[Choice], seen: &[Choice]) -> Vec<Choice> {
+    let now = |k: &Choice| seen.iter().find(|s| s.id == k.id).unwrap_or(k).clone();
+    known.iter().map(now).collect()
+}
+
+fn with_session(known: Option<Listed>, seen: Listed) -> Option<Listed> {
+    if seen.models.is_empty() {
+        return None;
+    }
+    let Some(known) = known else {
+        return Some(seen);
+    };
+    if seen.at < known.at {
+        return None;
+    }
+    let brought: Vec<Choice> = seen
+        .models
+        .iter()
+        .filter(|m| !known.models.iter().any(|k| k.id == m.id))
+        .cloned()
+        .collect();
+    let next = Listed {
+        models: renewed(&known.models, &seen.models),
+        modes: renewed(&known.modes, &seen.modes),
+        extra: if brought.is_empty() {
+            known.extra.clone()
+        } else {
+            brought
+        },
+        ..known.clone()
+    };
+    (next != known).then_some(Listed {
+        at: seen.at,
+        ..next
+    })
 }
 
 impl Hub {
@@ -203,9 +246,7 @@ impl Hub {
         let saved = self
             .db
             .write(move |c| -> rusqlite::Result<bool> {
-                let known = versions(c, agent)?
-                    .into_iter()
-                    .find(|l| l.version == seen.version);
+                let known = version_of(c, agent, &seen.version)?;
                 let Some(next) = with_session(known, seen) else {
                     return Ok(false);
                 };
@@ -233,6 +274,10 @@ impl Hub {
         let Some(info) = self.db.machine(machine).await?.and_then(|m| m.info) else {
             return Ok(());
         };
+        let asks = |agent| RunnerRequest::AgentModels { agent, env: vec![] };
+        if !self.runner_knows(machine, &asks(AgentKind::Claude)) {
+            return Ok(());
+        }
         let build = info.runner_build.unwrap_or_default();
         let mut learned = false;
         for a in info.agents {
@@ -245,7 +290,7 @@ impl Hub {
                 .read(move |c| versions(c, agent))
                 .await?
                 .iter()
-                .any(|l| l.version == wanted);
+                .any(|l| l.version == wanted && now_ms() - l.at < LISTS_AGE_AFTER_MS);
             if known || !self.may_ask(format!("{machine} {} {version} {build}", agent.as_str())) {
                 continue;
             }
@@ -285,33 +330,36 @@ impl Hub {
         if got.models.is_empty() {
             anyhow::bail!("it listed none");
         }
+        let asked = Listed {
+            version: got.version,
+            at: now_ms(),
+            model: got.model,
+            models: got.models,
+            modes: got.modes,
+            extra: vec![],
+        };
         self.db
             .write(move |c| {
-                save(
-                    c,
-                    got.agent,
-                    &Listed {
-                        version: got.version,
-                        model: got.model,
-                        models: got.models,
-                        modes: got.modes,
-                        extra: vec![],
-                    },
-                )
+                let known = version_of(c, agent, &asked.version)?;
+                save(c, agent, &from_machine(known, asked))
             })
             .await?;
         Ok(())
     }
 
     pub(crate) async fn check_agents(&self) {
-        let asked = self.connected_runners().into_iter().map(|m| async move {
-            let r = self
-                .runner_request_timeout(m, RunnerRequest::CheckAgents, CHECKING_FOR)
-                .await;
-            if let Err(e) = r {
-                tracing::info!(machine = %m, "couldn't check the machine's agents: {e:#}");
-            }
-        });
+        let asks = RunnerRequest::CheckAgents;
+        let runners = self.connected_runners().into_iter();
+        let asked = runners
+            .filter(|m| self.runner_knows(*m, &asks))
+            .map(|m| async move {
+                let r = self
+                    .runner_request_timeout(m, RunnerRequest::CheckAgents, CHECKING_FOR)
+                    .await;
+                if let Err(e) = r {
+                    tracing::info!(machine = %m, "couldn't check the machine's agents: {e:#}");
+                }
+            });
         join_all(asked).await;
     }
 
@@ -341,6 +389,7 @@ mod tests {
     fn listed(version: &str, models: &[(&str, &str)]) -> Listed {
         Listed {
             version: version.into(),
+            at: 0,
             model: None,
             models: models.iter().map(|(id, r)| choice(id, r)).collect(),
             modes: vec![],
@@ -362,16 +411,41 @@ mod tests {
         assert_eq!(first("someone-s-own-model"), None);
     }
 
+    fn at(at: i64, l: Listed) -> Listed {
+        Listed { at, ..l }
+    }
+
     #[test]
-    fn a_session_only_adds_the_models_its_project_brings() {
-        let known = listed("2.1.10", &[("opus", "opus-5-6")]);
-        let session = listed("2.1.10", &[("opus", "another"), ("mine", "mine-1")]);
-        let next = with_session(Some(known.clone()), session.clone()).unwrap();
-        assert_eq!(next.models, known.models);
-        assert_eq!(next.extra, vec![choice("mine", "mine-1")]);
-        assert_eq!(with_session(Some(next), session), None);
-        assert_eq!(with_session(Some(known.clone()), known.clone()), None);
-        assert_eq!(with_session(None, known.clone()), Some(known));
-        assert_eq!(with_session(None, listed("2.1.10", &[])), None);
+    fn the_newest_report_names_a_model_and_an_older_one_changes_nothing() {
+        let known = at(
+            5,
+            listed("2.1.10", &[("opus", "opus-5-5"), ("haiku", "haiku-5-5")]),
+        );
+        let report = listed("2.1.10", &[("opus", "opus-5-6"), ("mine", "mine-1")]);
+        assert_eq!(
+            with_session(Some(known.clone()), at(4, report.clone())),
+            None
+        );
+
+        let next = with_session(Some(known.clone()), at(6, report.clone())).unwrap();
+        assert_eq!(
+            next.models,
+            [choice("opus", "opus-5-6"), choice("haiku", "haiku-5-5")]
+        );
+        assert_eq!(next.extra, [choice("mine", "mine-1")]);
+        assert_eq!(with_session(Some(next.clone()), at(7, report)), None);
+
+        let asked = at(8, listed("2.1.10", &[("opus", "opus-6")]));
+        let next = from_machine(Some(next), asked);
+        assert_eq!(
+            next.all(),
+            [choice("opus", "opus-6"), choice("mine", "mine-1")]
+        );
+
+        assert_eq!(with_session(None, known.clone()), Some(known.clone()));
+        assert_eq!(
+            with_session(Some(known), at(9, listed("2.1.10", &[]))),
+            None
+        );
     }
 }

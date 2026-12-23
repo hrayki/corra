@@ -520,6 +520,8 @@ fn runner_update_pending_reflects_connected_build_mismatch() {
         created_at: 0,
         last_seen: None,
         update_pending: false,
+        updating: None,
+        agents_wanted: vec![],
         sleeping: false,
         ephemeral: false,
         expires_at: None,
