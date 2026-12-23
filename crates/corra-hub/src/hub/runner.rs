@@ -1159,6 +1159,9 @@ impl RunnerConn {
 
     pub(super) fn send(&self, msg: HubMsg) -> Result<()> {
         if msg.since() > self.api {
+            if !self.ready {
+                bail!(NoAnswer::Gone);
+            }
             bail!(OLDER_RUNNER);
         }
         Ok(self.tx.send(msg).map_err(|_| NoAnswer::Gone)?)

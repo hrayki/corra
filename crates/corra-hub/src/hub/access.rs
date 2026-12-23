@@ -1077,8 +1077,20 @@ impl Hub {
             .write(move |c| {
                 c.execute(
                     "UPDATE access_grants SET missed = 0 WHERE request = ?1",
-                    [request],
+                    [&request],
                 )?;
+                c.execute(
+                    "DELETE FROM hub_notes WHERE request = ?1 AND state = 'held'",
+                    [&request],
+                )?;
+                let coming: bool = c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM hub_notes WHERE request = ?1 AND state IN ('due', 'sent'))",
+                    [&request],
+                    |r| r.get(0),
+                )?;
+                if coming {
+                    return Ok(());
+                }
                 note.keep(c, when)
             })
             .await

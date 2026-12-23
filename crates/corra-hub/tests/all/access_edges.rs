@@ -672,6 +672,41 @@ async fn a_file_that_could_not_be_placed_comes_when_the_machine_does() {
 }
 
 #[tokio::test]
+async fn an_answer_whose_machine_drops_as_it_goes_out_is_told_once() {
+    let mut r = rig().await;
+    turn_ends(&r.hub, r.asker.id, "t1").await;
+    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
+    loop {
+        let msg = raw(&mut r).await;
+        let HubMsg::Request { id, body } = msg else {
+            continue;
+        };
+        if matches!(body, RunnerRequest::GiveAccess { .. }) {
+            break;
+        }
+        r.hub.resolve_pending(r.cloud, id, Ok(json!({})));
+    }
+    r.hub.detach_runner(r.cloud);
+    let db = crate::db_file(r.dir.path());
+    let missed = || -> bool {
+        db.query_row("SELECT missed FROM access_grants", [], |row| row.get(0))
+            .unwrap()
+    };
+    while !missed() {
+        tokio::task::yield_now().await;
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    r.runner = rx;
+    let (hub, machine) = (r.hub.clone(), r.cloud);
+    tokio::spawn(async move { hub.runner_hello(machine, 5, &tx, hello()).await.unwrap() });
+    let text = prompt_answering(&mut r, Ok(json!({}))).await;
+    assert!(text.contains("&& command )"), "{text}");
+    turn_starts(&r.hub, r.asker.id, "t2").await;
+    turn_ends(&r.hub, r.asker.id, "t2").await;
+    assert_eq!(quiet(&mut r).await, [""; 0]);
+}
+
+#[tokio::test]
 async fn compacting_wakes_nobody_and_stale_news_is_dropped() {
     let mut r = rig().await;
     let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
