@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::runner::AgentLaunch;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -195,14 +196,20 @@ pub async fn authenticate(rpc: &mut Rpc) -> Result<()> {
 }
 
 pub async fn open(
-    env: &[(String, String)],
+    launch: &AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
     cwd: &Path,
-    telemetry_off: bool,
 ) -> Result<Rpc> {
+    let env = &launch.env;
     let bin = installed().ok_or_else(|| anyhow!("Codex isn't on this machine"))?;
     let auth = super::auth::auth_for(env, tokens)?;
-    let cmd = command(&bin, cwd, env, &auth, telemetry_off);
+    let cmd = command(
+        &bin,
+        cwd,
+        env,
+        &auth,
+        super::telemetry_off(env, launch.telemetry),
+    );
     let mut rpc = Rpc::spawn(cmd, auth, None)?;
     let opened = async {
         initialize(&mut rpc).await?;

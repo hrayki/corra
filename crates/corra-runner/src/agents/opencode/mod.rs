@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, NoticeLevel, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
     npm_latest, try_binary, unpack_one,
 };
-use super::{Brought, Env, Listed, Titled, Wanted};
+use super::{Brought, Listed, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 mod saved;
@@ -69,10 +70,10 @@ impl Harness for Opencode {
 
     fn sessions(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
-        Box::pin(super::acp::found::list(self, env))
+        Box::pin(super::acp::found::list(self, launch))
     }
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
@@ -82,18 +83,18 @@ impl Harness for Opencode {
     fn title(
         &'static self,
         prompt: String,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
-        Box::pin(super::acp::titled::title(self, prompt, env))
+        Box::pin(super::acp::titled::title(self, prompt, launch))
     }
 
     fn choices(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>> {
-        Box::pin(super::acp::titled::choices(self, env))
+        Box::pin(super::acp::titled::choices(self, launch))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {

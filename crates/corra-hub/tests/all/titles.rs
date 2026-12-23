@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use corra_hub::db::NewMachine;
 use corra_hub::hub::HubRef;
-use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
+use corra_proto::runner::{AgentLaunch, HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -62,7 +62,7 @@ struct Asked {
     id: u64,
     agent: AgentKind,
     prompt: String,
-    env: Vec<(String, String)>,
+    launch: AgentLaunch,
 }
 
 async fn prompted(
@@ -95,13 +95,18 @@ async fn title_asked(
             match rx.recv().await {
                 Some(HubMsg::Request {
                     id,
-                    body: RunnerRequest::Title { agent, prompt, env },
+                    body:
+                        RunnerRequest::Title {
+                            agent,
+                            prompt,
+                            launch,
+                        },
                 }) => {
                     return Asked {
                         id,
                         agent,
                         prompt,
-                        env,
+                        launch,
                     };
                 }
                 Some(HubMsg::Request { id, .. }) => hub.resolve_pending(machine, id, Ok(json!({}))),
@@ -174,6 +179,7 @@ async fn a_claude_thread_is_titled_by_haiku_and_the_title_counts_in_usage() {
     assert!(asked.prompt.contains(first), "{}", asked.prompt);
     assert!(
         asked
+            .launch
             .env
             .iter()
             .any(|(k, v)| k == "CLAUDE_CODE_OAUTH_TOKEN" && v == "oauth-token"),

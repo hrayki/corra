@@ -274,7 +274,10 @@ impl Hub {
         let Some(info) = self.db.machine(machine).await?.and_then(|m| m.info) else {
             return Ok(());
         };
-        let asks = |agent| RunnerRequest::AgentModels { agent, env: vec![] };
+        let asks = |agent| RunnerRequest::AgentModels {
+            agent,
+            launch: Default::default(),
+        };
         if !self.runner_knows(machine, &asks(AgentKind::Claude)) {
             return Ok(());
         }
@@ -318,11 +321,11 @@ impl Hub {
     }
 
     async fn ask_choices(&self, machine: MachineId, agent: AgentKind) -> Result<()> {
-        let env = self.agent_env_for_machine(agent, machine).await?;
+        let launch = self.agent_launch(agent, machine).await?;
         let got = self
             .runner_request_timeout(
                 machine,
-                RunnerRequest::AgentModels { agent, env },
+                RunnerRequest::AgentModels { agent, launch },
                 ASKING_FOR,
             )
             .await?;

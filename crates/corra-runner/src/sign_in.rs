@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use corra_proto::AgentKind;
-use corra_proto::runner::RunnerRequest;
+use corra_proto::runner::{AgentLaunch, RunnerRequest};
 use serde_json::{Value, json};
 
 use crate::agents::acp::login::Login;
@@ -40,9 +40,9 @@ async fn stop_all(logins: Vec<Login>) {
     }
 }
 
-async fn start(id: String, agent: AgentKind, env: Vec<(String, String)>) -> Result<Value> {
+async fn start(id: String, agent: AgentKind, launch: AgentLaunch) -> Result<Value> {
     stop_all(take(|old, w| old == id || w.since.elapsed() > LIFETIME)).await;
-    let Some((login, url)) = crate::agents::harness(agent).sign_in(env).await? else {
+    let Some((login, url)) = crate::agents::harness(agent).sign_in(launch).await? else {
         bail!("{} doesn't sign in on the machine", agent.name());
     };
     waiting().lock().unwrap().insert(
@@ -70,8 +70,8 @@ async fn stop(id: &str) {
 }
 
 pub async fn handle(req: RunnerRequest) -> Result<Value> {
-    if let RunnerRequest::AgentSignIn { id, agent, env } = req {
-        return start(id, agent, env).await;
+    if let RunnerRequest::AgentSignIn { id, agent, launch } = req {
+        return start(id, agent, launch).await;
     }
     if let RunnerRequest::AgentSignInCode { id, code } = &req {
         return finish(id, code).await;

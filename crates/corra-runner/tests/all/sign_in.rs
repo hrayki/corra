@@ -52,7 +52,7 @@ async fn a_signed_out_antigravity_is_offered_a_sign_in_and_never_opens_a_browser
             RunnerRequest::AgentSessions {
                 agents: vec![AgentEnv {
                     agent: AgentKind::Antigravity,
-                    env: vec![],
+                    launch: Default::default(),
                 }],
             },
             "",
@@ -79,7 +79,7 @@ async fn signing_in_from_the_hub_hands_the_code_to_the_agent_and_reports_a_refus
     let start = |id: &str| RunnerRequest::AgentSignIn {
         id: id.into(),
         agent: AgentKind::Antigravity,
-        env: vec![],
+        launch: Default::default(),
     };
     let code = |id: &str, code: &str| RunnerRequest::AgentSignInCode {
         id: id.into(),

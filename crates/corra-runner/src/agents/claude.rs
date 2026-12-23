@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::*;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Found, Places, Release};
-use super::{Brought, Env, Listed, Titled, Wanted};
+use super::{Brought, Listed, Titled, Wanted};
 use super::{Message, SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
 
@@ -69,7 +70,7 @@ impl Harness for Claude {
 
     fn sessions(
         &'static self,
-        _env: Env,
+        _launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
         Box::pin(async { Ok(tokio::task::spawn_blocking(import::found).await?) })
@@ -84,18 +85,18 @@ impl Harness for Claude {
     fn title(
         &'static self,
         prompt: String,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
-        Box::pin(async move { title::title(&prompt, env).await })
+        Box::pin(async move { title::title(&prompt, launch).await })
     }
 
     fn choices(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>> {
-        Box::pin(listed::choices(env))
+        Box::pin(listed::choices(launch))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
@@ -222,6 +223,13 @@ fn mcp_args(cmd: &mut Command, ctx: &SessionCtx) {
     }
 }
 
+fn telemetry_env(cmd: &mut Command, telemetry: bool) {
+    if !telemetry {
+        cmd.env("DISABLE_TELEMETRY", "1")
+            .env("DISABLE_ERROR_REPORTING", "1");
+    }
+}
+
 fn shared_args(cmd: &mut Command, ctx: &SessionCtx) {
     let Some(s) = &ctx.spec.shared else { return };
     cmd.env(
@@ -232,10 +240,7 @@ fn shared_args(cmd: &mut Command, ctx: &SessionCtx) {
         cmd.arg("--settings")
             .arg(json!({ "attribution": { "commit": "", "pr": "" } }).to_string());
     }
-    if !s.telemetry {
-        cmd.env("DISABLE_TELEMETRY", "1")
-            .env("DISABLE_ERROR_REPORTING", "1");
-    }
+    telemetry_env(cmd, s.telemetry);
     if crate::paths::shared_skills().is_dir() {
         cmd.arg("--add-dir").arg(crate::paths::shared_folder());
     }

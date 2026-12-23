@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -18,7 +19,7 @@ use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
-use super::{Brought, Env, Listed, Titled, Wanted};
+use super::{Brought, Listed, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Antigravity;
@@ -74,10 +75,10 @@ impl Harness for Antigravity {
 
     fn sessions(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
-        Box::pin(super::acp::found::list(self, env))
+        Box::pin(super::acp::found::list(self, launch))
     }
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
@@ -88,25 +89,28 @@ impl Harness for Antigravity {
         true
     }
 
-    fn sign_in(&'static self, env: Env) -> BoxFuture<'static, Result<Option<(Login, String)>>> {
-        Box::pin(super::acp::found::sign_in(self, env))
+    fn sign_in(
+        &'static self,
+        launch: AgentLaunch,
+    ) -> BoxFuture<'static, Result<Option<(Login, String)>>> {
+        Box::pin(super::acp::found::sign_in(self, launch))
     }
 
     fn title(
         &'static self,
         prompt: String,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
-        Box::pin(super::acp::titled::title(self, prompt, env))
+        Box::pin(super::acp::titled::title(self, prompt, launch))
     }
 
     fn choices(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>> {
-        Box::pin(super::acp::titled::choices(self, env))
+        Box::pin(super::acp::titled::choices(self, launch))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
@@ -397,10 +401,14 @@ fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
+    telemetry_arg(cmd, ctx);
+    env(cmd);
+}
+
+fn telemetry_arg(cmd: &mut Command, ctx: &SessionCtx) {
     if ctx.spec.shared.as_ref().is_some_and(|s| !s.telemetry) {
         cmd.arg("--disable-telemetry");
     }
-    env(cmd);
 }
 
 pub fn env(cmd: &mut Command) {
@@ -887,6 +895,7 @@ fn login(bin: &Path, ctx: &SessionCtx) -> Command {
         .kill_on_drop(true)
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE");
+    telemetry_arg(&mut cmd, ctx);
     env(&mut cmd);
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);

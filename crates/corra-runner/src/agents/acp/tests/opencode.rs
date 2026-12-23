@@ -1142,8 +1142,11 @@ async fn detached_opencode_runs_in_its_own_process_not_another_projects() {
     let mark = dir.path().join("detached-marker");
     let _home = SavedVar::set("HOME", dir.path());
     let _mark = SavedVar::set("CORRA_DETACHED_MARK", &mark);
-    let (ctx, _seen) =
-        crate::agents::acp::found::detached(&Opencode, dir.path().to_path_buf(), vec![]);
+    let (ctx, _seen) = crate::agents::acp::found::detached(
+        &Opencode,
+        dir.path().to_path_buf(),
+        Default::default(),
+    );
     let mut acp = Acp::detached(&Opencode, &bin, &ctx).await.unwrap();
     let init = acp
         .initialize(json!({ "protocolVersion": 1 }))

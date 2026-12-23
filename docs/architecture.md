@@ -277,6 +277,8 @@ lists the skills' files by SHA-256, and the runner fetches the ones it lacks fro
 only from folders in the home folder, so the runner links them into `~/.agents/skills` (Codex and OpenCode) and
 `~/.gemini/skills`, and leaves alone any skill there it didn't link. Codex reads its telemetry settings only when its
 app-server starts, so with telemetry off the runner passes those settings directly as `-c` flags to `codex app-server`.
+The short runs that title a thread, list models or past sessions, bring one in or sign in follow the telemetry switch as
+a session does. Antigravity's usage check can't: `--disable-telemetry` works only with `agy acp`.
 What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
 
 Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself, as

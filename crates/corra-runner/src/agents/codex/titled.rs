@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::json;
 
-use super::super::{Env, Titled};
+use super::super::Titled;
 use super::client;
 use super::spend::Meter;
 use crate::agents::title::{Scratch, clean_title};
@@ -13,14 +14,14 @@ const ASKING_FOR: Duration = Duration::from_secs(90);
 
 pub async fn title(
     prompt: String,
-    env: Env,
+    launch: AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Titled> {
     let model = HarnessInfo::of(AgentKind::Codex)
         .title_model
         .ok_or_else(|| anyhow!("Codex has no model to title threads with"))?;
     let mut scratch = Scratch::new()?;
-    tokio::time::timeout(ASKING_FOR, ask(&mut scratch, model, prompt, env, tokens))
+    tokio::time::timeout(ASKING_FOR, ask(&mut scratch, model, prompt, launch, tokens))
         .await
         .unwrap_or_else(|_| Err(anyhow!("Codex took too long to title the thread")))
 }
@@ -29,12 +30,11 @@ async fn ask(
     scratch: &mut Scratch,
     model: String,
     prompt: String,
-    env: Env,
+    launch: AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Titled> {
     let dir = scratch.path().to_path_buf();
-    let telemetry_off = super::telemetry_off(&env, None);
-    let mut rpc = client::open(&env, tokens, &dir, telemetry_off).await?;
+    let mut rpc = client::open(&launch, tokens, &dir).await?;
     let titled = ask_in(&mut rpc, &dir, &model, &prompt).await;
     rpc.kill().await;
     titled

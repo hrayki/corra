@@ -1,16 +1,19 @@
 use anyhow::{Result, anyhow};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::{Value, json};
 
 use super::client;
 use super::stream::models_of;
+use crate::agents::Listed;
 use crate::agents::title::Scratch;
-use crate::agents::{Env, Listed};
 
-pub async fn choices(env: Env, tokens: Option<crate::agent_token::Client>) -> Result<Listed> {
+pub async fn choices(
+    launch: AgentLaunch,
+    tokens: Option<crate::agent_token::Client>,
+) -> Result<Listed> {
     let scratch = Scratch::new()?;
-    let telemetry_off = super::telemetry_off(&env, None);
-    let mut rpc = client::open(&env, tokens, scratch.path(), telemetry_off).await?;
+    let mut rpc = client::open(&launch, tokens, scratch.path()).await?;
     let models = rpc.call("model/list", json!({})).await;
     rpc.kill().await;
     let models = models?.map_err(|(_, m)| anyhow!("Codex couldn't list its models: {m}"))?;

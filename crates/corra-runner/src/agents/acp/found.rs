@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::reply::FoundSession;
+use corra_proto::runner::AgentLaunch;
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -10,14 +11,14 @@ use super::login::Login;
 use super::open::{initialize_acp, is_replay_update};
 use super::turn::{NOT_THE_USER, finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
-use crate::agents::{AgentOut, Brought, Env, SessionCtx, SignedOut, Wanted};
+use crate::agents::{AgentOut, Brought, SessionCtx, SignedOut, Wanted};
 
 const MOST: usize = 500;
 
 pub(super) fn detached(
     agent: &'static dyn AcpAgent,
     cwd: PathBuf,
-    env: Env,
+    launch: AgentLaunch,
 ) -> (SessionCtx, mpsc::UnboundedReceiver<AgentOut>) {
     let (out, seen) = mpsc::unbounded_channel();
     let (hub, _) = mpsc::unbounded_channel();
@@ -42,12 +43,15 @@ pub(super) fn detached(
             next_seq: 1,
             tools: vec![],
             repos: vec![],
-            agent_env: env,
+            agent_env: launch.env,
             account: None,
             resume_at: None,
             fork_of: None,
             context: None,
-            shared: None,
+            shared: Some(SharedSession {
+                telemetry: launch.telemetry,
+                ..Default::default()
+            }),
             rules: String::new(),
             github_sign_in: false,
             images: Default::default(),
@@ -81,8 +85,11 @@ pub(super) async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Re
     Ok(acp)
 }
 
-pub async fn sign_in(agent: &'static dyn AcpAgent, env: Env) -> Result<Option<(Login, String)>> {
-    let (ctx, _seen) = detached(agent, crate::paths::home(), env);
+pub async fn sign_in(
+    agent: &'static dyn AcpAgent,
+    launch: AgentLaunch,
+) -> Result<Option<(Login, String)>> {
+    let (ctx, _seen) = detached(agent, crate::paths::home(), launch);
     let bin = agent.install(&ctx).await?;
     let Some(cmd) = agent.login(&bin, &ctx) else {
         return Ok(None);
@@ -141,8 +148,8 @@ async fn list_all(acp: &mut Acp, agent: &dyn AcpAgent) -> Result<Vec<FoundSessio
     }
 }
 
-pub async fn list(agent: &'static dyn AcpAgent, env: Env) -> Result<Vec<FoundSession>> {
-    let (ctx, _seen) = detached(agent, crate::paths::home(), env);
+pub async fn list(agent: &'static dyn AcpAgent, launch: AgentLaunch) -> Result<Vec<FoundSession>> {
+    let (ctx, _seen) = detached(agent, crate::paths::home(), launch);
     let mut acp = opened(agent, &ctx).await?;
     let listed = list_all(&mut acp, agent).await;
     acp.kill().await;
@@ -150,7 +157,7 @@ pub async fn list(agent: &'static dyn AcpAgent, env: Env) -> Result<Vec<FoundSes
 }
 
 pub async fn load(agent: &'static dyn AcpAgent, wanted: Wanted) -> Result<Brought> {
-    let (ctx, _seen) = detached(agent, crate::paths::home(), wanted.env.clone());
+    let (ctx, _seen) = detached(agent, crate::paths::home(), wanted.launch.clone());
     let mut acp = opened(agent, &ctx).await?;
     let loaded = load_in(&mut acp, agent, wanted).await;
     acp.kill().await;
@@ -189,7 +196,7 @@ pub(super) async fn load_in(
     )
     .await?
     .map_err(|(_, m)| anyhow!("{name} couldn't open the session: {m}"))?;
-    let (ctx, mut seen) = detached(agent, dir, wanted.env);
+    let (ctx, mut seen) = detached(agent, dir, wanted.launch);
     let mut st = State::new(&ctx, agent, &[]);
     st.session = s.id.clone();
     replay(&ctx, &mut st, acp.early.drain(..));

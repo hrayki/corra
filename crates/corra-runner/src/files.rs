@@ -80,15 +80,19 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::Folders { path } => {
             to_value(tokio::task::spawn_blocking(move || folders(&path)).await?)
         }
-        RunnerRequest::Title { agent, prompt, env } => {
+        RunnerRequest::Title {
+            agent,
+            prompt,
+            launch,
+        } => {
             let h = crate::agents::harness(agent);
             if h.installed().is_none() {
                 bail!("{} isn't on this machine", agent.name());
             }
-            to_value(h.title(prompt, env, tokens).await?)
+            to_value(h.title(prompt, launch, tokens).await?)
         }
-        RunnerRequest::AgentModels { agent, env } => {
-            to_value(crate::agents::choices(agent, env, tokens).await?)
+        RunnerRequest::AgentModels { agent, launch } => {
+            to_value(crate::agents::choices(agent, launch, tokens).await?)
         }
         RunnerRequest::AgentSessions { agents } => {
             to_value(crate::agents::found_sessions(agents, tokens).await)
@@ -97,13 +101,13 @@ pub async fn handle_with_git_proxy(
             agent,
             session,
             cwd,
-            env,
+            launch,
         } => to_value(
             crate::agents::harness(agent)
                 .bring_in(crate::agents::Wanted {
                     session,
                     cwd,
-                    env,
+                    launch,
                     tokens,
                 })
                 .await?,

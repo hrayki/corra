@@ -173,7 +173,10 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
             }
         })
     });
-    let telemetry_off = super::telemetry_off(&ctx.spec.agent_env, ctx.spec.shared.as_ref());
+    let telemetry_off = super::telemetry_off(
+        &ctx.spec.agent_env,
+        ctx.spec.shared.as_ref().is_none_or(|s| s.telemetry),
+    );
     let auth = super::auth::auth_for(&ctx.spec.agent_env, ctx.tokens.clone())?;
     let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, &auth, telemetry_off);
     crate::agents::session_env_with_thread(&mut cmd, ctx, Some(ctx.spec.thread));

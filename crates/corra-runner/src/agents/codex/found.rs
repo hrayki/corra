@@ -3,11 +3,12 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use corra_proto::InputPart;
 use corra_proto::reply::FoundSession;
+use corra_proto::runner::AgentLaunch;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::super::session::Out;
-use super::super::{AgentOut, Brought, Env, SessionCtx, Wanted};
+use super::super::{AgentOut, Brought, SessionCtx, Wanted};
 use super::client;
 use super::stream::{self, State};
 use crate::agents::session::Turns;
@@ -49,16 +50,10 @@ fn found(s: &Value) -> Option<FoundSession> {
 }
 
 pub async fn list(
-    env: Env,
+    launch: AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Vec<FoundSession>> {
-    let mut rpc = client::open(
-        &env,
-        tokens,
-        &crate::paths::home(),
-        super::telemetry_off(&env, None),
-    )
-    .await?;
+    let mut rpc = client::open(&launch, tokens, &crate::paths::home()).await?;
     let listed = list_in(&mut rpc).await;
     rpc.kill().await;
     listed
@@ -97,18 +92,12 @@ pub async fn load(wanted: Wanted) -> Result<Brought> {
     let Wanted {
         session,
         cwd,
-        env,
+        launch,
         tokens,
     } = wanted;
     crate::agents::codex::install::ensure().await?;
-    let mut rpc = client::open(
-        &env,
-        tokens,
-        &crate::paths::home(),
-        super::telemetry_off(&env, None),
-    )
-    .await?;
-    let loaded = load_in(&mut rpc, session, cwd, &env).await;
+    let mut rpc = client::open(&launch, tokens, &crate::paths::home()).await?;
+    let loaded = load_in(&mut rpc, session, cwd, &launch.env).await;
     rpc.kill().await;
     loaded
 }

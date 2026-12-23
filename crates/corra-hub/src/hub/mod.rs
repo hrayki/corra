@@ -1376,6 +1376,17 @@ impl Hub {
         Ok(env)
     }
 
+    pub(crate) async fn agent_launch(
+        &self,
+        agent: AgentKind,
+        machine: MachineId,
+    ) -> Result<corra_proto::runner::AgentLaunch> {
+        Ok(corra_proto::runner::AgentLaunch {
+            env: self.agent_env_for_machine(agent, machine).await?,
+            telemetry: self.shared_session().telemetry,
+        })
+    }
+
     pub async fn agent_env_for_machine(
         &self,
         agent: AgentKind,

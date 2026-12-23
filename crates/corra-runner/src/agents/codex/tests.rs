@@ -1006,13 +1006,16 @@ async fn sessions_are_listed_and_brought_in_from_thread_read() {
     fake_codex();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("found.jsonl");
-    let env = vec![
-        ("OPENAI_API_KEY".into(), "sk-test".into()),
-        ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
-        ("FAKE_CODEX_SCENARIO".into(), "basic".into()),
-    ];
+    let launch = corra_proto::runner::AgentLaunch {
+        env: vec![
+            ("OPENAI_API_KEY".into(), "sk-test".into()),
+            ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
+            ("FAKE_CODEX_SCENARIO".into(), "basic".into()),
+        ],
+        telemetry: false,
+    };
     let (tokens, _calls, _hub) = hub_tokens();
-    let found = super::found::list(env.clone(), tokens.clone())
+    let found = super::found::list(launch.clone(), tokens.clone())
         .await
         .unwrap();
     assert_eq!(found.len(), 2);
@@ -1021,7 +1024,7 @@ async fn sessions_are_listed_and_brought_in_from_thread_read() {
     let brought = super::found::load(super::super::Wanted {
         session: "thread-1".into(),
         cwd: Some("/tmp".into()),
-        env,
+        launch,
         tokens,
     })
     .await
@@ -1041,13 +1044,16 @@ async fn titles_come_from_an_ephemeral_thread() {
     fake_codex();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("title.jsonl");
-    let env = vec![
-        ("OPENAI_API_KEY".into(), "sk-test".into()),
-        ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
-        ("FAKE_CODEX_SCENARIO".into(), "basic".into()),
-    ];
+    let launch = corra_proto::runner::AgentLaunch {
+        env: vec![
+            ("OPENAI_API_KEY".into(), "sk-test".into()),
+            ("FAKE_CODEX_LOG".into(), log.to_string_lossy().into_owned()),
+            ("FAKE_CODEX_SCENARIO".into(), "basic".into()),
+        ],
+        telemetry: false,
+    };
     let (tokens, _calls, _hub) = hub_tokens();
-    let titled = super::titled::title("Give this a title: build the thing".into(), env, tokens)
+    let titled = super::titled::title("Give this a title: build the thing".into(), launch, tokens)
         .await
         .unwrap();
     assert_eq!(titled.title, "Fix the build");

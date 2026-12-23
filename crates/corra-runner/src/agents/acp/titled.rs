@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -8,24 +9,28 @@ use super::found::{detached, opened};
 use super::settings::apply_settings;
 use super::{Acp, AcpAgent, State, absorb_choice_updates, listed, prompt_usage};
 use crate::agents::title::{Scratch, clean_title};
-use crate::agents::{Env, Listed, SessionCtx, Titled};
+use crate::agents::{Listed, SessionCtx, Titled};
 
 const ASKING_FOR: Duration = Duration::from_secs(90);
 
-pub async fn title(agent: &'static dyn AcpAgent, prompt: String, env: Env) -> Result<Titled> {
+pub async fn title(
+    agent: &'static dyn AcpAgent,
+    prompt: String,
+    launch: AgentLaunch,
+) -> Result<Titled> {
     let name = agent.kind().name();
     let model = HarnessInfo::of(agent.kind())
         .title_model
         .ok_or_else(|| anyhow!("{name} has no model to title threads with"))?;
     let mut scratch = Scratch::new()?;
-    tokio::time::timeout(ASKING_FOR, ask(agent, &mut scratch, model, prompt, env))
+    tokio::time::timeout(ASKING_FOR, ask(agent, &mut scratch, model, prompt, launch))
         .await
         .unwrap_or_else(|_| Err(anyhow!("{name} took too long to title the thread")))
 }
 
-pub async fn choices(agent: &'static dyn AcpAgent, env: Env) -> Result<Listed> {
+pub async fn choices(agent: &'static dyn AcpAgent, launch: AgentLaunch) -> Result<Listed> {
     let mut scratch = Scratch::new()?;
-    let mut open = Open::start(agent, &mut scratch, env).await?;
+    let mut open = Open::start(agent, &mut scratch, launch).await?;
     let mut st = State::new(&open.ctx, agent, &[]);
     st.session.clone_from(&open.session);
     st.choices.read(&open.made);
@@ -42,9 +47,13 @@ struct Open {
 }
 
 impl Open {
-    async fn start(agent: &'static dyn AcpAgent, scratch: &mut Scratch, env: Env) -> Result<Open> {
+    async fn start(
+        agent: &'static dyn AcpAgent,
+        scratch: &mut Scratch,
+        launch: AgentLaunch,
+    ) -> Result<Open> {
         let dir = scratch.path().to_path_buf();
-        let (ctx, _seen) = detached(agent, dir.clone(), env);
+        let (ctx, _seen) = detached(agent, dir.clone(), launch);
         let mut acp = opened(agent, &ctx).await?;
         match session_in(agent, &mut acp, &dir).await {
             Ok((made, session)) => {
@@ -89,14 +98,14 @@ async fn ask(
     scratch: &mut Scratch,
     model: String,
     prompt: String,
-    env: Env,
+    launch: AgentLaunch,
 ) -> Result<Titled> {
     let Open {
         ctx,
         mut acp,
         made,
         session,
-    } = Open::start(agent, scratch, env).await?;
+    } = Open::start(agent, scratch, launch).await?;
     let titled = said(&ctx, &mut acp, agent, &made, &session, model, &prompt).await;
     acp.kill().await;
     titled

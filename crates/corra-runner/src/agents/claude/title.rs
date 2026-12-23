@@ -1,15 +1,16 @@
 use anyhow::{Result, anyhow};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::claude_bin;
 use super::files::session_base;
 use super::turns::model_usage;
+use super::{claude_bin, telemetry_env};
+use crate::agents::Titled;
 use crate::agents::title::{Scratch, clean_title};
-use crate::agents::{Env, Titled};
 
-pub async fn title(prompt: &str, env: Env) -> Result<Titled> {
+pub async fn title(prompt: &str, launch: AgentLaunch) -> Result<Titled> {
     let mut scratch = Scratch::new()?;
     scratch.on_drop(|dir| {
         let base = session_base(dir);
@@ -19,10 +20,10 @@ pub async fn title(prompt: &str, env: Env) -> Result<Titled> {
             tracing::warn!("couldn't remove {}: {e}", base.display());
         }
     });
-    ask(scratch.path(), prompt, env).await
+    ask(scratch.path(), prompt, launch).await
 }
 
-async fn ask(dir: &std::path::Path, prompt: &str, env: Env) -> Result<Titled> {
+async fn ask(dir: &std::path::Path, prompt: &str, launch: AgentLaunch) -> Result<Titled> {
     let model = HarnessInfo::of(AgentKind::Claude)
         .title_model
         .unwrap_or_default();
@@ -43,9 +44,10 @@ async fn ask(dir: &std::path::Path, prompt: &str, env: Env) -> Result<Titled> {
     ])
     .arg(prompt)
     .current_dir(dir)
-    .envs(env)
+    .envs(launch.env)
     .stdin(std::process::Stdio::null())
     .kill_on_drop(true);
+    telemetry_env(&mut cmd, launch.telemetry);
     let out = tokio::time::timeout(std::time::Duration::from_secs(90), cmd.output())
         .await
         .map_err(|_| anyhow!("Claude took too long to title the thread"))??;

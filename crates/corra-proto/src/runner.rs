@@ -433,8 +433,16 @@ pub struct GithubAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEnv {
     pub agent: AgentKind,
+    #[serde(flatten)]
+    pub launch: AgentLaunch,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLaunch {
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    #[serde(default)]
+    pub telemetry: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -525,8 +533,8 @@ pub enum RunnerRequest {
         session: String,
         #[serde(default)]
         cwd: Option<String>,
-        #[serde(default)]
-        env: Vec<(String, String)>,
+        #[serde(flatten)]
+        launch: AgentLaunch,
     },
     Stop {
         thread: ThreadId,
@@ -541,20 +549,20 @@ pub enum RunnerRequest {
     },
     AgentModels {
         agent: AgentKind,
-        #[serde(default)]
-        env: Vec<(String, String)>,
+        #[serde(flatten)]
+        launch: AgentLaunch,
     },
     Title {
         agent: AgentKind,
         prompt: String,
-        #[serde(default)]
-        env: Vec<(String, String)>,
+        #[serde(flatten)]
+        launch: AgentLaunch,
     },
     AgentSignIn {
         id: String,
         agent: AgentKind,
-        #[serde(default)]
-        env: Vec<(String, String)>,
+        #[serde(flatten)]
+        launch: AgentLaunch,
     },
     AgentSignInCode {
         id: String,

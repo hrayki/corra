@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::pull::Pulls;
 use corra_proto::reply::{AgentSessions, FoundSession, Missed};
-use corra_proto::runner::AgentEnv;
+use corra_proto::runner::{AgentEnv, AgentLaunch};
 use updates::{Found, Places, Release};
 
 pub type Env = Vec<(String, String)>;
@@ -31,7 +31,7 @@ pub type Env = Vec<(String, String)>;
 pub struct Wanted {
     pub session: String,
     pub cwd: Option<String>,
-    pub env: Env,
+    pub launch: AgentLaunch,
     pub tokens: Option<crate::agent_token::Client>,
 }
 
@@ -86,7 +86,7 @@ pub async fn found_sessions(
                 async move {
                     let listed = tokio::time::timeout(
                         LISTING_FOR,
-                        harness(a.agent).sessions(a.env, tokens.clone()),
+                        harness(a.agent).sessions(a.launch, tokens.clone()),
                     )
                     .await
                     .unwrap_or_else(|_| {
@@ -145,7 +145,7 @@ pub trait Harness: Sync {
 
     fn sessions(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
 
@@ -157,7 +157,7 @@ pub trait Harness: Sync {
 
     fn sign_in(
         &'static self,
-        _env: Env,
+        _launch: AgentLaunch,
     ) -> BoxFuture<'static, Result<Option<(acp::login::Login, String)>>> {
         Box::pin(async { Ok(None) })
     }
@@ -165,13 +165,13 @@ pub trait Harness: Sync {
     fn title(
         &'static self,
         prompt: String,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>>;
 
     fn choices(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>>;
 
@@ -227,7 +227,7 @@ pub struct Listed {
 
 pub async fn choices(
     agent: AgentKind,
-    env: Env,
+    launch: AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<AgentChoices> {
     let h = harness(agent);
@@ -238,7 +238,7 @@ pub async fn choices(
         tokio::task::spawn_blocking(move || updates::installed_version(&bin, updates::RUN_WAIT))
             .await?
             .ok_or_else(|| anyhow!("{} didn't say which version it is", agent.name()))?;
-    let listed = tokio::time::timeout(LISTING_FOR, h.choices(env, tokens))
+    let listed = tokio::time::timeout(LISTING_FOR, h.choices(launch, tokens))
         .await
         .map_err(|_| anyhow!("{} took too long to list its models", agent.name()))??;
     Ok(AgentChoices {

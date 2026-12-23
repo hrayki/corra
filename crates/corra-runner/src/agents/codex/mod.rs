@@ -12,6 +12,7 @@ mod titled;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, valid_session_id};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -64,10 +65,10 @@ impl Harness for Codex {
 
     fn sessions(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
-        Box::pin(found::list(env, tokens))
+        Box::pin(found::list(launch, tokens))
     }
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
@@ -77,18 +78,18 @@ impl Harness for Codex {
     fn title(
         &'static self,
         prompt: String,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Titled>> {
-        Box::pin(titled::title(prompt, env, tokens))
+        Box::pin(titled::title(prompt, launch, tokens))
     }
 
     fn choices(
         &'static self,
-        env: Env,
+        launch: AgentLaunch,
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>> {
-        Box::pin(listed::choices(env, tokens))
+        Box::pin(listed::choices(launch, tokens))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {
@@ -264,8 +265,8 @@ fn config_for(
     config
 }
 
-fn telemetry_off(env: &[(String, String)], shared: Option<&corra_proto::SharedSession>) -> bool {
-    shared.is_some_and(|s| !s.telemetry) || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
+fn telemetry_off(env: &[(String, String)], telemetry: bool) -> bool {
+    !telemetry || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
 }
 
 pub(super) struct Policy {

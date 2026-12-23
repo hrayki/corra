@@ -173,6 +173,34 @@ async fn thread_on(hub: &HubRef, project: ProjectId, machine: MachineId, session
     hub.db().insert_thread(&t).await.unwrap();
 }
 
+#[tokio::test]
+async fn an_agents_short_runs_are_told_the_shared_telemetry_setting() {
+    let r = rig().await;
+    for telemetry in [false, true] {
+        r.hub
+            .change_setting(corra_proto::app::SettingChange::AgentTelemetry(telemetry))
+            .await
+            .unwrap();
+        r.asked.lock().unwrap().clear();
+        corra_hub::import::sessions(&r.hub, r.machine)
+            .await
+            .unwrap();
+        corra_hub::import::session(&r.hub, wanted(&r, &format!("with-{telemetry}")))
+            .await
+            .unwrap();
+        let asked = r.asked.lock().unwrap();
+        let [
+            RunnerRequest::AgentSessions { agents },
+            RunnerRequest::ImportSession { launch, .. },
+        ] = asked.as_slice()
+        else {
+            panic!("{asked:?}");
+        };
+        assert!(agents.iter().all(|a| a.launch.telemetry == telemetry));
+        assert_eq!(launch.telemetry, telemetry);
+    }
+}
+
 fn wanted(r: &Rig, session: &str) -> Wanted {
     Wanted {
         machine: r.machine,

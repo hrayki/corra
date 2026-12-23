@@ -1,35 +1,37 @@
 use anyhow::{Result, anyhow};
+use corra_proto::runner::AgentLaunch;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use super::claude_bin;
 use super::system::models_of;
+use super::{claude_bin, telemetry_env};
+use crate::agents::Listed;
 use crate::agents::title::Scratch;
-use crate::agents::{Env, Listed};
 
-pub async fn choices(env: Env) -> Result<Listed> {
+pub async fn choices(launch: AgentLaunch) -> Result<Listed> {
     let scratch = Scratch::new()?;
-    let mut child = Command::new(claude_bin())
-        .args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-        ])
-        .current_dir(scratch.path())
-        .envs(env)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut cmd = Command::new(claude_bin());
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+    ])
+    .current_dir(scratch.path())
+    .envs(launch.env)
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
+    telemetry_env(&mut cmd, launch.telemetry);
+    let mut child = cmd.spawn()?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(anyhow!("Claude Code started without its pipes"));
     };

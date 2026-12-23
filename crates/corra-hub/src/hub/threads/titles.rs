@@ -160,7 +160,7 @@ impl Hub {
     }
 
     async fn title_with(self: &Arc<Self>, a: &Asking) {
-        let Ok(env) = self.agent_env_for_machine(a.agent, a.machine).await else {
+        let Ok(launch) = self.agent_launch(a.agent, a.machine).await else {
             return;
         };
         let id = a.id;
@@ -170,7 +170,7 @@ impl Hub {
                 RunnerRequest::Title {
                     agent: a.agent,
                     prompt: a.prompt.clone(),
-                    env,
+                    launch,
                 },
                 TITLING_FOR,
             )
