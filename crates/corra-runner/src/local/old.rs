@@ -244,12 +244,12 @@ pub(crate) fn finish_move(path: &Path) -> Result<()> {
         if from.exists() {
             let to = parent.join(format!("{name}.old{suffix}"));
             std::fs::rename(&from, &to).with_context(|| format!("moving {}", from.display()))?;
-            crate::paths::private_file(&to)?;
+            corra_host::private::file(&to)?;
         }
     }
     std::fs::rename(path, &old)
         .with_context(|| format!("moving {} to {}", path.display(), old.display()))?;
-    crate::paths::private_file(&old)?;
+    corra_host::private::file(&old)?;
     Ok(())
 }
 

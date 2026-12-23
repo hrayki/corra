@@ -64,7 +64,7 @@ fn write_persisted(path: &Path, value: &str) -> Option<String> {
         }
         Err(_) => return None,
     }
-    crate::paths::private_file(path).ok()?;
+    corra_host::private::file(path).ok()?;
     Some(value.to_string())
 }
 

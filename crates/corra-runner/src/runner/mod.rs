@@ -222,8 +222,20 @@ fn install_tls_provider() {
     }
 }
 
+fn keep_images_and_uploads_private() {
+    for dir in [crate::paths::shelf_dir(), crate::paths::uploads_dir()] {
+        if let Err(e) = corra_host::private::dir(&dir) {
+            tracing::warn!(
+                "couldn't keep {} from other users of this computer: {e}",
+                dir.display()
+            );
+        }
+    }
+}
+
 pub async fn run(cli: Options) -> Result<()> {
     install_tls_provider();
+    keep_images_and_uploads_private();
     let has_hub = !cli.hub.trim().is_empty();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();

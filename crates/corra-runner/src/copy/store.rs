@@ -309,9 +309,9 @@ impl Copy {
 
     pub(crate) fn open_shared(path: &Path) -> Result<(Copy, Local)> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            crate::paths::private_dir(parent)?;
+            corra_host::private::dir(parent)?;
         }
-        crate::paths::private_db(path)?;
+        corra_host::private::database(path)?;
         let mut conn =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.execute_batch(
@@ -321,7 +321,7 @@ impl Copy {
              PRAGMA foreign_keys = OFF;",
         )?;
         super::schema::migrate(&mut conn)?;
-        crate::paths::private_db(path)?;
+        corra_host::private::database(path)?;
         let conn = Arc::new(Mutex::new(conn));
         let local = Local::new(Arc::clone(&conn));
         let copy = Copy {
@@ -335,12 +335,12 @@ impl Copy {
             .unwrap_or_else(|| Path::new("."))
             .join("local.db");
         if old_path.exists() {
-            crate::paths::private_file(&old_path)?;
+            corra_host::private::file(&old_path)?;
             copy.import_old_local(&old_path)?;
         }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             for suffix in ["local.db.old", "local.db.old-wal", "local.db.old-shm"] {
-                crate::paths::private_file(&parent.join(suffix))?;
+                corra_host::private::file(&parent.join(suffix))?;
             }
         }
         let machine = local.machine_id();

@@ -413,6 +413,10 @@ back to it, so the hub needs no volume. Only Litestream checkpoints the database
 pinned by version and sha256 in `scripts/release`; the launcher fetches it with the hub, and the hub runs the one beside
 it.
 
+Only the user the hub runs as can read its data: each start makes the data folder `0700` and `corra.db` with its side
+files `0600`, older ones too. A runner does the same for its local folder, the copy and the queue in it, and
+`~/.corra/blobs` and `~/.corra/uploads`.
+
 The database never runs on the async threads. Writes queue in async code, in order, for the one write connection, and
 each runs on a blocking thread while it holds it, so waiting writes hold no thread; a write waits up to a minute for
 SQLite's lock rather than failing. Reads run on blocking threads, each on its own read-only connection, so a read never

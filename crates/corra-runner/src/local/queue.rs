@@ -332,9 +332,9 @@ pub(crate) struct EventQueue {
 impl EventQueue {
     pub(crate) fn open(path: &Path) -> Result<EventQueue> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            crate::paths::private_dir(parent)?;
+            corra_host::private::dir(parent)?;
         }
-        crate::paths::private_db(path)?;
+        corra_host::private::database(path)?;
         let mut conn =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.execute_batch(
@@ -343,7 +343,7 @@ impl EventQueue {
              PRAGMA busy_timeout = 5000;",
         )?;
         migrate(&mut conn)?;
-        crate::paths::private_db(path)?;
+        corra_host::private::database(path)?;
         Ok(EventQueue {
             conn: Arc::new(Mutex::new(conn)),
         })

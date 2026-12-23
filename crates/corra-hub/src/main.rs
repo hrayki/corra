@@ -91,7 +91,7 @@ async fn run() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    std::fs::create_dir_all(&cli.data)
+    corra_hub::private_folder(&cli.data)
         .with_context(|| format!("creating {}", cli.data.display()))?;
     if let Cmd::Serve {
         listen,

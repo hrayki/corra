@@ -303,6 +303,12 @@ fn bring_forward(conn: &mut Connection, mut stepped: impl FnMut()) -> Result<()>
 impl Db {
     pub fn open(path: &Path, checkpoints: Checkpoints, stepped: impl FnMut()) -> Result<Self> {
         let host = Host::read();
+        if let Err(e) = corra_host::private::database(path) {
+            tracing::warn!(
+                "couldn't keep {} from other users of this computer: {e}",
+                path.display()
+            );
+        }
         let mut conn = connect(path, OpenFlags::default(), checkpoints, host)?;
         bring_forward(&mut conn, stepped)?;
         let settings = read_settings(&conn)?;

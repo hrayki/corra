@@ -198,6 +198,7 @@ mod all {
     mod permissions;
     mod phone;
     mod phone_panel;
+    mod private_files;
     mod projects;
     mod push;
     mod queue;

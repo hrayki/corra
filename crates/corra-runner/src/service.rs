@@ -28,7 +28,7 @@ pub fn paths() -> Paths {
         db: crate::local::default_data_dir().join("copy.db"),
         token: default_token_file(),
         unit: crate::files::home().join(".config/systemd/user").join(UNIT),
-        uploads: crate::paths::corra_dir().join("uploads"),
+        uploads: crate::paths::uploads_dir(),
         blobs: crate::paths::shelf_dir(),
     }
 }

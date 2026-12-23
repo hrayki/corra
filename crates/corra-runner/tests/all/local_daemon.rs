@@ -1383,3 +1383,28 @@ async fn a_create_and_a_send_the_app_repeats_after_losing_the_answer_run_once() 
     assert!(queue_events(&data_dir, made.id, 0).len() > ran);
     abort_runner(runner).await;
 }
+
+#[tokio::test]
+async fn a_starting_runner_keeps_images_and_uploads_private() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let corra = corra_runner::paths::corra_dir_in(home.path());
+    let older = corra.join("blobs/ab");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::set_permissions(corra.join("blobs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runner = spawn_unpaired(
+        &home.path().join("data"),
+        &home.path().join("s/runner.sock"),
+    )
+    .await;
+    for name in ["blobs", "uploads"] {
+        let mode = std::fs::metadata(corra.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{name}");
+    }
+    runner.abort();
+}

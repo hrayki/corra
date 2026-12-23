@@ -490,7 +490,7 @@ impl Phone {
         if paths.is_empty() {
             bail!("paths is required");
         }
-        let root = tokio::fs::canonicalize(crate::paths::corra_dir().join("uploads"))
+        let root = tokio::fs::canonicalize(crate::paths::uploads_dir())
             .await
             .context("reading the uploads folder")?;
         let mut files = vec![];

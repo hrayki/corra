@@ -69,13 +69,24 @@ pub struct Built {
     pub state: AppState,
 }
 
+pub fn private_folder(data: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(data)?;
+    if let Err(e) = corra_host::private::dir(data) {
+        tracing::warn!(
+            "couldn't keep {} from other users of this computer: {e}",
+            data.display()
+        );
+    }
+    Ok(())
+}
+
 pub async fn build(opts: Options) -> Result<Built> {
     build_reporting(opts, &starting::Starting::default()).await
 }
 
 pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    std::fs::create_dir_all(&opts.data)?;
+    private_folder(&opts.data)?;
     let checkpoints = match opts.storage {
         Some(_) => db::Checkpoints::Litestream,
         None => db::Checkpoints::Sqlite,
