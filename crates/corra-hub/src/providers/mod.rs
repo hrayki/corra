@@ -576,7 +576,7 @@ pub fn boot_command() -> Vec<String> {
     ]
 }
 
-pub const RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; mkdir -p \"$b\"; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\"";
+pub const RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\" 9>&-";
 
 pub const SANDBOX_ENV: &[(&str, &str)] = &[("IS_SANDBOX", "1"), ("DISABLE_AUTOUPDATER", "1")];
 

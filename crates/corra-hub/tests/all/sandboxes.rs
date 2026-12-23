@@ -1181,6 +1181,67 @@ async fn the_boot_script_fetches_the_runner_with_the_machine_token_and_runs_it()
 }
 
 #[tokio::test]
+async fn two_boot_scripts_at_once_leave_one_runner() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let home = tempfile::tempdir().unwrap();
+    let at = |name: &str| home.path().join(name);
+    let path = std::env::var("PATH").unwrap();
+    std::fs::create_dir(at("bin")).unwrap();
+    for (name, script) in [
+        (
+            "curl",
+            "#!/bin/sh\necho curl >\"$HOME/events\"\nread go <\"$HOME/gate\"\nwhile [ \"$1\" != -o ]; do shift; done\ncp \"$(command -v bash)\" \"$2\"\n",
+        ),
+        (
+            "flock",
+            "#!/bin/sh\necho flock >\"$HOME/events\"\nPATH=\"$REAL_PATH\" exec flock \"$@\"\n",
+        ),
+    ] {
+        std::fs::write(at("bin").join(name), script).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(at("bin").join(name), mode).unwrap();
+    }
+    let made = std::process::Command::new("mkfifo")
+        .args([at("events"), at("gate")])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let open = || {
+        let mut o = tokio::net::unix::pipe::OpenOptions::new();
+        o.read_write(true);
+        o
+    };
+    let events = open().open_receiver(at("events")).unwrap();
+    let mut events = tokio::io::BufReader::new(events).lines();
+    let mut gate = open().open_sender(at("gate")).unwrap();
+    let start = || {
+        tokio::process::Command::new("bash")
+            .args(["-c", corra_hub::providers::RUNNER_ONCE_SCRIPT])
+            .env_clear()
+            .env("PATH", format!("{}:{path}", at("bin").display()))
+            .env("REAL_PATH", &path)
+            .env("HOME", home.path())
+            .env("CORRA_HUB", "http://127.0.0.1:1")
+            .env("CORRA_TOKEN", "cm_secret")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut first = start();
+    while events.next_line().await.unwrap().as_deref() != Some("curl") {}
+    let mut second = start();
+    events.next_line().await.unwrap();
+    gate.write_all(b"go\ngo\n").await.unwrap();
+    let _stdin = second.stdin.take();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), second.wait())
+        .await
+        .expect("the second script started a runner too");
+    assert!(ended.unwrap().success());
+    assert!(first.try_wait().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn provider_keys_are_checked_before_they_are_saved() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[]).await;

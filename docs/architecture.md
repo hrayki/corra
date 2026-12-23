@@ -159,7 +159,9 @@ ten minutes, or once its provider says it's gone, it counts as dead. One sent to
 taking it wakes that machine, or goes on to the next. After it has cost 3 machines that died before the agent took it,
 the hub stops, gives it back like any message that can't be sent, and says so in the thread; the count is saved with the
 message. A machine the hub was still starting when it restarted is looked up with its provider: one that connects goes
-on working, and one that hasn't is deleted before another is made. Delete machine on the project page or in Settings
+on working, and one that hasn't is deleted before another is made. A machine told twice to start its runner, as when the
+hub restarts in the middle of a wake, starts one: the start script holds a lock while it looks for a runner and fetches
+it. Delete machine on the project page or in Settings
 deletes the machine and its disk. The sidebar shows a project only while it has threads; New thread starts one in any of
 them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
 providers that it doesn't know.
