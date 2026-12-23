@@ -3,9 +3,11 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronsUpDown from 'lucide-solid/icons/chevrons-up-down'
 import Folder from 'lucide-solid/icons/folder'
-import { newUuidV7 } from '../lib/conn'
+import Pencil from 'lucide-solid/icons/pencil'
+import X from 'lucide-solid/icons/x'
+import { Withdrawn, newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
-import { call } from '../lib/transport'
+import { call, waitsForHub, withdraw } from '../lib/transport'
 import { liveStatus, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
@@ -15,6 +17,7 @@ import {
   SettingsPickers,
   UploadBar,
   cancelUpload,
+  focusComposer,
   giveBack,
   outgoing,
   partsOf,
@@ -22,13 +25,14 @@ import {
   upload,
   uploadOf,
   useInput,
+  type Sent,
 } from './Composer'
 import { UploadCancelled } from '../lib/upload'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { FolderPicker } from './FolderPicker'
-import { quietMenu } from './controls'
+import { IconBtn, quietMenu } from './controls'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { folderBasename, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
@@ -44,6 +48,12 @@ import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 
 const [uploading, setUploading] = createSignal<string | null>(null)
+const [making, setMaking] = createSignal<{ id: string; text: string }>()
+
+const keep = (sent: Sent, e: unknown) => {
+  if (!(e instanceof Withdrawn) || e.edit) giveBack('new', sent)
+  if (e instanceof Withdrawn) focusComposer()
+}
 
 export function NewThread(props: { project?: string }) {
   const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
@@ -190,9 +200,10 @@ export function NewThread(props: { project?: string }) {
       const sent = input.freeze()
       release = holdSending('new', sent.text)
       input.clear(sent)
+      setMaking({ id: createId, text: sent.text.trim() || 'Files' })
       if (sent.files.length || sent.images.length) {
         const thread = await call(createOpts([])).catch((e: unknown) => {
-          giveBack('new', sent)
+          keep(sent, e)
           throw e
         })
         const dropEmpty = () =>
@@ -232,7 +243,7 @@ export function NewThread(props: { project?: string }) {
       } else {
         const parts = partsOf(sent.text, sent.uploaded)
         const thread = await call(createOpts(parts)).catch((e: unknown) => {
-          giveBack('new', sent)
+          keep(sent, e)
           throw e
         })
         addPending(thread.id, parts, false, createId)
@@ -240,9 +251,10 @@ export function NewThread(props: { project?: string }) {
       }
       rememberPick(used.agent, used.settings)
     } catch (e) {
-      if (!(e instanceof UploadCancelled)) setError(errorText(e))
+      if (!(e instanceof UploadCancelled || e instanceof Withdrawn)) setError(errorText(e))
     } finally {
       release()
+      setMaking(undefined)
       setStarting(false)
     }
   }
@@ -416,6 +428,20 @@ export function NewThread(props: { project?: string }) {
             </Show>
             <Show when={uploadOf(uploading() ?? '')}>
               {(p) => <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />}
+            </Show>
+            <Show when={waitsForHub(making()?.id ?? '')}>
+              <div role="status" class="mb-1.5 flex items-center gap-1 rounded-xl border border-line bg-panel py-1 pr-1 pl-3 text-[13px]">
+                <span class="min-w-0 flex-1 py-0.5">
+                  <span class="block truncate">{making()?.text}</span>
+                  <span class="block text-[11.5px] text-faint">Starts when the hub is back</span>
+                </span>
+                <IconBtn label="Edit" class="max-md:size-10" onClick={() => withdraw(making()!.id, true)}>
+                  <Pencil size={13} />
+                </IconBtn>
+                <IconBtn label="Remove" class="max-md:size-10" onClick={() => withdraw(making()!.id, false)}>
+                  <X size={14} />
+                </IconBtn>
+              </div>
             </Show>
             <Show when={project() && browsing()}>
               <div class="mb-1.5">

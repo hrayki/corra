@@ -13,8 +13,10 @@ import File from 'lucide-solid/icons/file'
 import Folder from 'lucide-solid/icons/folder'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
+import Pencil from 'lucide-solid/icons/pencil'
+import X from 'lucide-solid/icons/x'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
-import { call } from '../lib/transport'
+import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
 import { state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
@@ -159,8 +161,14 @@ export function TurnBlock(props: {
             )}
           </Index>
           <Show when={!done()}>
-            <For each={props.sending}>{(p) => <Said parts={p.parts} note="Sending" />}</For>
-            <Show when={props.last && unanswered(props.turn)}>
+            <For each={props.sending}>
+              {(p) => (
+                <Said parts={p.parts} note={waitsForHub(p.client) ? undefined : 'Sending'}>
+                  <WaitsForHub message={p.client} />
+                </Said>
+              )}
+            </For>
+            <Show when={props.last && unanswered(props.turn) && !waitsForHub(props.turn.id)}>
               <Show
                 when={compactOnly()}
                 fallback={
@@ -476,6 +484,24 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
   )
 }
 
+function WaitsForHub(props: { message: string }) {
+  return (
+    <Show when={waitsForHub(props.message)}>
+      <div class="flex flex-wrap items-center justify-end gap-0.5 text-[12.5px] text-faint">
+        <span class="pr-1">Sends when the hub is back</span>
+        <button data-ui="button" type="button" class={actionBtn} onClick={() => withdraw(props.message, true)}>
+          <Pencil size={13} />
+          Edit
+        </button>
+        <button data-ui="button" type="button" class={actionBtn} onClick={() => withdraw(props.message, false)}>
+          <X size={13} />
+          Remove
+        </button>
+      </div>
+    </Show>
+  )
+}
+
 function HubNote(props: { text: string; find?: string }) {
   const note = createMemo(() => readNote(props.text))
   const [open, setOpen] = createSignal(false)
@@ -621,6 +647,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
         <Show when={props.turn.unread}>
           <NotRead thread={props.thread} input={props.turn.input} />
         </Show>
+        <WaitsForHub message={props.turn.id} />
         <Show
           when={!confirmRewind()}
           fallback={
@@ -635,7 +662,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
             </div>
           }
         >
-          <div class="flex flex-wrap items-center justify-end gap-1.5">
+          <div class="flex flex-wrap items-center justify-end gap-1.5" classList={{ hidden: waitsForHub(props.turn.id) }}>
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
               <Show when={!props.readonly && canFork(threadCaps(props.thread), latest(), !!props.turn.anchored)}>

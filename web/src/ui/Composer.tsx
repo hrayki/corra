@@ -24,11 +24,12 @@ import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
 import { deviceToken } from '../lib/auth'
 import { addPending, dropPending, settlePending, stopThread, takeRestored } from '../lib/feed'
-import { call } from '../lib/transport'
+import { Withdrawn } from '../lib/conn'
+import { call, waitsForHub, withdraw } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { isLocalThread, textOf } from '../lib/model'
 import { hubNote, readNote } from '../lib/timeline'
-import { state, threadHarness } from '../lib/state'
+import { hubDown, state, threadHarness } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
@@ -518,6 +519,14 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
 
 export const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
+export function focusComposer() {
+  requestAnimationFrame(() => {
+    const ta = document.querySelector<HTMLTextAreaElement>('[data-composer]')
+    ta?.focus()
+    ta?.setSelectionRange(ta.value.length, ta.value.length)
+  })
+}
+
 export type Waiting = { text: string; onShow?: () => void }
 
 export function Composer(props: { thread: Thread; waiting?: Waiting }) {
@@ -570,8 +579,10 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
       settlePending(thread, pending, r.queued)
     } catch (e) {
       dropPending(thread, pending)
-      setError(errorText(e))
+      if (e instanceof Withdrawn && !e.edit) return
       giveBack(thread, { ...sent, files: [], uploaded: [...sent.uploaded, ...saved.filter((f) => !f.media_type)] }, true)
+      if (e instanceof Withdrawn) focusComposer()
+      else setError(errorText(e))
     }
   }
   const waking = () => {
@@ -618,11 +629,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
       p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type, hub_copy: p.hub_copy }] : [],
     )
     if (savedFiles.length) input.setUploaded((xs) => [...xs, ...savedFiles])
-    requestAnimationFrame(() => {
-      const ta = document.querySelector<HTMLTextAreaElement>('[data-composer]')
-      ta?.focus()
-      ta?.setSelectionRange(ta.value.length, ta.value.length)
-    })
+    focusComposer()
   }
   createEffect(() => {
     if (!state.restore[props.thread.id]?.parts.length) return
@@ -735,6 +742,9 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
   const waiting = () => (state.pending[props.thread.id] ?? []).filter((p) => p.queued)
   const count = () => items().length + waiting().length
   const held = () => props.thread.status === 'error'
+  const keptHere = () => state.connection === 'runner-linked' && state.conn === 'open' && hubDown()
+  const outOfReach = () => hubDown() && !keptHere()
+  const forHub = () => keptHere() || (!items().length && waiting().every((p) => waitsForHub(p.client)))
   const away = () => {
     const id = items().find((q) => q.waits_for)?.waits_for
     return id ? (state.machines[id]?.name ?? 'the computer') : null
@@ -761,8 +771,14 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <span class="font-medium text-mute">
             <span class="num">{count()}</span> queued
           </span>
-          <span class="truncate" classList={{ 'text-warn': held() && !away(), 'text-faint': !held() || !!away() }}>
-            {away() ? `Sends when ${away()} is back` : held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
+          <span class="truncate" classList={{ 'text-warn': held() && !away() && !forHub(), 'text-faint': !held() || !!away() || forHub() }}>
+            {forHub()
+              ? 'Sends when the hub is back'
+              : away()
+                ? `Sends when ${away()} is back`
+                : held()
+                  ? 'Held: the last turn failed'
+                  : 'Sends when the agent is done'}
           </span>
         </div>
         <ul class="max-h-[30dvh] overflow-y-auto">
@@ -806,11 +822,11 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                   <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
                     {text() || attached()[0]?.name || 'Image'}
                   </span>
-                  <Show when={!q.waits_for}>
+                  <Show when={!q.waits_for && !keptHere()}>
                     <button
                       data-ui="button"
                       class={`${trayBtn} px-2 text-[12px] font-medium`}
-                      disabled={busy()}
+                      disabled={busy() || outOfReach()}
                       onClick={() => void act(q, true)}
                     >
                       Send now
@@ -821,7 +837,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Edit"
                     title="Edit"
-                    disabled={busy()}
+                    disabled={busy() || outOfReach()}
                     onClick={() => void act(q, false, () => props.onEdit(q.input))}
                   >
                     <Pencil size={13} />
@@ -831,7 +847,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Remove"
                     title="Remove"
-                    disabled={busy()}
+                    disabled={busy() || outOfReach()}
                     onClick={() => void act(q, false)}
                   >
                     <X size={14} />
@@ -842,9 +858,28 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           </For>
           <For each={waiting()}>
             {(p) => (
-              <li class="flex min-w-0 items-center gap-2 py-1.5 pr-2 pl-2">
-                <span class="min-w-0 flex-1 truncate text-[13px] text-mute">{textOfParts(p.parts) || 'Image'}</span>
-                <span class="shrink-0 text-[12px] text-faint">Queuing</span>
+              <li class="flex min-w-0 items-center gap-1 py-0.5 pr-0.5 pl-2">
+                <span class="min-w-0 flex-1 truncate py-1 text-[13px] text-mute">{textOfParts(p.parts) || 'Image'}</span>
+                <Show when={waitsForHub(p.client)} fallback={<span class="shrink-0 px-1.5 text-[12px] text-faint">Queuing</span>}>
+                  <button
+                    data-ui="button"
+                    class={`${trayBtn} w-7 max-md:w-9`}
+                    aria-label="Edit"
+                    title="Edit"
+                    onClick={() => withdraw(p.client, true)}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    data-ui="button"
+                    class={`${trayBtn} w-7 max-md:w-9`}
+                    aria-label="Remove"
+                    title="Remove"
+                    onClick={() => withdraw(p.client, false)}
+                  >
+                    <X size={14} />
+                  </button>
+                </Show>
               </li>
             )}
           </For>

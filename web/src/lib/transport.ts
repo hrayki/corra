@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js'
 import type { AppCall } from '../proto/AppCall'
 import type { Conn } from './conn'
 import type { Reply } from './reply'
-import { state } from './state'
+import { hubDown, state } from './state'
 
 let conn: Conn | null = null
 const [activeConn, setActiveConn] = createSignal<Conn | null>(null)
@@ -18,6 +18,10 @@ export function useConn(next: Conn | null) {
 export function hasUnsentCalls(): boolean {
   return !!activeConn()?.hasUnsent() || Object.values(state.pending).some((l) => l.length > 0)
 }
+
+export const waitsForHub = (message: string) => hubDown() && !!activeConn()?.waiting().includes(message)
+
+export const withdraw = (message: string, edit: boolean) => !!conn?.withdraw(message, edit)
 
 export function call<C extends AppCall>(c: C): Promise<Reply<C>> {
   if (!conn) return Promise.reject(new Error("The hub isn't connected"))

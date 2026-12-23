@@ -731,7 +731,11 @@ message goes, and stay in `~/.corra/uploads/<thread>` until the thread is delete
 The message is fixed when you send it: text and files you add while it uploads stay in the composer, and Stop during the
 upload cancels it and leaves the message there unsent. Until the hub accepts a message, the app keeps its text in the
 browser, so a page closed or reloaded meanwhile puts the text back in the composer, while a tab still sending keeps it
-to itself. While the thread's machine is a paired computer that's offline, the hub streams each upload of up to 64 MiB
+to itself. A message or a new thread still waiting for the hub can be edited or removed (`withdraw` in `conn.ts`) until
+it first goes out on a connection; after that the hub may have it, so it can't. Desktop does the same for messages to
+threads on other machines, which its runner keeps in `queued_sends` while the hub is away: it answers `unqueue` for
+them itself, and refuses for one the hub may have.
+While the thread's machine is a paired computer that's offline, the hub streams each upload of up to 64 MiB
 into its blob store, a queued message names that copy, and the hub hands the copy to the computer before the message
 once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub. Runners and
 Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside the message;

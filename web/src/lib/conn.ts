@@ -44,8 +44,17 @@ async function inflate(buf: ArrayBuffer): Promise<string> {
   return new Response(stream).text()
 }
 
+export class Withdrawn extends Error {
+  readonly edit: boolean
+  constructor(edit: boolean) {
+    super('Taken back')
+    this.edit = edit
+  }
+}
+
 export type Unanswered = {
   body: AppCall
+  tried: boolean
   resolve: (v: unknown) => void
   reject: (e: Error) => void
 }
@@ -56,12 +65,15 @@ type Pending = {
   reject: (e: Error) => void
   text: string
   sent: boolean
+  tried: boolean
   again: boolean
   timer?: ReturnType<typeof setTimeout>
 }
 export type ConnState = 'connecting' | 'open' | 'closed'
 
 const OPEN = 1
+
+const messageId = (body?: AppCall) => (body?.op === 'send' || body?.op === 'create_thread' ? body.client_id : undefined)
 
 export interface ConnSocket {
   readonly readyState: number
@@ -127,6 +139,8 @@ export class Conn {
   private setState: (s: ConnState) => void
   private unsent: Accessor<number>
   private setUnsent: (v: number | ((n: number) => number)) => void
+  readonly waiting: Accessor<string[]>
+  private setWaiting: (v: (ids: string[]) => string[]) => void
   private url: () => string
   private onMessage: (m: HubToApp) => void
   private onOpen: () => void
@@ -146,9 +160,12 @@ export class Conn {
   ) {
     const [s, set] = createSignal<ConnState>('connecting')
     const [unsent, setUnsent] = createSignal(0)
+    const [waiting, setWaiting] = createSignal<string[]>([])
     this.state = s
     this.unsent = unsent
     this.setUnsent = setUnsent
+    this.waiting = waiting
+    this.setWaiting = setWaiting
     this.setState = (next) => {
       if (s() === next) return
       set(next)
@@ -335,6 +352,7 @@ export class Conn {
       } else {
         this.pending.delete(id)
         if (p.again) this.setUnsent((n) => Math.max(0, n - 1))
+        this.noLongerWaits(p)
         p.reject(new Error('Lost the connection'))
       }
     }
@@ -410,7 +428,7 @@ export class Conn {
       this.recordRtt(Date.now() - sentAt)
       clear()
     }
-    this.pending.set(id, { resolve: ok, reject: clear, text: JSON.stringify({ op: 'ping', id }), sent: false, again: false })
+    this.pending.set(id, { resolve: ok, reject: clear, text: JSON.stringify({ op: 'ping', id }), sent: false, tried: false, again: false })
     this.transmit(id, this.pending.get(id)!, false)
   }
 
@@ -435,6 +453,8 @@ export class Conn {
   private transmit(id: number, p: Pending, watch = true) {
     this.ws!.send(p.text)
     p.sent = true
+    if (!p.tried) this.noLongerWaits(p)
+    p.tried = true
     if (watch) this.watchCall(id, p, this.rxSeq)
   }
 
@@ -448,30 +468,50 @@ export class Conn {
     const unanswered: Unanswered[] = []
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
-      if (p.again && p.body) unanswered.push({ body: p.body, resolve: p.resolve, reject: p.reject })
+      if (p.again && p.body) unanswered.push({ body: p.body, tried: p.tried, resolve: p.resolve, reject: p.reject })
       else p.reject(new Error('Lost the connection'))
     }
     this.pending.clear()
     this.queue = []
     this.setUnsent(0)
+    this.setWaiting(() => [])
     this.unlisten?.()
     this.ws?.close()
     return unanswered
   }
 
   takeOver(unanswered: Unanswered[]) {
-    for (const { body, resolve, reject } of unanswered) this.start(body, resolve, reject)
+    for (const { body, tried, resolve, reject } of unanswered) this.start(body, resolve, reject, tried)
   }
 
   call<C extends AppCall>(body: C): Promise<Reply<C>> {
     return new Promise<Reply<C>>((resolve, reject) => this.start(body, resolve as (v: unknown) => void, reject))
   }
 
-  private start(body: AppCall, resolve: (v: unknown) => void, reject: (e: Error) => void) {
+  withdraw(message: string, edit: boolean): boolean {
+    for (const [id, p] of this.pending) {
+      if (p.tried || messageId(p.body) !== message) continue
+      this.pending.delete(id)
+      this.queue = this.queue.filter((q) => q !== id)
+      this.setUnsent((n) => Math.max(0, n - 1))
+      this.noLongerWaits(p)
+      p.reject(new Withdrawn(edit))
+      return true
+    }
+    return false
+  }
+
+  private noLongerWaits(p: Pending) {
+    const message = messageId(p.body)
+    if (message) this.setWaiting((ids) => (ids.includes(message) ? ids.filter((i) => i !== message) : ids))
+  }
+
+  private start(body: AppCall, resolve: (v: unknown) => void, reject: (e: Error) => void, tried = false) {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
-    const again = (body.op === 'send' || body.op === 'create_thread') && !!body.client_id
-    const p: Pending = { body, resolve, reject, text, sent: false, again }
+    const message = messageId(body)
+    const again = !!message
+    const p: Pending = { body, resolve, reject, text, sent: false, tried, again }
     if (this.ws?.readyState === OPEN) {
       this.pending.set(id, p)
       if (again) this.setUnsent((n) => n + 1)
@@ -479,6 +519,7 @@ export class Conn {
     } else if (this.queue.length < 200) {
       this.pending.set(id, p)
       if (again) this.setUnsent((n) => n + 1)
+      if (message && !tried) this.setWaiting((ids) => [...ids, message])
       this.queue.push(id)
     } else reject(new Error('Not connected'))
   }

@@ -35,8 +35,17 @@ class FakeSocket {
 
 const fakeDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' })
 Object.assign(globalThis, { WebSocket: FakeSocket, location: { href: 'http://hub/' }, window: new EventTarget(), document: fakeDocument })
-const { Conn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS, WAKE_PROBE_TIMEOUT_MS, deviceQuery, newUuidV7 } =
-  await import('../src/lib/conn.ts')
+const {
+  Conn,
+  Withdrawn,
+  CALL_PROBE_MS,
+  CONNECT_TIMEOUT_MS,
+  HEARTBEAT_MS,
+  PROBE_TIMEOUT_MS,
+  WAKE_PROBE_TIMEOUT_MS,
+  deviceQuery,
+  newUuidV7,
+} = await import('../src/lib/conn.ts')
 
 const latest = () => FakeSocket.all[FakeSocket.all.length - 1]
 const bodies = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m) as { id: number; op: string; client_id?: string })
@@ -66,6 +75,40 @@ test('a send made while the connection drops goes once, with its id, after the r
   )
   latest().reply(sent[0].id, { queued: false })
   assert.deepEqual(await sending, { queued: false })
+  conn.close()
+  mock.timers.reset()
+})
+
+test('a message still waiting for the hub can be taken back; one that already went out cannot', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  const send = (client_id: string) => conn.call({ op: 'send', thread: 't', input: [], queue: false, client_id } as never)
+  latest().open()
+  const gone = send('gone')
+  latest().drop()
+  mock.timers.tick(500)
+  const back = assert.rejects(send('back'), (e) => e instanceof Withdrawn && e.edit)
+  const kept = send('kept')
+  assert.deepEqual(conn.waiting(), ['back', 'kept'])
+  assert.equal(conn.withdraw('gone', true), false)
+  assert.equal(conn.withdraw('back', true), true)
+  await back
+  latest().open()
+  assert.deepEqual(conn.waiting(), [])
+  assert.equal(conn.withdraw('kept', true), false)
+  const sent = bodies(latest()).filter((b) => b.op === 'send')
+  assert.deepEqual(
+    sent.map((b) => b.client_id),
+    ['gone', 'kept'],
+  )
+  for (const b of sent) latest().reply(b.id, { queued: false })
+  await Promise.all([gone, kept])
+  assert.equal(conn.hasUnsent(), false)
   conn.close()
   mock.timers.reset()
 })

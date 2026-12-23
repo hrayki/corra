@@ -98,6 +98,7 @@ fn runner_with(log: EventLog) -> Runner {
         hub_counts_saves: Default::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(None, mpsc::unbounded_channel().0),
+        handed: HashSet::new(),
     }
 }
 

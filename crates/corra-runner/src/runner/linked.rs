@@ -19,6 +19,9 @@ static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 const USE_HUB_ANSWER: Duration = Duration::from_secs(2);
 const PULL_PUSH_LIMIT: usize = 50;
 const LOST: &str = "The connection to the hub dropped before it answered. Try again.";
+const HUB_AWAY: &str = "The hub is offline. The message sends when it's back.";
+const MAYBE_THERE: &str =
+    "The hub may already have this message, so it can't change until the hub is back.";
 
 enum Pending {
     Client {
@@ -37,6 +40,22 @@ fn repeatable(call: &AppCall) -> Option<Box<AppCall>> {
         return None;
     };
     client_id.as_ref().map(|_| Box::new(call.clone()))
+}
+
+fn message_id(call: &AppCall) -> Option<&str> {
+    let AppCall::Send { client_id, .. } = call else {
+        return None;
+    };
+    client_id.as_deref()
+}
+
+impl Pending {
+    fn message(&self) -> Option<&str> {
+        match self {
+            Pending::Client { repeatable, .. } => repeatable.as_deref().and_then(message_id),
+            Pending::Queued { row_id, .. } => Some(row_id),
+        }
+    }
 }
 
 impl Runner {
@@ -120,6 +139,11 @@ impl Runner {
             }
             return;
         }
+        if let AppCall::Unqueue { thread, item, send } = &call
+            && self.take_back(&client, client_id, *thread, item, *send)
+        {
+            return;
+        }
         if self.is_linked_online(client_id) {
             if !self.forward_to_hub(client_id, id, call) {
                 client.err("this action needs the hub to be connected");
@@ -143,6 +167,46 @@ impl Runner {
         if flush {
             self.flush_queued_anywhere();
         }
+    }
+
+    fn take_back(
+        &mut self,
+        client: &Client,
+        client_id: u64,
+        thread: ThreadId,
+        item: &str,
+        send: bool,
+    ) -> bool {
+        let Some(copy) = &self.copy else {
+            return false;
+        };
+        let held = match copy.queued_sends(Some(thread)) {
+            Ok(rows) => rows.iter().any(|q| q.id == item),
+            Err(e) => {
+                client.err(format!("{e:#}"));
+                return true;
+            }
+        };
+        if !held {
+            return false;
+        }
+        let online = self.is_linked_online(client_id);
+        let handed = self.handed.contains(item);
+        if send || handed {
+            if !online {
+                client.err(if send { HUB_AWAY } else { MAYBE_THERE });
+            }
+            return !online;
+        }
+        if let Err(e) = copy.remove_queued_send(item) {
+            client.err(format!("{e:#}"));
+            return true;
+        }
+        if !online {
+            self.push_queue(client, thread);
+        }
+        client.ok(Value::Null);
+        true
     }
 
     fn run_deferred(&mut self, client_id: u64, deferred: Vec<(u64, AppCall)>, tx: Option<&OutTx>) {
@@ -513,6 +577,7 @@ impl Runner {
         linked.next_hub_id += 1;
         let hub_id = linked.next_hub_id;
         let again = repeatable(&call);
+        self.handed.extend(message_id(&call).map(str::to_owned));
         linked.pending.insert(
             hub_id,
             Pending::Client {
@@ -527,7 +592,8 @@ impl Runner {
             })
             .is_err()
         {
-            linked.pending.remove(&hub_id);
+            let unsent = linked.pending.remove(&hub_id);
+            self.no_longer_handed(unsent.as_ref());
             return false;
         }
         true
@@ -674,11 +740,18 @@ impl Runner {
         }
     }
 
+    fn no_longer_handed(&mut self, pending: Option<&Pending>) {
+        if let Some(message) = pending.and_then(Pending::message) {
+            self.handed.remove(message);
+        }
+    }
+
     fn on_link_unsent(&mut self, client_id: u64, id: u64) {
         let pending = self
             .linked
             .get_mut(&client_id)
             .and_then(|linked| linked.pending.remove(&id));
+        self.no_longer_handed(pending.as_ref());
         if let Some(Pending::Client { id, repeatable }) = pending {
             let Some(linked) = self.linked.get_mut(&client_id) else {
                 return;
@@ -777,6 +850,7 @@ impl Runner {
             .linked
             .get_mut(&client_id)
             .and_then(|linked| linked.pending.remove(&hub_id));
+        self.no_longer_handed(pending.as_ref());
         match pending {
             None => {}
             Some(Pending::Client { id: call_id, .. }) => {
@@ -871,6 +945,7 @@ impl Runner {
         linked.next_hub_id += 1;
         let hub_id = linked.next_hub_id;
         linked.flushing = true;
+        self.handed.insert(row.id.clone());
         linked.pending.insert(
             hub_id,
             Pending::Queued {
@@ -886,8 +961,9 @@ impl Runner {
             })
             .is_err()
         {
-            linked.pending.remove(&hub_id);
+            let unsent = linked.pending.remove(&hub_id);
             linked.flushing = false;
+            self.no_longer_handed(unsent.as_ref());
         }
     }
 
@@ -930,6 +1006,22 @@ impl Runner {
             }
         }
         if out.is_empty() { None } else { Some(out) }
+    }
+
+    pub(super) fn push_queue(&self, client: &Client, thread: ThreadId) {
+        let msg = HubToApp::Queue {
+            thread,
+            items: self.queued_items_for(thread),
+        };
+        client.send(&msg);
+        for linked in self.linked.values() {
+            if !linked.online()
+                && !linked.tx.same_channel(&client.tx)
+                && linked.subs.lock().unwrap().contains(&thread)
+            {
+                send_app_msg(&linked.tx, &msg);
+            }
+        }
     }
 
     pub(super) fn push_linked(&self, msg: &HubToApp) {

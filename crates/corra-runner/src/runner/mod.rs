@@ -198,6 +198,7 @@ struct Runner {
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
+    handed: HashSet<String>,
 }
 
 const SAVE_BYTES: u64 = 160 << 20;
@@ -321,6 +322,7 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_counts_saves: Arc::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(blob_sender, sent_tx),
+        handed: HashSet::new(),
     };
     let mut inbox = Inbox {
         channels: Channels {

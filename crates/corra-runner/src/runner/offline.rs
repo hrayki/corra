@@ -442,7 +442,7 @@ impl Runner {
         self.offline_delete(client, thread);
     }
 
-    fn queued_items_for(&self, thread: ThreadId) -> Vec<Queued> {
+    pub(super) fn queued_items_for(&self, thread: ThreadId) -> Vec<Queued> {
         let Some(copy) = &self.copy else {
             return vec![];
         };
@@ -473,8 +473,7 @@ impl Runner {
         if let Err(e) = copy.enqueue_send(&id, thread, &call, now_ms()) {
             return client.err(format!("{e:#}"));
         }
-        let items = self.queued_items_for(thread);
-        client.send(&HubToApp::Queue { thread, items });
+        self.push_queue(client, thread);
         client.answer(Ok(Sent { queued: true }));
     }
 

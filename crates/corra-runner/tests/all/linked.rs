@@ -1649,6 +1649,95 @@ async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
 }
 
 #[tokio::test]
+async fn a_message_taken_back_while_the_hub_is_away_never_reaches_it() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig_with_cloud(EXISTING_PROVIDER).await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let data_dir = home.path().join("data");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
+    wait_copy_cloud(&copy, cloud.id).await;
+    let mut apps = vec![];
+    for _ in 0..2 {
+        let mut app = LocalApp::connect(&sock).await;
+        let _ = app.next().await;
+        let (reply, _) = app
+            .call(AppCall::UseHub {
+                token: rig.app_token.clone(),
+            })
+            .await;
+        assert!(reply.is_ok(), "{reply:?}");
+        apps.push(app);
+    }
+    let subscribe = || AppCall::Subscribe {
+        thread: cloud.id,
+        after_seq: 0,
+        tail: None,
+        after_ts: None,
+    };
+    rig.gate.set(false);
+    for app in &mut apps {
+        app.wait_for(|m| reaches_hub(m) == Some(false)).await;
+        let (sub, _) = app.call(subscribe()).await;
+        assert!(sub.is_ok(), "{sub:?}");
+    }
+    for text in ["changed my mind", "still wanted"] {
+        let (sent, _) = apps[0]
+            .call(AppCall::Send {
+                thread: cloud.id,
+                input: vec![InputPart::Text { text: text.into() }],
+                settings: None,
+                queue: false,
+                client_id: Some(text.into()),
+            })
+            .await;
+        assert_eq!(sent.unwrap()["queued"], serde_json::json!(true));
+    }
+    apps[1]
+        .wait_for(|m| queue_for(m, cloud.id).is_some_and(|q| q.len() == 2))
+        .await;
+    let unqueue = |item: &str, send| AppCall::Unqueue {
+        thread: cloud.id,
+        item: item.into(),
+        send,
+    };
+    let (now, _) = apps[0].call(unqueue("still wanted", true)).await;
+    assert_eq!(
+        now.unwrap_err(),
+        "The hub is offline. The message sends when it's back."
+    );
+    let (taken, pushed) = apps[1].call(unqueue("changed my mind", false)).await;
+    assert!(taken.is_ok(), "{taken:?}");
+    let left = |q: Vec<Queued>| q.len() == 1 && q[0].id == "still wanted";
+    assert!(
+        pushed
+            .iter()
+            .any(|m| queue_for(m, cloud.id).is_some_and(left)),
+        "{pushed:?}"
+    );
+    apps[0]
+        .wait_for(|m| queue_for(m, cloud.id).is_some_and(left))
+        .await;
+    rig.gate.set(true);
+    apps[0].wait_for(|m| reaches_hub(m) == Some(true)).await;
+    apps[0].send_call(subscribe()).await;
+    apps[0]
+        .wait_for(|m| queue_for(m, cloud.id).is_some_and(left))
+        .await;
+    let queued = rig.hub.queued(cloud.id).await;
+    assert_eq!(
+        queued.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+        ["still wanted"]
+    );
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
 async fn a_second_sign_in_answers_the_calls_the_first_left_waiting() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
@@ -2118,6 +2207,7 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     assert!(reply.is_ok(), "{reply:?}");
     let said = |s: &str| vec![InputPart::Text { text: s.into() }];
     let new_thread = new_id();
+    let once = new_id().to_string();
 
     rig.gate.hold_replies();
     let sent = app
@@ -2126,7 +2216,7 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
             input: said("once"),
             settings: None,
             queue: false,
-            client_id: Some(new_id().to_string()),
+            client_id: Some(once.clone()),
         })
         .await;
     let created = app
@@ -2158,6 +2248,17 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     assert!(
         matches!(&reply, HubToApp::Reply { err: None, .. }),
         "a message that wasn't lost was called lost: {reply:?}"
+    );
+    let (taken, _) = app
+        .call(AppCall::Unqueue {
+            thread: cloud.id,
+            item: once,
+            send: false,
+        })
+        .await;
+    assert!(
+        taken.is_err_and(|e| e.contains("may already have this message")),
+        "a message the hub took was given back too"
     );
     rig.gate.set(true);
     let reply = app
