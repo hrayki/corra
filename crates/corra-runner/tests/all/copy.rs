@@ -959,6 +959,48 @@ async fn rewound_while_away(since: i64) {
     );
 }
 
+#[tokio::test]
+async fn a_rewind_leaves_no_old_turns_before_the_ones_fetched() {
+    let rig = rig().await;
+    let thread = add_thread(&rig, Some(rig.cloud), "rewound elsewhere").await;
+    for (n, turn) in ["old 1", "old 2", "old 3"].into_iter().enumerate() {
+        append_turn(&rig.hub, thread.id, turn, n as i64 + 1).await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut sync = Sync::with_copy(Copy::open(&copy_path(&dir.path().join("data"))).unwrap());
+    let mut ws = connect_ws(&rig).await;
+    send_msgs(&mut ws, sync.welcome(rig.laptop).unwrap()).await;
+    round_ready(&rig, &mut ws, &mut sync).await;
+    assert_eq!(copy_seqs(sync.copy(), thread.id).last(), Some(&6));
+
+    ws.close(None).await.unwrap();
+    drop(ws);
+    wait_until("runner detached", || {
+        (!rig.hub.runner_attached(rig.laptop)).then_some(())
+    })
+    .await;
+    rig.hub
+        .db()
+        .delete_events_after(thread.id, 0)
+        .await
+        .unwrap();
+    for (n, turn) in ["new 1", "new 2", "new 3", "new 4"].into_iter().enumerate() {
+        append_turn(&rig.hub, thread.id, turn, n as i64 + 11).await;
+    }
+    let _ws = reconnect_round(&rig, &mut sync).await;
+    let turns: Vec<String> = sync
+        .copy()
+        .events(thread.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::TurnStarted { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns, ["new 2", "new 3", "new 4"]);
+}
+
 #[test]
 fn a_rewind_drops_copied_event_blobs_past_the_new_last_seq() {
     let dir = tempfile::tempdir().unwrap();

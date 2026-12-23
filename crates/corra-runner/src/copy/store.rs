@@ -1178,29 +1178,18 @@ impl Copy {
             tx.commit()?;
             return Ok(false);
         }
-        if after == 0 || start <= after {
-            delete_events_past(&tx, thread, start - 1)?;
-        }
-        if start > after.saturating_add(1) {
-            let id = thread.to_string();
-            tx.execute(
-                "DELETE FROM event_blobs WHERE thread = ?1 AND seq < ?2",
-                params![&id, start],
-            )?;
-            tx.execute(
-                "DELETE FROM events WHERE thread = ?1 AND seq < ?2",
-                params![&id, start],
-            )?;
-            tx.execute(
-                "INSERT INTO copy_start(thread, start) VALUES (?1, ?2)
-                 ON CONFLICT(thread) DO UPDATE SET start = excluded.start",
-                params![&id, start],
-            )?;
-        } else if start <= 1 {
+        if after == 0 || start != after.saturating_add(1) {
+            delete_events(&tx, thread)?;
             tx.execute(
                 "DELETE FROM copy_start WHERE thread = ?1",
                 [thread.to_string()],
             )?;
+            if start > 1 {
+                tx.execute(
+                    "INSERT INTO copy_start(thread, start) VALUES (?1, ?2)",
+                    params![thread.to_string(), start],
+                )?;
+            }
         }
         for event in events {
             insert_event(
