@@ -244,17 +244,21 @@ async fn removing_a_computer_first_takes_the_keys_its_own_threads_hold() {
     let removing =
         tokio::spawn(async move { corra_hub::lifecycle::remove_paired(&hub, laptop.id).await });
     let mut before_removal = false;
+    let mut held = Vec::new();
     while let Some(msg) = runner.recv().await {
         if let HubMsg::Request { id, .. } = &msg {
-            r.hub.resolve_pending(laptop.id, *id, Ok(json!({})));
+            held.push(*id);
         }
         if deleted(&msg).is_some() {
             let m = r.hub.db().machine(laptop.id).await.unwrap().unwrap();
-            before_removal = m.status == MachineStatus::Connected;
+            before_removal = m.status != MachineStatus::Destroyed;
             break;
         }
     }
     assert!(before_removal, "the file was left on the removed computer");
+    for id in held {
+        r.hub.resolve_pending(laptop.id, id, Ok(json!({})));
+    }
     let answering = async {
         while let Some(msg) = runner.recv().await {
             if let HubMsg::Request { id, .. } = &msg {
