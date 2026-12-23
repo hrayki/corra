@@ -29,7 +29,9 @@ const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
 const stopped = new Map<string, { after: number; ended: boolean }>()
+const sentDuring = new Map<number, number>()
 let pendingId = 0
+let connects = 0
 
 function trim(keep?: string) {
   for (const [thread] of raw) {
@@ -103,15 +105,22 @@ export const eventsOf = (id: string) => raw.get(id) ?? []
 
 export function addPending(thread: string, parts: InputPart[], queued: boolean, client: string, taken = false) {
   const id = ++pendingId
+  sentDuring.set(id, connects)
   setState('pending', thread, (l) => [...(l ?? []), { id, parts, queued, client, at: Date.now(), taken }])
   return id
 }
 
 export function settlePending(thread: string, id: number, queued: boolean) {
   setState(produce((s) => model.settlePending(s, thread, id, queued, eventsOf(thread))))
+  const crossedReconnect = sentDuring.get(id) !== connects
+  sentDuring.delete(id)
+  if (!crossedReconnect || queued || !subscribed.has(thread) || !transportReady()) return
+  subSent.delete(thread)
+  void subscribe(thread)
 }
 
 export function dropPending(thread: string, id: number) {
+  sentDuring.delete(id)
   setState(produce((s) => model.dropPending(s, thread, id)))
 }
 
@@ -243,6 +252,7 @@ async function subscribe(id: string) {
 }
 
 export function resubscribe(which: (thread: string, loaded: boolean) => boolean) {
+  connects++
   for (const t of subscribed) {
     if (!which(t, !!raw.get(t)?.length)) continue
     subSent.delete(t)

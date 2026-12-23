@@ -720,3 +720,33 @@ test('words an agent had not read come back to the app that pressed Stop, once p
   assert.deepEqual(restored, [[[{ type: 'text', text: 'mine' }]], null, [[{ type: 'text', text: 'mine again' }]]])
   await page.close()
 })
+
+test('a message taken back while its answer was lost with the connection returns to the composer', async () => {
+  const page = await browser.newPage()
+  let sends = 0
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      if (msg.op === 'send' && ++sends === 1) {
+        void ws.close()
+        return
+      }
+      const ok = msg.op === 'send' ? { queued: false } : { last_seq: 0, sending: [] }
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const parts = await page.evaluate(async (base) => {
+    const api = window.feedApi
+    await api.connect(`${base.replace('http', 'ws')}app`)
+    api.openThread('t1')
+    const input = [{ type: 'text' as const, text: 'go on' }]
+    const id = api.addPending('t1', input, false, 'c1')
+    const { queued } = await api.call({ op: 'send', thread: 't1', input, queue: false, client_id: 'c1' })
+    api.settlePending('t1', id, queued)
+    while (api.pendingOf('t1').length) await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    return api.takeRestored('t1')?.parts
+  }, base)
+  assert.deepEqual(parts, [[{ type: 'text', text: 'go on' }]])
+  await page.close()
+})

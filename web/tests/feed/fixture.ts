@@ -7,6 +7,8 @@ import {
   loadFold,
   openThread,
   receiveFeed,
+  resubscribe,
+  settlePending,
   stopThread,
   takeRestored,
 } from '../../src/lib/feed'
@@ -36,6 +38,8 @@ declare global {
       takeRestored: typeof takeRestored
       addPending: typeof addPending
       dropPending: typeof dropPending
+      settlePending: typeof settlePending
+      pendingOf: (id: string) => string[]
       call: typeof call
       checkBuild: typeof checkBuild
       canReloadForUpdate: typeof canReloadForUpdate
@@ -67,6 +71,8 @@ window.feedApi = {
   takeRestored,
   addPending,
   dropPending,
+  settlePending,
+  pendingOf: (id: string) => (state.pending[id] ?? []).map((p) => p.client),
   call,
   checkBuild,
   canReloadForUpdate,
@@ -81,6 +87,7 @@ window.feedApi = {
         },
         () => {
           setState('conn', 'open')
+          resubscribe(() => true)
           resolve()
         },
       )
