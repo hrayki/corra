@@ -78,7 +78,8 @@ through a link (`link.ts`) that can be cut on both sides or one, stalled without
 Each round does `--steps` random things (`actions.ts` and `trouble.ts`), then ends the trouble, answers what still
 asks, waits until nothing moves, and checks (`checks.ts`):
 
-- every message the hub took is in its thread once, in order, with its whole answer, or was given back;
+- every message the hub took is in its thread once, in order, with its whole answer, or was given back,
+  unless a Stop, a settle or a delete whose answer was lost may have taken it;
 - no thread works, waits or starts with nothing behind it, and every machine is what the hub says it is;
 - every app, a fresh app and the computer's copy show the same threads and events as the database;
 - the database is sound, usage matches the turns, and every waiting thread and reminder was heard;

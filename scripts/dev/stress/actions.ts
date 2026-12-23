@@ -173,27 +173,20 @@ async function excusing<T>(
   act: () => Promise<T>,
 ): Promise<T> {
   const x = w.ledger.excuse(thread, reason);
-  try {
-    return await act();
-  } finally {
-    x.until = Date.now();
-  }
+  const done = await act();
+  x.until = Date.now();
+  return done;
 }
 
 const stop: Act = async (w, r, app) => {
   const t = some(app, r, (x) => open(x) && busy(x));
   if (!t) return "nothing runs";
   const x = w.ledger.excuse(t.id, "stopped");
-  try {
-    await app.stop(t.id);
-    const text = app.given(t.id);
-    w.ledger.returned.push({ thread: t.id, text });
-    x.why = "stopped, and what came back is known";
-    x.until = x.from - 1;
-  } catch (e) {
-    x.until = Date.now();
-    throw e;
-  }
+  await app.stop(t.id);
+  const text = app.given(t.id);
+  w.ledger.returned.push({ thread: t.id, text });
+  x.why = "stopped, and what came back is known";
+  x.until = x.from - 1;
   return `stopped ${t.id.slice(-6)}`;
 };
 

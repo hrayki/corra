@@ -206,6 +206,7 @@ async function round(w: World, n: number, a: Args, growth: Growth) {
   w.endTroubles();
   const settled = await calm(w, () => [...running.values()]);
   if (settled) await checkAll(w);
+  w.ledger.endExcuses();
   const size = growth.sample(w);
   console.log(
     `${a.seeds[0]} round ${n}: acted ${Math.round(acted / 1000)} s, settled and checked in ${Math.round((Date.now() - began - acted) / 1000)} s; ${w.watch.threads().length} threads, ${w.cloud.live().length} machines; ${size}; ${freeMemory()} MB free`,

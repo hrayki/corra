@@ -100,6 +100,10 @@ export class Ledger {
     return r;
   }
 
+  endExcuses() {
+    for (const r of this.reasons) r.until = Math.min(r.until, Date.now());
+  }
+
   excused(m: Message): string | null {
     const r = this.reasons.find(
       (x) => x.thread === m.thread && x.until >= m.sentAt,
