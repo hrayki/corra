@@ -300,7 +300,8 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
             .iter()
-            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
+            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting))
+            || hub.any_background(&on_machine);
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
         let watched_panel = phone == Some(m.id) && hub.phone_panel_watched();
         let watched = hub.watched(&on_machine) || watched_panel;
