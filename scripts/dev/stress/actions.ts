@@ -420,8 +420,8 @@ const look: Act = async (w, r, app, step) => {
   if (choice === 6)
     await app.call({ op: "mark_seen", thread, seq: t.last_seq });
   if (choice === 7) await app.call({ op: "mark_unread", thread });
-  if (choice === 8)
-    await app.call({ op: "agent_sessions", machine: t.machine! });
+  if (choice === 8 && t.machine)
+    await app.call({ op: "agent_sessions", machine: t.machine });
   return `looked, ${choice}`;
 };
 
@@ -476,7 +476,9 @@ const tune: Act = async (w, r, app, step) => {
       files: [
         {
           path: "SKILL.md",
-          text: `---\nname: s\ndescription: d\n---\n${step}\n`,
+          data: Buffer.from(
+            `---\nname: s\ndescription: d\n---\n${step}\n`,
+          ).toString("base64"),
           executable: false,
         },
       ],

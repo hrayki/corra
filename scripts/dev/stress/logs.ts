@@ -1,7 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const EXPECTED: RegExp[] = [];
+const EXPECTED: RegExp[] = [
+  /no CORRA_(MASTER|ACCESS)_KEY/,
+  /ws: (runner connection ended|refused a second connection)/,
+  /can't reach the hub|connection lost/,
+  /couldn't save session files to the hub/,
+  /a machine (a message waited for )?was lost/,
+  /stopping a machine Corra had lost track of/,
+  /the stand-in/,
+  /error sending request for url \(http:\/\/127\.0\.0\.1/,
+];
 
 const read = new Map<string, number>();
 export const warnings = new Map<string, number>();
