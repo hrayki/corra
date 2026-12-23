@@ -15,6 +15,7 @@ import { accessAsk, openRequest, unanswered, type TurnView } from '../lib/timeli
 import { RequestsOutOfView, askedFor } from './Requests'
 import { cardsOutOfView } from '../lib/access'
 import { LazyPane } from './controls'
+import { Gutter } from './Gutter'
 import { ThreadHeader } from './ThreadHeader'
 import { RunningTasks } from './Agents'
 import { refreshChanges } from '../lib/changes'
@@ -94,6 +95,10 @@ export function ThreadPane(props: { id: string }) {
   let saveTimer: number | undefined
   let latest: { id: string; place: ThreadPlace } | null = null
   const touched = () => (byHand = Date.now())
+  const scrollBy = (by: number) => {
+    touched()
+    scroller.scrollTop += by
+  }
   const fromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
   let held: { card: HTMLElement; top: number; at: number } | undefined
   const fromTop = (card: HTMLElement) => card.getBoundingClientRect().top - scroller.getBoundingClientRect().top
@@ -543,7 +548,11 @@ export function ThreadPane(props: { id: string }) {
               </button>
             </div>
           </Show>
-          <Composer thread={thread()!} waiting={waiting()} />
+          <div class="relative">
+            <Composer thread={thread()!} waiting={waiting()} />
+            <Gutter side="left" onScroll={scrollBy} />
+            <Gutter side="right" onScroll={scrollBy} />
+          </div>
         </div>
         <Show when={panel()}>
           <LazyPane
