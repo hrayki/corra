@@ -913,6 +913,46 @@ async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
 }
 
 #[tokio::test]
+async fn a_message_that_fails_when_it_goes_again_tells_the_app_that_sent_it() {
+    use corra_hub::hub::Outbound;
+    use corra_proto::app::HubToApp;
+    for by_thread in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, thread) = setup(dir.path()).await;
+        let c = crate::db_file(dir.path());
+        let input = serde_json::to_string(&text("hello")).unwrap();
+        c.execute(
+            "INSERT INTO deliveries (id, thread, input, at) VALUES ('mine', ?1, ?2, ?3)",
+            rusqlite::params![thread.to_string(), input, now_ms()],
+        )
+        .unwrap();
+        if by_thread {
+            c.execute(
+                "INSERT INTO sent_by_threads (thread, message) VALUES (?1, 'mine')",
+                [thread.to_string()],
+            )
+            .unwrap();
+        }
+        let mut apps = hub.subscribe();
+        hub.redeliver_unconnected().await;
+        crate::until(&hub, "the error", || async {
+            let t = hub.db().thread(thread).await.unwrap().unwrap();
+            t.status == ThreadStatus::Error
+        })
+        .await;
+        crate::all_quiet().await;
+        let given_back: Vec<String> = std::iter::from_fn(|| apps.try_recv().ok())
+            .filter_map(|said| match &*said {
+                Outbound::Thread(_, HubToApp::NotSent { client_id, .. }) => Some(client_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let expected: &[&str] = if by_thread { &[] } else { &["mine"] };
+        assert_eq!(given_back, expected);
+    }
+}
+
+#[tokio::test]
 async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_followed() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;

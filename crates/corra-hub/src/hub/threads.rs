@@ -395,13 +395,23 @@ impl Hub {
     fn redeliver(self: &Arc<Self>, id: String, d: Delivery) {
         let hub = self.clone();
         tokio::spawn(async move {
-            let thread = d.thread;
-            if let Err(e) = hub.deliver_tracked(id, d).await {
-                hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
+            let (thread, input) = (d.thread, d.input.clone());
+            if let Err(e) = hub.deliver_tracked(id.clone(), d).await {
+                let from_app = !hub.sent_by_thread(thread, &id).await;
+                hub.not_delivered(thread, from_app.then_some(id), input, &e)
                     .await;
-                let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
             }
         });
+    }
+
+    async fn sent_by_thread(&self, thread: ThreadId, message: &str) -> bool {
+        let message = message.to_string();
+        self.db
+            .read(move |c| {
+                crate::search::index::sent_by_thread(c, &thread.to_string(), Some(&message))
+            })
+            .await
+            .unwrap_or(false)
     }
 
     pub async fn forget_deliveries_before(&self, at: i64) {
