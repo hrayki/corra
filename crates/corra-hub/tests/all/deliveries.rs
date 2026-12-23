@@ -1474,23 +1474,23 @@ async fn a_hub_that_dies_as_a_turn_ends_tells_who_waits_for_it_once_it_is_back()
 
         for restart in 1..=2 {
             let hub = open(dir.path()).await;
-            let mut rx = connect(&hub, machine, &[boss.id]).await;
-            hub.redeliver_to(machine).await;
-            let HubMsg::Prompt { spec, input, .. } = got(&mut rx).await else {
-                panic!("nobody was told");
-            };
-            assert_eq!(spec.thread, boss.id);
-            let said = corra_hub::hub::input_text(&input);
-            assert!(said.contains("finished its turn"), "{said}");
-            let count = |table: &str| -> i64 {
-                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            let kept = |what: &str| -> Vec<String> {
+                c.prepare(what)
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
                     .unwrap()
             };
-            assert_eq!(
-                (count("hub_notes"), count("untold")),
-                (1, 0),
-                "restart {restart}, waits: {waits}"
-            );
+            while kept("SELECT text FROM hub_notes WHERE state = 'sent'").is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let told = kept("SELECT thread || ' ' || text FROM hub_notes");
+            assert_eq!(told.len(), 1, "restart {restart}, waits: {waits}: {told:?}");
+            assert!(told[0].starts_with(&boss.id.to_string()), "{told:?}");
+            assert!(told[0].contains("finished its turn"), "{told:?}");
+            assert!(kept("SELECT thread FROM untold").is_empty());
+            drop(hub);
         }
     }
 }

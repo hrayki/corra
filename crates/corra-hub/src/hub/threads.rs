@@ -1265,6 +1265,12 @@ impl Hub {
         }
         let unhanded = Unhanded::new(self, delivery.clone(), thread);
         let t = self.reopen_to_deliver(thread).await?;
+        let left_open = match t.status {
+            ThreadStatus::Running | ThreadStatus::Waiting => None,
+            ThreadStatus::Starting | ThreadStatus::Idle | ThreadStatus::Error => {
+                self.db.open_turn(thread).await?
+            }
+        };
         drop(guard);
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1307,9 +1313,9 @@ impl Hub {
             Some(text) => vec![InputPart::Text { text }],
             None => input,
         };
-        let was_working = matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
-        if !was_working
+        if left_open.is_some()
             && self.session_on(machine, thread) == Session::Gone
+            && self.db.open_turn(thread).await? == left_open
             && self.end_turn(thread, false).await?
         {
             self.hub_notice(thread, NoticeLevel::Warning, AGENT_GONE)
