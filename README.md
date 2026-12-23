@@ -1,4 +1,4 @@
-# Corra
+# <img src="web/public/favicon.svg" width="40" align="top" alt=""> Corra
 
 ![Corra with a thread open: an agent is adding tides to a harbour map](docs/corra.webp)
 
