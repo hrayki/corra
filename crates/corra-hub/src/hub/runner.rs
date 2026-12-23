@@ -648,6 +648,14 @@ impl Hub {
     ) -> Result<()> {
         let mut status = status;
         let was_stopping = self.is_stopping(thread);
+        if status == ThreadStatus::Running {
+            let open = self.db.open_requests(thread).await?;
+            if open.iter().any(
+                |e| matches!(&e.event, Event::Request { id, .. } if !RequestId::parse(id).is_hubs()),
+            ) {
+                status = ThreadStatus::Waiting;
+            }
+        }
         if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
             if self.end_turn(thread, false).await? {
                 self.hub_notice(

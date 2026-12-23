@@ -1310,6 +1310,16 @@ async fn a_message_left_by_a_restart_goes_even_if_its_thread_got_a_machine_since
 }
 
 #[tokio::test]
+async fn a_thread_with_an_open_question_waits_whatever_its_runner_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, _rx) = idle_and_connected(dir.path()).await;
+    report(&hub, machine, turn_event(thread, "a", 1, None)).await;
+    report(&hub, machine, asks(thread, "a", 2, "q")).await;
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    assert_eq!(status_of(&hub, thread).await, ThreadStatus::Waiting);
+}
+
+#[tokio::test]
 async fn a_queue_goes_once_the_runner_says_a_thread_whose_send_failed_is_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
