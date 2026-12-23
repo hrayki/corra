@@ -7,6 +7,7 @@ import {
   isLocalThread,
   reduce,
   settlePending,
+  takeBack,
   takeEvents,
   type StateMessage,
 } from '../src/lib/model.ts'
@@ -411,4 +412,16 @@ test('a message whose turn shows before the hub says it was not queued leaves th
     s.pending['t'].map((p) => [p.client, p.queued]),
     [['still-going', false]],
   )
+})
+
+test('a message a stop hands back goes to the composer and leaves the tray', () => {
+  const s = initialState()
+  const sent = (id: number, client: string) => ({ id, client, parts: [{ type: 'text' as const, text: client }], queued: false, at: 1 })
+  s.pending['t'] = [sent(1, 'returned'), sent(2, 'read')]
+  takeBack(s, 't', JSON.parse('[{ "at": 1, "id": "returned", "input": [{ "text": "returned", "type": "text" }] }]'))
+  assert.deepEqual(
+    s.pending['t'].map((p) => p.client),
+    ['read'],
+  )
+  assert.deepEqual(s.restore['t']?.parts, [[{ type: 'text', text: 'returned' }]])
 })

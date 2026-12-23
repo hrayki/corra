@@ -245,6 +245,16 @@ export function restoreDraft(s: State, thread: string, parts: InputPart[][], rep
   s.restore[thread] = replace || !prev ? { parts: clean, replace } : { parts: [...prev.parts, ...clean], replace: prev.replace }
 }
 
+export function takeBack(s: State, thread: string, unsent: Queued[]) {
+  const back = new Set(unsent.map((q) => q.id))
+  s.pending[thread] = (s.pending[thread] ?? []).filter((p) => !back.has(p.client))
+  restoreDraft(
+    s,
+    thread,
+    unsent.map((q) => q.input),
+  )
+}
+
 export function dropPending(s: State, thread: string, id: number) {
   s.pending[thread] = (s.pending[thread] ?? []).filter((p) => p.id !== id)
 }

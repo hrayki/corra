@@ -129,17 +129,7 @@ export function takeRestored(thread: string): DraftRestore | null {
 export async function stopThread(thread: string) {
   stopped.set(thread, { after: eventsOf(thread).at(-1)?.seq ?? 0, ended: false })
   const { unsent } = await call({ op: 'interrupt', thread })
-  const back = new Set(unsent.map((q) => JSON.stringify(q.input)))
-  setState(
-    produce((s) => {
-      s.pending[thread] = (s.pending[thread] ?? []).filter((p) => p.queued || !back.has(JSON.stringify(p.parts)))
-      model.restoreDraft(
-        s,
-        thread,
-        unsent.map((q) => q.input),
-      )
-    }),
-  )
+  setState(produce((s) => model.takeBack(s, thread, unsent)))
 }
 
 function returnUnread(thread: string, fresh: StoredEvent[]) {
