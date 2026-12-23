@@ -459,7 +459,8 @@ transaction, so after a crash or a failed write either all of it holds or none, 
 then. An answer wakes an idle thread. That access ended is told in the running turn, or else in the next one, and never
 by a compaction. Stopping a thread or removing its computer doesn't hand the hub's notes back as the user's text: the
 next turn hears them. None of these notes reopens a settled thread, and "allowed" is dropped when the access is over
-before it was told.
+before it was told. A note read in a turn that was cut short is kept until the next turn starts, since the agent may
+still say it never saw it, before or after that turn's end.
 
 **Restoring a backup** could bring ended access back. With a bucket, the lease counts how often access has ended and is
 renewed at once when it does, and a hub whose database counted fewer ends all of it when it starts. With a volume the

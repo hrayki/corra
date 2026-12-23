@@ -189,7 +189,9 @@ export function checkAnswers(
 ) {
   const stuck = db
     .prepare(
-      "SELECT id, thread, text, state FROM hub_notes WHERE state IN ('due', 'sent', 'read')",
+      `SELECT id, thread, text, state FROM hub_notes n WHERE state IN ('due', 'sent')
+         OR (state = 'read' AND (SELECT json_extract(data, '$.outcome') FROM events
+           WHERE thread = n.thread AND kind = 'turn_completed' ORDER BY seq DESC LIMIT 1) = 'completed')`,
     )
     .all();
   for (const n of stuck)
