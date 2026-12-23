@@ -696,6 +696,7 @@ impl Hub {
                     {
                         tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
                     }
+                    self.publish_machine(m).await;
                 }
                 return Err(e);
             }

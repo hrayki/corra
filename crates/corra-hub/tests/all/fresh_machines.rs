@@ -915,6 +915,33 @@ async fn a_message_checked_for_a_fresh_machine_that_expires_before_it_goes_is_re
 }
 
 #[tokio::test]
+async fn apps_hear_that_a_fresh_machine_no_thread_took_is_gone() {
+    use corra_hub::hub::Outbound;
+    use corra_proto::app::HubToApp;
+    let r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    let mut apps = r.hub.subscribe();
+    let id = new_id();
+    let make = || corra_hub::hub::NewThread {
+        id,
+        fresh: Some(corra_hub::hub::Fresh { max_hours: None }),
+        ..corra_hub::hub::NewThread::new(alpha.id, AgentKind::Claude)
+    };
+    r.hub.add_thread(make(), &[]).await.unwrap();
+    assert!(r.hub.add_thread(make(), &[]).await.is_err());
+    let mut shown = std::collections::HashMap::new();
+    while let Ok(out) = apps.try_recv() {
+        if let Outbound::All(HubToApp::Machine { machine }) = &*out {
+            shown.insert(machine.id, machine.status);
+        }
+    }
+    for (machine, last) in shown {
+        let now = r.hub.db().machine(machine).await.unwrap().unwrap().status;
+        assert_eq!(last, now);
+    }
+}
+
+#[tokio::test]
 async fn a_batch_of_fresh_threads_that_will_not_fit_starts_none() {
     let r = reach_setup().await;
     let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
