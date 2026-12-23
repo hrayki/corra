@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { ACCESS_ACTIONS } from "./access.ts";
 import { ACTIONS, remove } from "./actions.ts";
 import { calm, checkAll, checkNothingLeft, Growth } from "./checks.ts";
 import { warnings } from "./logs.ts";
@@ -175,7 +176,7 @@ async function round(w: World, n: number, a: Args, growth: Growth) {
         ? ACTIONS[0][1]
         : isTrouble
           ? r.weighted(troubles)
-          : r.weighted(ACTIONS);
+          : r.weighted([...ACTIONS, ...ACCESS_ACTIONS]);
     if (isTrouble) w.troubles++;
     else w.actions++;
     const app = r.pick(w.apps)!;

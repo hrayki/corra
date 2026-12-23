@@ -1,3 +1,5 @@
+import type { RequestResponse } from "../../../web/src/proto/RequestResponse.ts";
+
 export type Kind =
   "echo" | "steps" | "question" | "approve" | "wait" | "agent" | "tool";
 
@@ -37,6 +39,13 @@ export type Reminder = {
   step: string;
 };
 
+export type Answer = {
+  request: string;
+  thread: string;
+  label: string;
+  response: RequestResponse;
+};
+
 const FILLER =
   "the quick brown fox jumps over a lazy dog while seven small boats drift past the old harbour wall ".replace(
     "quick ",
@@ -49,6 +58,7 @@ export class Ledger {
   readonly returned: { thread: string; text: string }[] = [];
   readonly children: Child[] = [];
   readonly reminders: Reminder[] = [];
+  readonly answers: Answer[] = [];
   readonly deleted = new Set<string>();
   readonly tally = new Map<string, number>();
   private n = 0;
@@ -126,5 +136,6 @@ export class Ledger {
     keep(this.reasons);
     keep(this.returned);
     keep(this.reminders);
+    keep(this.answers);
   }
 }

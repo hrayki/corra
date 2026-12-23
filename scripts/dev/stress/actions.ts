@@ -9,11 +9,18 @@ import { randomUUID } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import type { InputPart } from "../../../web/src/proto/InputPart.ts";
 
-type Act = (w: World, r: Random, app: App, step: string) => Promise<string>;
+export type Act = (
+  w: World,
+  r: Random,
+  app: App,
+  step: string,
+) => Promise<string>;
+
+export const ACCESS = "access.request";
 
 const open = (t: Thread) => !t.settled_at && !t.hidden_at;
 
-function some(
+export function some(
   app: App,
   r: Random,
   fits: (t: Thread) => boolean = open,
@@ -23,7 +30,7 @@ function some(
   return r.pick(r.chance(0.8) ? recent : all);
 }
 
-const busy = (t: Thread) =>
+export const busy = (t: Thread) =>
   ["running", "waiting", "starting"].includes(t.status);
 
 export async function say(
@@ -288,6 +295,7 @@ export async function answerAll(
 ): Promise<number> {
   let n = 0;
   for (const [request, asked] of openRequests(events)) {
+    if (asked.type === "hub_action" && asked.action === ACCESS) continue;
     await app.call({
       op: "respond",
       thread,

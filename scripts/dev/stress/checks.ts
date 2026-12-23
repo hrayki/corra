@@ -7,7 +7,8 @@ import type { InputPart } from "../../../web/src/proto/InputPart.ts";
 import type { Thread } from "../../../web/src/proto/Thread.ts";
 import type { State } from "../../../web/src/lib/model.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
-import { answerAll, openRequests } from "./actions.ts";
+import { ACCESS, answerAll, openRequests } from "./actions.ts";
+import { checkAnswers, checkKeys, keyFiles } from "./access.ts";
 import type { App } from "./app.ts";
 import { strange } from "./logs.ts";
 import type { Message } from "./ledger.ts";
@@ -702,11 +703,16 @@ function caughtUp(w: World, mine: State["threads"], real: Thread[]) {
       if (!m || m.last_seq >= t.last_seq) continue;
       const later = all(
         db,
-        "SELECT kind FROM events WHERE thread = ? AND seq > ?",
+        `SELECT kind FROM events e WHERE thread = ? AND seq > ?
+           AND NOT EXISTS (SELECT 1 FROM events a WHERE a.thread = e.thread AND a.kind = 'request'
+             AND e.kind IN ('request', 'request_resolved')
+             AND json_extract(a.data, '$.id') = json_extract(e.data, '$.id')
+             AND json_extract(a.data, '$.request.action') = ?)`,
         t.id,
         m.last_seq,
+        ACCESS,
       );
-      if (later.length && !later.some((e) => MOVES.includes(e.kind)))
+      if (!later.some((e) => MOVES.includes(e.kind)))
         said[t.id] = { ...m, last_seq: t.last_seq, updated_at: t.updated_at };
     }
   });
@@ -981,6 +987,8 @@ export async function checkAll(w: World) {
     checkUsage(w, db);
     checkMachines(w, db);
     checkAgents(w, db);
+    checkAnswers(w, db, (thread) => eventsOf(db, thread));
+    checkKeys(w, db);
   });
   await checkApps(w);
   await checkCopy(w);
@@ -1011,10 +1019,17 @@ export async function checkNothingLeft(w: World) {
         "session_files",
         "reminders",
         "waits",
+        "approvals",
+        "access_grants",
+        "access_threads",
+        "hub_notes",
       ].map((t) => all(db, `SELECT count(*) AS n FROM ${t}`)[0].n as number),
     );
     return rows.every((n) => !n);
   }).catch((e) => w.fail("what is left", why(e)));
+  const files = keyFiles(w.computer.home);
+  if (w.computer.on && files.length)
+    w.fail("what is left", `key files on the computer: ${files.join(", ")}`);
   const lasting = () => {
     const known = w.db((db) =>
       all(db, "SELECT provider_ref, sleep_ref FROM machines").flatMap((m) => [
