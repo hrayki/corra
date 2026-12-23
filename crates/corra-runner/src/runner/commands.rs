@@ -267,8 +267,11 @@ impl Runner {
     }
 
     pub(super) fn stop(&mut self, thread: ThreadId) {
+        self.parked.remove(&thread);
         if let Some(s) = self.sessions.get_mut(&thread) {
             s.ending = Some(Ending::Asked);
+            s.held.clear();
+            s.restart = None;
         }
         self.cmd(thread, SessionCmd::Stop);
     }

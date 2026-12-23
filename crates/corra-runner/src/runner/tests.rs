@@ -1767,6 +1767,37 @@ async fn a_message_held_before_a_stop_goes_back_instead_of_starting_after_it_for
 }
 
 #[tokio::test]
+async fn a_message_held_while_an_agent_stops_starts_nothing_once_its_thread_is_gone() {
+    use corra_proto::runner::HubMsg;
+    for agent in AgentKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, _sent) = mpsc::unbounded_channel();
+        let mut s = closing_session(thread, cmds);
+        s.agent = agent;
+        s.ending = None;
+        let mut spec = s.spec.clone();
+        spec.agent = agent;
+        spec.cwd = dir.path().display().to_string();
+        r.sessions.insert(thread, s);
+        let (tx, _out) = mpsc::unbounded_channel();
+        let tx = OutTx(tx);
+        r.on_hub(HubMsg::Stop { thread }, &tx);
+        let prompt = HubMsg::Prompt {
+            spec: Box::new(spec),
+            input: say("sent as it was deleted"),
+            delivery: "d1".into(),
+        };
+        r.on_hub(prompt, &tx);
+        r.on_hub(HubMsg::Stop { thread }, &tx);
+        r.on_agent(thread, AgentOut::Exited { error: None }, Some(&tx));
+        assert!(!r.sessions.contains_key(&thread), "{agent:?} started again");
+        assert!(!r.parked.contains_key(&thread), "{agent:?} waits to start");
+    }
+}
+
+#[tokio::test]
 async fn a_stop_with_no_turn_running_tells_the_hub_so_it_stops_waiting() {
     use corra_proto::runner::{HubMsg, RunnerMsg};
     let dir = tempfile::tempdir().unwrap();
