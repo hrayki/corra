@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computerLink, hydrateSnapshot, initialState, isLocalThread, reduce, takeEvents, type StateMessage } from '../src/lib/model.ts'
+import {
+  computerLink,
+  hydrateSnapshot,
+  initialState,
+  isLocalThread,
+  reduce,
+  settlePending,
+  takeEvents,
+  type StateMessage,
+} from '../src/lib/model.ts'
 import type { LocalState } from '../src/proto/LocalState.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Project } from '../src/proto/Project.ts'
@@ -383,4 +392,23 @@ test('a usage update clears an error the hub omits', () => {
   assert.equal(s.usage.claude?.error, 'boom')
   reduce(s, wire({ t: 'usage', usage: { agent: 'claude', updated_at: 2, windows: [], refreshable: true, complete: true } }))
   assert.equal(s.usage.claude?.error, undefined)
+})
+
+test('a message whose turn shows before the hub says it was not queued leaves the tray', () => {
+  const s = initialState()
+  const parts = [{ type: 'text' as const, text: 'go on' }]
+  s.pending['t'] = [
+    { id: 1, parts, queued: true, client: 'ran', at: 1 },
+    { id: 2, parts, queued: true, client: 'still-going', at: 1 },
+    { id: 3, parts, queued: true, client: 'held', at: 1 },
+  ]
+  const events: StoredEvent[] = [{ seq: 1, ts: 1, kind: 'turn_started', turn: 'ran', input: parts, settings: {} }]
+  takeEvents(s, 't', events)
+  settlePending(s, 't', 1, false, events)
+  settlePending(s, 't', 2, false, events)
+  settlePending(s, 't', 3, true, events)
+  assert.deepEqual(
+    s.pending['t'].map((p) => [p.client, p.queued]),
+    [['still-going', false]],
+  )
 })

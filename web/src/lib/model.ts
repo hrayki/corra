@@ -385,6 +385,13 @@ export function reduce(s: State, m: StateMessage) {
 const confirmedBy = (e: StoredEvent) =>
   e.kind === 'turn_started' ? e.turn : e.kind === 'item_completed' && e.item.type === 'user_message' ? e.item.id.replace(/:input$/, '') : ''
 
+export function settlePending(s: State, thread: string, id: number, queued: boolean, events: StoredEvent[]) {
+  const sent = s.pending[thread]?.find((p) => p.id === id)
+  if (!sent) return
+  if (queued || events.some((e) => confirmedBy(e) === sent.client)) dropPending(s, thread, id)
+  else sent.queued = false
+}
+
 export function takeEvents(s: State, thread: string, fresh: StoredEvent[]) {
   if (s.pending[thread]?.length) {
     const confirmed = new Set(fresh.map(confirmedBy))

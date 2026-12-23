@@ -108,8 +108,7 @@ export function addPending(thread: string, parts: InputPart[], queued: boolean, 
 }
 
 export function settlePending(thread: string, id: number, queued: boolean) {
-  if (queued) dropPending(thread, id)
-  else setState('pending', thread, (l) => (l ?? []).map((p) => (p.id === id ? { ...p, queued: false } : p)))
+  setState(produce((s) => model.settlePending(s, thread, id, queued, eventsOf(thread))))
 }
 
 export function dropPending(thread: string, id: number) {
