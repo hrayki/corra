@@ -701,6 +701,38 @@ async fn settling_a_thread_stops_and_settles_what_is_nested_under_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn settling_a_thread_settles_a_nested_one_its_lost_machine_cant_stop() {
+    let s = setup().await;
+    let now = now_ms();
+    let stuck = Thread {
+        id: new_id(),
+        title: "On a machine that's gone".into(),
+        status: ThreadStatus::Running,
+        started_by: Some(s.lead.id),
+        nested: true,
+        machine: None,
+        created_at: now,
+        ..s.lead.clone()
+    };
+    s.hub.db().insert_thread(&stuck).await.unwrap();
+    corra_hub::calls::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::UpdateThread {
+            thread: s.lead.id,
+            title: None,
+            pinned: None,
+            settled: Some(true),
+            hidden: None,
+            settings: None,
+        },
+    )
+    .await
+    .unwrap();
+    let kept = s.hub.db().thread(stuck.id).await.unwrap().unwrap();
+    assert!(kept.settled_at.is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn deleting_a_thread_stops_and_deletes_the_threads_nested_under_it() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);

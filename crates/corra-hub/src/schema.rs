@@ -185,6 +185,7 @@ const MIGRATIONS: &[Migration] = &[
     access_grants,
     nothing_lost_on_the_way,
     bypass_everything_in_the_cloud,
+    setups_per_machine,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2302,6 +2303,32 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn setups_per_machine(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE setups (
+             project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+             machine TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+             ok INTEGER NOT NULL,
+             at INTEGER NOT NULL,
+             log TEXT NOT NULL,
+             untold TEXT,
+             dismissed INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (project, machine)
+         ) WITHOUT ROWID;
+         INSERT INTO setups(project, machine, ok, at, log, untold)
+           SELECT p.id, m.id, COALESCE(p.setup_ok, 0), p.setup_at, COALESCE(p.setup_log, ''), p.setup_failed
+             FROM projects p JOIN machines m ON m.id = COALESCE(
+                p.default_machine,
+                (SELECT id FROM machines WHERE project = p.id ORDER BY created_at DESC LIMIT 1))
+            WHERE p.setup_at IS NOT NULL;
+         ALTER TABLE projects DROP COLUMN setup_ok;
+         ALTER TABLE projects DROP COLUMN setup_at;
+         ALTER TABLE projects DROP COLUMN setup_log;
+         ALTER TABLE projects DROP COLUMN setup_failed;",
     )?;
     Ok(())
 }

@@ -119,9 +119,8 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
             .await
             .expect("the setup's log never came")
             .unwrap();
-        if let Outbound::All(HubToApp::ProjectStatus {
-            setup: Some(log), ..
-        }) = &*msg
+        if let Outbound::All(HubToApp::ProjectStatus { setups, .. }) = &*msg
+            && let [log] = &setups[..]
         {
             break log.clone();
         }

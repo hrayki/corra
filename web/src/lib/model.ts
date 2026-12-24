@@ -64,7 +64,7 @@ export type State = {
   hubFailed: boolean
   local: LocalRunner
   projects: Record<string, Project>
-  projectStatus: Record<string, { stage?: string; setup?: SetupLog }>
+  projectStatus: Record<string, { stage?: string; setups?: SetupLog[] }>
   machines: Record<string, Machine>
   threads: Record<string, Thread>
   views: Record<string, ThreadView>
@@ -271,7 +271,7 @@ export function hydrateSnapshot(
   extras?: {
     sent?: Record<string, number>
     usage?: Partial<Record<AgentKind, AgentUsage>>
-    projectStatus?: Record<string, { stage?: string; setup?: SetupLog }>
+    projectStatus?: Record<string, { stage?: string; setups?: SetupLog[] }>
   },
 ) {
   if (s.hubLoaded) return
@@ -331,7 +331,7 @@ export function reduce(s: State, m: StateMessage) {
       delete s.projectStatus[m.project]
       return
     case 'project_status':
-      merge(s.projectStatus, m.project, { stage: m.stage, setup: m.setup })
+      merge(s.projectStatus, m.project, { stage: m.stage, setups: m.setups })
       return
     case 'machine':
       putMachine(s, m.machine)

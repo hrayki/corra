@@ -662,7 +662,7 @@ async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
     let log = if input["run"].as_bool().unwrap_or(false) {
         Some(hub.rerun_setup(p.id).await?)
     } else {
-        hub.project_setup_log(p.id).await
+        hub.project_setups(p.id).await.into_iter().next()
     };
     Ok(match log {
         Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),

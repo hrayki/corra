@@ -244,8 +244,9 @@ project (its threads' agents, their terminals and its setup script) through `MIS
 first on `PATH`, so nobody's own mise config changes. mise reads that file as its system config: a repo's own mise
 config, and on a paired computer the user's global one, win where they name the same tool. The script gets the project's
 env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR` too. Tools install again when they change, and the script runs again
-when it changes or on **Run again**, so it has to be safe to run twice. The project page shows the last setup's log, and
-threads show when it failed.
+when it changes or on **Run again**, so it has to be safe to run twice. The hub keeps the last result for each machine
+(`setups`). The project page shows the one of the project's own machine, and a thread shows a failure on the machine it
+runs on until you dismiss it or a later setup there works.
 
 The runner keeps those clones up to date by itself (`crates/corra-runner/src/pull.rs`). Before a turn that a message
 starts, it runs `git fetch origin` in each of the project's repos in the thread's folder, side by side with the rest of

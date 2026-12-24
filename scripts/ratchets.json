@@ -125,7 +125,7 @@
     "crates/corra-hub/tests/all/github_tools.rs": 1,
     "crates/corra-hub/tests/all/media.rs": 3,
     "crates/corra-hub/tests/all/merge.rs": 1,
-    "crates/corra-hub/tests/all/projects.rs": 2,
+    "crates/corra-hub/tests/all/projects.rs": 1,
     "crates/corra-hub/tests/all/queue.rs": 1,
     "crates/corra-hub/tests/all/reminders.rs": 6,
     "crates/corra-hub/tests/all/restart.rs": 4,

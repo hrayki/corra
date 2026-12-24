@@ -5,7 +5,7 @@ import { NewThread } from './ui/NewThread'
 import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
-import { RenameDialog, SettleDialog, ToastHost } from './ui/Overlays'
+import { RenameDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { Strip } from './ui/Strip'
 import { HubNote } from './ui/HubNotice'
@@ -15,6 +15,7 @@ import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
+import { settling } from './lib/dialogs'
 import { lazyPart } from './lib/version'
 import { takeOffTheme, theme } from './lib/theme'
 import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './lib/layout'
@@ -25,6 +26,7 @@ import './lib/notify'
 import { href } from './lib/route'
 import { pressed, useKeys } from './lib/keymap'
 
+const SettleDialog = lazy(lazyPart(() => import('./ui/SettleDialog').then((m) => ({ default: m.SettleDialog }))))
 const Scene = lazy(lazyPart(() => import('./ui/Scene')))
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
 const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
@@ -111,7 +113,9 @@ function Main() {
       <ContextMenuHost />
       <ToastHost />
       <RenameDialog />
-      <SettleDialog />
+      <Show when={settling()}>
+        <SettleDialog />
+      </Show>
       <Show when={paletteOpen()}>
         <LazyPane what="the command palette" onClose={() => setPaletteOpen(false)} class="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs">
           <CommandPalette />

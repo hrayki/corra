@@ -25,6 +25,7 @@ import { href } from '../lib/route'
 import { prefs, type ThreadPlace } from '../lib/prefs'
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
+const SetupFailed = lazy(lazyPart(() => import('./SetupFailed').then((m) => ({ default: m.SetupFailed }))))
 
 function rememberPlace(thread: string, place: ThreadPlace) {
   const all = { ...prefs.threadPlaces.get() }
@@ -394,6 +395,9 @@ export function ThreadPane(props: { id: string }) {
     onCleanup(() => clearTimeout(id))
   })
 
+  const setupFailure = () =>
+    state.projectStatus[thread()!.project]?.setups?.find((s) => s.machine === thread()!.machine && !s.ok && !s.dismissed)
+
   return (
     <Show when={thread()} fallback={<Missing id={props.id} />}>
       <div class="relative flex min-h-0 flex-1">
@@ -418,15 +422,7 @@ export function ThreadPane(props: { id: string }) {
               {error()}
             </button>
           </Show>
-          <Show when={state.projectStatus[thread()!.project]?.setup?.ok === false}>
-            <a
-              href={href({ kind: 'project', id: thread()!.project })}
-              class="flex items-center justify-between border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px] text-warn hover:bg-warn/15"
-            >
-              <span>Project setup failed — some tools or repos may be missing.</span>
-              <span class="font-medium underline underline-offset-2">View setup log</span>
-            </a>
-          </Show>
+          <Show when={setupFailure()}>{(f) => <SetupFailed project={thread()!.project} failure={f()} onError={setError} />}</Show>
           <div data-ui="timeline" class="@container/thread relative min-h-0 flex-1">
             <ThreadCorners facts={facts} onFind={find.show} onError={setError} />
             <div

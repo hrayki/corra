@@ -1,4 +1,5 @@
 use corra_hub::calls::exec_call;
+use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, Outbound};
 use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::*;
@@ -153,57 +154,91 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
 }
 
 #[tokio::test]
-async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
+async fn each_machine_keeps_its_own_setup_result_until_its_dismissed() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "beta".into(),
-            provider: Some("existing".into()),
+            provider: Some(EXISTING_PROVIDER.into()),
             ..Default::default()
         })
         .await
         .unwrap();
-
-    let mut rx = hub.subscribe();
+    let mut machines = vec![];
+    for name in ["own", "laptop"] {
+        let machine = hub
+            .db()
+            .insert_machine(NewMachine {
+                name: name.into(),
+                provider: EXISTING_PROVIDER.into(),
+                kind: None,
+                status: MachineStatus::Connected,
+                project: None,
+                size: String::new(),
+                disk_gb: None,
+                token_hash: format!("hash-{name}"),
+                provider_ref: None,
+            })
+            .await
+            .unwrap();
+        machines.push(machine.id);
+    }
+    let [own, laptop] = machines[..] else {
+        panic!("{machines:?}")
+    };
+    hub.db()
+        .change_project(p.id, move |p| {
+            p.default_machine = Some(own);
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     hub.set_project_stage(p.id, Some("Waking Modal machine…".into()))
         .await;
-    let log = SetupLog {
-        ok: false,
-        at: now_ms(),
-        log: "cargo failed\n".into(),
-    };
-    hub.save_project_setup_log(p.id, &log).await;
-
-    let mut saw_stage = false;
-    let mut saw_log = false;
-    while let Ok(msg) = rx.try_recv() {
-        if let Outbound::All(HubToApp::ProjectStatus {
-            project,
-            stage,
-            setup,
-        }) = &*msg
-            && *project == p.id
-        {
-            if stage.as_deref() == Some("Waking Modal machine…") {
-                saw_stage = true;
-            }
-            if setup.as_ref() == Some(&log) {
-                saw_log = true;
-            }
-        }
+    for (machine, ok, at) in [(own, true, 1), (laptop, false, 2)] {
+        let log = SetupLog {
+            machine,
+            ok,
+            at,
+            log: "the end".into(),
+            dismissed: false,
+        };
+        hub.save_setup(p.id, &log).await.unwrap();
     }
-    assert!(saw_stage);
-    assert!(saw_log);
+    let seen = async || {
+        let messages = hub.project_status_messages().await;
+        let [HubToApp::ProjectStatus { stage, setups, .. }] = &messages[..] else {
+            panic!("{messages:?}")
+        };
+        assert_eq!(stage.as_deref(), Some("Waking Modal machine…"));
+        setups
+            .iter()
+            .map(|s| (s.machine, s.ok, s.dismissed))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seen().await, [(own, true, false), (laptop, false, false)]);
 
-    let replayed = hub.project_status_messages().await;
-    assert!(replayed.iter().any(|m| matches!(
-        m,
-        HubToApp::ProjectStatus { project, stage, setup }
-            if *project == p.id
-                && stage.as_deref() == Some("Waking Modal machine…")
-                && setup.as_ref() == Some(&log)
-    )));
+    exec_call(
+        &hub,
+        AppCall::DismissSetupFailure {
+            project: p.id,
+            machine: laptop,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(seen().await, [(own, true, false), (laptop, false, true)]);
+
+    let again = SetupLog {
+        machine: laptop,
+        ok: false,
+        at: 3,
+        log: "failed again".into(),
+        dismissed: false,
+    };
+    hub.save_setup(p.id, &again).await.unwrap();
+    assert_eq!(seen().await, [(own, true, false), (laptop, false, false)]);
 }
 
 #[tokio::test]

@@ -391,101 +391,105 @@ impl Hub {
         }
     }
 
-    pub async fn project_setup_log(&self, project: ProjectId) -> Option<SetupLog> {
-        let found = self.db.read(move |c| {
-            c.query_row(
-                "SELECT setup_ok, setup_at, setup_log FROM projects WHERE id = ?1 AND setup_at IS NOT NULL",
-                [project.to_string()],
-                |r| {
+    pub async fn project_setups(&self, project: ProjectId) -> Vec<SetupLog> {
+        let found = self
+            .db
+            .read(move |c| {
+                c.prepare_cached(
+                    "SELECT s.machine, s.ok, s.at, s.log, s.dismissed
+                       FROM setups s JOIN machines m ON m.id = s.machine
+                       JOIN projects p ON p.id = s.project
+                      WHERE s.project = ?1 AND m.status <> 'destroyed'
+                      ORDER BY s.machine IS p.default_machine DESC, s.at DESC",
+                )?
+                .query_map([project.to_string()], |r| {
                     Ok(SetupLog {
-                        ok: r.get(0)?,
-                        at: r.get(1)?,
-                        log: r.get(2)?,
+                        machine: corra_core::uuid(r.get(0)?),
+                        ok: r.get(1)?,
+                        at: r.get(2)?,
+                        log: r.get(3)?,
+                        dismissed: r.get(4)?,
                     })
-                },
-            )
-            .optional()
-        }).await;
+                })?
+                .collect::<rusqlite::Result<_>>()
+            })
+            .await;
         found.unwrap_or_else(|e| {
-            tracing::warn!(%project, "couldn't read the project's setup log: {e:#}");
-            None
+            tracing::warn!(%project, "couldn't read the project's setup logs: {e:#}");
+            vec![]
         })
     }
 
-    pub async fn save_project_setup_log(&self, project: ProjectId, log: &SetupLog) {
+    pub async fn save_setup(&self, project: ProjectId, log: &SetupLog) -> Result<()> {
         let log = log.to_owned();
-        let saved = self
-            .db
+        let lines: Vec<&str> = log.log.lines().collect();
+        let untold = (!log.ok).then(|| lines[lines.len().saturating_sub(30)..].join("\n"));
+        self.db
             .write(move |c| -> rusqlite::Result<()> {
-                let n = c.execute(
-                    "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_log = ?4 WHERE id = ?1",
-                    params![project.to_string(), log.ok, log.at, log.log],
+                c.execute(
+                    "INSERT INTO setups(project, machine, ok, at, log, untold, dismissed)
+                       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                        WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1)
+                          AND EXISTS (SELECT 1 FROM machines WHERE id = ?2)
+                     ON CONFLICT(project, machine) DO UPDATE SET ok = excluded.ok, at = excluded.at,
+                       log = excluded.log, untold = excluded.untold, dismissed = excluded.dismissed",
+                    params![
+                        project.to_string(),
+                        log.machine.to_string(),
+                        log.ok,
+                        log.at,
+                        log.log,
+                        untold,
+                        log.dismissed
+                    ],
                 )?;
-                if n > 0 {
-                    corra_core::changes::note(
-                        c,
-                        corra_core::changes::ChangeKind::Project,
-                        project,
-                    )?;
-                }
                 Ok(())
             })
-            .await;
-        if let Err(e) = saved {
-            tracing::warn!(%project, "couldn't save the project's setup log: {e:#}");
-        }
+            .await?;
         self.publish_project_status(project).await;
+        Ok(())
     }
 
-    pub(crate) async fn set_setup_failed(
+    pub async fn dismiss_setup_failure(
         &self,
         project: ProjectId,
-        tail: Option<&str>,
+        machine: MachineId,
     ) -> Result<()> {
-        let tail = tail.map(str::to_string);
         self.db
-            .write(move |c| -> rusqlite::Result<()> {
-                let n = c.execute(
-                    "UPDATE projects SET setup_failed = ?2 WHERE id = ?1",
-                    params![project.to_string(), tail],
-                )?;
-                if n > 0 {
-                    corra_core::changes::note(
-                        c,
-                        corra_core::changes::ChangeKind::Project,
-                        project,
-                    )?;
-                }
-                Ok(())
+            .write(move |c| {
+                c.execute(
+                    "UPDATE setups SET dismissed = 1 WHERE project = ?1 AND machine = ?2 AND ok = 0",
+                    params![project.to_string(), machine.to_string()],
+                )
             })
-            .await
+            .await?;
+        self.publish_project_status(project).await;
+        Ok(())
     }
 
-    pub(crate) async fn take_setup_failed(&self, project: ProjectId) -> Result<Option<String>> {
+    pub(crate) async fn take_setup_failure(
+        &self,
+        project: ProjectId,
+        machine: MachineId,
+    ) -> Result<Option<String>> {
         self.db
             .write(move |tx| -> rusqlite::Result<_> {
-                let tail: Option<String> = tx
+                let key = params![project.to_string(), machine.to_string()];
+                let untold: Option<String> = tx
                     .query_row(
-                        "SELECT setup_failed FROM projects WHERE id = ?1",
-                        [project.to_string()],
+                        "SELECT untold FROM setups WHERE project = ?1 AND machine = ?2",
+                        key,
                         |r| r.get(0),
                     )
                     .optional()?
                     .flatten();
-                if tail.is_some() {
-                    let n = tx.execute(
-                        "UPDATE projects SET setup_failed = NULL WHERE id = ?1",
-                        [project.to_string()],
+                if untold.is_some() {
+                    tx.execute(
+                        "UPDATE setups SET untold = NULL WHERE project = ?1 AND machine = ?2",
+                        key,
                     )?;
-                    if n > 0 {
-                        corra_core::changes::note(
-                            tx,
-                            corra_core::changes::ChangeKind::Project,
-                            project,
-                        )?;
-                    }
                 }
-                Ok(tail)
+                Ok(untold)
             })
             .await
     }
@@ -495,7 +499,7 @@ impl Hub {
         self.publish(Outbound::All(HubToApp::ProjectStatus {
             project,
             stage: self.project_stage(project),
-            setup: self.project_setup_log(project).await,
+            setups: self.project_setups(project).await,
         }));
     }
 
@@ -506,12 +510,12 @@ impl Hub {
         let mut out = Vec::new();
         for p in projects {
             let stage = self.project_stage(p.id);
-            let setup = self.project_setup_log(p.id).await;
-            if stage.is_some() || setup.is_some() {
+            let setups = self.project_setups(p.id).await;
+            if stage.is_some() || !setups.is_empty() {
                 out.push(HubToApp::ProjectStatus {
                     project: p.id,
                     stage,
-                    setup,
+                    setups,
                 });
             }
         }
@@ -539,7 +543,7 @@ impl Hub {
         }
         Ok(ProjectRuntime {
             stage: self.project_stage(project),
-            setup: self.project_setup_log(project).await,
+            setups: self.project_setups(project).await,
             env_injected: env_set,
             tools,
         })
@@ -948,18 +952,16 @@ impl Hub {
         };
         let all_lines: Vec<&str> = raw_log.lines().collect();
         let entry = SetupLog {
+            machine,
             ok,
             at: now_ms(),
             log: all_lines[all_lines.len().saturating_sub(200)..].join("\n"),
+            dismissed: false,
         };
-        if ok {
-            hub.set_setup_failed(p.id, None).await?;
-        } else {
+        if !ok {
             tracing::warn!(project = %p.name, "setup failed: {raw_log}");
-            let tail = all_lines[all_lines.len().saturating_sub(30)..].join("\n");
-            hub.set_setup_failed(p.id, Some(&tail)).await?;
         }
-        hub.save_project_setup_log(p.id, &entry).await;
+        hub.save_setup(p.id, &entry).await?;
         Ok(entry)
     }
 }

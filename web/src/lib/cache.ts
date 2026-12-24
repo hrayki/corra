@@ -21,7 +21,7 @@ export type CachedSnapshot = {
   snapshot: SnapshotMessage
   sent: Record<string, number>
   usage: Partial<Record<AgentKind, AgentUsage>>
-  projectStatus: Record<string, { stage?: string; setup?: SetupLog }>
+  projectStatus: Record<string, { stage?: string; setups?: SetupLog[] }>
 }
 
 export type CachedThread = {

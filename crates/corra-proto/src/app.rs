@@ -127,6 +127,10 @@ pub enum AppCall {
     RerunSetup {
         project: ProjectId,
     },
+    DismissSetupFailure {
+        project: ProjectId,
+        machine: MachineId,
+    },
     ProjectSetupLog {
         project: ProjectId,
     },
@@ -1089,9 +1093,7 @@ pub enum HubToApp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         stage: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        setup: Option<SetupLog>,
+        setups: Vec<SetupLog>,
     },
     Machine {
         machine: Machine,

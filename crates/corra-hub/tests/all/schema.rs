@@ -1101,12 +1101,18 @@ async fn machine_and_project_records_move_into_their_rows() {
         (Some(laptop), Some("~"))
     );
     assert_eq!(hub.computer_project(laptop).await.unwrap().id, project);
-    let log = hub.project_setup_log(project).await.unwrap();
-    assert_eq!((log.ok, log.at, log.log.as_str()), (false, 5, "boom"));
+    let setups = hub.project_setups(project).await;
+    let [log] = &setups[..] else {
+        panic!("{setups:?}")
+    };
+    assert_eq!(
+        (log.machine, log.ok, log.at, log.log.as_str()),
+        (laptop, false, 5, "boom")
+    );
     let c = rusqlite::Connection::open(&path).unwrap();
     let failed: Option<String> = c
         .query_row(
-            "SELECT setup_failed FROM projects WHERE id = ?1",
+            "SELECT untold FROM setups WHERE project = ?1",
             [project.to_string()],
             |r| r.get(0),
         )
@@ -1450,7 +1456,7 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
         ("", 0, 0, "")
     );
     assert_eq!(p.env, ["FOO"]);
-    assert!(hub.project_setup_log(p.id).await.is_some_and(|l| l.ok));
+    assert!(hub.project_setups(p.id).await.first().is_some_and(|l| l.ok));
     let c = rusqlite::Connection::open(&path).unwrap();
     let left: Vec<String> = c
         .prepare("SELECT name FROM pragma_table_info('projects') UNION ALL SELECT name FROM pragma_table_info('settings')")

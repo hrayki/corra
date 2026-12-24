@@ -1375,7 +1375,7 @@ impl Hub {
         };
         self.touch_machine(machine);
         let input = self.hand_over_copies(machine, thread, input).await?;
-        if let Some(log) = self.take_setup_failed(t.project).await? {
+        if let Some(log) = self.take_setup_failure(t.project, machine).await? {
             self.hub_notice(
                 thread,
                 NoticeLevel::Warning,
@@ -1571,8 +1571,10 @@ impl Hub {
 
     async fn settle_nested(self: &Arc<Self>, parent: ThreadId) -> Result<()> {
         for t in self.open_nested(parent).await? {
-            if self.busy(t.id).await {
-                self.interrupt(t.id).await?;
+            if self.busy(t.id).await
+                && let Err(e) = self.interrupt(t.id).await
+            {
+                tracing::warn!(thread = %t.id, "settled a nested thread that couldn't be stopped: {e:#}");
             }
             let settled = super::ThreadChange {
                 settled: Some(true),

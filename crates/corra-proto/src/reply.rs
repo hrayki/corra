@@ -70,9 +70,7 @@ pub struct ProjectRuntime {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub stage: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub setup: Option<SetupLog>,
+    pub setups: Vec<SetupLog>,
     pub env_injected: Vec<String>,
     pub tools: Vec<String>,
 }
@@ -340,6 +338,7 @@ pub struct AppReplies {
     pub set_project_icon: Project,
     pub remove_project_icon: Project,
     pub rerun_setup: SetupLog,
+    pub dismiss_setup_failure: (),
     pub project_setup_log: ProjectRuntime,
     pub reset_machine: (),
     pub list_repos: Vec<GithubRepo>,

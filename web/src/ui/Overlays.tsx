@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { dismissToast, pushToast, toasts } from '../lib/toast'
-import { closeRename, renaming, setSettling, settling } from '../lib/dialogs'
+import { closeRename, renaming } from '../lib/dialogs'
 import { Btn, inputClass } from './controls'
 import { escapeCloses } from '../lib/keymap'
 import { errorText } from '../lib/action'
@@ -40,49 +40,6 @@ export function ToastHost() {
           </For>
         </div>
       </Portal>
-    </Show>
-  )
-}
-
-export function SettleDialog() {
-  const close = () => setSettling(null)
-  let buttons: HTMLDivElement | undefined
-  escapeCloses(settling, close, 'dialog')
-  createEffect(() => {
-    if (settling()) queueMicrotask(() => buttons?.querySelector<HTMLElement>('button:last-child')?.focus())
-  })
-  const settle = (id: string) => {
-    close()
-    call({ op: 'update_thread', thread: id, settled: true }).catch((e) => pushToast(errorText(e)))
-  }
-  return (
-    <Show when={settling()}>
-      {(s) => (
-        <Portal>
-          <div class="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-[1px]" onClick={close}>
-            <div
-              role="alertdialog"
-              aria-label="Settle this thread"
-              data-ui="dialog"
-              class="w-full max-w-sm rounded-2xl border border-line p-4 shadow-[var(--shadow)]"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div class="text-[14px] font-semibold">
-                {s().working === 1 ? '1 sub-thread is still working' : `${s().working} sub-threads are still working`}
-              </div>
-              <p class="mt-1 text-[13px] text-mute">Stop {s().working === 1 ? 'it' : 'them'} and settle?</p>
-              <div ref={buttons} class="mt-4 flex justify-end gap-2">
-                <Btn kind="ghost" onClick={close}>
-                  Cancel
-                </Btn>
-                <Btn kind="primary" onClick={() => settle(s().thread.id)}>
-                  Stop and settle
-                </Btn>
-              </div>
-            </div>
-          </div>
-        </Portal>
-      )}
     </Show>
   )
 }

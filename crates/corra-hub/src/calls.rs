@@ -232,6 +232,11 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
             to(remove_project_icon(hub, c), |r| r.remove_project_icon)
         }
         c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
+        AppCall::DismissSetupFailure { project, machine } => {
+            to(hub.dismiss_setup_failure(project, machine), |r| {
+                r.dismiss_setup_failure
+            })
+        }
         c @ AppCall::ProjectSetupLog { .. } => to(runtime_info(hub, c), |r| r.project_setup_log),
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
         AppCall::ListRepos => to(crate::github::list_repos(hub), |r| r.list_repos),

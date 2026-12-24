@@ -797,9 +797,11 @@ pub struct Project {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct SetupLog {
+    pub machine: MachineId,
     pub ok: bool,
     pub at: i64,
     pub log: String,
+    pub dismissed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

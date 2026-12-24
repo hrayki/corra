@@ -269,15 +269,18 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
         .await
         .unwrap();
     hub.computer_project(laptop.id).await.unwrap();
-    hub.save_project_setup_log(
+    hub.save_setup(
         p.id,
         &SetupLog {
+            machine: laptop.id,
             ok: true,
             at: 1_764_000_004_000,
             log: "installed".into(),
+            dismissed: false,
         },
     )
-    .await;
+    .await
+    .unwrap();
     let temporary = hub
         .db()
         .insert_machine(NewMachine {

@@ -65,7 +65,7 @@ export function ProjectPage(props: { id: string }) {
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
   const stage = () => liveStatus()?.stage ?? runtime()?.stage
-  const setupLog = () => liveStatus()?.setup ?? runtime()?.setup
+  const setupLog = () => (liveStatus()?.setups ?? runtime()?.setups)?.[0]
 
   const deleteProject = () =>
     run(async () => {
