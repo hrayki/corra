@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::{ServerOffers, ServerPlan, ServerRegion};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -184,11 +184,11 @@ impl Host {
                 );
             }
         }
-        match made? {
-            Value::Number(n) => Ok(n.to_string()),
-            Value::String(s) if !s.is_empty() => Ok(s),
-            other => bail!("{} made a server without an id: {other}", self.label()),
-        }
+        let made = made?;
+        made.as_u64()
+            .map(|n| n.to_string())
+            .or_else(|| made.as_str().filter(|s| !s.is_empty()).map(String::from))
+            .with_context(|| format!("{} made a server without an id: {made}", self.label()))
     }
 
     async fn order(self, hub: &Hub, order: &Order, keys: Vec<Value>) -> Result<Value> {
