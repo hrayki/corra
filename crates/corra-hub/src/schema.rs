@@ -2322,6 +2322,7 @@ fn accounts_and_switches(tx: &Transaction) -> Result<()> {
              agent TEXT NOT NULL,
              session TEXT NOT NULL,
              seq INTEGER NOT NULL,
+             settings TEXT NOT NULL,
              PRIMARY KEY (thread, agent)
          ) WITHOUT ROWID;
          CREATE TABLE agent_epochs (

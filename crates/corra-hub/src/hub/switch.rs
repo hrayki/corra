@@ -86,20 +86,16 @@ fn step(item: &Item) -> Option<String> {
 fn told(events: &[StoredEvent]) -> Option<Told> {
     let mut out: Option<Told> = None;
     for e in events {
-        match &e.event {
-            Event::TurnStarted { input, .. } => {
-                out.get_or_insert_with(|| Told {
-                    asked: asked(input),
-                    lines: vec![],
-                });
-            }
-            Event::ItemCompleted { turn, item } if item.id == format!("{turn}:input") => {}
-            Event::ItemCompleted { item, .. } => {
-                if let (Some(t), Some(line)) = (&mut out, step(item)) {
-                    t.lines.push(line);
-                }
-            }
-            _ => {}
+        if let Event::TurnStarted { input, .. } = &e.event {
+            out.get_or_insert_with(|| Told {
+                asked: asked(input),
+                lines: vec![],
+            });
+        } else if let Event::ItemCompleted { turn, item } = &e.event
+            && item.id != format!("{turn}:input")
+            && let (Some(t), Some(line)) = (&mut out, step(item))
+        {
+            t.lines.push(line);
         }
     }
     out
@@ -185,7 +181,7 @@ impl Hub {
                 t.agent.name()
             );
         }
-        let carried = self.fit_settings(agent, &t.settings, t.agent, None).await?;
+        let (carried, freer) = self.carried_over(agent, &t).await?;
         let mut wanted = carried.settings;
         wanted.merge(&settings);
         let changes: Vec<Change> = carried
@@ -199,6 +195,7 @@ impl Hub {
             .collect();
         let fitted = self.fit_after(agent, wanted, changes, None).await?;
         let (from, next) = (t.agent, fitted.settings.clone());
+        let left = serde_json::to_string(&t.settings)?;
         self.db
             .write(move |tx| -> rusqlite::Result<()> {
                 let id = thread.to_string();
@@ -209,8 +206,8 @@ impl Hub {
                 )?;
                 if let Some(session) = &t.session_id {
                     tx.execute(
-                        "INSERT OR REPLACE INTO parked_sessions (thread, agent, session, seq) VALUES (?1, ?2, ?3, ?4)",
-                        params![id, from.as_str(), session, pending.unwrap_or(last)],
+                        "INSERT OR REPLACE INTO parked_sessions (thread, agent, session, seq, settings) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![id, from.as_str(), session, pending.unwrap_or(last), left],
                     )?;
                 }
                 let back: Option<(String, i64)> = tx
@@ -245,10 +242,56 @@ impl Hub {
             from.name(),
             agent.name()
         )];
+        said.extend(freer.filter(|_| settings.permission_mode.is_none()));
         said.extend(fitted.notices());
         self.hub_notice(thread, NoticeLevel::Info, said.join(" "))
             .await;
         Ok(())
+    }
+
+    async fn left_with(&self, thread: ThreadId, agent: AgentKind) -> Result<Option<AgentSettings>> {
+        let left: Option<String> = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT settings FROM parked_sessions WHERE thread = ?1 AND agent = ?2",
+                    params![thread.to_string(), agent.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(left.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    async fn carried_over(
+        &self,
+        agent: AgentKind,
+        t: &Thread,
+    ) -> Result<(settings::Fitted, Option<String>)> {
+        if let Some(left) = self.left_with(t.id, agent).await? {
+            return Ok((self.fit_settings(agent, &left, agent, None).await?, None));
+        }
+        let e = match self.fit_settings(agent, &t.settings, t.agent, None).await {
+            Ok(fitted) => return Ok((fitted, None)),
+            Err(e) => e,
+        };
+        let new = agent.harness();
+        let usual = AgentSettings {
+            permission_mode: Some(new.default_mode.clone()),
+            effort: t.settings.effort.clone(),
+            ..Default::default()
+        };
+        let fitted = self.fit_settings(agent, &usual, agent, None).await?;
+        tracing::info!(thread = %t.id, "switched to the new agent's usual mode: {e:#}");
+        let mode = new
+            .mode(&new.default_mode)
+            .map_or(new.default_mode.clone(), |m| m.name.clone());
+        let said = format!(
+            "Runs in {mode}, because {} has no mode as careful as the one before.",
+            new.name
+        );
+        Ok((fitted, Some(said)))
     }
 
     pub(super) async fn start_over(&self, thread: ThreadId) -> Result<()> {

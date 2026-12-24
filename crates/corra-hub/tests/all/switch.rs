@@ -177,6 +177,11 @@ async fn a_switch_taken_back_before_a_message_repeats_nothing() {
     let spec = r.next_spec("go on").await;
     assert_eq!(spec.resume_session.as_deref(), Some("claude-1"));
     assert_eq!(spec.handoff, None);
+    assert_eq!(spec.settings.model.as_deref(), Some("opus"));
+    assert_eq!(
+        spec.settings.permission_mode.as_deref(),
+        Some("bypassPermissions")
+    );
 }
 
 #[tokio::test]
@@ -283,6 +288,19 @@ async fn an_account_brings_its_own_login_and_keeps_the_session() {
         .unwrap();
     let back = r.next_spec("three").await;
     assert_ne!(back.account, on_work.account);
+}
+
+#[tokio::test]
+async fn an_agent_without_a_mode_as_careful_starts_in_its_usual_one() {
+    let r = room().await;
+    let manual = AgentSettings {
+        permission_mode: Some("default".into()),
+        ..Default::default()
+    };
+    r.hub.update_settings(r.thread, manual).await.unwrap();
+    r.switch(AgentKind::Opencode).await;
+    let mode = r.now().await.settings.permission_mode;
+    assert_eq!(mode.as_deref(), Some("build"));
 }
 
 #[tokio::test]

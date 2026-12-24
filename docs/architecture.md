@@ -182,8 +182,8 @@ the agent with the same session at the next message, where `sessions_change_acco
 Code's own question about it is off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`). Each account's limits come with it.
 
 **Switching agents.** `switch_agent` changes a thread's agent between turns; only the user does it, from the model menu.
-It refuses while a turn or background work runs. The old agent's session is parked with the last event it saw
-(`parked_sessions`), so switching back resumes it. A row in
+It refuses while a turn or background work runs. The old agent's session is parked with its settings and
+the last event it saw (`parked_sessions`), so switching back resumes it as it was. A row in
 `agent_epochs` marks where the current agent began (`since`) and the last event it has seen (`handoff_from`). Until a turn of the new agent ends without failing, each start carries a handoff
 (`StartSpec.handoff`) that the runner puts before the message and the app doesn't show: the first request, the newest
 turns word for word with a line for each tool call, at most 48,000 characters, and where `threads.read` has the rest. No
