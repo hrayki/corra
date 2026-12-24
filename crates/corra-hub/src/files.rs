@@ -284,7 +284,7 @@ pub struct MediaQuery {
     path: String,
 }
 
-fn image_mime(path: &str) -> Option<&'static str> {
+pub(crate) fn image_mime(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "png" => Some("image/png"),

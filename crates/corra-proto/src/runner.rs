@@ -605,6 +605,15 @@ pub enum RunnerUpdateReply {
 
 impl HubMsg {
     pub fn fit_runner(&mut self, api: u32) {
+        if api >= 8 {
+            return;
+        }
+        if let HubMsg::Fetched { events, .. } = self {
+            for e in events {
+                e.event.shown_as_download();
+            }
+            return;
+        }
         let settings = if let HubMsg::Prompt { spec, .. } = self {
             &mut spec.settings
         } else if let HubMsg::Settings { settings, .. } = self {
@@ -612,7 +621,7 @@ impl HubMsg {
         } else {
             return;
         };
-        if api < 8 && settings.permission_mode.as_deref() == Some(BYPASS_EVERYTHING) {
+        if settings.permission_mode.as_deref() == Some(BYPASS_EVERYTHING) {
             settings.permission_mode = Some("bypassPermissions".into());
         }
     }

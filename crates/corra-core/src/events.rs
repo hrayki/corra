@@ -565,6 +565,7 @@ fn item_type_name(body: &ItemBody) -> &'static str {
         ItemBody::AgentInfo { .. } => "agent_info",
         ItemBody::Compaction { .. } => "compaction",
         ItemBody::Download { .. } => "download",
+        ItemBody::Shown { .. } => "shown",
     }
 }
 

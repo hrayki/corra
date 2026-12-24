@@ -613,7 +613,8 @@ pub(super) fn prune_dirs(root: &Path, keep: &[PathBuf]) {
 
 pub(super) fn expose(places: &Places, name: &str, target: &Path) {
     let link = places.home.join(".local/bin").join(name);
-    let ours = std::fs::read_link(&link).is_ok_and(|to| to.starts_with(places.home.join(".corra")));
+    let roots = [places.codex_root(), places.opencode_dir()];
+    let ours = std::fs::read_link(&link).is_ok_and(|to| roots.iter().any(|r| to.starts_with(r)));
     if !ours && (link.symlink_metadata().is_ok() || super::on_path(name).is_some()) {
         return;
     }

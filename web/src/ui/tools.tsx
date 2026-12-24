@@ -97,6 +97,9 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
         if (m[1] === 'corra' && m[2] === 'files_download') {
           return { verb: 'Shared download', detail: shortPath(f('path'), cwd) }
         }
+        if (m[1] === 'corra' && m[2] === 'files_show') {
+          return { verb: 'Showed', detail: String(f('title') ?? shortPath(f('path'), cwd)) }
+        }
         if (m[1] === 'corra' && m[2].startsWith('exa_')) {
           const exa = m[2].slice(4)
           const urls = Array.isArray(i.urls) ? i.urls.filter((u): u is string => typeof u === 'string') : []

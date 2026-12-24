@@ -88,13 +88,11 @@ fn link_blobs(
     seq: i64,
     event: &Event,
 ) -> rusqlite::Result<()> {
-    for image in event.images() {
-        for (sha256, _) in image.blobs() {
-            tx.execute(
-                "INSERT OR IGNORE INTO event_blobs (thread, seq, blob) VALUES (?1, ?2, ?3)",
-                params![thread.to_string(), seq, sha256],
-            )?;
-        }
+    for (sha256, _) in event.blobs() {
+        tx.execute(
+            "INSERT OR IGNORE INTO event_blobs (thread, seq, blob) VALUES (?1, ?2, ?3)",
+            params![thread.to_string(), seq, sha256],
+        )?;
     }
     Ok(())
 }

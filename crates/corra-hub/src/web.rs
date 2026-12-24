@@ -20,6 +20,10 @@ pub fn csp() -> String {
     policy(include_str!("../../../web/csp.json"))
 }
 
+fn page_csp() -> String {
+    policy(include_str!("../../../web/csp-page.json"))
+}
+
 fn scene_csp() -> String {
     policy(include_str!("../../../web/csp-scene.json"))
 }
@@ -130,8 +134,13 @@ fn serve_file(file: EmbeddedFile, mime: &str, cache: &str) -> Response {
 pub async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let mut res = asset(path);
-    if path == "scene.html" {
-        let policy = HeaderValue::from_str(&scene_csp()).expect("a valid header");
+    let own = match path {
+        "scene.html" => Some(scene_csp()),
+        "page.html" => Some(page_csp()),
+        _ => None,
+    };
+    if let Some(policy) = own {
+        let policy = HeaderValue::from_str(&policy).expect("a valid header");
         res.headers_mut()
             .insert(header::CONTENT_SECURITY_POLICY, policy);
     }

@@ -44,6 +44,7 @@ import { isAgentCall, runningHere, startedThread } from '../lib/agents'
 import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { DownloadCard } from './DownloadCard'
+import { ShownCard } from './ShownCard'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
 import { arrives } from '../lib/arrived'
@@ -294,7 +295,11 @@ export function TurnBlock(props: {
 }
 
 const liftedIn = (es: Entry[], live: boolean) =>
-  es.filter((e) => e.type === 'item' && (e.item.body.type === 'download' || !!startedThread(e.item) || (live && runningHere(e.item))))
+  es.filter(
+    (e) =>
+      e.type === 'item' &&
+      (e.item.body.type === 'download' || e.item.body.type === 'shown' || !!startedThread(e.item) || (live && runningHere(e.item))),
+  )
 
 function FoldCore(props: { thread: string; label: JSX.Element; entries: () => Entry[]; live: boolean; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
@@ -841,6 +846,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       </Match>
       <Match when={b().type === 'download' && (b() as Extract<ItemView['body'], { type: 'download' }>)}>
         {(dl) => <DownloadCard thread={props.thread} item={dl()} cwd={props.cwd} />}
+      </Match>
+      <Match when={b().type === 'shown' && (b() as Extract<ItemView['body'], { type: 'shown' }>)}>
+        {(shown) => <ShownCard item={shown()} />}
       </Match>
       <Match when={b().type === 'user_message' && hubNote((b() as { content: InputPart[] }).content) !== null}>
         <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />

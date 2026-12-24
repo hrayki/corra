@@ -73,12 +73,13 @@ const policy = (file: string): string =>
 export function shelf(themes: () => Packed[]): Plugin {
   const app = policy('csp.json').replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
   const scene = policy('csp-scene.json')
+  const page = policy('csp-page.json')
   return {
     name: 'corra-themes',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const at = new URL(req.url ?? '/', 'http://localhost').pathname
-        res.setHeader('content-security-policy', at === '/scene.html' ? scene : app)
+        res.setHeader('content-security-policy', at === '/scene.html' ? scene : at === '/page.html' ? page : app)
         if (at === '/themes') {
           res.setHeader('content-type', 'application/json')
           res.end(JSON.stringify(themes().map((t) => t.entry)))

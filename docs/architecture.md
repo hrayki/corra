@@ -354,10 +354,11 @@ and runners reject P-256 CA certificate chains.
 
 Beside the harness's own tools, agents get Corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, a workflow run's failed logs and re-running it, issues, merging, and creating a repo, which joins the
-thread's project at once so its machine can push to it), `secret.request`, `access.request`, `files.download`, the
-thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`), `usage.limits`, which reads
-the same limit windows as the sidebar's usage popover for the thread's agent or every agent, and Exa web search tools
-when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which keeps it a day in
+thread's project at once so its machine can push to it), `secret.request`, `access.request`, `files.download`,
+`files.show`, the thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`),
+`usage.limits`, which reads the same limit windows as the sidebar's usage popover for the thread's agent or every agent,
+and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which
+keeps it a day in
 `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
 mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
 it can't check, unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's
@@ -370,6 +371,15 @@ A file an agent shares with `files.download` downloads through the hub. In a bro
 Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
 progress and Cancel on the card. It opens only the kinds of file in its list, never a program or a shortcut, and a file
 already on that computer gets Open and Show in folder instead of Download.
+
+With `files.show` an agent puts a picture (up to 16 MB) or an HTML page (up to 8 MB) into the chat itself. The hub reads
+the file once and keeps it as a blob named by the thread's `shown` item, so it still opens when the machine sleeps or the
+file is gone, and goes when the thread is deleted. A page is hostile input: it runs in an iframe of `page.html` with
+`sandbox="allow-scripts allow-forms"` and the policy in `web/csp-page.json`, which leaves it no origin, no address to load
+from or send to, and no way out of its frame; the app's own policy keeps the frame from leaving the hub. The app fetches
+the HTML and hands it over in a message (`ShownCard.tsx`), so the hub never serves an agent's file as a page. All a page
+can tell the app is its height, capped at 640 px, and that Escape was pressed. A page that takes the keyboard while you
+type elsewhere is stopped. A copy on a computer whose runner is older than `RUNNER_API` 8 holds a download card instead.
 
 ### Access for a while
 

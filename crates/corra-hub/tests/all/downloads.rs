@@ -526,3 +526,63 @@ async fn listing_a_huge_folder_shows_the_first_500_entries_and_counts_the_rest()
     assert_eq!(listed["entries"][499]["name"], "pkg-0499");
     assert_eq!(listed["more_entries"], 700);
 }
+
+#[tokio::test]
+async fn a_page_an_agent_shows_stays_readable_after_its_machine_and_file_are_gone() {
+    let (_dir, hub, base) = served().await;
+    let (t, machine, _token, mut rx) = runner_with_thread(&hub, "pages", false).await;
+    let html = "<h1>Two layouts</h1>";
+    let runner = hub.clone();
+    let reads = tokio::spawn(async move {
+        for path in ["/work/a.html", "/work/huge.html"] {
+            let Some(HubMsg::Request { id, body }) = rx.recv().await else {
+                panic!("the hub hung up");
+            };
+            let RunnerRequest::ReadFile { path: asked, .. } = body else {
+                panic!("asked for something else: {body:?}");
+            };
+            assert_eq!(asked, path);
+            let huge = path.contains("huge");
+            let read = serde_json::json!({ "text": html, "truncated": huge });
+            runner.resolve_pending(machine, id, Ok(read));
+        }
+    });
+    let show = |path: &str| {
+        let input = serde_json::json!({ "path": path, "title": "Layouts" });
+        corra_hub::tools::call(&hub, machine, t.id, "turn-1", "files.show", input)
+    };
+    show("a.html").await.unwrap();
+    let huge = show("huge.html").await.unwrap_err().to_string();
+    assert!(huge.contains("over 8 MB"), "{huge}");
+    let other = show("notes.txt").await.unwrap_err().to_string();
+    assert!(other.contains("files.download"), "{other}");
+    reads.await.unwrap();
+
+    let events = hub.db().events_after(t.id, 0, 50).await.unwrap();
+    let shown: Vec<_> = events
+        .iter()
+        .filter_map(|e| {
+            if let Event::ItemCompleted { item, .. } = &e.event
+                && let ItemBody::Shown { file, title } = &item.body
+            {
+                Some((file.clone(), title.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [(file, title)] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(title.as_deref(), Some("Layouts"));
+    let url = format!("{base}/blob/{}?type=text/html", file.sha256);
+    let stranger = reqwest::get(&url).await.unwrap();
+    assert_eq!(stranger.status(), 401);
+    let kept = hub.event_image(&file.sha256).await.unwrap();
+    assert!(kept.is_some(), "the hub kept no copy");
+    assert_eq!(hub.blob(&file.sha256).await.unwrap(), html.as_bytes());
+
+    hub.db().delete_thread(t.id).await.unwrap();
+    let gone = hub.event_image(&file.sha256).await.unwrap();
+    assert!(gone.is_none(), "a deleted thread's page can still be read");
+}

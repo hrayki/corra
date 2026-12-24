@@ -21,6 +21,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "reminders.cancel",
     "secret.request",
     "files.download",
+    "files.show",
     "files.list",
     "files.fetch",
     "usage.limits",
@@ -196,10 +197,19 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "files.download",
-            "Share a file or folder from this machine as a download button in the thread.",
+            "Share a file or folder from this machine as a download button in the thread, for the user to keep. To let them see a picture or a page, use files.show.",
             json!({
                 "path": { "type": "string", "description": "A file or folder on this machine." },
                 "label": { "type": "string", "description": "A short label for the card." }
+            }),
+            &["path"],
+        ),
+        tool(
+            "files.show",
+            "Show a picture or an HTML page from this machine right in the chat, where the user sees it at once and can open it full screen. Use it when something is easier to see or try than to read: a screenshot, a design, a few versions side by side, a chart, a small tool. A page works: the user can click, type and hover in it. It is one HTML file of up to 8 MB with its styles, scripts and pictures inside (data: URLs), because it can't load anything, open links or reach Corra. It is about 740 px wide in the chat and 340 px on a phone, and as tall as its content up to 640 px; past that it scrolls. <html data-theme> says light or dark. Look at it yourself first. The hub keeps a copy, so after changing the file, show it again.",
+            json!({
+                "path": { "type": "string", "description": "A PNG, JPEG, GIF, WebP, AVIF, SVG or HTML file on this machine." },
+                "title": { "type": "string", "description": "A few words under it, like Checkout, version 2." }
             }),
             &["path"],
         ),
@@ -445,6 +455,9 @@ pub async fn call_routed(
     if action == "files.download" {
         return share_download(hub, machine, &t, turn, &input).await;
     }
+    if action == "files.show" {
+        return show(hub, machine, &t, turn, &input).await;
+    }
     if asks(action) && !p.trusted {
         return merge(hub, &t, &p, turn, action, input, route).await;
     }
@@ -618,6 +631,86 @@ async fn share_download(
         "dir": dir,
         "size": size,
     }))
+}
+
+const PAGE_BYTES: u64 = 8 << 20;
+const PICTURE_BYTES: u64 = 16 << 20;
+
+async fn show(
+    hub: &HubRef,
+    machine: MachineId,
+    t: &Thread,
+    turn: &str,
+    input: &Value,
+) -> Result<Value> {
+    use base64::Engine;
+    let raw = input["path"].as_str().unwrap_or_default().trim();
+    if raw.is_empty() {
+        bail!("path is required");
+    }
+    let lower = raw.to_ascii_lowercase();
+    let (media_type, most) = match crate::files::image_mime(raw) {
+        Some(mime) => (mime, PICTURE_BYTES),
+        None if lower.ends_with(".html") || lower.ends_with(".htm") => ("text/html", PAGE_BYTES),
+        None => bail!("only a picture or an HTML page can be shown; use files.download for {raw}"),
+    };
+    let path = crate::hub::browse::resolve(&t.cwd, raw);
+    let read = hub
+        .runner_request_timeout(
+            machine,
+            corra_proto::runner::RunnerRequest::ReadFile {
+                path: path.clone(),
+                max_bytes: most,
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    if read["truncated"] == true {
+        bail!("{raw} is over {} MB, the most Corra shows", most >> 20);
+    }
+    let bytes = match (read["base64"].as_str(), read["text"].as_str()) {
+        (Some(b64), _) => base64::engine::general_purpose::STANDARD.decode(b64)?,
+        (None, Some(text)) => text.as_bytes().to_vec(),
+        (None, None) => bail!("couldn't read {raw}"),
+    };
+    if bytes.is_empty() {
+        bail!("{raw} is empty");
+    }
+    if media_type == "text/html" && std::str::from_utf8(&bytes).is_err() {
+        bail!("{raw} isn't UTF-8 text");
+    }
+    let turn_id = if turn.is_empty() {
+        hub.db().open_turn(t.id).await?.unwrap_or_default()
+    } else {
+        turn.to_string()
+    };
+    let size = bytes.len() as u64;
+    let sha256 = hub.put_blob(bytes).await?;
+    let name = path.rsplit('/').next().unwrap_or(raw).to_string();
+    let title = input["title"].as_str().map(str::trim);
+    let item = Item {
+        id: format!("shown:{}", new_id()),
+        parent: None,
+        body: ItemBody::Shown {
+            file: Box::new(corra_proto::images::ImageRef {
+                media_type: media_type.into(),
+                sha256,
+                size,
+                name: Some(name),
+                width: None,
+                height: None,
+                path: Some(path),
+                thumb: None,
+            }),
+            title: title.filter(|s| !s.is_empty()).map(String::from),
+        },
+    };
+    let done = Event::ItemCompleted {
+        turn: turn_id,
+        item,
+    };
+    hub.append(t.id, None, now_ms(), done).await?;
+    Ok(json!({ "shown": true }))
 }
 
 async fn store_secret(

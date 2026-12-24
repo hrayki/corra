@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import directives from "../../../web/csp.json" with { type: "json" };
+import pageDirectives from "../../../web/csp-page.json" with { type: "json" };
 import sceneDirectives from "../../../web/csp-scene.json" with { type: "json" };
 
 export const CORRA_APP_SCHEME = "corra-app";
@@ -195,6 +196,11 @@ function shelvedBlob(u: URL, dirs: LocalDirs | null): Response | null {
 
 const THEME_FILE =
   /^\/themes(?:\/[a-z0-9-]+\/[a-z0-9-]+\/[a-zA-Z0-9][\w.-]*)?$/;
+const ownPolicy: Record<string, string[] | undefined> = {
+  "/scene.html": sceneDirectives,
+  "/page.html": pageDirectives,
+};
+
 const THEME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 function themeCopy(dir: string, pathname: string): string {
@@ -402,9 +408,7 @@ export async function handleCorraAppRequest(
     headers: {
       "content-type": asset.contentType,
       "content-security-policy":
-        u.pathname === "/scene.html"
-          ? sceneDirectives.join("; ")
-          : appCsp(opts.activeHubUrl()),
+        ownPolicy[u.pathname]?.join("; ") ?? appCsp(opts.activeHubUrl()),
     },
   });
 }

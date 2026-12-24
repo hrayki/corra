@@ -336,7 +336,8 @@ async fn ws_deflate_and_tail_cap_keep_open_and_reopen_within_wire_budgets() {
                 | ItemBody::TaskResult { .. }
                 | ItemBody::AgentInfo { .. }
                 | ItemBody::Compaction { .. }
-                | ItemBody::Download { .. } => true,
+                | ItemBody::Download { .. }
+                | ItemBody::Shown { .. } => true,
             },
             Event::Session { .. }
             | Event::TurnStarted { .. }

@@ -51,6 +51,7 @@ fn keep_tool_verbatim(name: &str) -> bool {
             | "invoke_subagent"
             | "corra.threads_start"
             | "corra.files_download"
+            | "corra.files_show"
             | "AskUserQuestion"
     )
 }
@@ -149,7 +150,8 @@ fn stub_item_body(body: &mut ItemBody) {
         ItemBody::UserMessage { .. }
         | ItemBody::AgentInfo { .. }
         | ItemBody::Compaction { .. }
-        | ItemBody::Download { .. } => {}
+        | ItemBody::Download { .. }
+        | ItemBody::Shown { .. } => {}
     }
 }
 

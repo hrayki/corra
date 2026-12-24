@@ -390,6 +390,36 @@ impl Event {
         }
     }
 
+    pub(crate) fn shown_as_download(&mut self) {
+        let Event::ItemCompleted { item, .. } = self else {
+            return;
+        };
+        if let ItemBody::Shown { file, title } = &item.body {
+            item.body = ItemBody::Download {
+                path: file.path.clone().unwrap_or_default(),
+                name: file.name.clone().unwrap_or_default(),
+                dir: false,
+                size: Some(file.size),
+                label: title.clone(),
+            };
+        }
+    }
+
+    pub fn blobs(&self) -> Vec<(String, u64)> {
+        let shown = if let Event::ItemCompleted { item, .. } = self
+            && let ItemBody::Shown { file, .. } = &item.body
+        {
+            file.blobs()
+        } else {
+            vec![]
+        };
+        self.images()
+            .into_iter()
+            .flat_map(|i| i.blobs())
+            .chain(shown)
+            .collect()
+    }
+
     pub fn images(&self) -> Vec<&crate::images::ImageRef> {
         self.parts()
             .into_iter()
@@ -418,7 +448,8 @@ impl Event {
             | ItemBody::TaskResult { .. }
             | ItemBody::AgentInfo { .. }
             | ItemBody::Compaction { .. }
-            | ItemBody::Download { .. } => vec![],
+            | ItemBody::Download { .. }
+            | ItemBody::Shown { .. } => vec![],
         }
     }
 
@@ -441,7 +472,8 @@ impl Event {
             | ItemBody::TaskResult { .. }
             | ItemBody::AgentInfo { .. }
             | ItemBody::Compaction { .. }
-            | ItemBody::Download { .. } => vec![],
+            | ItemBody::Download { .. }
+            | ItemBody::Shown { .. } => vec![],
         }
     }
 }
@@ -538,6 +570,12 @@ pub enum ItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         label: Option<String>,
+    },
+    Shown {
+        file: Box<crate::images::ImageRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        title: Option<String>,
     },
 }
 

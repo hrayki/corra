@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Page</title>
+    <script>
+      const inside = (mode) => {
+        const root = document.documentElement
+        const up = parent
+        const tell = up.postMessage.bind(up)
+        const look = (m) => {
+          root.style.colorScheme = m
+          root.dataset.theme = m
+        }
+        look(mode)
+        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) delete window[name]
+        let last = 0
+        const measure = () => {
+          const full = root.scrollHeight
+          const own = Math.ceil(root.getBoundingClientRect().height)
+          const height = full > innerHeight ? full : own
+          if (height === last) return
+          last = height
+          tell({ type: 'height', height }, '*')
+        }
+        const sizes = new ResizeObserver(measure)
+        sizes.observe(root)
+        addEventListener('DOMContentLoaded', () => {
+          sizes.observe(document.body)
+          measure()
+        })
+        addEventListener('load', measure)
+        addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && !e.defaultPrevented) tell({ type: 'escape' }, '*')
+        })
+        addEventListener('message', (e) => {
+          if (e.source === up && e.data?.type === 'mode') look(e.data.mode)
+        })
+      }
+      addEventListener('message', (e) => {
+        if (e.source !== parent || e.data?.type !== 'page') return
+        const { html, mode } = e.data
+        const start = `<!doctype html><script>(${inside})(${JSON.stringify(mode)});document.currentScript.remove()<\/script>`
+        document.open()
+        document.write(start + html)
+        document.close()
+      })
+      parent.postMessage({ type: 'ready' }, '*')
+    </script>
+  </head>
+  <body></body>
+</html>
