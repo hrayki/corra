@@ -90,7 +90,12 @@ fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         cwd: msg["cwd"].as_str().unwrap_or_default().to_string(),
         tools: strings(&msg["tools"]),
         slash_commands: strings(&msg["slash_commands"]),
-        permission_mode: msg["permissionMode"].as_str().map(String::from),
+        permission_mode: msg["permissionMode"].as_str().map(|told| {
+            match st.settings.permission_mode.as_deref() {
+                Some(ours) if super::own_mode(ours) == told => ours.to_string(),
+                _ => told.to_string(),
+            }
+        }),
         models: st.models.clone(),
         efforts: vec![],
         modes: vec![],

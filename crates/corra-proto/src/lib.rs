@@ -25,7 +25,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 7;
+pub const RUNNER_API: u32 = 8;
 
 pub const WORK_API: u32 = 5;
 
@@ -427,7 +427,14 @@ impl HarnessInfo {
                         auto_mode: Some(true),
                         ..mode("auto", "Auto", Reviewed)
                     },
-                    mode("bypassPermissions", "Bypass permissions", Full),
+                    Choice {
+                        hint: Some("Asks only before risky deletes".into()),
+                        ..mode("bypassPermissions", "Bypass permissions", Full)
+                    },
+                    Choice {
+                        hint: Some("Never asks, even before risky deletes".into()),
+                        ..mode(settings::BYPASS_EVERYTHING, "Bypass everything", Full)
+                    },
                 ],
                 default_mode: "default".into(),
                 efforts: ["low", "medium", "high", "xhigh", "max"]

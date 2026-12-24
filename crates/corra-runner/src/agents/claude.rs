@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::runner::AgentLaunch;
+use corra_proto::settings::BYPASS_EVERYTHING;
 use corra_proto::*;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -281,7 +282,7 @@ fn spawn_claude(
     if let Some(e) = &settings.effort {
         cmd.arg("--effort").arg(e);
     }
-    let mode = settings.permission_mode.as_deref().unwrap_or("default");
+    let mode = own_mode(settings.permission_mode.as_deref().unwrap_or("default"));
     cmd.arg("--permission-mode").arg(mode);
     if mode == "bypassPermissions" {
         cmd.arg("--allow-dangerously-skip-permissions");
@@ -509,6 +510,14 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         SessionRef::Fork(_) => String::new(),
     };
     (st, session)
+}
+
+fn own_mode(mode: &str) -> &str {
+    if mode == BYPASS_EVERYTHING {
+        "bypassPermissions"
+    } else {
+        mode
+    }
 }
 
 fn refused_mode(mode: Option<&str>) -> Option<String> {

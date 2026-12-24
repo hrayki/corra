@@ -36,8 +36,9 @@
   isn't paired, Desktop pairs it. Its config remembers each hub it paired with or found paired, so a computer removed in
   Settings › Machines stays unpaired; a failed attempt is tried again at the next launch. Everything Desktop offers the
   app is one typed contract, `desktop/src/shared/bridge.ts`, which its main process, preload and the app all check
-  against. It also handles multi-hub switching, the system tray, pop-out thread windows and signed self-updates. On
-  Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`): the palette from `colors.toml` in
+  against. It checks spelling with the English dictionaries it ships, never one Electron would fetch from Google, so in
+  another language nothing is checked. It also handles multi-hub switching, the system tray, pop-out thread windows and
+  signed self-updates. On Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`): the palette from `colors.toml` in
   `~/.local/state/omarchy/current/theme/` (Omarchy 3's `~/.config/omarchy/current/theme/` when that's missing), the
   monospace font from `fc-match monospace` and the corner radius from `hyprctl`. It watches those folders and
   fontconfig's and Hyprland's, and sends a changed theme to every window; `web/src/lib/omarchy.ts` turns the palette
@@ -359,8 +360,9 @@ the same limit windows as the sidebar's usage popover for the thread's agent or 
 when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which keeps it a day in
 `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
 mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
-it can't check. On a machine Corra made, the runner allows it, so nothing asks there; on a paired computer it asks,
-unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's environment. A
+it can't check, unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's
+environment. Bypass everything (`bypassEverything`) is Corra's own: Claude Code runs in Bypass permissions, and the
+runner allows those deletes itself. A runner older than `RUNNER_API` 8 gets Bypass permissions instead. A
 thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to
 pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
 

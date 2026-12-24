@@ -1,4 +1,5 @@
 use anyhow::Result;
+use corra_proto::settings::BYPASS_EVERYTHING;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -83,12 +84,16 @@ fn deletes_unasked(ctx: &SessionCtx, st: &State, tool: &str, reason: &Value) -> 
             None => std::env::var(SKIP_EVEN_MORE).is_ok_and(|v| set(&v)),
         }
     };
-    st.settings.permission_mode.as_deref() == Some("bypassPermissions")
+    let unasked = match st.settings.permission_mode.as_deref() {
+        Some(BYPASS_EVERYTHING) => true,
+        Some("bypassPermissions") => asked_for(),
+        _ => false,
+    };
+    unasked
         && matches!(tool, "Bash" | "Monitor")
         && reason
             .as_str()
             .is_some_and(|r| r.to_lowercase().contains("dangerous rm operation"))
-        && (ctx.managed || asked_for())
 }
 
 async fn answer(proc: &mut Proc, request: &str, body: Value) -> Result<()> {

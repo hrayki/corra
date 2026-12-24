@@ -19,7 +19,7 @@ pub(super) async fn apply_settings(
         changed.model = s.model.clone();
     }
     if s.permission_mode.is_some() && s.permission_mode != st.settings.permission_mode {
-        proc.control(json!({ "subtype": "set_permission_mode", "mode": s.permission_mode }))
+        proc.control(json!({ "subtype": "set_permission_mode", "mode": s.permission_mode.as_deref().map(super::own_mode) }))
             .await?;
         changed.permission_mode = s.permission_mode.clone();
     }

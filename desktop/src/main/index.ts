@@ -21,6 +21,7 @@ import {
 } from "./runner.ts";
 import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
 import { setHubAuthToken, type LocalDirs } from "./protocol.ts";
+import { placeDictionaries } from "./spelling.ts";
 import { DesktopTray } from "./tray.ts";
 import {
   DesktopUpdater,
@@ -37,6 +38,13 @@ registerCorraAppScheme();
 const gotLock = app.requestSingleInstanceLock({ argv: process.argv });
 if (!gotLock) {
   app.quit();
+}
+
+try {
+  const bundled = path.join(app.getAppPath(), "dictionaries");
+  placeDictionaries(bundled, app.getPath("userData"));
+} catch (e) {
+  console.warn("couldn't put the spelling dictionaries in place", e);
 }
 
 const config = new ConfigStore();

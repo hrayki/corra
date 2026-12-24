@@ -1185,7 +1185,8 @@ impl RunnerConn {
         self.ready
     }
 
-    pub(super) fn send(&self, msg: HubMsg) -> Result<()> {
+    pub(super) fn send(&self, mut msg: HubMsg) -> Result<()> {
+        msg.fit_runner(self.api);
         if msg.since() > self.api {
             if !self.ready {
                 bail!(NoAnswer::Gone);

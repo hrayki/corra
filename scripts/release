@@ -47,6 +47,20 @@ web() {
   [[ -f web/dist/index.html ]] || (cd web && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
 }
 
+dictionaries() {
+  local to=$1 zip sum version
+  local electron=desktop/node_modules/electron
+  version=$(node -p "require('./$electron/package.json').version")
+  sum=$(node -p "require('./$electron/checksums.json')['hunspell_dictionaries.zip']")
+  zip=$(mktemp)
+  curl -fsSL --retry 3 -o "$zip" \
+    "https://github.com/electron/electron/releases/download/v$version/hunspell_dictionaries.zip"
+  echo "$sum  $zip" | sha256sum -c - >/dev/null
+  mkdir -p "$to"
+  unzip -q "$zip" 'en-*.bdic' LICENSE -d "$to"
+  rm "$zip"
+}
+
 desktop() {
   local out=$1 stage
   web
@@ -60,6 +74,7 @@ desktop() {
   cp desktop/dist/preload/index.cjs "$stage/dist/preload/index.cjs"
   cp -R web/dist/. "$stage/web/"
   cp -R desktop/node_modules/electron/dist/. "$stage/electron/"
+  dictionaries "$stage/dictionaries"
   version > "$stage/VERSION"
   cat > "$stage/package.json" <<'EOF'
 {

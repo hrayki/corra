@@ -2038,3 +2038,37 @@ async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
     let hub = migrate(dir.path()).await;
     assert!(hub.approval(&id).await.is_none());
 }
+
+#[tokio::test]
+async fn threads_that_never_asked_in_the_cloud_still_dont_after_bypass_was_split() {
+    let dir = fixture_of("corra-v71.db");
+    let old = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let bypass = r#"{"model":"opus","permission_mode":"bypassPermissions"}"#;
+    old.execute("UPDATE threads SET settings = ?1", [bypass])
+        .unwrap();
+    let paired: Vec<String> = old
+        .prepare("SELECT t.id FROM threads t JOIN machines m ON m.id = t.machine WHERE m.provider = 'existing'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    drop(old);
+    let hub = migrate(dir.path()).await;
+    let threads = hub.db().threads().await.unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for t in threads {
+        let cloud = t.agent == AgentKind::Claude && !paired.contains(&t.id.to_string());
+        let mode = if cloud {
+            "bypassEverything"
+        } else {
+            "bypassPermissions"
+        };
+        assert_eq!(t.settings.permission_mode.as_deref(), Some(mode), "{t:?}");
+        seen.insert((t.agent.as_str(), cloud));
+    }
+    assert!(
+        seen.contains(&("claude", true)) && seen.contains(&("claude", false)),
+        "{seen:?}"
+    );
+}

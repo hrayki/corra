@@ -55,11 +55,12 @@ Each permission mode has an access level: what it lets the agent do without aski
 - **Workspace**: edits files and runs commands in a sandbox that can write only the workspace; asks to go outside it.
 - **Reviewed**: a model approves or refuses what would otherwise ask.
 - **Unchecked**: runs commands without asking and without a sandbox.
-- **Full**: never asks.
+- **Full**: never asks. Claude Code's Bypass permissions still asks before an `rm` it can't check; its Bypass everything
+  doesn't.
 
-| Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full               |
-| ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------ |
-| Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions |
+| Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full                                  |
+| ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------------------------- |
+| Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
 | Antigravity | **Default**, Plan | Accept edits |                  |                 |                 | Bypass permissions |
 | Codex       | Read-only, Plan   |              | Workspace access | **Auto review** |                 | Full access        |
 | OpenCode    |                   |              |                  |                 | **Build**, Plan | Bypass permissions |

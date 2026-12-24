@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::settings::BYPASS_EVERYTHING;
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
     MachineId, MachineInfo, Project, ProjectId, RequestResponse, SharedSession, StartSpec, Thread,
@@ -603,6 +604,19 @@ pub enum RunnerUpdateReply {
 }
 
 impl HubMsg {
+    pub fn fit_runner(&mut self, api: u32) {
+        let settings = if let HubMsg::Prompt { spec, .. } = self {
+            &mut spec.settings
+        } else if let HubMsg::Settings { settings, .. } = self {
+            settings
+        } else {
+            return;
+        };
+        if api < 8 && settings.permission_mode.as_deref() == Some(BYPASS_EVERYTHING) {
+            settings.permission_mode = Some("bypassPermissions".into());
+        }
+    }
+
     pub fn since(&self) -> u32 {
         match self {
             HubMsg::TunnelOpen { .. }
@@ -676,6 +690,26 @@ impl RunnerRequest {
 mod tests {
     use super::*;
     use crate::{AgentAvailability, AgentUpdate};
+
+    #[test]
+    fn an_older_runner_gets_the_bypass_mode_it_knows() {
+        for (api, mode, told) in [
+            (7, "bypassEverything", "bypassPermissions"),
+            (8, "bypassEverything", "bypassEverything"),
+            (7, "plan", "plan"),
+        ] {
+            let mut msg = HubMsg::Settings {
+                thread: crate::new_id(),
+                settings: AgentSettings {
+                    permission_mode: Some(mode.into()),
+                    ..Default::default()
+                },
+            };
+            msg.fit_runner(api);
+            let sent = serde_json::to_value(&msg).unwrap();
+            assert_eq!(sent["settings"]["permission_mode"], told, "{api} {mode}");
+        }
+    }
 
     #[test]
     fn an_older_hub_and_stored_machine_info_still_read() {

@@ -184,6 +184,7 @@ const MIGRATIONS: &[Migration] = &[
     merge_bases,
     access_grants,
     nothing_lost_on_the_way,
+    bypass_everything_in_the_cloud,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2302,6 +2303,34 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
     )?;
+    Ok(())
+}
+
+fn bypass_everything_in_the_cloud(tx: &Transaction) -> Result<()> {
+    let threads: Vec<String> = tx
+        .prepare(
+            "SELECT t.id FROM threads t JOIN projects p ON p.id = t.project
+               LEFT JOIN machines m ON m.id = t.machine
+              WHERE t.agent = 'claude' AND json_valid(t.settings)
+                AND json_extract(t.settings, '$.permission_mode') = 'bypassPermissions'
+                AND COALESCE(m.provider, p.provider) <> 'existing'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    for id in threads {
+        n += 1;
+        tx.execute(
+            "UPDATE threads SET settings = json_set(settings, '$.permission_mode', 'bypassEverything')
+              WHERE id = ?1",
+            [&id],
+        )?;
+        tx.execute(
+            "INSERT INTO changes(kind, id, n) VALUES ('thread', ?1, ?2)
+             ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+            params![id, n],
+        )?;
+    }
     Ok(())
 }
 

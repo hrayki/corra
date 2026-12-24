@@ -9,6 +9,8 @@ import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { Machine } from '../proto/Machine'
 import { Menu } from './menus'
 
+const BYPASS = new Set(['bypassPermissions', 'bypassEverything'])
+
 const quiet =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-9'
 
@@ -46,7 +48,7 @@ export function SettingsPickers(props: {
       <Menu
         label="Permissions"
         side="top"
-        class={`${st().mode.id === 'bypassPermissions' ? bypass : quiet} shrink-0`}
+        class={`${BYPASS.has(st().mode.id) ? bypass : quiet} shrink-0`}
         items={st().modes.map((m) => ({
           label: m.name,
           detail: m.hint,
@@ -54,7 +56,7 @@ export function SettingsPickers(props: {
           onSelect: () => props.onChange({ permission_mode: m.id }),
         }))}
       >
-        <Show when={st().mode.id === 'bypassPermissions'}>
+        <Show when={BYPASS.has(st().mode.id)}>
           <ShieldOff size={12} class="shrink-0" />
         </Show>
         <span class="max-md:hidden">{st().mode.name}</span>

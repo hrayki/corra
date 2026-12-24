@@ -17,6 +17,8 @@ pub enum Access {
     Full,
 }
 
+pub const BYPASS_EVERYTHING: &str = "bypassEverything";
+
 pub const EFFORTS: [&str; 8] = [
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];

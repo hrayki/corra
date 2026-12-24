@@ -671,25 +671,24 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
 }
 
 #[tokio::test]
-async fn bypass_permissions_deletes_without_asking_only_where_that_is_allowed() {
+async fn only_bypass_everything_makes_risky_deletes_without_asking() {
     let rm =
         "Dangerous rm operation on statically-unresolvable target: command substitution output";
     let rule = "Permission rule Bash(git push:*) requires confirmation for this command.";
     let skip = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
-    for (managed, mode, var, reason, asks) in [
-        (true, "bypassPermissions", None, rm, false),
-        (true, "bypassPermissions", Some("0"), rm, false),
-        (true, "bypassPermissions", None, rule, true),
-        (true, "acceptEdits", None, rm, true),
-        (false, "bypassPermissions", Some("0"), rm, true),
-        (false, "bypassPermissions", Some("1"), rm, false),
+    for (mode, var, reason, asks) in [
+        ("bypassEverything", None, rm, false),
+        ("bypassEverything", Some("0"), rm, false),
+        ("bypassEverything", None, rule, true),
+        ("acceptEdits", None, rm, true),
+        ("bypassPermissions", Some("0"), rm, true),
+        ("bypassPermissions", Some("1"), rm, false),
     ] {
-        let case = format!("{managed} {mode} {var:?} {reason}");
+        let case = format!("{mode} {var:?} {reason}");
         let (out_tx, mut out) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let mut ctx = super::tests::session(cmd_rx);
         ctx.out = super::session::Out::new(out_tx);
-        ctx.managed = managed;
         ctx.spec.agent = AgentKind::Claude;
         ctx.spec.settings.permission_mode = Some(mode.into());
         ctx.spec

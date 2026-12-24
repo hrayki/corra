@@ -21,6 +21,7 @@ import {
   type LocalDirs,
 } from "./protocol.ts";
 import { send } from "./ipc.ts";
+import { checkSpellingOffline } from "./spelling.ts";
 import { zoomAfter, zoomFactor } from "./zoom.ts";
 
 export function registerCorraAppScheme(): void {
@@ -139,6 +140,7 @@ export class WindowManager {
     if (this.registeredPartitions.has(partition)) return;
     this.registeredPartitions.add(partition);
     const ses = session.fromPartition(partition);
+    checkSpellingOffline(ses, app.getPath("userData"));
     ses.on("will-download", (_e, item) => this.onDownload(item));
     ses.protocol.handle(CORRA_APP_SCHEME, (req) =>
       handleCorraAppRequest(req, {
