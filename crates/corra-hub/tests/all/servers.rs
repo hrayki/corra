@@ -97,9 +97,15 @@ async fn hear(ws: &mut Ws) -> HubToServer {
 }
 
 async fn work(ws: &mut Ws) -> (u64, ServerWork) {
-    match hear(ws).await {
-        HubToServer::Work { id, work } => (id, work),
-        HubToServer::Welcome { .. } => panic!("welcomed twice"),
+    loop {
+        match hear(ws).await {
+            HubToServer::Work {
+                id,
+                work: ServerWork::Prepare { .. },
+            } => answer(ws, id, Ok("")).await,
+            HubToServer::Work { id, work } => return (id, work),
+            HubToServer::Welcome { .. } => panic!("welcomed twice"),
+        }
     }
 }
 
@@ -263,14 +269,19 @@ type Orders = Arc<Mutex<Vec<Value>>>;
 async fn cloud() -> (String, Orders, Arc<Mutex<Vec<String>>>) {
     let orders = Orders::default();
     let deleted = Arc::new(Mutex::new(vec![]));
-    let gone = deleted.clone();
+    let (gone, keys) = (deleted.clone(), deleted.clone());
     let app = Router::new()
         .route("/regions", get(|| async { Json(json!({ "regions": [{ "slug": "ams3", "name": "Amsterdam 3", "available": true }] })) }))
         .route("/sizes", get(|| async { Json(json!({ "sizes": [
             { "slug": "s-1vcpu-1gb", "vcpus": 1, "memory": 1024, "disk": 25, "price_monthly": 6.0, "available": true, "regions": ["ams3"] },
             { "slug": "s-4vcpu-8gb", "vcpus": 4, "memory": 8192, "disk": 160, "price_monthly": 48.0, "available": true, "regions": ["ams3"] },
         ] })) }))
-        .route("/account/keys", get(|| async { Json(json!({ "ssh_keys": [{ "id": 7 }] })) }))
+        .route("/account/keys", get(|| async { Json(json!({ "ssh_keys": [] })) })
+            .post(|Json(k): Json<Value>| async move {
+                assert!(k["public_key"].as_str().unwrap().starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5"));
+                Json(json!({ "ssh_key": { "id": 7 } }))
+            }))
+        .route("/account/keys/{id}", delete(move |Path(id): Path<String>| async move { keys.lock().unwrap().push(format!("key {id}")); }))
         .route("/droplets", post(|State(o): State<Orders>, Json(b): Json<Value>| async move {
             o.lock().unwrap().push(b);
             Json(json!({ "droplet": { "id": 4242 } }))
@@ -323,6 +334,6 @@ async fn a_rented_server_joins_by_itself_and_is_given_back_when_removed() {
     assert_eq!(now[0].name, "My Box");
 
     hub.remove_server(rented.id).await.unwrap();
-    assert_eq!(*deleted.lock().unwrap(), ["4242"]);
+    assert_eq!(*deleted.lock().unwrap(), ["key 7", "4242"]);
     assert!(hub.servers().await.is_empty());
 }

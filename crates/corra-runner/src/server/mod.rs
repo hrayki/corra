@@ -215,12 +215,33 @@ fn forget() -> Result<()> {
 type Tx = mpsc::UnboundedSender<ServerToHub>;
 
 #[derive(Clone, Default)]
-struct Turns(Arc<Mutex<HashMap<MachineId, Arc<tokio::sync::Mutex<()>>>>>);
+struct Turns {
+    machines: Arc<Mutex<HashMap<MachineId, Arc<tokio::sync::Mutex<()>>>>>,
+    working: Arc<()>,
+}
 
 impl Turns {
-    fn of(&self, machine: MachineId) -> Arc<tokio::sync::Mutex<()>> {
-        self.0.lock().unwrap().entry(machine).or_default().clone()
+    fn idle(&self) -> bool {
+        Arc::strong_count(&self.working) == 1
     }
+
+    fn of(&self, machine: MachineId) -> Arc<tokio::sync::Mutex<()>> {
+        self.machines
+            .lock()
+            .unwrap()
+            .entry(machine)
+            .or_default()
+            .clone()
+    }
+}
+
+async fn prepare(base: &corra_proto::BaseSystem) -> Result<String> {
+    let file = std::env::temp_dir().join(format!("corra-base-{}.sh", corra_proto::new_id()));
+    write_private(&file, base.script.as_bytes())?;
+    let path = file.to_string_lossy().into_owned();
+    let built = done(&["base", &base.key, &path], "").await;
+    std::fs::remove_file(&file)?;
+    built.context("the base system couldn't be prepared")
 }
 
 async fn make(
@@ -238,13 +259,8 @@ async fn make(
             tracing::debug!("the hub went away while a machine was made");
         }
     };
-    let file = std::env::temp_dir().join(format!("corra-base-{machine}.sh"));
-    write_private(&file, base.script.as_bytes())?;
-    let path = file.to_string_lossy().into_owned();
     tell("Preparing the base system. The first machine on a server takes about 2 minutes…");
-    let built = done(&["base", &base.key, &path], "").await;
-    std::fs::remove_file(&file)?;
-    built.context("the base system couldn't be prepared")?;
+    prepare(base).await?;
     tell("Making the machine…");
     done(&["make", &machine.to_string(), &base.key, hostname], "").await
 }
@@ -256,6 +272,7 @@ async fn work(work: ServerWork, turns: &Turns, tx: &Tx) -> Result<String> {
         | ServerWork::Pause { machine }
         | ServerWork::Delete { machine }
         | ServerWork::State { machine } => *machine,
+        ServerWork::Prepare { base } => return prepare(base).await,
         ServerWork::Leave => {
             done(&["remove"], "").await?;
             return Ok(String::new());
@@ -273,37 +290,33 @@ async fn work(work: ServerWork, turns: &Turns, tx: &Tx) -> Result<String> {
         ServerWork::Pause { .. } => done(&["pause", &id], "").await,
         ServerWork::Delete { .. } => done(&["delete", &id], "").await,
         ServerWork::State { .. } => done(&["show", &id], "").await,
-        ServerWork::Leave => Ok(String::new()),
+        ServerWork::Prepare { .. } | ServerWork::Leave => Ok(String::new()),
     }
 }
 
-async fn take(
-    msg: HubToServer,
-    hub: &str,
-    token: &str,
-    build: Option<&str>,
-    turns: &Turns,
-    tx: &Tx,
-) -> Result<()> {
-    match msg {
-        HubToServer::Welcome { runner } => {
-            let Some(want) = runner.filter(|r| Some(r.as_str()) != build) else {
-                return Ok(());
-            };
-            match crate::update::fetch(hub, token, &want).await {
-                Ok(next) => Err(crate::update::switch(next)),
-                Err(e) => {
-                    tracing::warn!(
-                        "couldn't update to the hub's version, so this one goes on: {e:#}"
-                    );
-                    Ok(())
-                }
-            }
+async fn update(hub: &str, token: &str, want: &str) -> Result<()> {
+    match crate::update::fetch(hub, token, want).await {
+        Ok(next) => Err(crate::update::switch(next)),
+        Err(e) => {
+            tracing::warn!("couldn't update to the hub's version, so this one goes on: {e:#}");
+            Ok(())
         }
+    }
+}
+
+fn take(msg: HubToServer, build: Option<&str>, turns: &Turns, tx: &Tx) -> Option<String> {
+    match msg {
+        HubToServer::Welcome { runner } => runner.filter(|r| Some(r.as_str()) != build),
         HubToServer::Work { id, work: asked } => {
-            let (turns, tx) = (turns.clone(), tx.clone());
+            let (machines, tx) = (turns.machines.clone(), tx.clone());
             let leaving = asked == ServerWork::Leave;
+            let working = turns.working.clone();
             tokio::spawn(async move {
+                let _working = working;
+                let turns = Turns {
+                    machines,
+                    working: Arc::default(),
+                };
                 let answer = match work(asked, &turns, &tx).await {
                     Ok(out) => ServerToHub::Done {
                         id,
@@ -326,7 +339,7 @@ async fn take(
                     }
                 }
             });
-            Ok(())
+            None
         }
     }
 }
@@ -367,13 +380,19 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
     let mut repair = tokio::time::interval(REPAIR_EVERY);
     let mut news = tokio::time::interval(FACTS_EVERY);
     news.reset();
+    let mut newer: Option<String> = None;
     loop {
+        if turns.idle()
+            && let Some(want) = newer.take()
+        {
+            update(hub, token, &want).await?;
+        }
         tokio::select! {
             msg = tokio::time::timeout(SILENT_FOR, stream.next()) => {
                 let msg = msg.map_err(|_| anyhow!("the hub went silent"))?;
                 match msg {
                     Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                        Ok(msg) => take(msg, hub, token, build, turns, &tx).await?,
+                        Ok(msg) => newer = take(msg, build, turns, &tx).or(newer),
                         Err(e) => tracing::warn!("couldn't read a message from the hub: {e}"),
                     },
                     Some(Ok(Message::Close(_))) | None => bail!("the hub closed the connection"),

@@ -136,6 +136,11 @@ async fn serve(hub: HubRef, server: ServerId, socket: WebSocket) -> Result<()> {
         .await?;
     let (conn, mut rx) = hub.server_connected(server, facts).await;
     tracing::info!(%server, "server connected");
+    let preparing = hub.clone();
+    tokio::spawn(async move {
+        preparing.find_stopped_machines(server).await;
+        preparing.prepare_server(server).await;
+    });
     let mut ping = tokio::time::interval(PING_EVERY);
     let ended: Result<()> = async {
         loop {

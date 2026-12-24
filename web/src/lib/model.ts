@@ -2,6 +2,7 @@ import type { AccessCard } from '../proto/AccessCard'
 import type { AgentChoices } from '../proto/AgentChoices'
 import type { AgentAccount } from '../proto/AgentAccount'
 import type { AgentKind } from '../proto/AgentKind'
+import type { Server } from '../proto/Server'
 import type { AgentPick } from '../proto/AgentPick'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { BackgroundWork } from '../proto/BackgroundWork'
@@ -86,6 +87,7 @@ export type State = {
   harnesses: HarnessInfo[]
   logins: AgentKind[]
   accounts: AgentAccount[]
+  servers: Server[]
   choices: AgentChoices[]
   phone: PhoneStatus | null
   pending: Record<string, Pending[]>
@@ -126,6 +128,7 @@ export function initialState(): State {
     harnesses: [],
     logins: [],
     accounts: [],
+    servers: [],
     choices: [],
     phone: null,
     pending: {},
@@ -323,6 +326,7 @@ export function reduce(s: State, m: StateMessage) {
       if (m.harnesses?.length) s.harnesses = m.harnesses
       s.logins = m.logins ?? []
       s.accounts = m.accounts ?? []
+      s.servers = m.servers ?? []
       if (m.choices?.length) s.choices = m.choices
       if (m.phone !== undefined) s.phone = m.phone
       return
@@ -360,6 +364,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'picks':
       setPicks(s, m.picks)
+      return
+    case 'servers':
+      s.servers = m.servers
       return
     case 'accounts':
       s.accounts = m.accounts

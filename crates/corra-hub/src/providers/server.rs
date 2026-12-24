@@ -141,7 +141,7 @@ impl Provider for Servers {
                 Credential {
                     name: rent::DIGITALOCEAN_KEY,
                     label: "DigitalOcean key",
-                    hint: "Only to rent servers from here. Needs to read and write Droplets, and read regions, sizes, tags and SSH keys.",
+                    hint: "Only to rent servers from here. Needs to read and write Droplets, tags and SSH keys, and to read regions and sizes.",
                     optional: true,
                     check: None,
                 },

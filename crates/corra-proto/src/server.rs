@@ -99,6 +99,9 @@ pub struct BaseSystem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum ServerWork {
+    Prepare {
+        base: BaseSystem,
+    },
     Make {
         machine: MachineId,
         hostname: String,

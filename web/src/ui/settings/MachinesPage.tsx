@@ -20,6 +20,7 @@ import { href } from '../../lib/route'
 import { replaceRoute, route } from '../../lib/nav'
 import { useAction } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
+import { Servers } from './Servers'
 import { LinkBtn, code, counted, listed, panelText, wholeNumber, withCurrent } from './shared'
 
 type Entry =
@@ -74,6 +75,7 @@ export function MachinesPage() {
         </Card>
         <Problem text={error()} />
       </section>
+      <Servers />
       <Show when={hubConnected() && state.settings}>{(settings) => <Running settings={settings()} />}</Show>
     </Page>
   )
@@ -104,6 +106,10 @@ function where(e: Entry): string {
   if (m && goneMachine(m)) return `From ${m.provider}, no longer in Corra`
   const provider = m?.provider ?? (e.kind === 'project' ? e.project.provider : '')
   if (paired(provider)) return 'Your computer'
+  if (provider === 'server') {
+    const kind = m?.kind ?? (e.kind === 'project' ? e.project.kind : undefined)
+    return `On ${state.servers.find((s) => s.id === kind)?.name ?? 'a removed server'}`
+  }
   const size = m ? sizeLabel(m.size) : e.kind === 'project' ? sizeLabel(e.project.size) : undefined
   const until = m?.ephemeral && m.expires_at ? `until ${clock(m.expires_at)}` : ''
   return [providerLabel(provider), size, until].filter(Boolean).join(' · ')

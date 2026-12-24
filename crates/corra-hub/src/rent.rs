@@ -143,42 +143,76 @@ impl Host {
         Ok(offers)
     }
 
+    fn keys_path(self) -> &'static str {
+        match self {
+            Host::Digitalocean => "/account/keys",
+            Host::Hetzner => "/ssh_keys",
+        }
+    }
+
+    async fn saved_keys(self, hub: &Hub) -> Result<Vec<Value>> {
+        let path = format!("{}?per_page=50", self.keys_path());
+        let saved = self.call(hub, Method::GET, &path, None).await?;
+        Ok(list(&saved, "ssh_keys")
+            .iter()
+            .map(|k| k["id"].clone())
+            .collect())
+    }
+
+    async fn placeholder_key(self, hub: &Hub) -> Result<Value> {
+        let body = json!({ "name": "corra-placeholder", "public_key": key_nobody_holds() });
+        let made = self
+            .call(hub, Method::POST, self.keys_path(), Some(body))
+            .await?;
+        Ok(made["ssh_key"]["id"].clone())
+    }
+
     pub async fn rent(self, hub: &Hub, order: &Order) -> Result<String> {
-        let made = match self {
-            Host::Digitalocean => {
-                let keys = self
-                    .call(hub, Method::GET, "/account/keys?per_page=200", None)
-                    .await
-                    .unwrap_or_default();
-                let keys: Vec<&Value> = list(&keys, "ssh_keys").iter().map(|k| &k["id"]).collect();
-                let body = json!({
-                    "name": order.name, "region": order.region, "size": order.plan,
-                    "image": "debian-13-x64", "user_data": order.boot, "tags": [TAG],
-                    "ssh_keys": keys, "monitoring": false,
-                });
-                self.call(hub, Method::POST, "/droplets", Some(body))
-                    .await?["droplet"]["id"]
-                    .clone()
-            }
-            Host::Hetzner => {
-                let keys = self
-                    .call(hub, Method::GET, "/ssh_keys?per_page=50", None)
-                    .await
-                    .unwrap_or_default();
-                let keys: Vec<&Value> = list(&keys, "ssh_keys").iter().map(|k| &k["id"]).collect();
-                let body = json!({
-                    "name": order.name, "location": order.region, "server_type": order.plan,
-                    "image": "debian-13", "user_data": order.boot, "labels": { TAG: "server" },
-                    "ssh_keys": keys,
-                });
-                self.call(hub, Method::POST, "/servers", Some(body)).await?["server"]["id"].clone()
-            }
+        let mut keys = self.saved_keys(hub).await?;
+        let placeholder = match keys.is_empty() {
+            true => Some(self.placeholder_key(hub).await?),
+            false => None,
         };
-        match made {
+        keys.extend(placeholder.clone());
+        let made = self.order(hub, order, keys).await;
+        if let Some(id) = placeholder {
+            let path = format!("{}/{id}", self.keys_path());
+            if let Err(e) = self.call(hub, Method::DELETE, &path, None).await {
+                tracing::warn!(
+                    "couldn't delete the placeholder SSH key at {}: {e:#}",
+                    self.label()
+                );
+            }
+        }
+        match made? {
             Value::Number(n) => Ok(n.to_string()),
             Value::String(s) if !s.is_empty() => Ok(s),
             other => bail!("{} made a server without an id: {other}", self.label()),
         }
+    }
+
+    async fn order(self, hub: &Hub, order: &Order, keys: Vec<Value>) -> Result<Value> {
+        let (path, body, made) = match self {
+            Host::Digitalocean => (
+                "/droplets",
+                json!({
+                    "name": order.name, "region": order.region, "size": order.plan,
+                    "image": "debian-13-x64", "user_data": order.boot, "tags": [TAG],
+                    "ssh_keys": keys,
+                }),
+                "droplet",
+            ),
+            Host::Hetzner => (
+                "/servers",
+                json!({
+                    "name": order.name, "location": order.region, "server_type": order.plan,
+                    "image": "debian-13", "user_data": order.boot, "labels": { TAG: "server" },
+                    "ssh_keys": keys,
+                }),
+                "server",
+            ),
+        };
+        Ok(self.call(hub, Method::POST, path, Some(body)).await?[made]["id"].clone())
     }
 
     pub async fn give_back(self, hub: &Hub, id: &str) -> Result<()> {
@@ -195,6 +229,20 @@ impl Host {
             Err(e) => Err(e),
         }
     }
+}
+
+fn key_nobody_holds() -> String {
+    use base64::Engine;
+    use rand::RngExt;
+    let mut point = [0u8; 32];
+    rand::rng().fill(&mut point);
+    let mut blob = vec![];
+    for part in [b"ssh-ed25519".as_slice(), &point] {
+        blob.extend((part.len() as u32).to_be_bytes());
+        blob.extend(part);
+    }
+    let text = base64::engine::general_purpose::STANDARD.encode(blob);
+    format!("ssh-ed25519 {text} corra-placeholder")
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {

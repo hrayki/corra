@@ -16,6 +16,8 @@ use crate::rent::{Host, Order};
 const CODE_FOR: Duration = Duration::from_secs(1800);
 const JOINS_IN_MS: i64 = 15 * 60 * 1000;
 const NAME_MAX: usize = 60;
+const PREPARES_IN: Duration = Duration::from_secs(1200);
+const STATE_IN: Duration = Duration::from_secs(60);
 const LEAVES_IN: Duration = Duration::from_secs(300);
 
 struct Code {
@@ -366,6 +368,52 @@ impl Hub {
         }
     }
 
+    async fn machines_on(&self, server: ServerId) -> Result<Vec<Machine>> {
+        let (kind, mine) = (server.to_string(), format!("{server}/"));
+        let mut out = vec![];
+        for m in self.db.machines().await? {
+            if m.provider != SERVER_PROVIDER || m.status == MachineStatus::Destroyed {
+                continue;
+            }
+            let placed = self.db.machine_provider_ref(m.id).await?;
+            if m.kind.as_deref() == Some(&kind) || placed.is_some_and(|r| r.starts_with(&mine)) {
+                out.push(m);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn find_stopped_machines(self: &Arc<Self>, server: ServerId) {
+        let machines = self.machines_on(server).await.unwrap_or_else(|e| {
+            tracing::warn!(%server, "couldn't read a server's machines: {e:#}");
+            vec![]
+        });
+        for m in machines {
+            let up = matches!(m.status, MachineStatus::Connected | MachineStatus::Offline);
+            if !up || self.runner_connected(m.id) {
+                continue;
+            }
+            let state = ServerWork::State { machine: m.id };
+            match self.server_work(server, state, STATE_IN).await {
+                Ok(state) if state == "STOPPED" => {
+                    crate::lifecycle::lost(self, &m).await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(machine = %m.name, "couldn't ask a server about a machine: {e:#}");
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn prepare_server(&self, server: ServerId) {
+        let base = crate::providers::server::base_system();
+        let work = ServerWork::Prepare { base };
+        if let Err(e) = self.server_work(server, work, PREPARES_IN).await {
+            tracing::warn!(%server, "couldn't prepare a server ahead of its first machine: {e:#}");
+        }
+    }
+
     pub async fn rename_server(&self, server: ServerId, name: &str) -> Result<()> {
         let name = named(name)?;
         let changed = self
@@ -477,22 +525,10 @@ impl Hub {
         let Some(Row { server, rental }) = self.server_row(id).await? else {
             bail!("no such server");
         };
-        let mine = format!("{id}/");
-        let mut machines = vec![];
-        for m in self.db.machines().await? {
-            if m.provider == SERVER_PROVIDER
-                && m.status != MachineStatus::Destroyed
-                && (m.kind.as_deref() == Some(&id.to_string())
-                    || self
-                        .db
-                        .machine_provider_ref(m.id)
-                        .await?
-                        .is_some_and(|r| r.starts_with(&mine)))
-            {
-                if self.busy_machine(m.id).await {
-                    bail!("an agent is working on {}; stop it first", server.name);
-                }
-                machines.push(m.id);
+        let machines = self.machines_on(id).await?;
+        for m in &machines {
+            if self.busy_machine(m.id).await {
+                bail!("an agent is working on {}; stop it first", server.name);
             }
         }
         match (&server.rented, rental) {
@@ -511,8 +547,8 @@ impl Hub {
         }
         self.forget_server(id).await?;
         for m in machines {
-            if let Err(e) = crate::lifecycle::delete_machine(self, m).await {
-                tracing::warn!(machine = %m, "couldn't mark a removed server's machine as gone: {e:#}");
+            if let Err(e) = crate::lifecycle::delete_machine(self, m.id).await {
+                tracing::warn!(machine = %m.name, "couldn't mark a removed server's machine as gone: {e:#}");
             }
         }
         self.refresh_servers().await;

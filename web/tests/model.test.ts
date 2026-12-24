@@ -80,6 +80,7 @@ const snapshot = (projects: Project[], machines: Machine[], threads: Thread[], l
   harnesses: [],
   logins: [],
   accounts: [],
+  servers: [],
   choices: [],
 })
 
@@ -457,7 +458,16 @@ test('losing the hub keeps the order, the settled threads and the settings the a
     machines: [machine('m', 'connected'), machine('laptop', 'connected')],
   }
   const picks = [{ agent: 'claude' as const, model: 'opus' }]
-  reduce(s, { ...base, threads: [...threads, settled], providers: [], picks, logins: ['claude'], accounts: [], local: local(true) })
+  reduce(s, {
+    ...base,
+    threads: [...threads, settled],
+    providers: [],
+    picks,
+    logins: ['claude'],
+    accounts: [],
+    servers: [],
+    local: local(true),
+  })
   reduce(s, { t: 'sent', thread: 'cloud', at: 7 })
   reduce(s, {
     ...base,
@@ -466,13 +476,14 @@ test('losing the hub keeps the order, the settled threads and the settings the a
     picks: [],
     logins: [],
     accounts: [],
+    servers: [],
     local: local(false),
   })
   assert.deepEqual(Object.keys(s.threads).sort(), ['cloud', 'here', 'old'])
   assert.equal(s.threads.here!.title, 'renamed here')
   assert.deepEqual([s.sent.cloud, s.picks.claude?.model, s.logins], [7, 'opus', ['claude']])
   assert.equal(s.local.hubConnected, false)
-  reduce(s, { ...base, threads, providers: [], picks, logins: ['claude'], accounts: [], local: local(true) })
+  reduce(s, { ...base, threads, providers: [], picks, logins: ['claude'], accounts: [], servers: [], local: local(true) })
   assert.deepEqual(Object.keys(s.threads).sort(), ['cloud', 'here'])
   assert.equal(s.sent.cloud, 7, 'the order jumped while the hub sent it again')
 })

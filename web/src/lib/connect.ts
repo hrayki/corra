@@ -7,7 +7,7 @@ import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCac
 import { Conn, deviceQuery, type ConnSocket } from './conn'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
-import { noteChatgptPush } from './hub'
+import { noteChatgptPush, refreshCatalogState } from './hub'
 import { chooseConnection, RunnerPipeSocket } from './runner'
 import { localActive, setState, state } from './state'
 import { useConn } from './transport'
@@ -68,6 +68,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'settings':
     case 'picks':
     case 'accounts':
+    case 'servers':
     case 'logins':
     case 'choices':
     case 'usage':
@@ -105,6 +106,7 @@ function scheduleSnapshotSave(immediate = false) {
         harnesses: state.harnesses,
         logins: state.logins,
         accounts: state.accounts,
+        servers: state.servers,
         choices: state.choices,
       })
       void saveCachedSnapshot(scope, {
@@ -127,6 +129,8 @@ function registerAssetSw() {
   }, SW_REGISTER_MS)
 }
 
+const serverPlaces = () => JSON.stringify(state.servers.filter((s) => s.joined).map((s) => [s.id, s.name]))
+
 function flushQueued() {
   flushScheduled = false
   if (!queuedMsgs.length) return
@@ -136,6 +140,7 @@ function flushQueued() {
   let hubChanged = false
   const online = state.local.hubConnected
   const removed: string[] = []
+  const places = serverPlaces()
   setState(
     produce((s) => {
       for (const { m } of batch) {
@@ -146,6 +151,7 @@ function flushQueued() {
       }
     }),
   )
+  if (!hubSnap && serverPlaces() !== places) void refreshCatalogState()
   for (const id of removed) dropThreadCache(id)
   if (hubSnap && state.connection === 'runner-linked' && state.local.hubConnected !== online) resubscribe(() => true)
   if (hubSnap && activeScope) {

@@ -255,10 +255,13 @@ async fn server(action: ServerCmd) -> Result<()> {
     {
         eprintln!("a TLS provider was already installed");
     }
+    let usual = match &action {
+        ServerCmd::Run => "corra_runner=info",
+        ServerCmd::Join { .. } | ServerCmd::Leave => "corra_runner=error",
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "corra_runner=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| usual.into()),
         )
         .init();
     match action {
