@@ -153,6 +153,7 @@ export class WindowManager {
   }
 
   private configureSecurity(win: BrowserWindow): void {
+    win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (isAllowedExternalUrl(url)) {
         void shell.openExternal(url);

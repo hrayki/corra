@@ -4,7 +4,36 @@
     <meta charset="UTF-8" />
     <title>Page</title>
     <script>
-      const inside = (mode) => {
+      const noFrames = () => {
+        const { apply } = Reflect
+        const all = Document.prototype.querySelectorAll
+        const within = DocumentFragment.prototype.querySelectorAll
+        const length = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length').get
+        const remove = Element.prototype.remove
+        const observe = MutationObserver.prototype.observe
+        const attach = Element.prototype.attachShadow
+        const observer = MutationObserver
+        const sweep = (root, find) => {
+          const found = apply(find, root, ['iframe, frame, object, embed, fencedframe'])
+          const n = apply(length, found, [])
+          for (let i = 0; i < n; i++) apply(remove, found[i], [])
+        }
+        const watch = (root, find) => {
+          const o = new observer(() => sweep(root, find))
+          apply(observe, o, [root, { childList: true, subtree: true }])
+        }
+        watch(document, all)
+        const attachShadow = function (init) {
+          const root = apply(attach, this, [{ mode: init.mode, delegatesFocus: init.delegatesFocus, slotAssignment: init.slotAssignment }])
+          watch(root, within)
+          return root
+        }
+        Object.defineProperty(Element.prototype, 'attachShadow', { value: attachShadow })
+        for (const owner of [Document, Document.prototype, Element.prototype, ShadowRoot.prototype])
+          for (const name of Object.getOwnPropertyNames(owner)) if (/HTMLUnsafe$/.test(name)) delete owner[name]
+        for (const name of ['open', 'write', 'writeln']) delete Document.prototype[name]
+      }
+      const inside = (mode, noFrames) => {
         const root = document.documentElement
         const up = parent
         const tell = up.postMessage.bind(up)
@@ -14,6 +43,7 @@
         }
         look(mode)
         for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) delete window[name]
+        noFrames()
         let last = 0
         const measure = () => {
           const full = root.scrollHeight
@@ -40,9 +70,9 @@
       addEventListener('message', (e) => {
         if (e.source !== parent || e.data?.type !== 'page') return
         const { html, mode } = e.data
-        const start = `<!doctype html><script>(${inside})(${JSON.stringify(mode)});document.currentScript.remove()<\/script>`
+        const start = `<!doctype html><script>(${inside})(${JSON.stringify(mode)}, ${noFrames});document.currentScript.remove()<\/script>`
         document.open()
-        document.write(start + html)
+        document.write(start + html.replace(/shadowrootmode/gi, 'data-shadow'))
         document.close()
       })
       parent.postMessage({ type: 'ready' }, '*')

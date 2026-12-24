@@ -196,6 +196,9 @@ scene(({ canvas, files, mode, layer, still, move }) => {
 | `event(name, box)` | on `typed`, `sent`, `reply`, `step`, `done`, `failed` and `waiting`, with the box of what caused it when there is one |
 | `calm()` | before each picture; return `true` to be drawn 30 times a second instead of 60 |
 
+When the browser drops a scene's drawing, as it does when the graphics driver resets, or a scene throws, the app starts it
+again from the beginning, up to four times in a row with longer waits between. After that it goes on without the scene.
+
 A surface's `kind` is its `data-ui`, or `request` for an approval. Both layers share one clock, so what `now` moves
 lines up between them. A scene is drawn 15 times a second while the window isn't in use, not at all while its tab is
 hidden, and at a lower resolution when it can't keep up.

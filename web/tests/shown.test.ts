@@ -101,6 +101,34 @@ test('a hostile page reaches nothing outside itself and leaves the keyboard alon
   })
 })
 
+test('a page can have no frame inside it, where WebRTC would be back and reach out', async () => {
+  const child = 'const f = () => Object.assign(document.createElement(`iframe`), { srcdoc: `<p>in</p>` });'
+  const ways = {
+    'in its HTML': '<iframe srcdoc="<p>in</p>"></iframe>',
+    'in a shadow root in its HTML': '<div><template shadowrootmode="closed"><iframe srcdoc="<p>in</p>"></iframe></template></div>',
+    'made by a script': `<script>${child} document.body.append(f())</script>`,
+    'in a closed shadow root': `<div id="h"></div><script>${child} h.attachShadow({ mode: 'closed' }).append(f())</script>`,
+    'in a cloned shadow root': `<div id="h"></div><script>${child} h.attachShadow({ mode: 'open', clonable: true }).append(f()); document.body.append(h.cloneNode(true))</script>`,
+    'after breaking what removes it': `<script>${child}
+      Object.defineProperty(NodeList.prototype, 'length', { get: () => 0 })
+      Element.prototype.remove = MutationObserver.prototype.observe = Reflect.apply = () => {}
+      document.body.append(f())</script>`,
+  }
+  for (const [way, html] of Object.entries(ways)) {
+    await withPage(
+      `<body>${html}<p id="end">end</p><script>onload = () => { end.textContent = 'loaded' }</script></body>`,
+      async (page) => {
+        const inside: string[] = []
+        page.on('framenavigated', (f) => f.parentFrame()?.parentFrame() && inside.push(f.url()))
+        await page.frameLocator('iframe').getByText('loaded').waitFor()
+        const deeper = page.frames().filter((f) => f.parentFrame()?.parentFrame())
+        assert.deepEqual([inside, deeper.length], [[], 0], way)
+        assert.equal(await page.frames()[1]!.evaluate(() => typeof RTCPeerConnection), 'undefined', way)
+      },
+    )
+  }
+})
+
 test('a page that is clicked while the message box has the keyboard goes on running', async () => {
   await withPage('<input id="name" /><button onclick="document.getElementById(`name`).focus()">Edit</button>', async (page) => {
     await page.getByLabel('Message').fill('a draft')

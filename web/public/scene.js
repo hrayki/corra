@@ -62,6 +62,7 @@ function stage() {
       canvas.width = Math.max(1, Math.round(size.width * ratio))
       canvas.height = Math.max(1, Math.round(size.height * ratio))
       if (!make) throw new Error('the scene never called scene()')
+      for (const lost of ['webglcontextlost', 'contextlost']) canvas.addEventListener(lost, () => self.postMessage({ type: 'lost' }))
       shown =
         make({ canvas, width: size.width, height: size.height, ratio, mode: m.mode, layer: m.layer, files: m.files, still, move }) ?? {}
     },
@@ -102,12 +103,16 @@ function start(m) {
   old.replaceWith(canvas)
   const url = URL.createObjectURL(new Blob([`(${stage})();\n`, m.code], { type: 'text/javascript' }))
   worker = new Worker(url)
-  worker.onerror = (e) => {
-    worker.terminate()
-    canvas.remove()
-    parent.postMessage({ type: 'failed', message: e.message }, '*')
+  const mine = worker
+  const stop = (message) => {
+    if (worker !== mine) return
+    mine.terminate()
+    worker = undefined
+    canvas.replaceWith(document.createElement('canvas'))
+    parent.postMessage({ type: 'failed', message }, '*')
   }
-  worker.onmessage = (e) => parent.postMessage(e.data, '*')
+  worker.onerror = (e) => stop(e.message)
+  worker.onmessage = (e) => (e.data.type === 'lost' ? stop('the browser dropped its drawing') : parent.postMessage(e.data, '*'))
   worker.postMessage({ type: 'hidden', on: document.hidden })
   const drawn = canvas.transferControlToOffscreen()
   const moved = Object.values(m.files).filter((f) => f instanceof ArrayBuffer || f instanceof ImageBitmap)

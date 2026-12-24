@@ -373,13 +373,16 @@ progress and Cancel on the card. It opens only the kinds of file in its list, ne
 already on that computer gets Open and Show in folder instead of Download.
 
 With `files.show` an agent puts a picture (up to 16 MB) or an HTML page (up to 8 MB) into the chat itself. The hub reads
-the file once and keeps it as a blob named by the thread's `shown` item, so it still opens when the machine sleeps or the
-file is gone, and goes when the thread is deleted. A page is hostile input: it runs in an iframe of `page.html` with
-`sandbox="allow-scripts allow-forms"` and the policy in `web/csp-page.json`, which leaves it no origin, no address to load
-from or send to, and no way out of its frame; the app's own policy keeps the frame from leaving the hub. The app fetches
-the HTML and hands it over in a message (`ShownCard.tsx`), so the hub never serves an agent's file as a page. All a page
-can tell the app is its height, capped at 640 px, and that Escape was pressed. A page that takes the keyboard while you
-type elsewhere is stopped. A copy on a computer whose runner is older than `RUNNER_API` 8 holds a download card instead.
+the file once and keeps it as a blob named by the thread's `shown` item, so it still opens when the machine sleeps or
+the file is gone, and goes when the thread is deleted. A page is hostile input: it runs in an iframe of `page.html` with
+`sandbox="allow-scripts allow-forms"` and the policy in `web/csp-page.json`, which leaves it no origin, no address to
+load from or send to, and no way out of its frame. No policy covers WebRTC, so `page.html` takes it away before the page
+runs and removes every frame made inside the page, where it would be back; Desktop turns it off as well. Safari still
+opens empty connections for `preconnect` links. The app's own policy keeps the frame from leaving the hub. The app
+fetches the HTML and hands it over in a message (`ShownCard.tsx`), so the hub never serves an agent's file as a page.
+All a page can tell the app is its height, capped at 640 px, and that Escape was pressed. A page that takes the keyboard
+while you type elsewhere is stopped. A copy on a computer whose runner is older than `RUNNER_API` 8 holds a download
+card instead.
 
 ### Access for a while
 

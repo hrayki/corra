@@ -472,9 +472,48 @@ test("a scene that never stops leaves the app running, and one that breaks doesn
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     assert.equal(await page.locator('[data-ui="composer"] textarea').inputValue(), 'still here')
   })
-  await inTheme('broken', async (page) => {
-    await page.locator('iframe').waitFor({ state: 'detached' })
-    assert.equal(await wears(page), 'broken')
+  await inTheme(
+    'broken',
+    async (page) => {
+      while (await page.locator('iframe').count()) {
+        await page.clock.runFor(30_000)
+        await page.evaluate(() => fetch('/themes'))
+      }
+      assert.equal(await wears(page), 'broken')
+    },
+    (page) => page.clock.install(),
+  )
+})
+
+test('a scene whose drawing the browser drops is drawn again', async () => {
+  shelved = [
+    ...shelved,
+    hostile(
+      'dropped',
+      "[data-ui='composer'] { translate: 0 calc(var(--scene-y) * 1px) }",
+      `scene(({ canvas, move }) => {
+        const gl = canvas.getContext('webgl2')
+        const id = new Promise((done) => (self.found = done))
+        let frames = 0
+        return {
+          surfaces: (list) => self.found(list.find((s) => s.kind === 'composer')?.id),
+          frame() {
+            if (++frames === 3) id.then((i) => { move(i, { y: Math.random() * 20 + 1 }); gl.getExtension('WEBGL_lose_context').loseContext() })
+          },
+        }
+      })`,
+    ),
+  ]
+  await inTheme('dropped', async (page) => {
+    const nudge = () => page.locator('[data-ui="composer"]').evaluate((el) => el.style.getPropertyValue('--scene-y'))
+    const first = await (
+      await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-ui="composer"]')?.style.getPropertyValue('--scene-y'))
+    ).jsonValue()
+    await page.waitForFunction(
+      (was) => document.querySelector<HTMLElement>('[data-ui="composer"]')!.style.getPropertyValue('--scene-y') !== was,
+      first,
+    )
+    assert.notEqual(await nudge(), first)
   })
 })
 

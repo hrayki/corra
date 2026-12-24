@@ -98,7 +98,7 @@ function wear(t: Theme, m: ThemeMode, styled: CSSStyleSheet | undefined) {
 async function apply(): Promise<void> {
   const mine = ++turn
   const list = themes()
-  const wanted = list.find((x) => x.id === picked())
+  const wanted = list.find((x) => x.id === picked()) ?? (current().id === picked() ? current() : undefined)
   const t = wanted ?? (omarchy() ? list.find((x) => x.id === OMARCHY)! : CORRA)
   const c = choice()
   const m = t.modes.length === 1 ? t.modes[0] : c === 'auto' ? (media.matches ? 'dark' : 'light') : c

@@ -7,6 +7,8 @@ import { themeFile, type Theme } from '../themes'
 const zero = performance.timeOrigin + performance.now()
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 const SETTLES = 400
+const AGAIN_AFTER = [500, 2000, 8000, 30_000]
+const RAN_WELL = 60_000
 
 async function sceneFile(t: Theme, name: string): Promise<string | ArrayBuffer | ImageBitmap> {
   const res = await fetch(themeFile(t, name))
@@ -59,18 +61,30 @@ function Frame(props: { theme: Theme; layer: 'back' | 'front' }) {
 
   const heard = (e: MessageEvent) => {
     if (e.source !== el.contentWindow) return
-    if (e.data?.type === 'ready') void start().catch(fail)
+    if (e.data?.type === 'ready') run()
     if (e.data?.type === 'failed') fail(e.data.message)
     if (e.data?.type === 'move') moveSurface(e.data.id, e.data.by)
   }
+  let tries = 0
+  let began = 0
+  let again: ReturnType<typeof setTimeout> | undefined
+  const run = () => {
+    began = performance.now()
+    void start().catch(fail)
+  }
   const fail = (e: unknown) => {
+    if (performance.now() - began > RAN_WELL) tries = 0
+    const wait = AGAIN_AFTER[tries++]
     console.warn(`the ${props.theme.name} theme's scene stopped`, e)
-    setBroken(true)
+    clearTimeout(again)
+    if (wait === undefined) setBroken(true)
+    else again = setTimeout(run, wait)
   }
 
   addEventListener('message', heard)
   onCleanup(() => {
     removeEventListener('message', heard)
+    clearTimeout(again)
     frames.delete(el)
   })
   if (props.layer === 'back') follow()
