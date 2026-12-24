@@ -1,18 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use corra_proto::NoticeLevel;
-use tokio::process::Command;
 
 use super::super::SessionCtx;
 use super::super::updates::{
-    NPM_WAIT, PART, Places, RUN_WAIT, Release, discard, expose, installed_version, npm_latest,
-    parse_version, point, prune_dirs,
+    MAX_DOWNLOAD, PART, Places, RUN_WAIT, Release, discard, expose, fetch_checked,
+    installed_version, npm_download, npm_latest, point, prune_dirs, unpack_tree,
 };
 
 pub const PACKAGE: &str = "@openai/codex";
-
-pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex yourself with `npm install -g @openai/codex`.";
 
 pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_CODEX_BIN") {
@@ -25,11 +22,19 @@ pub fn installed() -> Option<PathBuf> {
     super::super::on_path("codex")
 }
 
+fn platform() -> Result<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Ok(("linux-x64", "x86_64-unknown-linux-musl")),
+        ("linux", "aarch64") => Ok(("linux-arm64", "aarch64-unknown-linux-musl")),
+        (os, arch) => bail!("Codex has no build for {os} on {arch}"),
+    }
+}
+
 pub async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
-    Ok(Release {
-        version: npm_latest(client, places, PACKAGE).await?,
-        download: None,
-    })
+    let version = npm_latest(client, places, PACKAGE).await?;
+    let build = format!("{version}-{}", platform()?.0);
+    let download = Some(npm_download(client, places, PACKAGE, &build).await?);
+    Ok(Release { version, download })
 }
 
 pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
@@ -37,14 +42,13 @@ pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
         return Ok(p);
     }
     let places = Places::here(false);
-    let version = latest(&super::super::updates::client(), &places)
-        .await?
-        .version;
+    let client = super::super::updates::client();
+    let release = latest(&client, &places).await?;
     ctx.out.notice(
         NoticeLevel::Info,
-        format!("Installing Codex {version} on this machine."),
+        format!("Installing Codex {} on this machine.", release.version),
     );
-    install_missing(&places, &version).await
+    install_missing(&client, &places, &release).await
 }
 
 pub async fn ensure() -> Result<PathBuf> {
@@ -52,86 +56,53 @@ pub async fn ensure() -> Result<PathBuf> {
         return Ok(p);
     }
     let places = Places::here(false);
-    let version = latest(&super::super::updates::client(), &places)
-        .await?
-        .version;
-    install_missing(&places, &version).await
+    let client = super::super::updates::client();
+    let release = latest(&client, &places).await?;
+    install_missing(&client, &places, &release).await
 }
 
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn update(places: &Places, version: &str) -> Result<String> {
+pub async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
     let _one = INSTALL.lock().await;
-    put(places, version).await
+    put(client, places, rel).await
 }
 
-async fn install_missing(places: &Places, version: &str) -> Result<PathBuf> {
+async fn install_missing(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &Release,
+) -> Result<PathBuf> {
     let _one = INSTALL.lock().await;
     if !places.codex_bin().is_file() {
-        put(places, version).await?;
+        put(client, places, rel).await?;
     }
     Ok(places.codex_bin())
 }
 
-fn last_line(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .unwrap_or_default()
-        .chars()
-        .take(300)
-        .collect()
-}
-
-async fn put(places: &Places, version: &str) -> Result<String> {
-    if parse_version(version).as_deref() != Some(version) {
-        bail!("Codex's release didn't name a version");
-    }
-    let npm = crate::agents::on_path("npm").ok_or_else(|| anyhow!(NO_NPM))?;
+async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let Some(d) = &rel.download else {
+        bail!("the Codex release has no download");
+    };
+    let version = rel.version.as_str();
     let root = places.codex_root();
     tokio::fs::create_dir_all(&root).await?;
+    let archive = root.join(format!("codex.tgz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &d.url, &archive, MAX_DOWNLOAD, &d.sha512).await?;
     let part = root.join(format!("{version}.{PART}"));
-    if let Err(e) = tokio::fs::remove_dir_all(&part).await
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::debug!("couldn't remove {}: {e}", part.display());
+    if part.exists() {
+        tokio::fs::remove_dir_all(&part).await?;
     }
-    let mut cmd = Command::new(npm);
-    cmd.arg("install")
-        .arg("--prefix")
-        .arg(&part)
-        .args(["--no-audit", "--no-fund", "--omit=dev", "--loglevel=error"])
-        .arg(format!("{PACKAGE}@{version}"))
-        .env_remove("CORRA_TOKEN")
-        .env_remove("CORRA_TOKEN_FILE")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let ran = tokio::time::timeout(NPM_WAIT, cmd.output()).await;
-    let fail = |e: anyhow::Error| {
-        discard(std::fs::remove_dir_all(&part), &part);
-        Err(e)
-    };
-    let out = match ran {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return fail(anyhow!("couldn't run npm: {e}")),
-        Err(_) => return fail(anyhow!("npm took over 30 minutes")),
-    };
-    if !out.status.success() {
-        return fail(anyhow!(
-            "npm couldn't install Codex: {}",
-            last_line(&out.stderr)
-        ));
-    }
-    let bin = part.join("node_modules/.bin/codex");
+    let inside = Path::new("package/vendor").join(platform()?.1);
+    unpack_tree(&archive, inside, &part, "Codex").await?;
+    let bin = part.join("bin/codex");
     let reported = tokio::task::spawn_blocking(move || installed_version(&bin, RUN_WAIT))
         .await
         .ok()
         .flatten();
     let Some(reported) = reported else {
-        return fail(anyhow!("the new Codex doesn't run on this machine"));
+        discard(std::fs::remove_dir_all(&part), &part);
+        bail!("the new Codex doesn't run on this machine");
     };
     let dest = root.join(version);
     if dest.exists() {
@@ -140,11 +111,7 @@ async fn put(places: &Places, version: &str) -> Result<String> {
     tokio::fs::rename(&part, &dest).await?;
     let before = std::fs::read_link(places.codex_current()).ok();
     point(&places.codex_current(), Path::new(version))?;
-    expose(
-        places,
-        "codex",
-        &places.codex_current().join("node_modules/.bin/codex"),
-    );
+    expose(places, "codex", &places.codex_bin());
     let mut keep = vec![PathBuf::from(version)];
     keep.extend(before);
     prune_dirs(&root, &keep);

@@ -17,7 +17,7 @@ use super::SessionCtx;
 use super::acp::login::Login;
 use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
-    Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
+    Download, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
 use super::{Brought, Listed, Titled, Wanted};
 use corra_proto::reply::FoundSession;
@@ -117,8 +117,12 @@ impl Harness for Antigravity {
         Box::pin(fetch_usage())
     }
 
-    fn owns(&self, places: &Places, found: &Found) -> bool {
-        owns(places, found)
+    fn ours(&self, places: &Places, bin: &Path) -> bool {
+        bin == places.agy_bin()
+    }
+
+    fn pin(&self) -> &'static str {
+        "CORRA_AGY_BIN"
     }
 
     fn latest<'a>(
@@ -957,12 +961,6 @@ fn go_duration_ms(s: &str) -> Option<i64> {
 }
 
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn owns(places: &Places, found: &Found) -> bool {
-    found
-        .bin(AgentKind::Antigravity)
-        .is_some_and(|p| *p == places.agy_bin())
-}
 
 async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
     let arch = match std::env::consts::ARCH {

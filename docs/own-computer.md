@@ -9,8 +9,8 @@ open no ports.
 - The released `corra-runner` runs on Linux x64 only.
 - The computer must reach your hub's address and, if the hub keeps its data in a bucket, the bucket's endpoint.
 - It needs `git`, and systemd to keep the runner going in the background.
-- Install Claude Code and sign in to it yourself if you want to use it here. Corra installs Codex, OpenCode and
-  Antigravity when a thread first needs them. Codex needs Node and npm.
+- You don't need any agent installed. Corra downloads its own copy of each from its maker when a thread first needs it.
+  All four take up to about 2 GB.
 
 Agents can reach whatever your user can, including SSH keys and saved logins. To keep your own files out of reach, log
 in as a separate Linux user and do every step below as that user.
@@ -72,7 +72,11 @@ In use, you'll also notice:
   refs.
 - **The hub keeps your threads.** It stores each thread's messages and the agent's session files.
 - **The runner updates itself** from the hub, once nothing has used it for two minutes.
-- **Corra updates only the agents it installed.** Yours change only when you press **Update** for them in Corra.
+- **Corra runs its own copies of the agents.** It keeps them up to date by itself. If you had an agent before, Corra uses
+  yours until its own copy has arrived, within the hour. It never changes yours, and both share the same sign-in,
+  settings and sessions.
+- **You sign in to Claude Code from Corra** if it isn't signed in here: the thread shows a link and takes the code. That's
+  Claude Code's own sign-in, and its login stays on this computer.
 
 Your agents' own settings files stay as they are. The hub's shared rules and agent settings, and a project's rules and
 env vars, still reach every thread Corra runs here.

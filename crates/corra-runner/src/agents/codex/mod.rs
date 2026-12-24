@@ -17,7 +17,7 @@ use corra_proto::{AgentKind, valid_session_id};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use super::updates::{Found, Places, Release};
+use super::updates::{Places, Release};
 use super::{Brought, Env, Harness, Listed, SessionCtx, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
@@ -92,10 +92,15 @@ impl Harness for Codex {
         Box::pin(listed::choices(launch, tokens))
     }
 
-    fn owns(&self, places: &Places, found: &Found) -> bool {
-        found
-            .bin(AgentKind::Codex)
-            .is_some_and(|p| *p == places.codex_bin())
+    fn ours(&self, places: &Places, bin: &Path) -> bool {
+        let root = places.codex_root();
+        bin.starts_with(&root)
+            || std::fs::canonicalize(bin)
+                .is_ok_and(|b| std::fs::canonicalize(&root).is_ok_and(|r| b.starts_with(r)))
+    }
+
+    fn pin(&self) -> &'static str {
+        "CORRA_CODEX_BIN"
     }
 
     fn latest<'a>(
@@ -108,11 +113,11 @@ impl Harness for Codex {
 
     fn update<'a>(
         &'a self,
-        _client: &'a reqwest::Client,
+        client: &'a reqwest::Client,
         places: &'a Places,
         release: &'a Release,
     ) -> BoxFuture<'a, Result<String>> {
-        Box::pin(install::update(places, &release.version))
+        Box::pin(install::update(client, places, release))
     }
 
     fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {

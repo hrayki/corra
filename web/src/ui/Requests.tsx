@@ -276,8 +276,8 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               return (
                 <SignInForm
                   title={`Sign in to ${String(x.input?.agent ?? 'the agent')} on this machine`}
-                  detail="Sign in with Google, then paste the code the page shows you, or the address it lands on."
-                  link="Open Google sign-in"
+                  detail="Sign in on that page, then paste the code it shows you, or the address it lands on."
+                  link="Open the sign-in page"
                   note="The code goes straight to this machine and isn't kept in the conversation."
                   url={String(x.input?.url ?? '')}
                   disabled={sending()}

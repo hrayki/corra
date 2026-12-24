@@ -5,16 +5,16 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 ## Harnesses
 
 - **Claude Code**: supported. The runner drives it through its stream-json interface, which isn't documented, so a
-  Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`.
+  Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`, or on a paired computer
+  that keeps its own logins, with the login Claude Code has there, which a thread can start itself.
 - **Antigravity** (`agy`): supported, through `agy`'s Agent Client Protocol server. Each machine signs in with Google
   through `agy`'s own login, or uses `gemini.api_key`. The runner starts `agy` without a display, so its sign-in never
   waits on `agy`'s own onboarding page; the link and the code go through the app. Google's terms (section 6, changed
   November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
   outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
 
-- **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner installs
-  `@openai/codex` with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm.
-  It uses the ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else
+- **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner downloads
+  Codex's build for the machine from npm into `~/.corra/codex/` the first time a thread needs it. It uses the ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else
   `codex.access_token`, else `openai.api_key`, or on a paired computer that keeps its own logins, the login Codex saved
   there. Codex can't take a message sent now while it compacts or before it has named its turn. The runner holds the
   message and sends it ahead of the hub's queue once Codex can take it, as a turn of its own if the turn has ended.
@@ -26,10 +26,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
   logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models.
 
-The runner keeps Antigravity, Codex and OpenCode up to date when it installed them itself, under `~/.corra/`, and Claude
-Code on machines the hub made. One you installed yourself is used instead and left alone; the project page says when
-it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so they
-work in the machine's terminal.
+The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
+project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates
+in [architecture.md](architecture.md).
 
 Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
 own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`. Claude

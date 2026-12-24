@@ -1,21 +1,34 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use corra_proto::AgentKind;
 use serde_json::Value;
 
+use crate::agents::Harness;
 use crate::agents::updates::{
-    Found, PART, Places, Release, fetch_checked, musl, parse_version, point, prune, try_binary,
+    PART, Places, Release, client, fetch_checked, musl, parse_version, point, prune, try_binary,
 };
 
 const IMAGE_CLAUDE: &str = "/usr/local/bin/claude";
 
-pub(super) fn owns(places: &Places, found: &Found) -> bool {
-    places.managed
-        && !found.pinned(AgentKind::Claude)
-        && found
-            .bin(AgentKind::Claude)
-            .is_none_or(|p| *p == places.claude_launcher() || p == Path::new(IMAGE_CLAUDE))
+pub(super) fn ours(places: &Places, bin: &Path) -> bool {
+    bin == places.claude_launcher() || (places.managed && bin == Path::new(IMAGE_CLAUDE))
+}
+
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn install(places: &Places, say: impl FnOnce(String)) -> Result<()> {
+    let missing = || super::Claude.installed().is_none() && !super::Claude.pinned();
+    if !missing() {
+        return Ok(());
+    }
+    let _one = INSTALL.lock().await;
+    if !missing() {
+        return Ok(());
+    }
+    let client = client();
+    let version = latest(&client, places).await?.version;
+    say(format!("Installing Claude Code {version} on this machine."));
+    update(&client, places, &version).await.map(drop)
 }
 
 pub(super) async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {

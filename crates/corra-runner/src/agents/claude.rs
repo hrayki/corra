@@ -13,7 +13,7 @@ use super::Harness;
 use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
-use super::updates::{Found, Places, Release};
+use super::updates::{Places, Release};
 use super::{Brought, Listed, Titled, Wanted};
 use super::{Message, SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
@@ -25,6 +25,7 @@ mod install;
 mod limits;
 mod listed;
 mod proxy;
+mod sign_in;
 mod stream;
 mod system;
 mod title;
@@ -53,8 +54,8 @@ impl Harness for Claude {
         Some(PathBuf::from(claude_bin())).filter(|b| b.is_absolute() && b.is_file())
     }
 
-    fn pinned(&self) -> bool {
-        std::env::var_os("CORRA_CLAUDE_BIN").is_some()
+    fn pin(&self) -> &'static str {
+        "CORRA_CLAUDE_BIN"
     }
 
     fn session_base(&self, cwd: &Path) -> PathBuf {
@@ -83,6 +84,20 @@ impl Harness for Claude {
         )
     }
 
+    fn signs_in_here(&self) -> bool {
+        true
+    }
+
+    fn sign_in(
+        &'static self,
+        launch: AgentLaunch,
+    ) -> BoxFuture<'static, Result<Option<(super::acp::login::Login, String)>>> {
+        Box::pin(async move {
+            install::install(&Places::here(false), drop).await?;
+            sign_in::start(&launch.env).await.map(Some)
+        })
+    }
+
     fn title(
         &'static self,
         prompt: String,
@@ -104,8 +119,12 @@ impl Harness for Claude {
         Box::pin(async { bail!("Claude usage updates automatically during turns") })
     }
 
-    fn owns(&self, places: &Places, found: &Found) -> bool {
-        install::owns(places, found)
+    fn ours(&self, places: &Places, bin: &Path) -> bool {
+        install::ours(places, bin)
+    }
+
+    fn on_every_machine(&self) -> bool {
+        true
     }
 
     fn latest<'a>(
@@ -334,6 +353,10 @@ fn claude_bin() -> String {
     if let Ok(b) = std::env::var("CORRA_CLAUDE_BIN") {
         return b;
     }
+    let own = Places::here(false).claude_launcher();
+    if own.is_file() {
+        return own.to_string_lossy().to_string();
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     for dir in path.split(':').filter(|d| !d.is_empty()) {
         let c = std::path::Path::new(dir).join("claude");
@@ -448,6 +471,7 @@ struct State {
     commands: u32,
     agents: HashMap<String, AgentMeta>,
     compaction: Option<Compacting>,
+    signed_out: bool,
 }
 
 fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
@@ -499,6 +523,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         commands: 0,
         agents: HashMap::new(),
         compaction: None,
+        signed_out: false,
     };
     let session = match (&ctx.spec.resume_session, &ctx.spec.fork_of) {
         (Some(id), _) => SessionRef::Resume(id.clone()),
@@ -554,6 +579,12 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
         }
         return Ok(());
     }
+    let places = Places::here(ctx.managed);
+    install::install(&places, |text| ctx.out.notice(NoticeLevel::Info, text)).await?;
+    let held = match sign_in::first(ctx, &mut st).await? {
+        sign_in::Ready::Go(held) => held,
+        sign_in::Ready::GaveUp => return Ok(()),
+    };
     let has_custom_base = ctx
         .spec
         .agent_env
@@ -572,7 +603,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
         }
     };
     let mut proc = spawn_claude(ctx, &st.settings, &session, proxy.as_ref().map(|p| p.url()))?;
-    let res = talk(ctx, &mut st, &mut proc).await;
+    let res = talk(ctx, &mut st, &mut proc, held).await;
     drop(proxy);
     res
 }
@@ -585,12 +616,17 @@ pub(super) async fn replay(
 ) {
     let (mut st, _) = new_state(&ctx);
     let mut proc = Proc::piped(reader, writer);
-    let result = talk(&mut ctx, &mut st, &mut proc).await;
+    let result = talk(&mut ctx, &mut st, &mut proc, vec![]).await;
     finish(&ctx, result);
 }
 
-async fn talk(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<()> {
-    let result = converse(ctx, st, proc).await;
+async fn talk(
+    ctx: &mut SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    held: Vec<Message>,
+) -> Result<()> {
+    let result = converse(ctx, st, proc, held).await;
     close_tools(ctx, st.tools.drain());
     match result {
         Ok(()) => Ok(()),
@@ -601,7 +637,12 @@ async fn talk(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<(
     }
 }
 
-async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<()> {
+async fn converse(
+    ctx: &mut SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    held: Vec<Message>,
+) -> Result<()> {
     let mut init = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
     if !ctx.spec.tools.is_empty() {
         init["sdkMcpServers"] = json!([mcp::SERVER]);
@@ -634,6 +675,9 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
     } else {
         ctx.out.status(ThreadStatus::Idle);
     }
+    for msg in held {
+        send_user(ctx, st, proc, msg).await?;
+    }
 
     loop {
         tokio::select! {
@@ -650,6 +694,10 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     return Err(anyhow!(why));
                 };
                 on_message(ctx, st, proc, msg).await?;
+                if st.signed_out && !st.turns.is_open() {
+                    proc.kill().await;
+                    return Ok(());
+                }
             }
             _ = async { tokio::time::sleep_until(st.ended.as_ref().map(|e| e.2).unwrap()).await }, if st.ended.is_some() => {
                 let (turn, outcome, _) = st.ended.take().unwrap();

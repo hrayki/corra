@@ -695,8 +695,16 @@ swaps it into place (keeping `desktop.prev` for rollback), and relaunches Deskto
 
 Every hour, busy or not, a runner checks for newer versions of its agents and installs them for the agents it installed
 itself. Running sessions keep their version: a new one takes effect when a session starts. A version that failed to
-install is tried again after a day, or when you ask. For an agent you installed yourself, the runner only reports the
-newer version, and Update runs that agent's own updater.
+install is tried again after a day, or when you ask. On a paired computer the runner keeps its own copy of every agent
+under `~/.corra`: that check also fetches one for each agent the user has, and a thread's start installs an agent nobody
+has. The user's copy runs until then and is never changed; both read the same login, settings and sessions. Codex comes
+straight from its platform package on npm, so it needs no Node. On a cloud machine an agent the project's own setup
+installed stays the one in use: the runner only reports the newer version, and Update runs that agent's own updater. An
+agent named by `CORRA_CLAUDE_BIN`, `CORRA_CODEX_BIN`, `CORRA_OPENCODE_BIN` or `CORRA_AGY_BIN` is never replaced either.
+
+On a paired computer that uses its own logins, a Claude Code thread first asks `claude auth status`. When that says
+nobody is signed in, or the last turn there failed for its login, the thread runs `claude auth login`, shows its link in
+the sign-in card and hands it the code (`agents/claude/sign_in.rs`). Corra never sees the login itself.
 
 The Update button lists what's newer: Desktop, the hub, and each agent with the machines it's behind on. Update all
 updates everything listed. On a machine whose runner is outdated, Update brings the runner up to date first. Until that

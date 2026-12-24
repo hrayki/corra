@@ -183,11 +183,27 @@ pub trait Harness: Sync {
         }
     }
 
+    fn pin(&self) -> &'static str;
+
     fn pinned(&self) -> bool {
+        std::env::var_os(self.pin()).is_some()
+    }
+
+    fn ours(&self, places: &Places, bin: &Path) -> bool;
+
+    fn on_every_machine(&self) -> bool {
         false
     }
 
-    fn owns(&self, places: &Places, found: &Found) -> bool;
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        if found.pinned(self.kind()) {
+            return false;
+        }
+        match found.bin(self.kind()) {
+            Some(bin) => !places.managed || self.ours(places, bin),
+            None => places.managed && self.on_every_machine(),
+        }
+    }
 
     fn latest<'a>(
         &'a self,

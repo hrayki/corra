@@ -415,6 +415,7 @@ impl HarnessInfo {
                 supports_effort: true,
                 auto_mode_per_model: true,
                 versions_bring_models: true,
+                installs_itself: true,
                 title_model: Some("claude-haiku-5-5".into()),
                 images: images::claude(),
                 default_model: Some("default".into()),

@@ -70,6 +70,7 @@ pub(super) async fn send_user(
     .await?;
     match st.turns.open().cloned() {
         None => start_turn(ctx, st, turn, input),
+        Some(running) if running == turn => {}
         Some(running) => {
             ctx.out.user_message(&running, &turn, input.clone());
             st.queued_turns.push_back((turn, input));
@@ -313,6 +314,12 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             format!(
                 "Claude Code couldn't open this thread's saved conversation ({text}). Try again, or start a fresh thread to go on without it."
             )
+        } else if super::sign_in::uses_own_login(ctx)
+            && corra_proto::turn_error::needs_sign_in(&text)
+        {
+            super::sign_in::refused();
+            st.signed_out = true;
+            super::sign_in::REFUSED.to_string()
         } else {
             text
         };

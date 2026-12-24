@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, NoticeLevel, Subagent};
 use futures_util::future::BoxFuture;
@@ -11,7 +11,7 @@ use super::Harness;
 use super::SessionCtx;
 use super::acp::{AcpAgent, ChildNotice, ChildUpdate};
 use super::updates::{
-    Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
+    MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, musl, npm_download,
     npm_latest, try_binary, unpack_one,
 };
 use super::{Brought, Listed, Titled, Wanted};
@@ -97,8 +97,12 @@ impl Harness for Opencode {
         Box::pin(super::acp::titled::choices(self, launch))
     }
 
-    fn owns(&self, places: &Places, found: &Found) -> bool {
-        owns(places, found)
+    fn ours(&self, places: &Places, bin: &Path) -> bool {
+        bin == places.opencode_bin()
+    }
+
+    fn pin(&self) -> &'static str {
+        "CORRA_OPENCODE_BIN"
     }
 
     fn latest<'a>(
@@ -484,12 +488,6 @@ const PACKAGE: &str = "@opencode/cli";
 
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn owns(places: &Places, found: &Found) -> bool {
-    found
-        .bin(AgentKind::Opencode)
-        .is_some_and(|p| *p == places.opencode_bin())
-}
-
 fn target() -> Result<String> {
     let os = match std::env::consts::OS {
         "linux" => "linux",
@@ -511,41 +509,11 @@ fn target() -> Result<String> {
     Ok(target)
 }
 
-fn sha512_of_integrity(integrity: &str) -> Option<String> {
-    use base64::Engine;
-    let b64 = integrity
-        .split_whitespace()
-        .find_map(|s| s.strip_prefix("sha512-"))?;
-    let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    (raw.len() == 64).then(|| hex(&raw))
-}
-
 async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
     let version = npm_latest(client, places, PACKAGE).await?;
     let package = format!("{PACKAGE}-{}", target()?);
-    let meta: Value = client
-        .get(format!("{}/{version}", places.registry(&package)))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
-        .with_context(|| format!("reading {package}'s npm release"))?;
-    let (Some(url), Some(sha512)) = (
-        meta["dist"]["tarball"].as_str(),
-        meta["dist"]["integrity"]
-            .as_str()
-            .and_then(sha512_of_integrity),
-    ) else {
-        bail!("{package} {version} has no download with a checksum");
-    };
-    Ok(Release {
-        version,
-        download: Some(Download {
-            url: url.to_string(),
-            sha512,
-        }),
-    })
+    let download = Some(npm_download(client, places, &package, &version).await?);
+    Ok(Release { version, download })
 }
 
 async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
@@ -589,7 +557,7 @@ mod tests {
     use super::*;
     use sha2::Digest;
 
-    use crate::agents::updates::hex;
+    use crate::agents::updates::{hex, sha512_of_integrity};
 
     #[test]
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {

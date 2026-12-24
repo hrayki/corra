@@ -190,6 +190,11 @@ pub fn hits_a_limit(raw: &str) -> bool {
     )
 }
 
+pub fn needs_sign_in(raw: &str) -> bool {
+    let lower = lowered(raw);
+    cause(&lower, status(&lower)) == Some(Cause::SignIn)
+}
+
 pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
     let lower = lowered(raw);
     let code = status(&lower);

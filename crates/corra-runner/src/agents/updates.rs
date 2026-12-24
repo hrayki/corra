@@ -62,7 +62,7 @@ impl Places {
     }
 
     pub fn codex_bin(&self) -> PathBuf {
-        self.codex_current().join("node_modules/.bin/codex")
+        self.codex_current().join("bin/codex")
     }
 
     pub(super) fn opencode_dir(&self) -> PathBuf {
@@ -100,11 +100,19 @@ impl Places {
     }
 
     pub(super) fn claude_launcher(&self) -> PathBuf {
-        self.home.join(".local/bin/claude")
+        if self.managed {
+            self.home.join(".local/bin/claude")
+        } else {
+            self.claude_root().join("claude")
+        }
     }
 
     pub(super) fn claude_root(&self) -> PathBuf {
-        self.home.join(".local/share/claude")
+        self.home.join(if self.managed {
+            ".local/share/claude"
+        } else {
+            ".corra/claude"
+        })
     }
 
     pub(super) fn claude_versions(&self) -> PathBuf {
@@ -476,6 +484,93 @@ pub(super) async fn unpack_one(
     unpacked
 }
 
+pub(super) async fn unpack_tree(
+    archive: &Path,
+    inside: PathBuf,
+    to: &Path,
+    what: &'static str,
+) -> Result<()> {
+    let (from, dest) = (archive.to_path_buf(), to.to_path_buf());
+    let unpacked = tokio::task::spawn_blocking(move || -> Result<()> {
+        std::fs::create_dir_all(&dest)?;
+        let file = std::fs::File::open(&from)?;
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let mut any = false;
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            let path = entry.path()?.into_owned();
+            let Ok(rest) = path.strip_prefix(&inside) else {
+                continue;
+            };
+            if rest.as_os_str().is_empty() || !entry.header().entry_type().is_file() {
+                continue;
+            }
+            if rest
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                bail!("the {what} download names a file outside its folder");
+            }
+            let file = dest.join(rest);
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            entry.unpack(&file)?;
+            any = true;
+        }
+        if any {
+            Ok(())
+        } else {
+            bail!("the {what} download has no files for this machine")
+        }
+    })
+    .await
+    .map_err(|e| anyhow!("unpacking stopped: {e}"))
+    .and_then(|r| r);
+    discard(std::fs::remove_file(archive), archive);
+    if unpacked.is_err() {
+        discard(std::fs::remove_dir_all(to), to);
+    }
+    unpacked
+}
+
+pub(super) async fn npm_download(
+    client: &reqwest::Client,
+    places: &Places,
+    package: &str,
+    version: &str,
+) -> Result<Download> {
+    let meta: Value = client
+        .get(format!("{}/{version}", places.registry(package)))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("reading {package}'s npm release"))?;
+    let (Some(url), Some(sha512)) = (
+        meta["dist"]["tarball"].as_str(),
+        meta["dist"]["integrity"]
+            .as_str()
+            .and_then(sha512_of_integrity),
+    ) else {
+        bail!("{package} {version} has no download with a checksum");
+    };
+    Ok(Download {
+        url: url.to_string(),
+        sha512,
+    })
+}
+
+pub(super) fn sha512_of_integrity(integrity: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = integrity
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("sha512-"))?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    (raw.len() == 64).then(|| hex(&raw))
+}
+
 pub(super) async fn npm_latest(
     client: &reqwest::Client,
     places: &Places,
@@ -518,7 +613,8 @@ pub(super) fn prune_dirs(root: &Path, keep: &[PathBuf]) {
 
 pub(super) fn expose(places: &Places, name: &str, target: &Path) {
     let link = places.home.join(".local/bin").join(name);
-    if link.symlink_metadata().is_ok() || super::on_path(name).is_some() {
+    let ours = std::fs::read_link(&link).is_ok_and(|to| to.starts_with(places.home.join(".corra")));
+    if !ours && (link.symlink_metadata().is_ok() || super::on_path(name).is_some()) {
         return;
     }
     if let Err(e) = point(&link, target) {
@@ -546,6 +642,13 @@ impl Ask {
         matches!(self, Ask::Now | Ask::Update(_))
     }
 
+    fn installs(self, kind: AgentKind) -> bool {
+        match self {
+            Ask::Hourly | Ask::Now => false,
+            Ask::Update(k) | Ask::Before(k) => k == kind,
+        }
+    }
+
     fn may_touch_theirs(self) -> bool {
         matches!(self, Ask::Update(_))
     }
@@ -555,6 +658,7 @@ struct Checked {
     kind: AgentKind,
     installed: Option<String>,
     owned: bool,
+    replaces: bool,
     bin: Option<PathBuf>,
     release: Result<Release>,
 }
@@ -564,9 +668,12 @@ async fn check(
     places: &Places,
     found: &Found,
     kind: AgentKind,
+    ask: Ask,
 ) -> Option<Checked> {
     let harness = super::harness(kind);
-    let (bin, owned) = (found.bin(kind).cloned(), harness.owns(places, found));
+    let bin = found.bin(kind).cloned();
+    let owned = harness.owns(places, found) || (bin.is_none() && ask.installs(kind));
+    let replaces = owned && bin.as_ref().is_some_and(|b| !harness.ours(places, b));
     if bin.is_none() && !owned {
         return None;
     }
@@ -582,6 +689,7 @@ async fn check(
         kind,
         installed,
         owned,
+        replaces,
         bin,
         release,
     })
@@ -633,7 +741,7 @@ pub async fn run(
     let checks = AgentKind::ALL
         .into_iter()
         .filter(|kind| ask.covers(*kind))
-        .map(|kind| check(&client, places, found, kind));
+        .map(|kind| check(&client, places, found, kind, ask));
     let mut due = vec![];
     let mut seen = vec![];
     for c in join_all(checks).await.into_iter().flatten() {
@@ -650,7 +758,7 @@ pub async fn run(
         };
         let latest = release.version.clone();
         seen.push((c.kind, latest.clone()));
-        if c.installed.as_deref().is_some_and(|v| !newer(&latest, v)) {
+        if !c.replaces && c.installed.as_deref().is_some_and(|v| !newer(&latest, v)) {
             before.failed.retain(|f| f.agent != c.kind);
             set(&mut agents, c.kind, c.installed, None);
             continue;
@@ -885,6 +993,42 @@ mod tests {
         tgz
     }
 
+    fn release_codex(files: &Files, base: &str, version: &str, bin: &[u8]) {
+        use base64::Engine;
+        let (platform, triple) = match std::env::consts::ARCH {
+            "aarch64" => ("linux-arm64", "aarch64-unknown-linux-musl"),
+            _ => ("linux-x64", "x86_64-unknown-linux-musl"),
+        };
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            vec![],
+            flate2::Compression::fast(),
+        ));
+        for (name, body) in [("bin/codex", bin), ("codex-path/rg", b"rg".as_slice())] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            let path = format!("package/vendor/{triple}/{name}");
+            tar.append_data(&mut h, path, body).unwrap();
+        }
+        let tgz = tar.into_inner().unwrap().finish().unwrap();
+        let sum = base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(&tgz));
+        let mut f = files.lock().unwrap();
+        f.insert(
+            "/npm/@openai%2fcodex/latest".into(),
+            serde_json::to_vec(&serde_json::json!({ "version": version })).unwrap(),
+        );
+        f.insert(
+            format!("/npm/@openai%2fcodex/{version}-{platform}"),
+            serde_json::to_vec(&serde_json::json!({ "dist": {
+                "tarball": format!("{base}/codex.tgz"),
+                "integrity": format!("sha512-{sum}"),
+            } }))
+            .unwrap(),
+        );
+        f.insert("/codex.tgz".into(), tgz);
+    }
+
     fn release_opencode(files: &Files, base: &str, version: &str, served: &[u8], sum_of: &[u8]) {
         use base64::Engine;
         let integrity = format!(
@@ -1052,7 +1196,7 @@ mod tests {
         let good = script("2.1.2 (Claude Code)", true);
         release_claude(&files, "2.1.2", good.clone(), &good);
         let theirs = home.path().join("bin/claude");
-        let paired = places(home.path(), &base, false);
+        let cloud = places(home.path(), &base, true);
         let found = found_at(&[(AgentKind::Claude, &theirs)]);
         let version_file = home.path().join("version");
         let with_update = |update: &str| {
@@ -1065,7 +1209,7 @@ mod tests {
         std::fs::write(&version_file, "2.1.1 (Claude Code)").unwrap();
         let click = async || {
             let ask = Ask::Update(AgentKind::Claude);
-            let record = run(&paired, &found, Vec::new, ask, |_: &[AgentAvailability]| {}).await;
+            let record = run(&cloud, &found, Vec::new, ask, |_: &[AgentAvailability]| {}).await;
             record.agents.into_iter().next().unwrap()
         };
 
@@ -1086,7 +1230,7 @@ mod tests {
         let done = click().await;
         assert_eq!(done.version.as_deref(), Some("2.1.2"));
         assert_eq!(done.update, None);
-        assert!(!paired.claude_launcher().exists());
+        assert!(!cloud.claude_launcher().exists());
     }
 
     #[tokio::test]
@@ -1111,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn corra_updates_only_the_binaries_it_installed() {
+    fn corra_keeps_its_own_copies_on_a_paired_computer_and_leaves_a_cloud_setup_s_agents() {
         let home = Path::new("/home/me");
         let modal = places(home, "http://x", true);
         let paired = places(home, "http://x", false);
@@ -1144,18 +1288,10 @@ mod tests {
             [AgentKind::Claude].into(),
         );
         assert!(!owns(AgentKind::Claude, &modal, &pinned));
-        assert!(!owns(
-            AgentKind::Claude,
-            &paired,
-            &claude("/home/me/.local/bin/claude")
-        ));
+        assert!(!owns(AgentKind::Claude, &paired, &pinned));
         assert!(!owns(AgentKind::Claude, &paired, &none));
-        assert!(owns(
-            AgentKind::Antigravity,
-            &paired,
-            &agy("/home/me/.corra/agy/agy")
-        ));
-        assert!(!owns(AgentKind::Antigravity, &paired, &agy("/usr/bin/agy")));
+        assert!(owns(AgentKind::Antigravity, &paired, &agy("/usr/bin/agy")));
+        assert!(!owns(AgentKind::Antigravity, &modal, &agy("/usr/bin/agy")));
         assert!(!owns(AgentKind::Antigravity, &modal, &none));
     }
 
@@ -1392,7 +1528,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_hourly_check_updates_corra_s_agents_and_only_reports_the_user_s() {
+    async fn an_hourly_check_gives_a_paired_computer_corra_s_own_copies_beside_the_user_s() {
         let home = tempfile::tempdir().unwrap();
         let files: Files = Default::default();
         let base = serve(files.clone()).await;
@@ -1405,10 +1541,7 @@ mod tests {
         put(&theirs, &script("2.1.1 (Claude Code)", true));
         let their_codex = home.path().join("bin/codex");
         put(&their_codex, &script("codex-cli 2.12.0", true));
-        files.lock().unwrap().insert(
-            "/npm/@openai%2fcodex/latest".into(),
-            br#"{"name":"@openai/codex","version":"2.13.0"}"#.to_vec(),
-        );
+        release_codex(&files, &base, "2.12.0", &script("codex-cli 2.12.0", true));
         let paired = places(home.path(), &base, false);
         put(&paired.agy_bin(), &script("1.5.18", true));
         let found = found_at(&[
@@ -1429,7 +1562,10 @@ mod tests {
             installed_version(&theirs, RUN_WAIT).as_deref(),
             Some("2.1.1")
         );
-        assert!(!paired.claude_launcher().exists());
+        assert_eq!(
+            installed_version(&paired.claude_launcher(), RUN_WAIT).as_deref(),
+            Some("2.1.2")
+        );
         let by = |kind| {
             record
                 .agents
@@ -1438,13 +1574,8 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        assert_eq!(by(AgentKind::Claude).version.as_deref(), Some("2.1.1"));
-        assert_eq!(
-            by(AgentKind::Claude).update,
-            Some(AgentUpdate::Outdated {
-                latest: "2.1.2".into()
-            })
-        );
+        assert_eq!(by(AgentKind::Claude).version.as_deref(), Some("2.1.2"));
+        assert_eq!(by(AgentKind::Claude).update, None);
         assert_eq!(
             by(AgentKind::Antigravity).version.as_deref(),
             Some("1.5.20")
@@ -1452,13 +1583,10 @@ mod tests {
         assert_eq!(by(AgentKind::Antigravity).update, None);
         assert_eq!(by(AgentKind::Antigravity).latest.as_deref(), Some("1.5.20"));
         assert_eq!(by(AgentKind::Codex).version.as_deref(), Some("2.12.0"));
-        assert_eq!(
-            by(AgentKind::Codex).update,
-            Some(AgentUpdate::Outdated {
-                latest: "2.13.0".into()
-            })
-        );
-        assert!(!paired.codex_bin().exists());
+        assert_eq!(by(AgentKind::Codex).update, None);
+        assert!(paired.codex_bin().exists(), "Codex stayed the user's own");
+        assert!(their_codex.exists());
+        assert!(paired.codex_current().join("codex-path/rg").exists());
         assert!(record.agents.iter().all(|a| a.kind != AgentKind::Opencode));
         let reports = reports.into_inner().unwrap();
         assert!(
@@ -1475,34 +1603,6 @@ mod tests {
         let saved = Record::load(&paired);
         assert!(now_ms() - saved.checked_at < 60_000);
         assert!(!due(saved.checked_at, now_ms()));
-        let back = recall(
-            vec![AgentAvailability {
-                kind: AgentKind::Claude,
-                version: Some("2.1.1".into()),
-                update: None,
-                latest: None,
-                harness: None,
-            }],
-            &saved,
-        );
-        assert_eq!(
-            back[0].update,
-            Some(AgentUpdate::Outdated {
-                latest: "2.1.2".into()
-            })
-        );
-        let updated_by_hand = recall(
-            vec![AgentAvailability {
-                kind: AgentKind::Claude,
-                version: Some("2.1.2".into()),
-                update: None,
-                latest: None,
-                harness: None,
-            }],
-            &saved,
-        );
-        assert_eq!(updated_by_hand[0].update, None);
-
         let modal = places(home.path(), &base, true);
         files.lock().unwrap().remove("/agy/cli.tar.gz");
         let found = found_at(&[(AgentKind::Antigravity, &modal.agy_bin())]);
