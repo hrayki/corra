@@ -72,6 +72,10 @@ export function TurnBlock(props: {
   sending?: Pending[]
 }) {
   const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
+  const lastReply = () =>
+    top()
+      .flatMap((e) => (e.type === 'item' && e.item.body.type === 'agent_message' ? [e.item.body.text] : []))
+      .at(-1)
   const children = createMemo(() => {
     if (props.kids) return props.kids
     const m = new Map<string, ItemView[]>()
@@ -229,7 +233,7 @@ export function TurnBlock(props: {
         </div>
       </Show>
       <Show when={done() && !compactOnly() && top().length > 0 && (props.turn.ended || took())}>
-        <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
+        <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint md:h-5">
           <Show when={took()}>
             <span>
               {worked(props.turn.outcome)} {took()}
@@ -241,6 +245,13 @@ export function TurnBlock(props: {
                 <Show when={took()}>· </Show>
                 {timeOfDay(ts())}
               </time>
+            )}
+          </Show>
+          <Show when={lastReply()}>
+            {(reply) => (
+              <span class={`${onHover} -ml-0.5 md:[&>button]:h-5 md:[&>button]:gap-1 md:[&>button]:px-1.5 md:[&>button]:text-[11.5px]`}>
+                <CopyButton text={reply} />
+              </span>
             )}
           </Show>
         </div>
@@ -411,8 +422,9 @@ function CopyButton(props: { text: () => string; label?: string }) {
 
 const stamp = 'transition-opacity duration-100 opacity-0 group-hover/turn:opacity-100 group-focus-within/turn:opacity-100'
 
-const actionRow =
-  'flex flex-wrap items-center gap-0.5 transition-opacity duration-100 md:opacity-0 md:group-hover/turn:opacity-100 md:focus-within:opacity-100'
+const onHover = 'transition-opacity duration-100 md:opacity-0 md:group-hover/turn:opacity-100 md:focus-within:opacity-100'
+
+const actionRow = `flex flex-wrap items-center gap-0.5 ${onHover}`
 
 function NotRead(props: { thread: string; input: InputPart[] }) {
   const [error, setError] = createSignal('')
@@ -576,7 +588,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
         </div>
       }
     >
-      <div class="mb-2 flex flex-col items-end gap-1">
+      <div class="relative mb-2 flex flex-col items-end gap-1" classList={{ 'md:mb-7': !confirmRewind() }}>
         <Thumbs parts={props.turn.input} class="mb-1" />
         <Show when={texts().length}>
           <div
@@ -619,7 +631,10 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
             </div>
           }
         >
-          <div class="flex flex-wrap items-center justify-end gap-1.5" classList={{ hidden: waitsForHub(props.turn.id) }}>
+          <div
+            class="flex flex-wrap items-center justify-end gap-1.5 md:absolute md:top-full md:right-0 md:[&_button]:h-7"
+            classList={{ hidden: waitsForHub(props.turn.id) }}
+          >
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
               <Show when={!props.readonly && canFork(threadCaps(props.thread), latest(), !!props.turn.anchored)}>
@@ -746,11 +761,6 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
             find={found()}
             streaming={!props.item.done && props.item.live !== undefined}
           />
-          <Show when={props.item.done && ((b() as { text: string }).text?.length ?? 0) > 200}>
-            <div class={`${actionRow} mt-1 -ml-2`}>
-              <CopyButton text={() => (b() as { text: string }).text} label="Copy reply" />
-            </div>
-          </Show>
         </div>
       </Match>
       <Match when={b().type === 'task_result'}>
