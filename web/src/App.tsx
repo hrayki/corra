@@ -5,7 +5,7 @@ import { NewThread } from './ui/NewThread'
 import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
-import { RenameDialog, ToastHost } from './ui/Overlays'
+import { RenameDialog, SettleDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { Strip } from './ui/Strip'
 import { HubNote } from './ui/HubNotice'
@@ -111,6 +111,7 @@ function Main() {
       <ContextMenuHost />
       <ToastHost />
       <RenameDialog />
+      <SettleDialog />
       <Show when={paletteOpen()}>
         <LazyPane what="the command palette" onClose={() => setPaletteOpen(false)} class="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs">
           <CommandPalette />

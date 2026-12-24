@@ -1,14 +1,19 @@
 import { call } from '../lib/transport'
 import type { Thread } from '../proto/Thread'
 import { markUnread, unread } from '../lib/seen'
-import { threadCaps } from '../lib/state'
+import { state, threadCaps } from '../lib/state'
+import { startedBy } from '../lib/nested'
+import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
-import { openRename } from '../lib/dialogs'
+import { openRename, setSettling } from '../lib/dialogs'
 import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 import type { CallOf } from '../lib/reply'
 
 type Act = Exclude<MenuItem, string | { heading: string }>
+
+const childrenAtWork = (t: Thread) =>
+  startedBy(Object.values(state.threads), t.id).filter((k) => k.nested && !k.settled_at && holdsTurn(k.status)).length
 
 export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; trash: Act }
 
@@ -20,7 +25,11 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
     settle: {
       label: t.settled_at ? 'Reopen' : 'Settle',
       hint: t.settled_at ? '' : 'done for now',
-      onSelect: () => set({ settled: !t.settled_at }),
+      onSelect: () => {
+        const working = t.settled_at ? 0 : childrenAtWork(t)
+        if (working) setSettling({ thread: t, working })
+        else set({ settled: !t.settled_at })
+      },
     },
     rename: { label: 'Rename', onSelect: () => openRename(t) },
     unread: {

@@ -132,6 +132,7 @@ function flushQueued() {
   queuedMsgs = []
   let hubSnap = false
   let hubChanged = false
+  const online = state.local.hubConnected
   const removed: string[] = []
   setState(
     produce((s) => {
@@ -144,6 +145,7 @@ function flushQueued() {
     }),
   )
   for (const id of removed) dropThreadCache(id)
+  if (hubSnap && state.connection === 'runner-linked' && state.local.hubConnected !== online) resubscribe(() => true)
   if (hubSnap && activeScope) {
     const keep = new Set(Object.keys(state.threads))
     void pruneCachedThreads(activeScope, keep)

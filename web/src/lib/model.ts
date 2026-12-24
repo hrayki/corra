@@ -282,9 +282,22 @@ export function hydrateSnapshot(
   if (extras?.projectStatus) for (const [k, v] of Object.entries(extras.projectStatus)) merge(s.projectStatus, k, v)
 }
 
+function forgetAllBut(s: State, m: Extract<HubToApp, { t: 'snapshot' }>) {
+  for (const k of Object.keys(s.projects)) delete s.projects[k]
+  for (const k of Object.keys(s.projectStatus)) delete s.projectStatus[k]
+  for (const k of Object.keys(s.machines)) delete s.machines[k]
+  for (const k of Object.keys(s.threads)) delete s.threads[k]
+  for (const k of Object.keys(s.working)) delete s.working[k]
+  for (const k of Object.keys(s.asks)) delete s.asks[k]
+  const here = new Set(m.threads.map((t) => t.id))
+  for (const k of Object.keys(s.sent)) if (!here.has(k)) delete s.sent[k]
+}
+
 export function reduce(s: State, m: StateMessage) {
   switch (m.t) {
     case 'snapshot': {
+      const copy = !!m.local && !m.local.hub_connected
+      const known = copy && s.hubLoaded
       s.hubSynced = true
       if (m.local) {
         s.local.connected = true
@@ -295,17 +308,12 @@ export function reduce(s: State, m: StateMessage) {
         s.local.project = m.local.project_id ?? null
         s.local.recentFolders = m.local.recent_folders
       }
-      for (const k of Object.keys(s.projects)) delete s.projects[k]
-      for (const k of Object.keys(s.projectStatus)) delete s.projectStatus[k]
-      for (const k of Object.keys(s.machines)) delete s.machines[k]
-      for (const k of Object.keys(s.threads)) delete s.threads[k]
-      for (const k of Object.keys(s.working)) delete s.working[k]
-      for (const k of Object.keys(s.asks)) delete s.asks[k]
-      for (const k of Object.keys(s.sent)) delete s.sent[k]
+      if (!known) forgetAllBut(s, m)
       for (const p of m.projects) s.projects[p.id] = cleanProject(p)
       for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
       for (const t of m.threads) putThread(s, t)
       s.hubLoaded = true
+      if (known) return
       if (m.settings) s.settings = m.settings
       s.providers = m.providers
       setPicks(s, m.picks)

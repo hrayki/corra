@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nestUnder, nestedMark, nestedTally, startedBy } from '../src/lib/nested.ts'
+import { familySettled, nestUnder, nestedMark, nestedTally, startedBy } from '../src/lib/nested.ts'
 import type { Thread } from '../src/proto/Thread'
 
 const thread = (id: string, extra: Partial<Thread> = {}): Thread =>
@@ -33,30 +33,15 @@ test('nested threads go under a listed parent and stay top level when it is not 
   assert.equal(children.has('gone'), false)
 })
 
-test('a thread nests only while its parent and itself are both open or both settled', () => {
-  const openParent = thread('p1')
-  const settledParent = thread('p2', { settled_at: 9 })
-  const openUnderOpen = thread('c3', { started_by: 'p1', nested: true })
-  const settledUnderOpen = thread('c4', { started_by: 'p1', nested: true, settled_at: 4 })
-  const openUnderSettled = thread('c5', { started_by: 'p2', nested: true })
-  const settledUnderSettled = thread('c6', { started_by: 'p2', nested: true, settled_at: 6 })
-  const { children, nested } = nestUnder([
-    openParent,
-    settledParent,
-    openUnderOpen,
-    settledUnderOpen,
-    openUnderSettled,
-    settledUnderSettled,
-  ])
-  assert.deepEqual(
-    children.get('p1')?.map((t) => t.id),
-    ['c3'],
-  )
-  assert.deepEqual(
-    children.get('p2')?.map((t) => t.id),
-    ['c6'],
-  )
-  assert.deepEqual([...nested].sort(), ['c3', 'c6'])
+test('a sub-thread stays with its parent, settled or not, and the family is settled only when all of it is', () => {
+  const [open, done] = [thread('p1'), thread('p2', { settled_at: 9 })]
+  const kid = (id: string, parent: string, settled_at?: number) => thread(id, { started_by: parent, nested: true, settled_at })
+  const { children, nested } = nestUnder([open, done, kid('c3', 'p1', 4), kid('c4', 'p1'), kid('c5', 'p2', 6)])
+  const under = (id: string) => children.get(id)?.map((t) => t.id)
+  assert.deepEqual([under('p1'), under('p2')], [['c4', 'c3'], ['c5']])
+  assert.deepEqual([...nested].sort(), ['c3', 'c4', 'c5'])
+  assert.deepEqual([familySettled(open, children.get('p1')!), familySettled(done, children.get('p2')!)], [false, true])
+  assert.equal(familySettled(done, [kid('c6', 'p2')]), false)
 })
 
 test('the panel lists every thread a thread started, nested or not, but not trashed ones', () => {

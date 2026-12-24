@@ -131,7 +131,7 @@ export class RunnerPipeSocket implements ConnSocket {
     if (this.handshaking) return
     this.handshaking = true
     const token = deviceToken() ?? ''
-    void this.local.send(this.pipe, JSON.stringify({ op: 'use_hub', token, id: USE_HUB_ID })).catch((e) => {
+    void this.local.send(this.pipe, JSON.stringify({ op: 'use_hub', token, catches_up: true, id: USE_HUB_ID })).catch((e) => {
       console.warn("couldn't ask the runner to use the hub", e)
       this.fail()
     })

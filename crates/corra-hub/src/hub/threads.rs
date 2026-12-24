@@ -1548,9 +1548,37 @@ impl Hub {
             if let Some((t, fields)) = t {
                 self.after_thread_change(thread, &c, &t, &fields).await;
             }
+            if c.settled == Some(true) {
+                self.settle_nested(thread).await?;
+            }
         }
         if let Some(s) = settings {
             self.update_settings_at(thread, s, at).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn open_nested(&self, parent: ThreadId) -> Result<Vec<Thread>> {
+        let mut all = self.db.threads().await?;
+        all.retain(|t| {
+            t.nested
+                && t.started_by == Some(parent)
+                && t.settled_at.is_none()
+                && t.hidden_at.is_none()
+        });
+        Ok(all)
+    }
+
+    async fn settle_nested(self: &Arc<Self>, parent: ThreadId) -> Result<()> {
+        for t in self.open_nested(parent).await? {
+            if self.busy(t.id).await {
+                self.interrupt(t.id).await?;
+            }
+            let settled = super::ThreadChange {
+                settled: Some(true),
+                ..Default::default()
+            };
+            Box::pin(self.change_thread_at(t.id, settled, None)).await?;
         }
         Ok(())
     }
@@ -1810,13 +1838,20 @@ impl Hub {
         };
         let cutoff = days * 86_400_000;
         let mut n = 0;
-        for t in self.db.threads().await? {
+        let all = self.db.threads().await?;
+        let parents: HashSet<ThreadId> = all
+            .iter()
+            .filter(|t| t.nested && t.settled_at.is_none() && t.hidden_at.is_none())
+            .filter_map(|t| t.started_by)
+            .collect();
+        for t in all {
             if t.hidden_at.is_some()
                 || t.settled_at.is_some()
                 || t.pinned_at.is_some()
                 || t.status != ThreadStatus::Idle
                 || self.delivering(t.id).await
                 || !self.queued(t.id).await.is_empty()
+                || parents.contains(&t.id)
             {
                 continue;
             }

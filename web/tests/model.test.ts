@@ -442,3 +442,35 @@ test('a message another device takes back leaves the tray, and one lost while aw
   )
   assert.deepEqual(s.restore['t']?.parts, [[{ type: 'text', text: 'failed while away' }]])
 })
+
+test('losing the hub keeps the order, the settled threads and the settings the app already has', () => {
+  const s = initialState()
+  const threads = [thread('here', 'p', 'laptop', 'idle'), thread('cloud', 'p', 'm', 'idle')]
+  const settled = { ...thread('old', 'p', 'm', 'idle'), settled_at: 5 }
+  const local = (hub_connected: boolean): LocalState => ({ hub_url: 'h', hub_connected, unsynced_events: 0, recent_folders: [] })
+  const base = {
+    t: 'snapshot' as const,
+    harnesses: [],
+    choices: [],
+    projects: [project('p')],
+    machines: [machine('m', 'connected'), machine('laptop', 'connected')],
+  }
+  const picks = [{ agent: 'claude' as const, model: 'opus' }]
+  reduce(s, { ...base, threads: [...threads, settled], providers: [], picks, logins: ['claude'], local: local(true) })
+  reduce(s, { t: 'sent', thread: 'cloud', at: 7 })
+  reduce(s, {
+    ...base,
+    threads: [{ ...threads[0]!, title: 'renamed here' }, threads[1]!],
+    providers: [],
+    picks: [],
+    logins: [],
+    local: local(false),
+  })
+  assert.deepEqual(Object.keys(s.threads).sort(), ['cloud', 'here', 'old'])
+  assert.equal(s.threads.here!.title, 'renamed here')
+  assert.deepEqual([s.sent.cloud, s.picks.claude?.model, s.logins], [7, 'opus', ['claude']])
+  assert.equal(s.local.hubConnected, false)
+  reduce(s, { ...base, threads, providers: [], picks, logins: ['claude'], local: local(true) })
+  assert.deepEqual(Object.keys(s.threads).sort(), ['cloud', 'here'])
+  assert.equal(s.sent.cloud, 7, 'the order jumped while the hub sent it again')
+})

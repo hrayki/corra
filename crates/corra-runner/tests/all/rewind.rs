@@ -110,6 +110,7 @@ async fn an_offline_send_after_a_full_hub_rewind_starts_without_the_old_session(
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -178,6 +179,7 @@ async fn an_offline_send_after_a_partial_hub_rewind_uses_the_resume_anchor() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");

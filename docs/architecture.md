@@ -782,7 +782,9 @@ closed or reloaded meanwhile puts the text back in the composer, while a tab sti
 or a new thread still waiting for the hub can be edited or removed (`withdraw` in `conn.ts`) until it first goes out on
 a connection; after that the hub may have it, so it can't. Desktop does the same for messages to threads on other
 machines, which its runner keeps in `queued_sends` while the hub is away: it answers `unqueue` for them itself, and
-refuses for one the hub may have. While the thread's machine is a paired computer that's offline, the hub streams each
+refuses for one the hub may have. Losing the hub or getting it back changes nothing on screen: an app that says
+`catches_up` in `use_hub` merges the runner's snapshot into what it shows and asks for each open chat from its last
+event, so the runner doesn't tell it to start over. While the thread's machine is a paired computer that's offline, the hub streams each
 upload of up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer
 before the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no
 hub. Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes
@@ -958,9 +960,10 @@ its project's folder on that project's machine; it can instead get its own git w
 folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
 stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
-is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed,
-while both are open or both are settled, and the sidebar shows it there wherever that thread shows; a thread nested
-under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
+is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and
+stays there whichever of them is settled; the family moves to Settled once all of it is settled. Settling a thread
+settles what's nested under it, stopping what still works: the app asks first, and `threads.settle` refuses. A thread
+nested under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
 thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
 the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
 others that starts a new turn after they all reported is reported on its own. The hub keeps who waits on which threads

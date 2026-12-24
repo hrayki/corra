@@ -469,6 +469,14 @@ async fn settle_thread(
         bail!("that thread is in the trash");
     }
     if settled {
+        for nested in hub.open_nested(t.id).await? {
+            if hub.busy(nested.id).await {
+                bail!(
+                    "\"{}\", nested under it, is still working; stop it first",
+                    nested.title
+                );
+            }
+        }
         hub.unfollow(t.id, caller.id).await;
     }
     hub.change_thread(

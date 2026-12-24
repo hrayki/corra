@@ -709,6 +709,13 @@ fn any_file_has(dir: &Path, needle: &[u8]) -> bool {
     false
 }
 
+async fn wait_copy_turn(copy: &Copy, thread: ThreadId) {
+    wait_until("copy has the turn", || {
+        (copy.events(thread).ok()?.len() == 2).then_some(())
+    })
+    .await;
+}
+
 async fn wait_copy_cloud(copy: &Copy, cloud: ThreadId) {
     wait_until("copy has the cloud thread", || {
         copy.thread(cloud).ok().flatten().map(|_| ())
@@ -814,6 +821,7 @@ async fn a_linked_client_gets_the_hubs_snapshot_and_passes_calls_through() {
     let (reply, before) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -899,6 +907,7 @@ async fn local_file_calls_stay_local_while_linked_online() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -938,6 +947,7 @@ async fn a_refused_token_answers_use_hub_with_an_error_and_signs_out() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: "cs_not-a-real-session".into(),
+            catches_up: false,
         })
         .await;
     let err = reply.expect_err("the hub refused this token");
@@ -998,6 +1008,7 @@ async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1058,6 +1069,7 @@ async fn a_session_signed_out_later_sends_signed_out() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1098,6 +1110,7 @@ async fn offline_reads_come_from_the_copys_last_three_turns() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1135,6 +1148,64 @@ async fn offline_reads_come_from_the_copys_last_three_turns() {
 }
 
 #[tokio::test]
+async fn an_app_that_catches_up_keeps_its_open_chat_through_a_lost_connection() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    append_turn(&rig.hub, cloud.id, "t1", 10).await;
+    let data_dir = home.path().join("data");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
+    let copy = open_copy(&data_dir);
+    wait_copy_turn(&copy, cloud.id).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let token = rig.app_token.clone();
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token,
+            catches_up: true,
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    app.until(|m| snapshot_parts(m).is_some()).await;
+    let from = |after_seq, after_ts| AppCall::Subscribe {
+        thread: cloud.id,
+        after_seq,
+        tail: Some(3),
+        after_ts,
+    };
+    let (_, pushed) = app.call(from(0, None)).await;
+    let (events, _) = pushed.iter().find_map(|m| window_for(m, cloud.id)).unwrap();
+    let last = events.last().unwrap();
+    let (seq, ts) = (last.seq, last.ts);
+
+    for online in [false, true] {
+        rig.gate.set(online);
+        let mut heard = app
+            .until(|m| {
+                matches!(m, HubToApp::Snapshot { local: Some(l), .. } if l.hub_connected == online)
+            })
+            .await;
+        let (sub, pushed) = app.call(from(seq, Some(ts))).await;
+        assert!(sub.is_ok(), "{sub:?}");
+        heard.extend(pushed);
+        let again = heard.iter().any(|m| {
+            matches!(m, HubToApp::Reset { .. } | HubToApp::Window { .. })
+                || events_for(m, cloud.id).is_some_and(|e| !e.is_empty())
+        });
+        assert!(!again, "the chat was sent again when online = {online}");
+    }
+    append_turn(&rig.hub, cloud.id, "t2", 20).await;
+    app.wait_for(|m| events_for(m, cloud.id).is_some_and(|e| e.iter().any(|e| e.seq > seq)))
+        .await;
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
 async fn offline_own_events_get_provisional_numbers_and_rejoin_the_hub() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
@@ -1158,6 +1229,7 @@ async fn offline_own_events_get_provisional_numbers_and_rejoin_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1298,6 +1370,7 @@ async fn a_queued_cloud_send_survives_a_restart_and_reaches_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1333,6 +1406,7 @@ async fn a_queued_cloud_send_survives_a_restart_and_reaches_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1377,6 +1451,7 @@ async fn an_offline_thread_is_seeded_in_the_copy_and_reaches_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1442,6 +1517,7 @@ async fn offline_updates_and_deletes_of_own_threads_reach_the_hub() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1500,6 +1576,7 @@ async fn the_hub_token_is_never_written_to_the_runners_files() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1529,6 +1606,7 @@ async fn a_call_the_hub_never_answered_fails_when_the_connection_drops() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1566,6 +1644,7 @@ async fn a_hub_that_never_answers_still_lets_the_app_in_offline_then_online() {
     let (reply, before) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1613,6 +1692,7 @@ async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
         let (reply, _) = app
             .call(AppCall::UseHub {
                 token: rig.app_token.clone(),
+                catches_up: false,
             })
             .await;
         assert!(reply.is_ok(), "{reply:?}");
@@ -1669,6 +1749,7 @@ async fn a_message_taken_back_while_the_hub_is_away_never_reaches_it() {
         let (reply, _) = app
             .call(AppCall::UseHub {
                 token: rig.app_token.clone(),
+                catches_up: false,
             })
             .await;
         assert!(reply.is_ok(), "{reply:?}");
@@ -1753,6 +1834,7 @@ async fn a_second_sign_in_answers_the_calls_the_first_left_waiting() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1761,6 +1843,7 @@ async fn a_second_sign_in_answers_the_calls_the_first_left_waiting() {
     let waiting = app.send_call(AppCall::ListEnv).await;
     app.send_call(AppCall::UseHub {
         token: rig.app_token.clone(),
+        catches_up: false,
     })
     .await;
     let reply = app
@@ -1789,16 +1872,14 @@ async fn an_own_thread_offline_keeps_its_hub_title_and_project() {
     let sock = home.path().join("local.sock");
     let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let copy = open_copy(&data_dir);
-    wait_until("copy has the own thread", || {
-        (copy.events(own.id).ok()?.len() == 2).then_some(())
-    })
-    .await;
+    wait_copy_turn(&copy, own.id).await;
     rig.gate.set(false);
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -1958,7 +2039,13 @@ async fn a_laptop_threads_terminal_is_the_same_in_the_app_and_on_the_web_and_pri
         }
     }
     let token = rig.app_token.clone();
-    app.call(AppCall::UseHub { token }).await.0.unwrap();
+    app.call(AppCall::UseHub {
+        token,
+        catches_up: false,
+    })
+    .await
+    .0
+    .unwrap();
     app.wait_for(|m| reaches_hub(m) == Some(true)).await;
     let subscribe = AppCall::Subscribe {
         thread,
@@ -2025,6 +2112,7 @@ async fn an_agent_event_reaches_a_linked_and_an_unlinked_subscriber() {
     let (reply, _) = linked
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
@@ -2202,6 +2290,7 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");

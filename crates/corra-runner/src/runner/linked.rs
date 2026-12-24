@@ -76,6 +76,7 @@ impl Runner {
                         link,
                         tx: client_tx.clone(),
                         subs,
+                        catches_up: false,
                         cmd: None,
                         mode: LinkMode::Local,
                         pending_use_hub: None,
@@ -108,8 +109,8 @@ impl Runner {
         subs: Subs,
         tx: Option<&OutTx>,
     ) {
-        if let AppCall::UseHub { token } = call {
-            return self.link_client(client_id, id, token, client_tx, subs);
+        if let AppCall::UseHub { token, catches_up } = call {
+            return self.link_client(client_id, id, token, catches_up, client_tx, subs);
         }
         self.linked_call(client_id, id, call, client_tx, subs, tx);
     }
@@ -370,6 +371,7 @@ pub(super) struct Linked {
     link: u64,
     tx: mpsc::UnboundedSender<String>,
     subs: Subs,
+    catches_up: bool,
     cmd: Option<mpsc::UnboundedSender<LinkCmd>>,
     mode: LinkMode,
     pending_use_hub: Option<u64>,
@@ -487,6 +489,7 @@ impl Runner {
         client_id: u64,
         use_hub_id: u64,
         token: String,
+        catches_up: bool,
         tx: mpsc::UnboundedSender<String>,
         subs: Subs,
     ) {
@@ -518,6 +521,7 @@ impl Runner {
                 link,
                 tx,
                 subs,
+                catches_up,
                 cmd: Some(cmd_tx),
                 mode: LinkMode::Connecting { deferred },
                 pending_use_hub: Some(use_hub_id),
@@ -603,16 +607,18 @@ impl Runner {
     }
 
     fn enter_offline(&mut self, client_id: u64) {
-        let Some((tx, subs)) = self
+        let Some((tx, subs, catches_up)) = self
             .linked
             .get(&client_id)
-            .map(|l| (l.tx.clone(), l.subs.clone()))
+            .map(|l| (l.tx.clone(), l.subs.clone(), l.catches_up))
         else {
             return;
         };
         let snapshot = self.copy_snapshot(false);
         send_app_msg(&tx, &snapshot);
-        send_resets(&tx, &subs);
+        if !catches_up {
+            send_resets(&tx, &subs);
+        }
         if let Some(linked) = self.linked.get_mut(&client_id) {
             linked.set_offline();
         }
@@ -801,10 +807,11 @@ impl Runner {
     }
 
     fn on_hub_snapshot(&mut self, client_id: u64, msg: &HubToApp) {
-        let Some((tx, subs, use_hub)) = self.linked.get_mut(&client_id).map(|linked| {
+        let Some((tx, subs, catches_up, use_hub)) = self.linked.get_mut(&client_id).map(|linked| {
             (
                 linked.tx.clone(),
                 linked.subs.clone(),
+                linked.catches_up,
                 linked.pending_use_hub.take(),
             )
         }) else {
@@ -830,6 +837,7 @@ impl Runner {
                 Ok(Some((_, newest))) => {
                     waits.insert(thread, newest);
                 }
+                Ok(None) if catches_up => {}
                 Ok(None) => send_app_msg(&tx, &HubToApp::Reset { thread }),
                 Err(e) => {
                     tracing::warn!(%thread, "couldn't read unsent events: {e:#}");

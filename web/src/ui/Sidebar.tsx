@@ -39,7 +39,7 @@ import { byProject } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
 import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
-import { nestUnder, nestedMark, nestedTally } from '../lib/nested'
+import { familySettled, nestUnder, nestedMark, nestedTally } from '../lib/nested'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 import { windowWidth } from '../lib/panel'
@@ -182,7 +182,7 @@ export function Sidebar() {
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
   const groups = createMemo(() => {
-    const top = threads().filter((t) => !t.pinned_at && !t.settled_at && topLevel(t))
+    const top = threads().filter((t) => !t.pinned_at && topLevel(t) && !familySettled(t, childrenOf(t)))
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
     const keep = (t: Thread) => own(t) || childrenOf(t).some(own)
     return byProject(top, Object.values(state.threads), state.sent, projectName).map(({ name, open }) => {
@@ -207,7 +207,7 @@ export function Sidebar() {
   })
   const settled = createMemo(() =>
     threads()
-      .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
+      .filter((t) => !t.pinned_at && topLevel(t) && familySettled(t, childrenOf(t)))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
   const settledShown = () => settledOpen() && settled().length > 0

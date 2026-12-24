@@ -11,15 +11,17 @@ export function nestUnder(list: Thread[]) {
     const parent = t.nested ? t.started_by : undefined
     if (!parent || parent === t.id) continue
     const p = byId.get(parent)
-    if (!p || !!p.settled_at !== !!t.settled_at) continue
+    if (!p) continue
     const kids = children.get(parent)
     if (kids) kids.push(t)
     else children.set(parent, [t])
     nested.add(t.id)
   }
-  for (const kids of children.values()) kids.sort(byAge)
+  for (const kids of children.values()) kids.sort((a, b) => Number(!!a.settled_at) - Number(!!b.settled_at) || byAge(a, b))
   return { children, nested }
 }
+
+export const familySettled = (t: Thread, kids: Thread[]) => !!t.settled_at && kids.every((k) => k.settled_at)
 
 export function startedBy(threads: Thread[], parent: string) {
   return threads.filter((t) => t.started_by === parent && t.id !== parent && !t.hidden_at).sort(byAge)

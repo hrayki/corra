@@ -629,6 +629,78 @@ async fn trash(hub: &HubRef, thread: ThreadId) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn settling_a_thread_stops_and_settles_what_is_nested_under_it() {
+    let mut s = setup().await;
+    let mut seen = fake_runner(&mut s);
+    let nested = tool(
+        &s,
+        "threads.start",
+        json!({ "under_me": true, "threads": [
+            { "prompt": "Add the endpoint" },
+            { "prompt": "Check the docs" }
+        ] }),
+    )
+    .await
+    .unwrap();
+    let [api, docs] = started(&nested)[..] else {
+        panic!("{nested}")
+    };
+    let plain = tool(&s, "threads.start", json!({ "prompt": "Ship it" }))
+        .await
+        .unwrap();
+    let [own] = started(&plain)[..] else {
+        panic!("{plain}")
+    };
+    let mut prompted = HashSet::new();
+    while prompted.len() < 3 {
+        match tokio::time::timeout(Duration::from_secs(3), seen.recv()).await {
+            Ok(Some(HubMsg::Prompt { spec, .. })) => {
+                prompted.insert(spec.thread);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => panic!("the threads never started"),
+        }
+    }
+    finish_turn(&s.hub, docs, "t1", "Docs are fine.", TurnOutcome::Completed).await;
+
+    corra_hub::calls::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::UpdateThread {
+            thread: s.lead.id,
+            title: None,
+            pinned: None,
+            settled: Some(true),
+            hidden: None,
+            settings: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut interrupted = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        if let HubMsg::Interrupt { thread, .. } = msg {
+            interrupted.push(thread);
+        }
+    }
+    assert_eq!(interrupted, vec![api], "only the working one is stopped");
+    let mut settled = vec![];
+    for t in [s.lead.id, api, docs, own] {
+        settled.push(
+            s.hub
+                .db()
+                .thread(t)
+                .await
+                .unwrap()
+                .unwrap()
+                .settled_at
+                .is_some(),
+        );
+    }
+    assert_eq!(settled, [true, true, true, false]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn deleting_a_thread_stops_and_deletes_the_threads_nested_under_it() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);

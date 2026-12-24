@@ -379,6 +379,9 @@ pub enum AppCall {
     Ping,
     UseHub {
         token: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+        catches_up: bool,
     },
     DestroyMachine {
         machine: MachineId,

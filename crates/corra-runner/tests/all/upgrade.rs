@@ -531,6 +531,7 @@ async fn a_thread_created_offline_reaches_the_hub_with_its_state_and_events_in_o
     let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
+            catches_up: false,
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");

@@ -201,7 +201,12 @@ async fn the_linked_app_connection_goes_offline_when_the_hub_stops_sending_frame
     main_ready_rx.await.unwrap();
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    let (reply, _) = app.call(AppCall::UseHub { token: "t".into() }).await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: "t".into(),
+            catches_up: false,
+        })
+        .await;
     assert!(reply.is_ok(), "{reply:?}");
     app_ready_rx.await.unwrap();
     app.wait_for(|m| {
