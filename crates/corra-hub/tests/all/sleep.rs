@@ -12,6 +12,8 @@ use corra_proto::*;
 #[derive(Default)]
 struct Snapshots {
     forgotten: Mutex<Vec<String>>,
+    destroyed: Mutex<Vec<String>>,
+    lose_the_answer: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -41,17 +43,28 @@ impl Provider for Snapshots {
     async fn sleep(&self, _hub: &Hub, _provider_ref: &str) -> Result<String> {
         Ok("snap-new".into())
     }
+    async fn destroy(&self, _hub: &Hub, provider_ref: &str) -> Result<()> {
+        self.destroyed.lock().unwrap().push(provider_ref.into());
+        if self
+            .lose_the_answer
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            anyhow::bail!("the connection closed before an answer");
+        }
+        Ok(())
+    }
     async fn forget(&self, _hub: &Hub, sleep_ref: &str) -> Result<()> {
         self.forgotten.lock().unwrap().push(sleep_ref.into());
         Ok(())
     }
 }
 
-#[tokio::test]
-async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
-    let dir = tempfile::tempdir().unwrap();
+async fn slept_before(
+    dir: &std::path::Path,
+    provider: std::sync::Arc<Snapshots>,
+) -> (HubRef, Project, MachineId) {
     let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
+        data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
@@ -59,8 +72,7 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
     .await
     .unwrap();
     let hub = built.state.hub.clone();
-    let provider = std::sync::Arc::new(Snapshots::default());
-    hub.providers().add(provider.clone());
+    hub.providers().add(provider);
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -97,6 +109,14 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         .set_machine_sleep_ref(m, Some("snap-old"))
         .await
         .unwrap();
+    (hub, p, m)
+}
+
+#[tokio::test]
+async fn a_sleep_the_database_cannot_record_leaves_the_machine_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = std::sync::Arc::new(Snapshots::default());
+    let (hub, p, m) = slept_before(dir.path(), provider.clone()).await;
     rusqlite::Connection::open(dir.path().join("corra.db"))
         .unwrap()
         .execute_batch(
@@ -107,11 +127,16 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
 
     corra_hub::lifecycle::sleep_project(&hub, p.id)
         .await
-        .unwrap();
+        .unwrap_err();
 
     assert_eq!(
         hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
         Some("snap-old")
+    );
+    assert_eq!(*provider.destroyed.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        hub.db().machine(m).await.unwrap().unwrap().status,
+        MachineStatus::Connected
     );
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     let deleted = provider.forgotten.lock().unwrap().clone();
@@ -121,6 +146,27 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         "the sleep the machine still points at was deleted: {deleted:?}"
     );
     assert_eq!(hub.db().sleep_cleanups().await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_delete_keeps_the_new_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = std::sync::Arc::new(Snapshots {
+        lose_the_answer: true.into(),
+        ..Default::default()
+    });
+    let (hub, p, m) = slept_before(dir.path(), provider.clone()).await;
+
+    corra_hub::lifecycle::sleep_project(&hub, p.id)
+        .await
+        .unwrap_err();
+
+    assert_eq!(*provider.destroyed.lock().unwrap(), vec!["box-1"]);
+    assert_eq!(
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
+        Some("snap-new")
+    );
+    assert_eq!(*provider.forgotten.lock().unwrap(), vec!["snap-old"]);
 }
 
 struct FlakySnapshots {

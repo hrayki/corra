@@ -515,9 +515,27 @@ async fn sleep_now(
         hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
         anyhow!("{e:#}")
     })?;
-    let recorded = hub
-        .record_sleep(m, provider.name(), old.as_deref(), &new)
-        .await;
+    let kept = provider.sleep_keeps_machine();
+    if let Err(e) = hub
+        .record_sleep(m, provider.name(), kept, old.as_deref(), &new)
+        .await
+    {
+        hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
+        return Err(e);
+    }
+    let stopped = if kept {
+        Ok(())
+    } else {
+        provider.destroy(hub, r).await
+    };
+    let old = old.filter(|o| *o != new);
+    if let Err(e) = stopped {
+        hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
+        if let Some(old) = &old {
+            hub.drop_old_sleep(m, provider.as_ref(), old).await;
+        }
+        return Err(e);
+    }
     hub.mark_asleep(m).await;
     if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
         tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
@@ -525,7 +543,7 @@ async fn sleep_now(
     hub.publish_machine(m.id).await;
     settle_threads(hub, m.id, notice).await;
     hub.forget_activity(m.id);
-    if recorded && let Some(old) = old.filter(|o| *o != new) {
+    if let Some(old) = old {
         hub.drop_old_sleep(m, provider.as_ref(), &old).await;
     }
     Ok(())
@@ -536,21 +554,21 @@ impl Hub {
         &self,
         m: &Machine,
         provider: &str,
+        kept: bool,
         old: Option<&str>,
         new: &str,
-    ) -> bool {
+    ) -> Result<()> {
+        if old == Some(new) {
+            return Ok(());
+        }
         let Err(e) = self.db().set_machine_sleep_ref(m.id, Some(new)).await else {
-            return true;
+            return Ok(());
         };
-        tracing::error!(
-            machine = %m.name,
-            "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
-        );
-        if old != Some(new) {
+        if !kept {
             self.queue_sleep_cleanup(m, provider, new, "unrecorded sleep")
                 .await;
         }
-        false
+        Err(e.context("couldn't record where the machine sleeps"))
     }
 
     async fn queue_sleep_cleanup(&self, m: &Machine, provider: &str, sleep_ref: &str, what: &str) {

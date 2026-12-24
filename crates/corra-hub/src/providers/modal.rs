@@ -340,7 +340,6 @@ impl Provider for Modal {
                 },
             )
             .await?;
-        self.destroy(hub, provider_ref).await?;
         Ok(v.image_id)
     }
 

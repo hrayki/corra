@@ -152,8 +152,10 @@ limit it also sleeps once it's idle within 30 minutes of the limit, and in any c
 a turn counts as use: a command or subagent an agent left running in the background doesn't keep its machine awake, so a
 forgotten one doesn't run up a bill. The next
 message wakes it with its disk as it was; running programs aren't kept, except on E2B, Agent37 and Sail, which keep a
-machine's memory. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake
-right after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
+machine's memory. A provider that sleeps by saving a copy of the disk (`sleep_keeps_machine` is false) only makes the
+copy in `sleep`; the hub records it and then deletes the machine, so a lost answer or a failed write never costs the
+newest copy. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake right
+after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
 its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits for it; after
 ten minutes, or once its provider says it's gone, it counts as dead. One sent to a machine that slept or died before
 taking it wakes that machine, or goes on to the next. After it has cost 3 machines that died before the agent took it,
