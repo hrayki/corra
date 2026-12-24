@@ -43,7 +43,7 @@ check() {
   [[ $(uname -m) == x86_64 ]] || die "Corra needs an x86-64 server; this one is $(uname -m)."
   local major minor
   IFS=.- read -r major minor _ < <(uname -r)
-  ((major > 5 || (major == 5 && minor >= 19))) || die "This server's Linux kernel is $(uname -r). Splitting it into machines needs 5.19 or newer, as in Ubuntu 24.04, Debian 12, AlmaLinux 10 and Fedora."
+  ((major > 5 || (major == 5 && minor >= 11))) || die "This server's Linux kernel is $(uname -r). Splitting it into machines needs 5.11 or newer, as in Ubuntu 22.04, Debian 12, AlmaLinux 9 and Fedora."
   [[ -f /sys/fs/cgroup/cgroup.controllers ]] || die "This server uses the old cgroup layout (v1). Corra needs cgroup v2."
   [[ -d /run/systemd/system ]] || die "Corra needs a server that runs systemd."
   case "$(systemd-detect-virt --container 2>/dev/null || true)" in
@@ -56,7 +56,7 @@ check() {
 }
 
 packages() {
-  command -v lxc-start >/dev/null && command -v nft >/dev/null && command -v curl >/dev/null && return 0
+  command -v lxc-start >/dev/null && command -v nft >/dev/null && command -v curl >/dev/null && [[ -f /usr/share/lxc/config/userns.conf ]] && return 0
   if command -v apt-get >/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     local try
@@ -71,6 +71,7 @@ packages() {
       dnf install -y -q epel-release
       dnf install -y -q lxc nftables curl tar shadow-utils
     }
+    [[ -f /usr/share/lxc/config/userns.conf ]] || dnf install -y -q lxc-templates
     ! selinux || dnf install -y -q container-selinux
     dnf install -y -q "kernel-modules-extra-$(uname -r)" || true
   else
@@ -78,7 +79,7 @@ packages() {
   fi
   local version
   version=$(lxc-start --version)
-  ((${version%%.*} >= 5)) || die "This server offers LXC $version. Corra needs 5.0 or newer."
+  ((${version%%.*} >= 4)) || die "This server offers LXC $version. Corra needs 4.0 or newer."
 }
 
 setup() {
@@ -105,7 +106,7 @@ swap() {
     (($(df -Pm "$root" | awk 'NR == 2 { print $4 }') > size * 4)) || return 0
     fallocate -l "${size}M" "$file.new"
     chmod 600 "$file.new"
-    mkswap -q "$file.new"
+    mkswap "$file.new" >/dev/null
     mv "$file.new" "$file"
   fi
   grep -q "^$file " /proc/swaps || swapon "$file" || true
@@ -184,7 +185,7 @@ base() {
   inside "$new" bash /root/base.sh </dev/null
   rm "$new/root/base.sh"
   : >"$new/etc/machine-id"
-  ! selinux || chcon -R -t container_file_t "$new"
+  find "$new" -xdev -type s -delete
   mv "$new" "$at"
   for old in "$root"/base-*; do
     [[ $old == "$at" || $old == *.lock ]] || rm -rf --one-file-system "$old"
@@ -203,6 +204,10 @@ index() {
     }
   done
   die "this server has no address left for another machine"
+}
+
+ids_of() {
+  echo $((first_id + $1 * 65536))
 }
 
 profile() {
@@ -237,7 +242,7 @@ EOF
 configure() {
   local dir=$machines/$name n ids limit
   n=$(cat "$dir/index")
-  ids=$((first_id + n * 65536))
+  ids=$(ids_of "$n")
   limit=$(($(mem_mb) - $(mem_mb) / 10))
   ((limit <= $(mem_mb) - 700)) || limit=$(($(mem_mb) - 700))
   {
@@ -247,7 +252,6 @@ lxc.include = /usr/share/lxc/config/userns.conf
 lxc.uts.name = $(cat "$dir/hostname")
 lxc.arch = x86_64
 lxc.rootfs.path = dir:$dir/rootfs
-lxc.rootfs.options = idmap=container
 lxc.idmap = u 0 $ids 65536
 lxc.idmap = g 0 $ids 65536
 lxc.net.0.type = veth
@@ -279,26 +283,32 @@ EOF
 }
 
 environment() {
-  local file=$machines/$name/rootfs/etc/corra/runner.env
-  mkdir -p "${file%/*}"
+  local at=$machines/$name/rootfs/etc/corra
+  mkdir -p "$at"
   (
     umask 077
-    cat >"$file"
+    cat >"$at/runner.env"
   )
+  chown -R --reference="$machines/$name/rootfs" "$at"
 }
 
 make() {
-  local key=$1 host=$2 new=$machines/$name.new
+  local key=$1 host=$2 new=$machines/$name.new ids
   [[ $host =~ ^[a-zA-Z0-9-]{1,63}$ ]] || die "not a hostname: $host"
   [[ -d $machines/$name ]] && return 0
   [[ -d $root/base-$key ]] || die "the base system isn't ready"
   rm -rf --one-file-system "$new"
-  mkdir -p "$new"
-  cp -a --reflink=auto "$root/base-$key" "$new/rootfs"
+  mkdir -p "$new/rootfs"
+  chmod 711 "$new"
+  index "$new"
+  ids=$(ids_of "$(cat "$new/index")")
+  chown "$ids:$ids" "$new/rootfs"
+  tar -C "$root/base-$key" --numeric-owner --xattrs --xattrs-include='security.capability' -cpf - . |
+    lxc-usernsexec -m "b:0:$ids:65536" -- tar -C "$new/rootfs" --numeric-owner --xattrs --xattrs-include='security.capability' -xpf -
+  ! selinux || chcon -R -t container_file_t "$new/rootfs"
   echo "$host" | tee "$new/hostname" >"$new/rootfs/etc/hostname"
   printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$host" >"$new/rootfs/etc/hosts"
-  index "$new"
-  chmod 711 "$new"
+  chown "$ids:$ids" "$new/rootfs/etc/hostname" "$new/rootfs/etc/hosts"
   mv "$new" "$machines/$name"
 }
 
@@ -339,9 +349,14 @@ pause() {
   lxc freeze
   local group
   group=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$(lxc info -pH)/cgroup" | sed 's|/init.scope$||')
-  for _ in 1 2 3; do
-    cat "$group/memory.current" >"$group/memory.reclaim" 2>/dev/null || true
-  done
+  if [[ -e $group/memory.reclaim ]]; then
+    for _ in 1 2 3; do
+      cat "$group/memory.current" >"$group/memory.reclaim" 2>/dev/null || true
+    done
+  else
+    echo 0 >"$group/memory.high"
+    echo max >"$group/memory.high"
+  fi
 }
 
 delete() {
