@@ -41,6 +41,7 @@ test('the usage popover shows agents with threads or errors and hides unused one
     await page.getByRole('button', { name: 'Usage limits', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Usage limits' })
     await dialog.waitFor()
+    await dialog.locator('section').first().waitFor()
     const text = await dialog.innerText()
     assert.match(text, /Codex/)
     assert.match(text, /No live limit readings available yet/)
@@ -62,6 +63,7 @@ test('the usage popover prompts for ChatGPT sign-in only once it knows Codex is 
     await page.getByRole('button', { name: 'Usage limits', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Usage limits' })
     await dialog.waitFor()
+    await dialog.locator('section').first().waitFor()
     const text = await dialog.innerText()
     assert.match(text, /Sign in with ChatGPT in Settings → Accounts to see Codex limits here/)
   } finally {

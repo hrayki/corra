@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
+import { Show, Suspense, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
 import { hubConnected, loaded, state } from '../lib/state'
@@ -74,6 +74,7 @@ export function UsageMeter() {
           title={anyBlocked() ? 'Usage limits (limit reached)' : 'Usage limits'}
           aria-haspopup="dialog"
           aria-expanded={open()}
+          onPointerEnter={() => void UsageLimits.preload()}
           onClick={toggle}
           class="relative flex size-9 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-100 hover:bg-ink/[0.06] hover:text-ink"
           classList={{ 'bg-ink/[0.07] text-ink': open() }}
@@ -94,7 +95,9 @@ export function UsageMeter() {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line px-4 py-1.5 text-[13px] shadow-[var(--shadow)]"
             >
-              <UsageLimits rows={rows()} now={now()} />
+              <Suspense>
+                <UsageLimits rows={rows()} now={now()} />
+              </Suspense>
             </div>
           </Portal>
         </Show>

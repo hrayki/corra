@@ -95,6 +95,7 @@ async fn serve_one(mut sock: tokio::net::TcpStream, shelf: ShelfRef, slow: Optio
     let Some((method, path, body)) = request(&mut sock).await else {
         return;
     };
+    let path = path.split('?').next().unwrap_or_default();
     let parts: Vec<&str> = path.trim_start_matches("/runner/").split('/').collect();
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["files", t]) => {
