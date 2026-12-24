@@ -79,7 +79,7 @@ resume and fork and on every turn: `auto_review` in Auto review and `user` in ev
 | --- | --- | --- | --- | --- |
 | Modal | its disk | what it uses while awake | you set the most it may use | [modal.com](https://modal.com/pricing) |
 | Sail | its disk and running programs | what it uses while awake | you set the most it may use | [sailresearch.com](https://www.sailresearch.com/pricing) |
-| Sprites | its disk | see their page | fixed | [fly.io/sprites](https://fly.io/sprites/) |
+| Sprites | its disk and running programs | what it uses while awake, its disk asleep | fixed | [fly.io/sprites](https://fly.io/sprites/) |
 | Daytona | its disk | see their page | you pick it | [daytona.io](https://www.daytona.io/pricing) |
 | E2B | its disk and running programs | see their page | set by its template | [e2b.dev](https://e2b.dev/pricing) |
 | Agent37 | its disk and running programs | the whole size while awake, only the disk asleep | you pick it | [agent37.com](https://www.agent37.com/) |
@@ -92,11 +92,12 @@ A project's page picks its provider and size, and can change them later. The res
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
-- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so Corra
-  offers no sizes. The runner runs as a sprite service and, through the sprite's API socket, holds a task that keeps it
-  awake, since a sprite otherwise pauses about 30 seconds after its last command and an outgoing WebSocket doesn't
-  count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk;
-  waking starts the service again.
+- **Sprites** (Fly.io): supported, on Sprites 2. An organization that used Sprites before December 2026 has to turn on
+  Sprites 2 in its settings on fly.io first; Corra says so when it gets a sprite of the old version. Sprites 2 runs in
+  Virginia only, and Fly's Free plan allows 3 sprites in all. A sprite has 8 CPUs, 8 GB of memory and 100 GB of disk,
+  so Corra offers no sizes. The runner runs as a sprite service. Corra turns the sprite's own sleep off, since it would
+  come 30 seconds after the last command and an outgoing WebSocket doesn't count. Asleep, a sprite is suspended with
+  its memory, so programs carry on when it wakes; when Fly can't keep the memory, it starts from its disk.
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
   base image there once, as a named image, and makes persistent sandboxes from it that boot with the project's CPUs and
   memory (a Daytona core is two CPUs). Its API can't resize a sandbox or set its disk, so a new size applies to the next

@@ -136,28 +136,36 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
         match (r.method.as_str(), parts.as_slice()) {
             ("POST", ["v1", "sprites"]) => {
                 let name = r.json()["name"].as_str().unwrap().to_string();
-                s.insert(name.clone(), "cold");
+                s.insert(name.clone(), "running");
                 status(
                     201,
-                    json!({ "id": "sprite-1", "name": name, "status": "cold", "organization": "o",
+                    json!({ "id": "sprite-1", "name": name, "status": "running", "backend": "sprites_2", "organization": "o",
                         "url": "https://x.sprites.app", "url_settings": { "auth": "sprite" },
                         "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z" }),
                 )
             }
-            ("PUT", ["v1", "sprites", name, "services", "corra-runner"]) => {
-                s.insert(name.to_string(), "running");
+            ("PUT", ["v1", "sprites", _, "services", "corra-runner"]) => {
+                ok(json!({ "name": "x", "service_manifest": { "generation": "16L09E" } }))
+            }
+            ("GET", ["v1", "sprites", _, "services", "corra-runner"]) => {
+                ok(json!({ "data": { "restart": "always", "runtime": {
+                    "last_exit_status": null, "restart_count": 1, "running": true, "status": "running" } } }))
+            }
+            ("POST", ["v1", "sprites", name, "suspend"]) => {
+                s.insert(name.to_string(), "suspended");
                 (
                     StatusCode::OK,
-                    "{\"type\":\"started\",\"timestamp\":1780420274555}\n{\"type\":\"complete\",\"log_files\":{\"combined\":\"/.sprite/logs/services/corra-runner.log\"},\"timestamp\":1780420277555}\n",
+                    "{\"accepted\":\"suspend\",\"status\":\"suspending\",\"type\":\"sprite_status\"}\n{\"mode\":\"suspend\",\"status\":\"suspended\",\"type\":\"sprite_stopped\"}\n",
                 )
                     .into_response()
             }
-            ("POST", ["v1", "sprites", _, "services", "corra-runner", "start"]) => {
-                (StatusCode::CONFLICT, "service is already running").into_response()
-            }
-            ("POST", ["v1", "sprites", name, "services", "corra-runner", "stop"]) => {
-                s.insert(name.to_string(), "warm");
-                (StatusCode::OK, "{\"type\":\"stopped\"}\n").into_response()
+            ("POST", ["v1", "sprites", name, "start"]) => {
+                s.insert(name.to_string(), "running");
+                (
+                    StatusCode::OK,
+                    "{\"accepted\":\"start\",\"status\":\"resuming\",\"type\":\"sprite_status\"}\n{\"from\":\"suspended\",\"status\":\"running\",\"type\":\"sprite_resumed\"}\n",
+                )
+                    .into_response()
             }
             ("GET", ["v1", "sprites", name]) => match s.get(*name) {
                 Some(st) => ok(json!({ "id": "sprite-1", "name": name, "status": st })),
@@ -180,26 +188,30 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
     assert_eq!(name, "corra-my-app-web-a1b2c3");
     let reqs = take(&log);
     assert_eq!(
-        lines(&reqs),
+        lines(&reqs)[..3],
         [
             "POST /v1/sprites",
             "PUT /v1/sprites/corra-my-app-web-a1b2c3/services/corra-runner",
-            "POST /v1/sprites/corra-my-app-web-a1b2c3/services/corra-runner/start",
+            "GET /v1/sprites/corra-my-app-web-a1b2c3/services/corra-runner",
         ]
     );
     assert!(
         reqs.iter()
-            .all(|r| r.header("authorization") == "Bearer fm2_abc")
+            .all(|r| r.header("authorization") == "Bearer fm2_abc"
+                && r.header("sprites-api-version") == "2026-12-01")
     );
     assert_eq!(
         reqs[0].json(),
-        json!({ "name": name, "labels": [format!("corra-hub-{}", hub_tag(&hub).await)] })
+        json!({ "name": name, "labels": [format!("corra-hub-{}", hub_tag(&hub).await)],
+            "config": { "auto_idle": false, "max_cpus": 8, "max_ram_gb": 8 } })
     );
     let service = reqs[1].json();
-    assert_eq!(service["cmd"], "bash");
-    assert_eq!(service["args"][0], "-c");
+    assert_eq!(service["restart"], "always");
+    let service = &service["process"];
+    assert_eq!(service["argv"][0], "bash");
+    assert_eq!(service["argv"][1], "-c");
     assert!(
-        service["args"][1]
+        service["argv"][2]
             .as_str()
             .unwrap()
             .contains("\"$CORRA_HUB/dist/runner\"")
@@ -225,8 +237,8 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
     assert_eq!(
         lines(&take(&log)),
         [
+            format!("POST /v1/sprites/{name}/start"),
             format!("PUT /v1/sprites/{name}/services/corra-runner"),
-            format!("POST /v1/sprites/{name}/services/corra-runner/start"),
         ]
     );
     assert_eq!(
@@ -244,12 +256,17 @@ async fn a_sprite_whose_runner_dies_at_once_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]).await;
     let (url, log) = fake(|r| match (r.method.as_str(), r.path.as_str()) {
-        ("POST", "/v1/sprites") => status(201, json!({ "name": r.json()["name"], "status": "cold" })),
-        ("PUT", _) => (
+        ("POST", "/v1/sprites") => {
+            status(201, json!({ "name": r.json()["name"], "status": "running", "backend": "sprites_2" }))
+        }
+        ("PUT", _) => ok(json!({ "name": "x" })),
+        ("GET", path) if path.ends_with("/logs") => (
             StatusCode::OK,
-            "{\"type\":\"started\"}\n{\"type\":\"stderr\",\"data\":\"curl: (6) Could not resolve host: hub.example\"}\n{\"type\":\"exit\",\"exit_code\":6}\n",
+            "{\"data\":\"curl: (6) Could not resolve host: hub.example\\n\",\"stream\":\"stderr\",\"type\":\"log\"}\n{\"follow\":false,\"status\":\"complete\",\"type\":\"logs_status\"}\n",
         )
             .into_response(),
+        ("GET", _) => ok(json!({ "data": { "runtime": {
+            "last_exit_status": 6, "last_stop_reason": "exited", "running": false, "status": "failed" } } })),
         ("DELETE", _) => StatusCode::NO_CONTENT.into_response(),
         _ => status(500, json!({})),
     })
@@ -266,6 +283,53 @@ async fn a_sprite_whose_runner_dies_at_once_is_deleted() {
         lines(&take(&log)).last().unwrap(),
         "DELETE /v1/sprites/corra-p-abc123"
     );
+}
+
+#[tokio::test]
+async fn a_sprite_on_the_old_version_is_deleted_and_says_what_to_turn_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]).await;
+    let (url, log) = fake(|r| match r.method.as_str() {
+        "POST" => status(201, json!({ "name": r.json()["name"], "status": "cold" })),
+        "DELETE" => StatusCode::NO_CONTENT.into_response(),
+        _ => status(500, json!({})),
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+    let err = p
+        .create(&hub, req("corra-p-abc123", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("turn on Sprites 2"), "{err}");
+    assert_eq!(
+        lines(&take(&log)),
+        ["POST /v1/sprites", "DELETE /v1/sprites/corra-p-abc123"]
+    );
+}
+
+#[tokio::test]
+async fn a_sprite_that_didnt_suspend_or_start_is_an_error_though_the_answer_was_200() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]).await;
+    let (url, _log) = fake(|r| {
+        let body = if r.path.ends_with("/suspend") {
+            "{\"status\":\"suspending\",\"type\":\"sprite_status\"}\n"
+        } else {
+            "{\"status\":\"resuming\",\"type\":\"sprite_status\"}\n{\"type\":\"error\",\"error\":\"no capacity\",\"code\":\"unavailable\"}\n"
+        };
+        (StatusCode::OK, body).into_response()
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+    let slept = p.sleep(&hub, "s1").await.unwrap_err().to_string();
+    assert!(slept.contains("stopped before it was done"), "{slept}");
+    let woke = p
+        .wake(&hub, "s1", req("s1", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(woke.contains("no capacity"), "{woke}");
 }
 
 #[tokio::test]

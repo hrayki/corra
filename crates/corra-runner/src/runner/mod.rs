@@ -279,10 +279,6 @@ pub async fn run(cli: Options) -> Result<()> {
     )?;
     let copy = open_copy(&log)?;
     #[cfg(unix)]
-    if has_hub {
-        crate::sprite::keep_awake();
-    }
-    #[cfg(unix)]
     let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx)?;
     let mut runner = Runner {
         sessions: HashMap::new(),

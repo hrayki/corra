@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::http::{Api, env_map, every_page, secret, unless_busy, unless_gone, with_body};
+use super::http::{Api, env_map, every_page, secret, unless_gone, with_body};
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
     dns_name, runner_label, with_sandbox_env,
@@ -14,12 +14,14 @@ use crate::hub::Hub;
 use corra_proto::Machine;
 
 const API: &str = "https://api.sprites.dev";
+const VERSION: &str = "2026-12-01";
 const SERVICE: &str = "corra-runner";
 const NAME: &str = "Sprites";
 
 pub struct Sprites {
     api: String,
     http: Api,
+    look_every: Duration,
 }
 
 impl Default for Sprites {
@@ -37,6 +39,7 @@ impl Sprites {
         Sprites {
             api: api.trim_end_matches('/').to_string(),
             http: Api::new(NAME, retry_every),
+            look_every: retry_every / 2,
         }
     }
 
@@ -55,6 +58,7 @@ impl Sprites {
                 with_body(
                     c.request(method.clone(), &url)
                         .bearer_auth(&token)
+                        .header("Sprites-Api-Version", VERSION)
                         .query(query),
                     body.as_ref(),
                 )
@@ -64,76 +68,104 @@ impl Sprites {
 
     async fn run_service(&self, hub: &Hub, name: &str, env: &[(String, String)]) -> Result<()> {
         let path = format!("/v1/sprites/{name}/services/{SERVICE}");
-        let out = self
-            .call(
-                hub,
-                Method::PUT,
-                &path,
-                &[("duration", "3s".into())],
-                Some(service_request(env)),
-            )
+        self.call(hub, Method::PUT, &path, &[], Some(service_request(env)))
             .await?;
-        let events = match out {
-            Value::String(s) => s,
-            v => v.to_string(),
-        };
-        if let Some(failure) = service_failure(&events) {
-            bail!("the runner didn't start on the sprite: {failure}");
+        Ok(())
+    }
+
+    async fn stays_up(&self, hub: &Hub, name: &str) -> Result<()> {
+        let path = format!("/v1/sprites/{name}/services/{SERVICE}");
+        for _ in 0..3 {
+            tokio::time::sleep(self.look_every).await;
+            let service = self.call(hub, Method::GET, &path, &[], None).await?;
+            let Some(code) = service["data"]["runtime"]["last_exit_status"]
+                .as_i64()
+                .filter(|c| *c != 0)
+            else {
+                continue;
+            };
+            let logs = self
+                .call(hub, Method::GET, &format!("{path}/logs"), &[], None)
+                .await?;
+            let why = last_error_line(&logs).unwrap_or_default();
+            bail!(
+                "the runner didn't start on the sprite: {}",
+                format!("it exited with code {code}. {why}").trim()
+            );
         }
-        unless_busy(
-            self.call(
-                hub,
-                Method::POST,
-                &format!("{path}/start"),
-                &[("duration", "1s".into())],
-                None,
-            )
-            .await,
-        )
+        Ok(())
+    }
+
+    async fn change_state(&self, hub: &Hub, name: &str, to: &str, done: &[&str]) -> Result<()> {
+        let path = format!("/v1/sprites/{name}/{to}");
+        let events = self.call(hub, Method::POST, &path, &[], None).await?;
+        ended_with(&events, done).map_err(|why| anyhow!("Sprites didn't {to} the sprite: {why}"))
     }
 }
 
 pub fn create_request(name: &str, label: &str) -> Value {
-    json!({ "name": name, "labels": [label] })
+    json!({
+        "name": name,
+        "labels": [label],
+        "config": { "auto_idle": false, "max_cpus": 8, "max_ram_gb": 8 },
+    })
 }
 
 pub fn service_request(env: &[(String, String)]) -> Value {
     json!({
-        "cmd": "bash",
-        "args": ["-c", RUNNER_ONCE_SCRIPT],
-        "env": env_map(&with_sandbox_env(env)),
+        "process": {
+            "argv": ["bash", "-c", RUNNER_ONCE_SCRIPT],
+            "env": env_map(&with_sandbox_env(env)),
+        },
+        "restart": "always",
     })
 }
 
-pub fn service_failure(events: &str) -> Option<String> {
-    let mut stderr = vec![];
-    for line in events.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let text = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-        match v["type"].as_str() {
-            Some("stderr") => stderr.extend(text("data").map(String::from)),
-            Some("error") => {
-                return Some(
-                    text("error")
-                        .or(text("message"))
-                        .or(text("data"))
-                        .unwrap_or("unknown error")
-                        .to_string(),
-                );
-            }
-            Some("exit") => {
-                let code = v["exit_code"].as_i64().or(v["code"].as_i64()).unwrap_or(-1);
-                if code != 0 {
-                    let why = stderr.last().cloned().unwrap_or_default();
-                    return Some(format!("it exited with code {code}. {why}").trim().into());
-                }
-            }
-            _ => {}
-        }
+fn events(answer: &Value) -> Vec<Value> {
+    match answer {
+        Value::String(lines) => lines
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect(),
+        one => vec![one.clone()],
     }
-    None
+}
+
+pub fn ended_with(answer: &Value, done: &[&str]) -> std::result::Result<(), String> {
+    let events = events(answer);
+    if events
+        .iter()
+        .any(|e| e["type"].as_str().is_some_and(|t| done.contains(&t)))
+    {
+        return Ok(());
+    }
+    let said = events.iter().rev().find_map(|e| {
+        ["error", "message", "reason"]
+            .iter()
+            .find_map(|k| e[*k].as_str().or_else(|| e[*k]["message"].as_str()))
+    });
+    Err(said
+        .unwrap_or("its answer stopped before it was done")
+        .to_string())
+}
+
+pub fn last_error_line(logs: &Value) -> Option<String> {
+    let line = |stream: &str| {
+        events(logs)
+            .iter()
+            .rev()
+            .filter(|e| e["type"] == "log" && e["stream"] == stream)
+            .find_map(|e| {
+                e["data"]
+                    .as_str()?
+                    .lines()
+                    .last()
+                    .map(str::trim)
+                    .map(String::from)
+            })
+            .filter(|l| !l.is_empty())
+    };
+    line("stderr").or_else(|| line("stdout"))
 }
 
 pub fn status_from(s: &str) -> ProviderStatus {
@@ -190,9 +222,9 @@ impl Provider for Sprites {
                 Kind {
                     name: "sprite",
                     label: "Sprite",
-                    about: "A Linux VM with 8 CPUs and 100 GB of disk; memory grows as it's needed.",
+                    about: "A Linux VM with 8 CPUs, 8 GB of memory and 100 GB of disk.",
                     limits: None,
-                    sleeps: "Its runner stops and the sprite pauses, keeping its disk.",
+                    sleeps: "It's suspended, keeping its memory and disk.",
                     max_hours: None,
                 }
                 .into(),
@@ -217,7 +249,17 @@ impl Provider for Sprites {
             )
             .await?;
         let name = made["name"].as_str().unwrap_or(&name).to_string();
-        if let Err(e) = self.run_service(hub, &name, &req.env).await {
+        if made["backend"] != "sprites_2" {
+            self.destroy_unstarted(hub, &name).await;
+            bail!(
+                "this Fly.io organization still makes sprites on the old version, which Corra doesn't use; an admin can turn on Sprites 2 in the organization's settings on fly.io"
+            );
+        }
+        let started = async {
+            self.run_service(hub, &name, &req.env).await?;
+            self.stays_up(hub, &name).await
+        };
+        if let Err(e) = started.await {
             self.destroy_unstarted(hub, &name).await;
             return Err(e);
         }
@@ -233,20 +275,14 @@ impl Provider for Sprites {
     }
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
-        unless_busy(
-            self.call(
-                hub,
-                Method::POST,
-                &format!("/v1/sprites/{provider_ref}/services/{SERVICE}/stop"),
-                &[],
-                None,
-            )
-            .await,
-        )?;
+        self.change_state(hub, provider_ref, "suspend", &["sprite_stopped"])
+            .await?;
         Ok(provider_ref.to_string())
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
+        self.change_state(hub, sleep_ref, "start", &["sprite_resumed", "vm"])
+            .await?;
         self.run_service(hub, sleep_ref, &req.env).await?;
         Ok(sleep_ref.to_string())
     }
