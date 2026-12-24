@@ -398,6 +398,7 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
     tracing::info!("connected to {hub}");
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToHub>();
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heard_at = tokio::time::Instant::now();
     let mut repair = tokio::time::interval(REPAIR_EVERY);
     let mut news = tokio::time::interval(FACTS_EVERY);
     news.reset();
@@ -409,8 +410,9 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
             update(hub, token, &want).await?;
         }
         tokio::select! {
-            msg = tokio::time::timeout(SILENT_FOR, stream.next()) => {
-                let msg = msg.map_err(|_| anyhow!("the hub went silent"))?;
+            _ = tokio::time::sleep_until(heard_at + SILENT_FOR) => bail!("the hub went silent"),
+            msg = stream.next() => {
+                heard_at = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
                         Ok(msg) => newer = take(msg, build, turns, &tx).or(newer),

@@ -142,6 +142,7 @@ async fn serve(hub: HubRef, server: ServerId, socket: WebSocket) -> Result<()> {
         preparing.prepare_server(server).await;
     });
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heard_at = tokio::time::Instant::now();
     let ended: Result<()> = async {
         loop {
             if *shutdown.borrow() {
@@ -158,8 +159,12 @@ async fn serve(hub: HubRef, server: ServerId, socket: WebSocket) -> Result<()> {
                     }
                     sink.send(Message::Ping(Default::default())).await?;
                 }
-                next = tokio::time::timeout(SILENT_FOR, stream.next()) => {
-                    match next.map_err(|_| anyhow!("the server went silent"))? {
+                _ = tokio::time::sleep_until(heard_at + SILENT_FOR) => {
+                    return Err(anyhow!("the server went silent"));
+                }
+                next = stream.next() => {
+                    heard_at = tokio::time::Instant::now();
+                    match next {
                         Some(Ok(Message::Text(text))) => heard(&hub, server, &text).await,
                         Some(Ok(Message::Close(_))) | None => return Ok(()),
                         Some(Ok(_)) => {}

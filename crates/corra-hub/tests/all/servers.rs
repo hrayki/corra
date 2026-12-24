@@ -264,6 +264,24 @@ async fn work_ends_with_the_connection_it_was_sent_on() {
     );
 }
 
+#[tokio::test]
+async fn a_server_that_goes_silent_is_let_go_before_its_work_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base) = serve(dir.path()).await;
+    let (server, mut ws) = joined(&hub, &base).await;
+    let asked = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            hub.server_work(server, ServerWork::Leave, Duration::from_secs(300))
+                .await
+        })
+    };
+    work(&mut ws).await;
+    tokio::time::pause();
+    let why = asked.await.unwrap().unwrap_err().to_string();
+    assert!(why.contains("connection was lost"), "{why}");
+}
+
 type Orders = Arc<Mutex<Vec<Value>>>;
 
 async fn cloud() -> (String, Orders, Arc<Mutex<Vec<String>>>) {
