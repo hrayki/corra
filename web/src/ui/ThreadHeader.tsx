@@ -9,7 +9,7 @@ import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
 import type { ThreadFacts } from '../lib/threadFacts'
-import { Changed, PanelToggle } from './PanelToggle'
+import { PanelToggle } from './PanelToggle'
 import { StatusMark } from './status'
 import { Machine, ThreadCard } from './ThreadCard'
 
@@ -48,9 +48,7 @@ export function PhoneHeader(props: HeaderProps) {
       <Status facts={props.facts} />
       <Title {...props} />
       <Show when={!panel()}>
-        <PanelToggle>
-          <Changed thread={props.facts.thread()!.id} />
-        </PanelToggle>
+        <PanelToggle />
       </Show>
     </header>
   )
@@ -61,7 +59,7 @@ export function ThreadCorners(props: HeaderProps) {
   const away = () => !f().awake() && f().machine()
   return (
     <header
-      class="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[31px] items-center pr-2 pl-4 text-[12.5px] whitespace-nowrap text-mute"
+      class="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[51px] items-center pr-3 pl-4 text-[12.5px] whitespace-nowrap text-mute"
       classList={{ 'max-md:hidden': !poppedOut() }}
     >
       <Show when={alone()} fallback={<h1 class="sr-only">{f().thread()!.title}</h1>}>

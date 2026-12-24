@@ -3,7 +3,7 @@ import { sidebarCollapsed, sidebarWidth } from './layout'
 import { prefs } from './prefs'
 
 export type Panel =
-  | { kind: 'diff'; turn?: string; file?: string }
+  | { kind: 'diff'; file?: string }
   | { kind: 'files'; path?: string; line?: number }
   | { kind: 'terminal' }
   | { kind: 'phone' }

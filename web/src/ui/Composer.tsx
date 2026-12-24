@@ -30,13 +30,26 @@ import { rememberPick } from '../lib/hub'
 import { isLocalThread, textOf } from '../lib/model'
 import { hubNote, readNote } from '../lib/timeline'
 import { hubDown, state, threadHarness } from '../lib/state'
-import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
+import {
+  UploadCancelled,
+  dropFile,
+  imageType,
+  percent,
+  sendFile,
+  uploadAll,
+  uploadLabel,
+  type Outgoing,
+  type Target,
+  type UploadState,
+  type Uploaded,
+} from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers } from './Pickers'
-import { ThreadFacts } from './ThreadFacts'
+import { AccessMark } from './AccessMark'
+import { ContextPill } from './ContextPill'
 import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
@@ -75,15 +88,16 @@ export const uploadOf = (thread: string): UploadState | undefined => uploads[thr
 
 export const cancelUpload = (thread: string) => stops.get(thread)?.abort()
 
+function landsAt(thread: string): Target {
+  const local = state.connection !== null && state.connection !== 'hub' && isLocalThread(state, thread)
+  return { to: `${local ? '/local-upload' : '/upload'}/${encodeURIComponent(thread)}`, machine: state.threads[thread]?.machine }
+}
+
 export async function upload(thread: string, items: Outgoing[]): Promise<Uploaded[]> {
   const stop = new AbortController()
   stops.set(thread, stop)
-  const to =
-    state.connection !== null && state.connection !== 'hub' && isLocalThread(state, thread)
-      ? `/local-upload/${encodeURIComponent(thread)}`
-      : `/upload/${encodeURIComponent(thread)}`
   try {
-    return await uploadAll(to, items, deviceToken(), (p) => setUploads(thread, p), stop.signal)
+    return await uploadAll(landsAt(thread), items, deviceToken(), (p) => setUploads(thread, p), stop.signal)
   } finally {
     stops.delete(thread)
     setUploads(produce((u) => void delete u[thread]))
@@ -189,7 +203,10 @@ export function useInput(key?: () => string) {
   }
   const dropImage = (at: number) => {
     const gone = images()[at]
-    if (gone) URL.revokeObjectURL(gone.url)
+    if (gone) {
+      URL.revokeObjectURL(gone.url)
+      dropFile(gone.file)
+    }
     setImages((xs) => xs.filter((_, j) => j !== at))
   }
   const onPaste = (e: ClipboardEvent) => {
@@ -275,22 +292,29 @@ function PendingImage(props: { image: Image }) {
   )
 }
 
+const TWO_LINES = 620
+
+const boxButton =
+  'num flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-9'
+
 export function InputBox(props: {
   input: ReturnType<typeof useInput>
   placeholder: string
   onSubmit: (now: boolean) => void
+  left: JSX.Element
   right: JSX.Element
   autofocus?: boolean
   commands?: string[]
 }) {
   let ta!: HTMLTextAreaElement
   let box!: HTMLDivElement
-  const [tall, setTall] = createSignal(false)
+  const [tall, setTall] = createSignal(window.innerWidth < TWO_LINES)
   const resize = () => {
     if (!ta) return
     const top = ta.scrollTop
     ta.style.height = 'auto'
-    if (!props.input.text()) setTall(false)
+    if (box.clientWidth < TWO_LINES) setTall(true)
+    else if (!props.input.text()) setTall(false)
     else if (!tall() && ta.scrollHeight > 1.5 * parseFloat(getComputedStyle(ta).lineHeight)) setTall(true)
     ta.style.height = ta.scrollHeight + 'px'
     ta.scrollTop = document.activeElement === ta && ta.selectionEnd === ta.value.length ? ta.scrollHeight : top
@@ -308,6 +332,7 @@ export function InputBox(props: {
   )
   onMount(() => {
     if (props.autofocus) requestAnimationFrame(() => ta?.focus())
+    resize()
     let width = box.clientWidth
     let frame = 0
     const narrows = new ResizeObserver(() => {
@@ -439,7 +464,10 @@ export function InputBox(props: {
                     type="button"
                     aria-label={`Remove ${f.name}`}
                     class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
-                    onClick={() => props.input.setFiles((xs) => xs.filter((_, j) => j !== i()))}
+                    onClick={() => {
+                      dropFile(f)
+                      props.input.setFiles((xs) => xs.filter((_, j) => j !== i()))
+                    }}
                   >
                     <X size={11} />
                   </button>
@@ -496,24 +524,26 @@ export function InputBox(props: {
             ta.selectionStart = ta.selectionEnd = list.caret
           }}
         />
-        <label
-          class="col-start-1 mx-2 flex size-7 max-md:mr-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
-          classList={{ 'row-start-2': !tall() }}
-          title="Attach files"
-        >
-          <Paperclip size={15} />
-          <input
-            data-ui="input"
-            type="file"
-            multiple
-            class="sr-only"
-            aria-label="Attach files"
-            onChange={(e) => {
-              for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
-              e.currentTarget.value = ''
-            }}
-          />
-        </label>
+        <div class="col-start-1 flex min-w-0 items-center gap-0.5 pl-2" classList={{ 'row-start-2': !tall(), 'pb-1.5': tall() }}>
+          <label
+            class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
+            title="Attach files"
+          >
+            <Paperclip size={15} />
+            <input
+              data-ui="input"
+              type="file"
+              multiple
+              class="sr-only"
+              aria-label="Attach files"
+              onChange={(e) => {
+                for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
+                e.currentTarget.value = ''
+              }}
+            />
+          </label>
+          {props.left}
+        </div>
         <div class="col-start-3 flex min-w-0 items-center gap-1.5 py-2 pr-2" classList={{ 'row-start-2': !tall(), 'pt-0.5': tall() }}>
           {props.right}
         </div>
@@ -553,6 +583,12 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const input = useInput(() => props.thread.id)
   const { error, setError } = input
   const uploading = () => !!uploadOf(props.thread.id)
+  const awake = () => state.machines[props.thread.machine ?? '']?.status === 'connected'
+  createEffect(() => {
+    if (!awake() || hubDown()) return
+    const target = landsAt(props.thread.id)
+    for (const item of outgoing(input.images(), input.files())) sendFile(target, item, deviceToken())
+  })
   const busy = () => holdsTurn(props.thread.status)
   const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
@@ -688,8 +724,16 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
           }
           onSubmit={(now) => void send(now)}
           commands={state.views[props.thread.id]?.slashCommands}
+          left={
+            <>
+              {pickers.mode}
+              <ResumeChip thread={props.thread.id} />
+              <AccessMark thread={props.thread.id} class={boxButton} />
+            </>
+          }
           right={
             <>
+              <ContextPill thread={props.thread.id} class={boxButton} />
               {pickers.model}
               <Show when={busy()}>
                 <button
@@ -715,17 +759,6 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
             </>
           }
         />
-        <div class="mt-1">
-          <ThreadFacts
-            thread={props.thread.id}
-            mode={
-              <>
-                {pickers.mode}
-                <ResumeChip thread={props.thread.id} />
-              </>
-            }
-          />
-        </div>
       </div>
     </div>
   )

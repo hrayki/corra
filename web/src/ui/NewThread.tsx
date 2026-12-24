@@ -31,7 +31,6 @@ import { UploadCancelled } from '../lib/upload'
 import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
-import { UnderBox } from './ThreadFacts'
 import { FolderPicker } from './FolderPicker'
 import { IconBtn, quietMenu } from './controls'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
@@ -511,6 +510,7 @@ export function NewThread(props: { project?: string }) {
               autofocus
               placeholder="What should the agent do?"
               onSubmit={() => void start()}
+              left={pickers.mode}
               right={
                 <>
                   {pickers.model}
@@ -518,9 +518,6 @@ export function NewThread(props: { project?: string }) {
                 </>
               }
             />
-            <div class="mt-1">
-              <UnderBox>{pickers.mode}</UnderBox>
-            </div>
           </div>
         </div>
       </Show>

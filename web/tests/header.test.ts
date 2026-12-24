@@ -70,32 +70,44 @@ async function withPage(viewport: { width: number; height: number }, route: stri
   }
 }
 
-test('as the chat narrows the line under the message box never spills, and keeps the context longest', async () => {
-  const details = {
-    changes: '[aria-label*="lines added"] .text-ok',
-    branch: '[aria-label^="Branch "]',
-    'pull request': 'a[href="https://example.com/pull/12034"]',
-    cost: '[aria-label="Usage of this thread: $13.40"]',
-    context: '[aria-label*="tokens of context"]',
-    permissions: '[aria-label="Permissions"]',
-  }
+test('as the chat narrows the message box keeps every control whole and apart', async () => {
+  const controls = [
+    '[aria-label="Permissions"]',
+    '[aria-label*="tokens of context"]',
+    '[aria-label="Model and effort"]',
+    '[aria-label="Send"]',
+  ]
   await withPage({ width: 1300, height: 700 }, '?popout=1#/t/c', async (page) => {
-    const facts = page.locator('[data-ui="facts"]')
-    for (const selector of Object.values(details)) await facts.locator(selector).waitFor()
-    for (let width = 1300; width >= 320; width -= 20) {
+    const box = page.locator('[data-ui="composer"]')
+    for (const selector of controls) await box.locator(selector).waitFor()
+    for (let width = 1300; width >= 340; width -= 40) {
       await page.setViewportSize({ width, height: 700 })
-      const { shown, spills } = await facts.evaluate((el, details) => {
-        const box = (at: Element) => at.getBoundingClientRect()
-        const seen = (at: Element) => box(at).width > 0
-        return {
-          shown: Object.keys(details).filter((name) => seen(el.querySelector(details[name as keyof typeof details])!)),
-          spills: [...el.children].filter((at) => seen(at) && box(at).right > box(el).right + 0.5).map((at) => at.textContent),
-        }
-      }, details)
-      assert.deepEqual(spills, [], `the line spills at ${width} px`)
-      for (const name of ['context', 'permissions']) assert.ok(shown.includes(name), `the ${name} left at ${width} px`)
-      if (width >= 700) assert.equal(shown.length, 6, `only ${shown.join(', ')} at ${width} px`)
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+      const wrong = await box.evaluate((el, controls) => {
+        const own = el.getBoundingClientRect()
+        const field = el.querySelector('[data-composer]')!.getBoundingClientRect()
+        const at = controls.map((c) => el.querySelector(c)!.getBoundingClientRect())
+        return controls.filter((_, i) => {
+          const r = at[i]!
+          const next = at[i + 1]
+          const inLine = field.top < r.bottom && field.bottom > r.top
+          const onField = inLine && r.left < field.right - 0.5 && r.right > field.left + 0.5
+          return r.width < 16 || r.left < own.left || r.right > own.right + 0.5 || (next && r.right > next.left + 0.5) || onField
+        })
+      }, controls)
+      assert.deepEqual(wrong, [], `at ${width} px`)
     }
+  })
+})
+
+test('the context in the message box opens its numbers with the cost', async () => {
+  await withPage({ width: 1300, height: 700 }, '?popout=1#/t/c', async (page) => {
+    await page.locator('[data-ui="composer"] [aria-label*="tokens of context"]').click()
+    const card = page.getByRole('dialog', { name: 'Context and cost' })
+    await card.getByText('tokens of context').waitFor()
+    await card.getByText('$13.40').first().waitFor()
+    await page.keyboard.press('Escape')
+    await card.waitFor({ state: 'detached' })
   })
 })
 

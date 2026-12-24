@@ -4,6 +4,7 @@ import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
 import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
+import type { UsageReport } from '../proto/UsageReport'
 import { escapeCloses } from '../lib/keymap'
 import { endOf } from '../lib/popover'
 
@@ -71,17 +72,42 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
               style={endOf(at(), 340)}
               class="z-50 overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <AgentCost totals={r().totals} by={by()} size="small" />
-              <div class="mt-5">
-                <UsageFigures totals={r().totals} compact />
-              </div>
-              <div class="-mx-4 mt-4 -mb-4 border-t border-line">
-                <ModelCosts models={r().models} />
-              </div>
+              <Figures report={r()} by={by()} />
             </div>
           </Portal>
         )}
       </Show>
+    </Show>
+  )
+}
+
+function Figures(props: { report: UsageReport; by?: string }) {
+  return (
+    <>
+      <AgentCost totals={props.report.totals} by={props.by} size="small" />
+      <div class="mt-5">
+        <UsageFigures totals={props.report.totals} compact />
+      </div>
+      <div class="-mx-4 mt-4 -mb-4 border-t border-line">
+        <ModelCosts models={props.report.models} />
+      </div>
+    </>
+  )
+}
+
+export function ThreadCost(props: { thread: string }) {
+  const { report, label } = threadCost(() => props.thread)
+  const by = () => {
+    const t = state.threads[props.thread]
+    return t ? harnessOf(t.agent).name : undefined
+  }
+  return (
+    <Show when={label() ? report() : undefined}>
+      {(r) => (
+        <div class="-mx-4 mt-4 border-t border-line px-4 pt-4">
+          <Figures report={r()} by={by()} />
+        </div>
+      )}
     </Show>
   )
 }

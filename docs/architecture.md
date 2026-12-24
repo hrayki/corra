@@ -774,28 +774,29 @@ follows the shortcut rather than the paste event, because a middle click on Linu
 The margins beside the message box scroll the chat too (`Gutter.tsx`), by wheel and by middle click.
 Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking it if needed, before the
 message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths.
-The message is fixed when you send it: text and files you add while it uploads stay in the composer, and Stop during the
-upload cancels it and leaves the message there unsent. Until the hub accepts a message, the app keeps its text in the
-browser, so a page closed or reloaded meanwhile puts the text back in the composer, while a tab still sending keeps it
-to itself. A message or a new thread still waiting for the hub can be edited or removed (`withdraw` in `conn.ts`) until
-it first goes out on a connection; after that the hub may have it, so it can't. Desktop does the same for messages to
-threads on other machines, which its runner keeps in `queued_sends` while the hub is away: it answers `unqueue` for
-them itself, and refuses for one the hub may have.
-While the thread's machine is a paired computer that's offline, the hub streams each upload of up to 64 MiB
-into its blob store, a queued message names that copy, and the hub hands the copy to the computer before the message
-once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub. Runners and
-Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside the message;
-the hub and the runner each take the bytes out where they read them (the runner also when it moves an old `local.db`
-into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits each image to
-what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF,
-BMP) becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one that already
-fits goes as it is. It decodes as many images at once as fit in a quarter of the box's memory at 192 MiB each, up to one
-per core (one on a 1 GB box), each HEIF image on its share of the cores (up to four threads), scaling down while it
-decodes where the format allows. Images share the room a request has left: the hub counts the images each thread's agent
-holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the agent may have
-compacted before reading it. Each new image gets an equal share of what's left of half the context window and of 90% of
-the request's bytes, and images past the agent's count or with too little room go as files, with a notice. The agent
-gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
+While that machine is awake a file uploads as soon as it's attached, up to three at once, and the app sends the same
+file to the same thread and machine only once within ten minutes (`web/src/lib/upload.ts`). The message is fixed when
+you send it: text and files you add while it uploads stay in the composer, and Stop during the upload cancels it and
+leaves the message there unsent. Until the hub accepts a message, the app keeps its text in the browser, so a page
+closed or reloaded meanwhile puts the text back in the composer, while a tab still sending keeps it to itself. A message
+or a new thread still waiting for the hub can be edited or removed (`withdraw` in `conn.ts`) until it first goes out on
+a connection; after that the hub may have it, so it can't. Desktop does the same for messages to threads on other
+machines, which its runner keeps in `queued_sends` while the hub is away: it answers `unqueue` for them itself, and
+refuses for one the hub may have. While the thread's machine is a paired computer that's offline, the hub streams each
+upload of up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer
+before the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no
+hub. Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes
+inside the message; the hub and the runner each take the bytes out where they read them (the runner also when it moves
+an old `local.db` into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits
+each image to what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC,
+AVIF, TIFF, BMP) becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one
+that already fits goes as it is. It decodes as many images at once as fit in a quarter of the box's memory at 192 MiB
+each, up to one per core (one on a 1 GB box), each HEIF image on its share of the cores (up to four threads), scaling
+down while it decodes where the format allows. Images share the room a request has left: the hub counts the images each
+thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
+agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
+and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
+The agent gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
 `~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
 Desktop shows a local thread's images from without the hub. A message to the hub over its 64 MiB limit goes without its
 largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
@@ -994,13 +995,15 @@ sends; a thread with none counts from when it started.
 Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
 its project's threads and opens a menu of them.
 
-One line under the message box holds a thread's permissions, borrowed access, branch, line changes and pull request, then
-its cost and context. The box above it is one line until the text needs more. Resting the pointer on a thread in the
-sidebar opens a card with every detail and action. Its facts load first, so nothing in it moves, and asking for them
-never wakes a machine. With the sidebar closed or the thread in its own window, the chat's top left corner names the
-project, the thread and a machine that isn't awake, and the name opens the card. Where the chat is too narrow to leave
-its corners empty, its first lines fade behind them. A phone has a bar with the way back, the name and the line changes
-instead. A wide table or code block spreads into the space beside the chat.
+The message box holds everything about the next message: files, permissions, borrowed access, how full the context is,
+the model and effort. Its context button opens the exact numbers with the thread's cost. The box is one line until the
+text needs more, and always two where it's narrow. Branch, line changes and pull request are in the thread's card.
+Resting the pointer on a thread in the sidebar opens a card with every detail and action. Its facts load first, so
+nothing in it moves, and asking for them never wakes a machine. With the sidebar closed or the thread in its own window,
+the chat's top left corner names the project, the thread and a machine that isn't awake, and the name opens the card.
+Where the chat is too narrow to leave its corners empty, its first lines fade behind them. A phone has a bar with the
+way back and the name instead. The side panel's button sits on the same spot whether the panel is open or closed. A wide
+table or code block spreads into the space beside the chat.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

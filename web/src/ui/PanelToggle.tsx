@@ -1,15 +1,14 @@
-import { Show, type JSX } from 'solid-js'
+import { Show } from 'solid-js'
 import ExternalLink from 'lucide-solid/icons/external-link'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import { desktop } from '../lib/bridge'
-import { totals } from '../lib/changes'
 import { poppedOut } from '../lib/layout'
 import { lastTab, panel, setPanel } from '../lib/panel'
 import { IconBtn } from './controls'
 
 let takesFocus = false
 
-export function PanelToggle(props: { children?: JSX.Element }) {
+export function PanelToggle() {
   const label = () => (panel() ? 'Close panel' : 'Changes, files and terminal')
   return (
     <button
@@ -23,8 +22,7 @@ export function PanelToggle(props: { children?: JSX.Element }) {
           el.focus({ preventScroll: true })
         })
       }}
-      class="flex h-[26px] shrink-0 items-center gap-2 rounded-md px-1.5 text-mute hover:bg-ink/5 hover:text-ink max-md:h-11 max-md:px-3.5"
-      classList={{ 'bg-ink/5 text-ink': !!panel() }}
+      class="relative flex size-8 shrink-0 items-center justify-center rounded-lg text-mute before:absolute before:-inset-y-2.5 before:-right-3 before:-left-1 hover:bg-ink/5 hover:text-ink max-md:size-11 max-md:before:hidden"
       aria-label={label()}
       aria-expanded={!!panel()}
       title={label()}
@@ -33,20 +31,8 @@ export function PanelToggle(props: { children?: JSX.Element }) {
         setPanel(panel() ? null : lastTab())
       }}
     >
-      {props.children}
-      <PanelRight size={16} />
+      <PanelRight size={18} />
     </button>
-  )
-}
-
-export function Changed(props: { thread: string }) {
-  const t = () => totals(props.thread)
-  return (
-    <Show when={t().files > 0}>
-      <span class="num font-mono text-[12px] whitespace-nowrap">
-        <span class="text-ok">+{t().added}</span> <span class="text-bad">−{t().removed}</span>
-      </span>
-    </Show>
   )
 }
 

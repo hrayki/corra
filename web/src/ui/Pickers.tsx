@@ -60,7 +60,7 @@ export function SettingsPickers(props: {
           <ShieldOff size={12} class="shrink-0" />
         </Show>
         <span class="max-md:hidden">{st().mode.name}</span>
-        <span class="md:hidden">{st().mode.name.split(' ')[0]}</span>
+        <span class="md:hidden">{st().mode.id === 'bypassEverything' ? 'Bypass all' : st().mode.name.split(' ')[0]}</span>
       </Menu>
     ),
     model: (

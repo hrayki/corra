@@ -35,7 +35,6 @@ import {
 import type { InputPart } from '../proto/InputPart'
 import type { Pending } from '../lib/model'
 import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
-import { setPanel } from '../lib/panel'
 import { Btn } from './controls'
 import { Thumbs } from './pictures'
 import { ToolDetail, toolSummary } from './tools'
@@ -109,11 +108,6 @@ export function TurnBlock(props: {
     return n
   }
   const took = () => (props.turn.ended && props.turn.started ? duration(props.turn.ended - props.turn.started) : '')
-  const changes = createMemo(() => {
-    const files = (props.turn.checkpoint ?? []).flatMap((r) => r.files.map((f) => ({ ...f, repo: r.repo })))
-    if (!files.length) return undefined
-    return { files, added: files.reduce((a, f) => a + f.added, 0), removed: files.reduce((a, f) => a + f.removed, 0) }
-  })
   const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} ended={done()} />
   const sought = () => {
     const t = findTarget()
@@ -233,45 +227,6 @@ export function TurnBlock(props: {
             </div>
           </Show>
         </div>
-      </Show>
-      <Show when={changes()}>
-        {(c) => (
-          <div class="mt-4 overflow-hidden rounded-xl border border-line">
-            <button
-              data-ui="button"
-              class="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] hover:bg-ink/[0.03]"
-              onClick={() => setPanel({ kind: 'diff', turn: props.turn.id })}
-            >
-              <span class="font-medium">
-                {c().files.length} {c().files.length === 1 ? 'file' : 'files'} changed
-              </span>
-              <span class="num font-mono text-[12px] text-ok">+{c().added}</span>
-              <span class="num font-mono text-[12px] text-bad">−{c().removed}</span>
-              <span class="flex-1" />
-              <span class="text-[12px] text-mute">Open diff</span>
-            </button>
-            <div class="border-t border-line py-1">
-              <For each={c().files.slice(0, 6)}>
-                {(f) => (
-                  <button
-                    data-ui="button"
-                    class="flex w-full items-center gap-2 px-3.5 py-1 text-left font-mono text-[12px] hover:bg-ink/[0.03]"
-                    onClick={() => setPanel({ kind: 'diff', turn: props.turn.id, file: f.path })}
-                  >
-                    <span class="min-w-0 flex-1 truncate text-mute" style={{ direction: 'rtl', 'text-align': 'left' }}>
-                      <bdi>{f.path}</bdi>
-                    </span>
-                    <span class="num text-ok">+{f.added}</span>
-                    <span class="num text-bad">−{f.removed}</span>
-                  </button>
-                )}
-              </For>
-              <Show when={c().files.length > 6}>
-                <div class="px-3.5 py-1 text-[12px] text-faint">and {c().files.length - 6} more</div>
-              </Show>
-            </div>
-          </div>
-        )}
       </Show>
       <Show when={done() && !compactOnly() && top().length > 0 && (props.turn.ended || took())}>
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">

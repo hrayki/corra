@@ -20,7 +20,6 @@ const SURFACES = [
   'sidebar',
   'project-card',
   'composer',
-  'facts',
   'header',
   'thread-card',
   'timeline',

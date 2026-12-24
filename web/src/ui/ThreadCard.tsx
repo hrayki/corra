@@ -20,7 +20,8 @@ import { statusTone, toneText } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
 import { ProviderIcon } from './icons'
-import { Changed, PopOut } from './PanelToggle'
+import { PopOut } from './PanelToggle'
+import { totals } from '../lib/changes'
 import { ThreadUsage } from './ThreadUsage'
 
 const row = 'flex h-8 max-md:h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
@@ -31,6 +32,17 @@ function Name(props: { children: string }) {
 }
 
 const chevron = () => <ChevronRight size={14} class="ml-auto shrink-0 text-faint" />
+
+function Changed(props: { thread: string }) {
+  const t = () => totals(props.thread)
+  return (
+    <Show when={t().files > 0}>
+      <span class="num font-mono text-[12px] whitespace-nowrap">
+        <span class="text-ok">+{t().added}</span> <span class="text-bad">−{t().removed}</span>
+      </span>
+    </Show>
+  )
+}
 
 export function Machine(props: { facts: ThreadFacts }) {
   return (

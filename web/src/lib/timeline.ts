@@ -7,7 +7,6 @@ import type { RequestResponse } from '../proto/RequestResponse'
 import type { TurnOutcome } from '../proto/TurnOutcome'
 import type { Delta } from '../proto/Delta'
 import type { NoticeLevel } from '../proto/NoticeLevel'
-import type { RepoCheckpoint } from '../proto/RepoCheckpoint'
 import type { Choice } from '../proto/Choice'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { FoldBlock } from '../proto/FoldBlock'
@@ -66,7 +65,6 @@ export type TurnView = {
   resetsAt?: number
   ended?: number
   anchored?: boolean
-  checkpoint?: RepoCheckpoint[]
   unread?: boolean
 }
 
@@ -384,11 +382,8 @@ export function apply(v: ThreadView, e: StoredEvent) {
       else v.preface.push(entry)
       break
     }
-    case 'checkpoint': {
-      const t = findTurn(v, e.turn)
-      if (t) t.checkpoint = e.repos
+    case 'checkpoint':
       break
-    }
     case 'unread': {
       for (const t of v.turns) {
         if (`${t.id}:input` === e.item) t.unread = true

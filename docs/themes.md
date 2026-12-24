@@ -149,7 +149,6 @@ markup changes, so select on these, not on class names:
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
 | `composer` | the box you type in |
-| `facts` | the line under it with permissions, branch, changes, cost and context, straight on the picture |
 | `side-panel`, `changes-panel`, `files-panel`, `terminal-panel` | the panel beside a thread and its three tabs |
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |

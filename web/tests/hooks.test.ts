@@ -16,7 +16,6 @@ const EXPECTED = [
   'composer',
   'content',
   'dialog',
-  'facts',
   'files-panel',
   'header',
   'input',
