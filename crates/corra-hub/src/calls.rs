@@ -275,6 +275,25 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
                 r.remove_account
             })
         }
+        AppCall::AddServer => to(ready(Ok(hub.server_line())), |r| r.add_server),
+        AppCall::ServerOffers { from } => to(async move { hub.server_offers(&from).await }, |r| {
+            r.server_offers
+        }),
+        AppCall::RentServer {
+            from,
+            region,
+            plan,
+            name,
+        } => to(
+            async move { hub.rent_server(&from, region, plan, &name).await },
+            |r| r.rent_server,
+        ),
+        AppCall::RenameServer { server, name } => {
+            to(async move { hub.rename_server(server, &name).await }, |r| {
+                r.rename_server
+            })
+        }
+        AppCall::RemoveServer { server } => to(hub.remove_server(server), |r| r.remove_server),
         AppCall::AgentSessions { machine } => {
             to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
         }

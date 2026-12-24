@@ -5,8 +5,8 @@ use ts_rs::TS;
 
 use crate::{
     AgentAccount, AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart,
-    LiveDelta, Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, SetupLog,
-    StoredEvent, Thread, ThreadId,
+    LiveDelta, Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, Server,
+    ServerId, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +210,23 @@ pub enum AppCall {
     },
     RemoveAccount {
         account: String,
+    },
+    AddServer,
+    ServerOffers {
+        from: String,
+    },
+    RentServer {
+        from: String,
+        region: String,
+        plan: String,
+        name: String,
+    },
+    RenameServer {
+        server: ServerId,
+        name: String,
+    },
+    RemoveServer {
+        server: ServerId,
     },
     DbStats,
     HubVersion {
@@ -1096,6 +1113,8 @@ pub enum HubToApp {
         #[serde(default)]
         accounts: Vec<AgentAccount>,
         #[serde(default)]
+        servers: Vec<Server>,
+        #[serde(default)]
         choices: Vec<crate::AgentChoices>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -1109,6 +1128,9 @@ pub enum HubToApp {
     },
     Accounts {
         accounts: Vec<AgentAccount>,
+    },
+    Servers {
+        servers: Vec<Server>,
     },
     Logins {
         logins: Vec<AgentKind>,

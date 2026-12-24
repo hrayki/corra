@@ -52,7 +52,7 @@ impl Auth {
 }
 
 impl Auth {
-    fn client(&self, headers: &HeaderMap, ext: &Extensions) -> String {
+    pub(crate) fn client(&self, headers: &HeaderMap, ext: &Extensions) -> String {
         let named = self
             .trust_ip_header
             .as_deref()
@@ -67,13 +67,13 @@ impl Auth {
             .unwrap_or_default()
     }
 
-    fn locked_out(&self, client: &str) -> bool {
+    pub(crate) fn locked_out(&self, client: &str) -> bool {
         let mut f = self.failures.lock().unwrap();
         f.retain(|_, (since, _)| since.elapsed() < WRONG_WINDOW);
         f.get(client).is_some_and(|(_, n)| *n >= WRONG_TRIES)
     }
 
-    fn failed(&self, client: &str) {
+    pub(crate) fn failed(&self, client: &str) {
         let mut f = self.failures.lock().unwrap();
         let e = f.entry(client.to_string()).or_insert((Instant::now(), 0));
         e.1 += 1;

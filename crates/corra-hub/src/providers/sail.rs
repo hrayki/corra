@@ -12,7 +12,7 @@ use super::http::{
 };
 use super::{
     BASE_DOCKERFILE, CreateRequest, Credential, Description, DiskRange, Kind, Limits, MachineGone,
-    Provider, ProviderStatus, boot_command, hub_tag, tell_stage,
+    Provider, ProviderStatus, hub_tag, tell_stage,
 };
 use crate::hub::Hub;
 
@@ -409,27 +409,12 @@ fn outcome(events: &str) -> std::result::Result<(), String> {
     Err("Sail stopped answering before it was done".into())
 }
 
-fn unit() -> String {
-    let env: Vec<&str> = BASE_DOCKERFILE
-        .lines()
-        .filter_map(|l| l.strip_prefix("ENV "))
-        .collect();
-    let boot = boot_command().pop().unwrap_or_default();
-    format!(
-        "[Unit]\nDescription=Corra runner\nAfter=network-online.target\nConditionPathExists=/etc/corra/runner.env\nStartLimitIntervalSec=0\n\n\
-         [Service]\nUser=root\nWorkingDirectory=/root\nEnvironment={}\nEnvironmentFile=/etc/corra/runner.env\nExecStart=:/bin/bash -c '{boot}'\n\
-         Restart=always\nRestartSec=2\nKillMode=process\nOOMPolicy=continue\nTasksMax=infinity\nLimitNOFILE=1048576\n\n\
-         [Install]\nWantedBy=multi-user.target\n",
-        env.join(" ")
-    )
-}
-
 pub fn dockerfile() -> String {
     format!(
         "{}\nCOPY <<'EOF' /etc/systemd/system/corra-runner.service\n{}EOF\n\
          RUN cd /etc/systemd/system && mkdir -p multi-user.target.wants && ln -s ../corra-runner.service multi-user.target.wants/ && ln -sf /dev/null apt-daily.timer && ln -sf /dev/null apt-daily-upgrade.timer && printf '#!/bin/sh\\nexit 0\\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d\n",
         BASE_DOCKERFILE.trim_end(),
-        unit()
+        super::runner_unit()
     )
 }
 

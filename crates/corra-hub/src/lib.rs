@@ -27,10 +27,12 @@ pub mod phone;
 pub mod pricing;
 pub mod providers;
 pub mod reminders;
+pub mod rent;
 pub mod schedule;
 pub mod schema;
 pub mod search;
 pub mod secrets;
+pub mod servers;
 pub mod session_files;
 pub mod shrink;
 pub mod starting;
@@ -108,6 +110,7 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
         opts.data.clone(),
         store,
     );
+    hub.refresh_servers().await;
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data).await?;
     starting.phase("keeping the images of messages on their way");
@@ -196,6 +199,10 @@ fn routes() -> Router<AppState> {
         .route("/pair/machine", post(auth::pair_machine_finish))
         .route("/pair/{code}", get(auth::pair_machine_script))
         .route("/pair/{code}/runner", get(auth::pair_machine_runner))
+        .route("/server", get(servers::socket))
+        .route("/server/join", post(servers::join))
+        .route("/server/{code}", get(servers::line))
+        .route("/server/{code}/runner", get(servers::runner))
         .route("/dist/runner", get(files::runner_binary))
         .route("/dist/runner/sums", get(files::runner_sums))
         .route("/dist/runner/sig", get(files::runner_sig))

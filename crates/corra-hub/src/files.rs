@@ -240,8 +240,12 @@ pub fn runner_build() -> Option<String> {
         .clone()
 }
 
+async fn runs_corra(s: &AppState, headers: &HeaderMap) -> bool {
+    machine_of(s, headers).await.is_some() || s.hub.auth_server(headers).await.is_some()
+}
+
 pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if machine_of(&s, &headers).await.is_none() {
+    if !runs_corra(&s, &headers).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     send_runner().await
@@ -266,7 +270,7 @@ pub async fn send_runner() -> Response {
 }
 
 async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response {
-    if machine_of(&s, &headers).await.is_none() {
+    if !runs_corra(&s, &headers).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(path) = runner_path().and_then(|p| p.parent().map(|d| d.join(name))) else {

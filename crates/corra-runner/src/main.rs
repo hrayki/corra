@@ -57,6 +57,28 @@ enum Cmd {
         about = "Print where this runner keeps its socket, local data, token and service unit, as JSON"
     )]
     Paths,
+    #[command(about = "Split this whole server into separate machines for projects")]
+    Server {
+        #[command(subcommand)]
+        action: ServerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServerCmd {
+    #[command(about = "Add this server to a hub, with the line the hub shows")]
+    Join {
+        #[arg(long)]
+        hub: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    #[command(about = "Serve the hub this server was added to; its systemd service runs this")]
+    Run,
+    #[command(about = "Delete every machine on this server, their files and Corra's service")]
+    Leave,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -211,6 +233,7 @@ fn main() -> Result<()> {
             );
             return Ok(());
         }
+        Some(Cmd::Server { action }) => return server(action),
         None => {}
     }
     let cli = cli.run;
@@ -222,6 +245,29 @@ fn main() -> Result<()> {
         std::process::exit(corra_runner::reaper::supervise(cmd)?);
     }
     run(cli)
+}
+
+#[tokio::main]
+async fn server(action: ServerCmd) -> Result<()> {
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        eprintln!("a TLS provider was already installed");
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "corra_runner=info".into()),
+        )
+        .init();
+    match action {
+        ServerCmd::Join { hub, code, name } => {
+            corra_runner::server::join(&hub, &code, name.or_else(default_hostname)).await
+        }
+        ServerCmd::Run => corra_runner::server::run().await,
+        ServerCmd::Leave => corra_runner::server::leave().await,
+    }
 }
 
 fn service(action: ServiceCmd, json: bool) -> Result<()> {

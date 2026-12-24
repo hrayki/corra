@@ -217,6 +217,7 @@ mod all {
     mod secret;
     mod security;
     mod seen;
+    mod servers;
     mod session_files;
     mod settle;
     mod setup;

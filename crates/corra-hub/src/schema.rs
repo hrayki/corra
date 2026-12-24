@@ -187,6 +187,7 @@ const MIGRATIONS: &[Migration] = &[
     bypass_everything_in_the_cloud,
     setups_per_machine,
     accounts_and_switches,
+    servers,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2304,6 +2305,22 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn servers(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE servers (
+             id TEXT PRIMARY KEY,
+             name TEXT NOT NULL,
+             token_hash TEXT UNIQUE,
+             joined INTEGER NOT NULL,
+             created_at INTEGER NOT NULL,
+             facts TEXT,
+             rented TEXT,
+             rental TEXT
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

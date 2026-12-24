@@ -468,6 +468,7 @@ async fn read_sub_frames(
             | HubToApp::Picks { .. }
             | HubToApp::Logins { .. }
             | HubToApp::Accounts { .. }
+            | HubToApp::Servers { .. }
             | HubToApp::Choices { .. }
             | HubToApp::Notify { .. }
             | HubToApp::SignedOut

@@ -5,6 +5,7 @@ mod existing;
 pub mod http;
 mod modal;
 pub mod sail;
+pub mod server;
 pub mod sprites;
 
 pub use modal::create_request as modal_create_request;
@@ -334,6 +335,9 @@ pub trait Provider: Send + Sync {
     fn name(&self) -> &'static str;
     fn describe(&self) -> Description;
     fn creates_machines(&self) -> bool;
+    fn ready(&self) -> bool {
+        true
+    }
     fn billed(&self) -> String {
         String::new()
     }
@@ -501,6 +505,7 @@ fn temporary_cap_error(
 
 pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
+    servers: Arc<server::Servers>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
     retiring: Arc<Mutex<HashSet<MachineId>>>,
     ephemeral_lock: tokio::sync::Mutex<()>,
@@ -576,6 +581,21 @@ pub fn boot_command() -> Vec<String> {
     ]
 }
 
+pub fn runner_unit() -> String {
+    let env: Vec<&str> = BASE_DOCKERFILE
+        .lines()
+        .filter_map(|l| l.strip_prefix("ENV "))
+        .collect();
+    let boot = boot_command().pop().unwrap_or_default();
+    format!(
+        "[Unit]\nDescription=Corra runner\nAfter=network-online.target\nConditionPathExists=/etc/corra/runner.env\nStartLimitIntervalSec=0\n\n\
+         [Service]\nUser=root\nWorkingDirectory=/root\nEnvironment={}\nEnvironmentFile=/etc/corra/runner.env\nExecStart=:/bin/bash -c '{boot}'\n\
+         Restart=always\nRestartSec=2\nKillMode=process\nOOMPolicy=continue\nTasksMax=infinity\nLimitNOFILE=1048576\n\n\
+         [Install]\nWantedBy=multi-user.target\n",
+        env.join(" ")
+    )
+}
+
 pub const RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\" 9>&-";
 
 pub const SANDBOX_ENV: &[(&str, &str)] = &[("IS_SANDBOX", "1"), ("DISABLE_AUTOUPDATER", "1")];
@@ -633,7 +653,9 @@ impl Drop for ProjectStageGuard {
 impl Providers {
     pub fn new(hub_url: String) -> Self {
         let mut by_name: HashMap<&'static str, Arc<dyn Provider>> = HashMap::new();
+        let servers = Arc::new(server::Servers::default());
         let all: Vec<Arc<dyn Provider>> = vec![
+            servers.clone(),
             Arc::new(existing::Existing),
             Arc::new(modal::Modal::new()),
             Arc::new(agent37::Agent37::new()),
@@ -647,6 +669,7 @@ impl Providers {
         }
         Providers {
             by_name: RwLock::new(by_name),
+            servers,
             starting: Arc::default(),
             retiring: Arc::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
@@ -657,6 +680,10 @@ impl Providers {
             since: now_ms(),
             hub_url,
         }
+    }
+
+    pub(crate) fn offer_servers(&self, servers: &[Server]) {
+        self.servers.offer(servers);
     }
 
     pub fn set_status_every(&self, d: Duration) {
@@ -776,7 +803,7 @@ impl Providers {
                         label: d.label.into(),
                         about: d.about.into(),
                         creates_machines: p.creates_machines(),
-                        connected: credentials.iter().all(|c| c.set || c.optional),
+                        connected: p.ready() && credentials.iter().all(|c| c.set || c.optional),
                         credentials,
                         kinds: d.kinds,
                         keys_url: d.keys_url.map(String::from),

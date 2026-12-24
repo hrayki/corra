@@ -13,6 +13,7 @@ mod projects;
 mod requests;
 mod runner;
 mod search;
+mod servers;
 mod sessions;
 mod switch;
 pub mod threads;
@@ -165,6 +166,7 @@ pub struct Hub {
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
     chatgpt: Arc<crate::chatgpt::ChatgptAuth>,
+    server_links: servers::ServerLinks,
     account_sign_ins: Mutex<HashMap<String, Arc<crate::chatgpt::ChatgptAuth>>>,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
@@ -290,6 +292,7 @@ impl Hub {
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
             chatgpt: chatgpt_auth(apps.clone()),
+            server_links: servers::ServerLinks::default(),
             account_sign_ins: Mutex::default(),
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
@@ -1012,6 +1015,7 @@ impl Hub {
             harnesses: HarnessInfo::all(),
             logins: self.agents_with_login().await,
             accounts: self.accounts().await,
+            servers: self.servers().await,
             choices: self.agent_choices().await,
             phone: Some(crate::phone::status(self).await),
         };

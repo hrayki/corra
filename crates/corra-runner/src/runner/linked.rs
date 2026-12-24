@@ -290,6 +290,7 @@ impl Runner {
             harnesses: HarnessInfo::all(),
             logins: vec![],
             accounts: vec![],
+            servers: vec![],
             choices: vec![],
             phone: None,
         }
@@ -1090,6 +1091,7 @@ impl Runner {
                 | HubToApp::Picks { .. }
                 | HubToApp::Logins { .. }
                 | HubToApp::Accounts { .. }
+                | HubToApp::Servers { .. }
                 | HubToApp::Choices { .. }
                 | HubToApp::Project { .. }
                 | HubToApp::ProjectRemoved { .. }

@@ -18,6 +18,7 @@ pub mod pull;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;
+pub mod server;
 pub mod service;
 pub mod setup;
 mod sign_in;
