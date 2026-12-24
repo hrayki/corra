@@ -461,7 +461,7 @@ async fn a_resume_during_the_move_gets_every_file_once_the_bucket_answers() {
     .await
     .unwrap();
 
-    let mut resume = std::pin::pin!(old.hub.session_files(old.thread));
+    let mut resume = std::pin::pin!(old.hub.session_files(old.thread, None));
     let first = std::future::poll_fn(|cx| std::task::Poll::Ready(resume.as_mut().poll(cx))).await;
     assert!(first.is_pending());
     fake.open();
@@ -493,7 +493,7 @@ async fn the_hub_keeps_no_blobs_in_a_bucket_that_skips_checksums() {
     for refusal in [None, Some("InvalidRequest")] {
         let fake = FakeBucket::refusing_with(refusal);
         let old = old_thread(&fake, 1, 1).await;
-        let e = old.hub.session_files(old.thread).await.unwrap_err();
+        let e = old.hub.session_files(old.thread, None).await.unwrap_err();
         assert!(format!("{e:#}").contains("storage bucket"), "{e:#}");
         assert!(!old.hub.move_old_data().await.unwrap());
         assert!(old.hub.put_blob(noise(10, 1)).await.is_err());
@@ -556,7 +556,7 @@ async fn a_move_cut_off_by_the_bucket_keeps_the_old_rows_and_finishes_later() {
     assert_eq!(count(&old, rows), before);
     fake.down.store(false, Ordering::SeqCst);
     assert!(old.hub.move_old_data().await.unwrap());
-    let listed = old.hub.session_files(old.thread).await.unwrap();
+    let listed = old.hub.session_files(old.thread, None).await.unwrap();
     same_files(&fake, &listed, &old);
     assert_eq!(
         count(&old, "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1"),

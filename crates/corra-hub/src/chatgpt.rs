@@ -95,6 +95,7 @@ pub struct ChatgptAuth {
 #[derive(Clone)]
 pub struct Chatgpt {
     auth: Arc<ChatgptAuth>,
+    key: String,
     secrets: Secrets,
     http: reqwest::Client,
 }
@@ -129,6 +130,12 @@ impl ChatgptAuth {
         *self.backend.lock().unwrap() = backend.trim_end_matches('/').into();
     }
 
+    pub fn like(&self, publish: impl Fn(ChatgptSignIn) + Send + Sync + 'static) -> Self {
+        let auth = ChatgptAuth::new(publish);
+        auth.point_at(&self.issuer(), &self.backend());
+        auth
+    }
+
     fn issuer(&self) -> String {
         self.issuer.lock().unwrap().clone()
     }
@@ -154,9 +161,15 @@ impl ChatgptAuth {
 }
 
 impl Chatgpt {
-    pub fn new(auth: Arc<ChatgptAuth>, secrets: Secrets, http: reqwest::Client) -> Self {
+    pub fn new(
+        auth: Arc<ChatgptAuth>,
+        key: String,
+        secrets: Secrets,
+        http: reqwest::Client,
+    ) -> Self {
         Chatgpt {
             auth,
+            key,
             secrets,
             http,
         }
@@ -168,7 +181,7 @@ impl Chatgpt {
 
     pub async fn stored(&self) -> Option<Record> {
         self.secrets
-            .get(crate::keys::CHATGPT_SIGN_IN)
+            .get(&self.key)
             .await
             .ok()
             .flatten()
@@ -177,7 +190,7 @@ impl Chatgpt {
 
     async fn save(&self, r: &Record) -> Result<()> {
         self.secrets
-            .set(crate::keys::CHATGPT_SIGN_IN, &serde_json::to_string(r)?)
+            .set(&self.key, &serde_json::to_string(r)?)
             .await
     }
 

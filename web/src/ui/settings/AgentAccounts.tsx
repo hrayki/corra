@@ -9,6 +9,7 @@ import { AgentIcon } from '../icons'
 import { Btn, InlineConfirm } from '../controls'
 import { Fold, Row } from '../kit'
 import { Dot } from '../status'
+import { MoreAccounts } from './MoreAccounts'
 import { ExtLink, KeyRow, SignInCode, code, counted, hasSecret, panelText } from './shared'
 
 type Standing = { tone: Tone; text: string }
@@ -59,6 +60,7 @@ function Account(props: {
     >
       <p class={panelText}>{props.about}</p>
       {props.children}
+      <MoreAccounts agent={props.agent} />
     </Fold>
   )
 }

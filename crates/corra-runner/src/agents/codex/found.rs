@@ -195,6 +195,7 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
         },
         cwd: std::path::PathBuf::new(),
         extra_dirs: vec![],

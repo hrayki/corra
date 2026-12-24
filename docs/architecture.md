@@ -172,6 +172,24 @@ New thread starts with the agent used last. The first time, it's one with a logi
 names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
 `HarnessInfo`). A computer that doesn't use the hub's logins skips the first step.
 
+**Accounts.** An agent can have more than one login. The first is the one in Settings › Accounts (`main`); each other
+one is a row in `agent_accounts` with a name and one of the agent's login keys, its value kept as `account.<id>` or, for
+ChatGPT, as a sign-in of its own that the hub refreshes like the first. The account is one of a thread's settings
+(`AgentSettings.account`), so it's remembered, synced and passed to nested threads like the model. `account_login` gives
+a session that one login and nothing else. A thread whose account was removed says so and doesn't fall back to another. A
+machine can ask for the token of a ChatGPT account only while one of its threads uses it. Changing the account restarts
+the agent with the same session at the next message, where `sessions_change_account` in `HarnessInfo` allows it; Claude
+Code's own question about it is off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`). Each account's limits come with it.
+
+**Switching agents.** `switch_agent` changes a thread's agent between turns; only the user does it, from the model menu.
+It refuses while a turn or background work runs. The old agent's session is parked with the last event it saw
+(`parked_sessions`), so switching back resumes it. A row in
+`agent_epochs` marks where the current agent began (`since`) and the last event it has seen (`handoff_from`). Until a turn of the new agent ends without failing, each start carries a handoff
+(`StartSpec.handoff`) that the runner puts before the message and the app doesn't show: the first request, the newest
+turns word for word with a line for each tool call, at most 48,000 characters, and where `threads.read` has the rest. No
+model writes it. Session files carry the agent they belong to, so a machine restores only the current one's. Turns from
+before a switch can't be rewound or forked.
+
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
 deleted, or its time limit runs out. Settings › Machines limits temporary machines to 3 per project and 6 in total by

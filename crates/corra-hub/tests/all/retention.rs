@@ -80,7 +80,7 @@ async fn thread(
 async fn gone(hub: &HubRef, t: ThreadId) -> bool {
     hub.db().thread(t).await.unwrap().is_none()
         && hub.db().events_after(t, 0, 10).await.unwrap().is_empty()
-        && hub.session_files(t).await.unwrap().is_empty()
+        && hub.session_files(t, None).await.unwrap().is_empty()
         && hub.queued(t).await.is_empty()
         && corra_hub::reminders::list(hub, t).await.unwrap().is_empty()
 }
@@ -124,7 +124,7 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     assert!(gone(&hub, old).await);
     for t in [recent, visible, parent] {
         assert!(hub.db().thread(t).await.unwrap().is_some());
-        assert!(!hub.session_files(t).await.unwrap().is_empty());
+        assert!(!hub.session_files(t, None).await.unwrap().is_empty());
     }
     assert!(hub.db().thread(fork).await.unwrap().is_some());
 
@@ -167,7 +167,7 @@ async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
     assert!(gone(&hub, old).await);
     for t in [recent, visible, pinned] {
         assert!(hub.db().thread(t).await.unwrap().is_some());
-        assert!(!hub.session_files(t).await.unwrap().is_empty());
+        assert!(!hub.session_files(t, None).await.unwrap().is_empty());
     }
     assert!(hub.delete_thread(visible).await.is_err());
     assert!(hub.db().thread(visible).await.unwrap().is_some());

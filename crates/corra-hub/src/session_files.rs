@@ -1,13 +1,21 @@
 use std::collections::HashSet;
 
 use corra_proto::files::{CHUNK, SessionFile};
-use corra_proto::{MachineId, ThreadId};
+use corra_proto::{AgentKind, MachineId, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub fn list(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<SessionFile>> {
+pub fn list(
+    c: &Connection,
+    thread: ThreadId,
+    agent: Option<AgentKind>,
+) -> rusqlite::Result<Vec<SessionFile>> {
     let mut files: Vec<SessionFile> = c
-        .prepare("SELECT path, size FROM session_files WHERE thread = ?1 ORDER BY path")?
-        .query_map([thread.to_string()], |r| {
+        .prepare(
+            "SELECT path, size FROM session_files WHERE thread = ?1
+               AND (agent IS NULL OR agent = COALESCE(?2, (SELECT agent FROM threads WHERE id = ?1)))
+             ORDER BY path",
+        )?
+        .query_map(params![thread.to_string(), agent.map(|a| a.as_str())], |r| {
             Ok(SessionFile {
                 path: r.get(0)?,
                 size: r.get::<_, i64>(1)? as u64,
@@ -50,6 +58,7 @@ pub fn one(c: &Connection, thread: ThreadId, path: &str) -> rusqlite::Result<Opt
 pub fn save(
     c: &Connection,
     thread: ThreadId,
+    agent: Option<AgentKind>,
     files: &[SessionFile],
     now: i64,
 ) -> rusqlite::Result<()> {
@@ -59,9 +68,16 @@ pub fn save(
             params![thread.to_string(), f.path],
         )?;
         c.execute(
-            "INSERT INTO session_files (thread, path, size, updated_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (thread, path) DO UPDATE SET size = excluded.size, updated_at = excluded.updated_at",
-            params![thread.to_string(), f.path, f.size as i64, now],
+            "INSERT INTO session_files (thread, path, size, updated_at, agent)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, (SELECT agent FROM threads WHERE id = ?1)))
+             ON CONFLICT (thread, path) DO UPDATE SET size = excluded.size, updated_at = excluded.updated_at, agent = excluded.agent",
+            params![
+                thread.to_string(),
+                f.path,
+                f.size as i64,
+                now,
+                agent.map(|a| a.as_str())
+            ],
         )?;
         let mut add = c.prepare_cached(
             "INSERT INTO session_chunks (thread, path, idx, blob) VALUES (?1, ?2, ?3, ?4)",
@@ -177,7 +193,7 @@ pub fn moved(
     file: &SessionFile,
     now: i64,
 ) -> rusqlite::Result<()> {
-    save(c, thread, std::slice::from_ref(file), now)?;
+    save(c, thread, None, std::slice::from_ref(file), now)?;
     c.execute(
         "DELETE FROM thread_files WHERE thread = ?1 AND path = ?2",
         params![thread.to_string(), file.path],

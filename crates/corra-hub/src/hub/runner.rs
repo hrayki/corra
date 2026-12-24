@@ -1875,6 +1875,7 @@ pub(super) fn follow_event(
     if replied {
         corra_core::threads::note_reply(tx, thread, stored.seq)?;
     }
+    super::switch::handed_over(tx, thread, event)?;
     let change = |t: &mut Thread| {
         if let Event::Session {
             session_id, model, ..

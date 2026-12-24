@@ -679,6 +679,7 @@ mod context_tests {
                 github_sign_in: false,
                 images: Default::default(),
                 agent_version: None,
+                handoff: None,
             },
             cwd: cwd.into(),
             extra_dirs: vec![extra.into()],

@@ -362,6 +362,7 @@ async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() 
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: "/tmp".into(),

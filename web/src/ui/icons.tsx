@@ -357,6 +357,22 @@ const AGENT_MARKS: Record<AgentKind, (props: { size: number }) => JSX.Element> =
   antigravity: AntigravityMark,
 }
 
+export function SeatIcon(props: { agent: AgentKind; name: string; size?: number }) {
+  return (
+    <span class="relative inline-flex shrink-0">
+      <AgentIcon agent={props.agent} size={props.size} />
+      <Show when={props.name}>
+        <span
+          class="absolute -right-2 -bottom-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-ink px-0.5 text-[9px] leading-none font-semibold text-bg"
+          aria-hidden="true"
+        >
+          {props.name.slice(0, 1).toUpperCase()}
+        </span>
+      </Show>
+    </span>
+  )
+}
+
 export function AgentIcon(props: { agent: AgentKind; size?: number; class?: string; title?: string }) {
   return (
     <span

@@ -86,7 +86,7 @@ pub async fn spawn(hub: Arc<Hub>) {
         crate::github_auth::keep_fresh(&hub).await;
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
-        hub.chatgpt().keep_fresh().await;
+        hub.keep_sign_ins_fresh().await;
     });
     once(&hub, soon, |hub| async move { hub.redeliver_left().await });
     every(&hub, soon, Duration::from_secs(600), |hub| async move {

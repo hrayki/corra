@@ -66,6 +66,7 @@ async fn setup() -> Setup {
             model: Some("opus".into()),
             effort: Some("high".into()),
             permission_mode: None,
+            account: None,
         },
         status: ThreadStatus::Running,
         last_seq: 0,

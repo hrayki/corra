@@ -208,7 +208,7 @@ export function TurnBlock(props: {
           <Show when={props.turn.resetsAt} fallback={props.turn.summary ?? props.turn.error}>
             {(at) => (
               <span>
-                You've hit {threadHarness(props.thread).name}'s usage limit.{' '}
+                You've hit {props.turn.by ?? threadHarness(props.thread).name}'s usage limit.{' '}
                 {epochMs(at()) > Date.now() ? `It resets at ${clock(epochMs(at()))}.` : `It reset at ${clock(epochMs(at()))}.`}
               </span>
             )}
@@ -241,7 +241,7 @@ export function TurnBlock(props: {
           </Show>
           <Show when={props.turn.ended}>
             {(ts) => (
-              <time class={`num ${stamp}`} title={fullTimestamp(ts())}>
+              <time class={`num max-md:order-last ${stamp}`} title={fullTimestamp(ts())}>
                 <Show when={took()}>· </Show>
                 {timeOfDay(ts())}
               </time>

@@ -444,6 +444,7 @@ impl Runner {
                         id,
                         agent: ask.agent,
                         force_refresh: ask.force_refresh,
+                        account: ask.account,
                     });
                 }
                 None => {

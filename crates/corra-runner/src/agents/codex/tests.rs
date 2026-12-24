@@ -379,6 +379,7 @@ fn start(
             model: Some("gpt-test".into()),
             effort: Some("low".into()),
             permission_mode: Some("workspace-write".into()),
+            account: None,
         },
         next_seq: 1,
         tools: vec![],
@@ -393,6 +394,7 @@ fn start(
         github_sign_in: false,
         images: Default::default(),
         agent_version: None,
+        handoff: None,
     };
     mutate(&mut spec);
     let ctx = crate::agents::SessionCtx {

@@ -836,6 +836,7 @@ fn random_change(rand: &mut u64, round: usize) -> ThreadChange {
                 model: Some(format!("m{}", next_rand(rand) % 3)),
                 effort: Some(if on { "high".into() } else { "low".into() }),
                 permission_mode: Some(if on { "plan".into() } else { "default".into() }),
+                account: None,
             }),
             ..Default::default()
         },

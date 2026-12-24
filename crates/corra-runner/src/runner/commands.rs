@@ -275,6 +275,7 @@ impl Runner {
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         }
     }

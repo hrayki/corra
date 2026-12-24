@@ -453,6 +453,7 @@ async fn token_answers(hub: &HubRef, fake: &Shared, cloud: MachineId, laptop: Ma
                 id,
                 agent,
                 force_refresh: false,
+                account: None,
             },
         )
         .await
@@ -512,7 +513,7 @@ async fn token_answers(hub: &HubRef, fake: &Shared, cloud: MachineId, laptop: Ma
     .await
     .unwrap();
     let creds = hub
-        .agent_token(laptop, AgentKind::Codex, false)
+        .agent_token(laptop, AgentKind::Codex, false, None)
         .await
         .unwrap();
     assert_eq!(creds.token, fake.lock().unwrap().access_jwt);
@@ -790,7 +791,7 @@ async fn signing_out_clears_the_sign_in_and_it_is_not_a_settings_key() {
     assert!(r.account_id.is_none());
     let cloud = machine(&hub, "modal").await;
     let e = hub
-        .agent_token(cloud, AgentKind::Codex, false)
+        .agent_token(cloud, AgentKind::Codex, false, None)
         .await
         .unwrap_err();
     assert_eq!(format!("{e:#}"), chatgpt::SIGNED_OUT);

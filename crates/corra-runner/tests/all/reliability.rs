@@ -198,9 +198,14 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     tokio::fs::write(&db_file, b"AAAA1111").await.unwrap();
     tokio::fs::write(&log_file, b"line1\n").await.unwrap();
 
-    sync.upload(t_fast, dir.path(), vec![db_file.clone(), log_file.clone()])
-        .await
-        .unwrap();
+    sync.upload(
+        AgentKind::Claude,
+        t_fast,
+        dir.path(),
+        vec![db_file.clone(), log_file.clone()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         shelf.lock().unwrap().file(t_fast, "state.db").unwrap(),
         b"AAAA1111"
@@ -210,9 +215,14 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     tokio::fs::write(&log_file, b"line1\nline2\n")
         .await
         .unwrap();
-    sync.upload(t_fast, dir.path(), vec![db_file.clone(), log_file.clone()])
-        .await
-        .unwrap();
+    sync.upload(
+        AgentKind::Claude,
+        t_fast,
+        dir.path(),
+        vec![db_file.clone(), log_file.clone()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         shelf.lock().unwrap().file(t_fast, "state.db").unwrap(),
         b"BBBB2222",
@@ -225,7 +235,7 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     let sent = shelf.lock().unwrap().sent(t_fast);
     assert_eq!(sent, 4, "each version of each file once");
 
-    sync.upload(t_fast, dir.path(), vec![db_file.clone()])
+    sync.upload(AgentKind::Claude, t_fast, dir.path(), vec![db_file.clone()])
         .await
         .unwrap();
     assert_eq!(
@@ -235,7 +245,12 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     );
 
     tokio::fs::write(&db_file, b"STALE000").await.unwrap();
-    assert_eq!(sync.restore(t_fast, dir.path()).await.unwrap(), 0);
+    assert_eq!(
+        sync.restore(AgentKind::Claude, t_fast, dir.path())
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(tokio::fs::read(&db_file).await.unwrap(), b"STALE000");
     tokio::fs::write(&db_file, b"BBBB2222").await.unwrap();
 
@@ -245,12 +260,15 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     tokio::fs::write(&fast2, b"fast").await.unwrap();
     let sync2 = sync.clone();
     let dir_path = dir.path().to_path_buf();
-    let slow_task =
-        tokio::spawn(async move { sync2.upload(t_slow, &dir_path, vec![slow_file]).await });
+    let slow_task = tokio::spawn(async move {
+        sync2
+            .upload(AgentKind::Claude, t_slow, &dir_path, vec![slow_file])
+            .await
+    });
     started.notified().await;
     tokio::time::timeout(
         Duration::from_secs(2),
-        sync.upload(t_fast, dir.path(), vec![fast2]),
+        sync.upload(AgentKind::Claude, t_fast, dir.path(), vec![fast2]),
     )
     .await
     .expect("upload on t_fast was blocked by t_slow")
@@ -281,7 +299,7 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
         let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
         let (inside, gate) = (inside.clone(), gate.clone());
         tokio::spawn(async move {
-            sync.upload_after(thread, &base, async {
+            sync.upload_after(AgentKind::Claude, thread, &base, async {
                 inside.notify_one();
                 gate.notified().await;
                 tokio::fs::write(&file, b"first").await?;
@@ -295,7 +313,7 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
         let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
         let second_in = second_in.clone();
         tokio::spawn(async move {
-            sync.upload_after(thread, &base, async {
+            sync.upload_after(AgentKind::Claude, thread, &base, async {
                 second_in.store(true, Ordering::SeqCst);
                 tokio::fs::write(&file, b"second").await?;
                 Ok(vec![file.clone()])
@@ -341,7 +359,7 @@ async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
         let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
         let (inside, gate) = (inside.clone(), gate.clone());
         tokio::spawn(async move {
-            sync.upload_after(thread, &base, async {
+            sync.upload_after(AgentKind::Claude, thread, &base, async {
                 inside.notify_one();
                 gate.notified().await;
                 tokio::fs::write(&file, b"saved").await?;
@@ -353,7 +371,10 @@ async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
     inside.notified().await;
     let mut restoring = {
         let (sync, base, stale) = (sync.clone(), dir.path().to_path_buf(), exports.clone());
-        tokio::spawn(async move { sync.restore_replacing(thread, &base, &[stale]).await })
+        tokio::spawn(async move {
+            sync.restore_replacing(AgentKind::Claude, thread, &base, &[stale])
+                .await
+        })
     };
     tokio::time::pause();
     let early = tokio::time::timeout(Duration::from_millis(300), &mut restoring).await;
@@ -1006,9 +1027,14 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     tokio::fs::write(&wal, b"wal-v1").await.unwrap();
     tokio::fs::write(&shm, b"shm-v1").await.unwrap();
 
-    sync.upload(tid, dir.path(), vec![db.clone(), wal.clone(), shm.clone()])
-        .await
-        .unwrap();
+    sync.upload(
+        AgentKind::Claude,
+        tid,
+        dir.path(),
+        vec![db.clone(), wal.clone(), shm.clone()],
+    )
+    .await
+    .unwrap();
     assert!(
         shelf
             .lock()
@@ -1041,12 +1067,17 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     tokio::fs::remove_file(&wal).await.unwrap();
     tokio::fs::remove_file(&shm).await.unwrap();
 
-    assert_eq!(sync.restore(tid, dir.path()).await.unwrap(), 0);
+    assert_eq!(
+        sync.restore(AgentKind::Claude, tid, dir.path())
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(tokio::fs::read(&db).await.unwrap(), b"db-v2-checkpointed");
     assert!(!tokio::fs::try_exists(&wal).await.unwrap());
     assert!(!tokio::fs::try_exists(&shm).await.unwrap());
 
-    sync.upload(tid, dir.path(), vec![db.clone()])
+    sync.upload(AgentKind::Claude, tid, dir.path(), vec![db.clone()])
         .await
         .unwrap();
     assert_eq!(
@@ -1059,7 +1090,12 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     );
 
     let fresh = tempfile::tempdir().unwrap();
-    assert_eq!(sync.restore(tid, fresh.path()).await.unwrap(), 1);
+    assert_eq!(
+        sync.restore(AgentKind::Claude, tid, fresh.path())
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(
         tokio::fs::read(fresh.path().join("conversations/s1.db"))
             .await

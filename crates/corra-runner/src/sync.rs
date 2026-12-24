@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_host::{Load, Priority, Transfers, Tried};
-use corra_proto::ThreadId;
 use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
+use corra_proto::{AgentKind, ThreadId};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -306,11 +306,16 @@ impl Syncer {
             .insert((thread, rel.to_string()), hashed);
     }
 
-    async fn remote(&self, thread: ThreadId) -> Result<HashMap<String, SessionFile>> {
+    async fn remote(
+        &self,
+        agent: AgentKind,
+        thread: ThreadId,
+    ) -> Result<HashMap<String, SessionFile>> {
         let net = &self.net;
         let r = net
             .http
             .get(format!("{}/runner/files/{thread}", net.base))
+            .query(&[("agent", agent.as_str())])
             .bearer_auth(&net.token)
             .send()
             .await?;
@@ -327,12 +332,20 @@ impl Syncer {
         Ok(files.into_iter().map(|f| (f.path.clone(), f)).collect())
     }
 
-    pub async fn upload(&self, thread: ThreadId, base: &Path, files: Vec<PathBuf>) -> Result<()> {
-        self.upload_after(thread, base, async { Ok(files) }).await
+    pub async fn upload(
+        &self,
+        agent: AgentKind,
+        thread: ThreadId,
+        base: &Path,
+        files: Vec<PathBuf>,
+    ) -> Result<()> {
+        self.upload_after(agent, thread, base, async { Ok(files) })
+            .await
     }
 
     pub async fn upload_after(
         &self,
+        agent: AgentKind,
         thread: ThreadId,
         base: &Path,
         files: impl Future<Output = Result<Vec<PathBuf>>>,
@@ -360,7 +373,7 @@ impl Syncer {
                 Some(s) => Some(s),
                 None => {
                     if remote.is_none() {
-                        remote = Some(self.remote(thread).await?);
+                        remote = Some(self.remote(agent, thread).await?);
                     }
                     remote.as_ref().unwrap().get(&rel).map(Hashed::of)
                 }
@@ -394,7 +407,7 @@ impl Syncer {
                     Some(s) => Some(s),
                     None => {
                         if remote.is_none() {
-                            remote = Some(self.remote(thread).await?);
+                            remote = Some(self.remote(agent, thread).await?);
                         }
                         remote.as_ref().unwrap().get(&side).map(Hashed::of)
                     }
@@ -411,10 +424,10 @@ impl Syncer {
         if changed.is_empty() {
             return Ok(());
         }
-        self.push(thread, &changed).await
+        self.push(agent, thread, &changed).await
     }
 
-    async fn push(&self, thread: ThreadId, changed: &[Changed]) -> Result<()> {
+    async fn push(&self, agent: AgentKind, thread: ThreadId, changed: &[Changed]) -> Result<()> {
         let mut at: HashMap<&str, (&Source, usize)> = HashMap::new();
         for c in changed {
             for (i, sha) in c.hashed.chunks.iter().enumerate() {
@@ -441,6 +454,7 @@ impl Syncer {
             let r = net
                 .http
                 .put(format!("{}/runner/files/{thread}", net.base))
+                .query(&[("agent", agent.as_str())])
                 .bearer_auth(&net.token)
                 .json(&files)
                 .send()
@@ -494,12 +508,13 @@ impl Syncer {
         Ok(())
     }
 
-    pub async fn restore(&self, thread: ThreadId, base: &Path) -> Result<usize> {
-        self.restore_replacing(thread, base, &[]).await
+    pub async fn restore(&self, agent: AgentKind, thread: ThreadId, base: &Path) -> Result<usize> {
+        self.restore_replacing(agent, thread, base, &[]).await
     }
 
     pub async fn restore_replacing(
         &self,
+        agent: AgentKind,
         thread: ThreadId,
         base: &Path,
         stale: &[PathBuf],
@@ -507,7 +522,7 @@ impl Syncer {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
         remove_dirs(stale).await;
-        let remote = self.remote(thread).await?;
+        let remote = self.remote(agent, thread).await?;
         let mut restored_dbs = HashSet::new();
         for rel in remote.keys() {
             if !rel.ends_with(".db") {

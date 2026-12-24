@@ -18,7 +18,7 @@ impl Hub {
             .db
             .read(move |c| {
                 c.query_row(
-                    "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' ORDER BY seq DESC LIMIT 1",
+                    "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' AND seq > COALESCE((SELECT since FROM agent_epochs WHERE thread = ?1), 0) ORDER BY seq DESC LIMIT 1",
                     [thread.to_string()],
                     |r| r.get(0),
                 )
@@ -58,7 +58,7 @@ impl Hub {
             .db
             .read(move |c| {
                 c.query_row(
-                    "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' ORDER BY seq DESC LIMIT 1",
+                    "SELECT data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' AND seq > COALESCE((SELECT since FROM agent_epochs WHERE thread = ?1), 0) ORDER BY seq DESC LIMIT 1",
                     [thread.to_string()],
                     |r| r.get::<_, String>(0),
                 )
@@ -182,6 +182,7 @@ impl Hub {
             model: pick.model.clone(),
             effort: pick.effort.as_ref().and(fitted.effort),
             permission_mode: pick.permission_mode.as_ref().and(fitted.permission_mode),
+            account: pick.account.clone(),
         })
     }
 }

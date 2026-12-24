@@ -25,10 +25,11 @@ pub const VAPID: &str = "push.vapid";
 pub const KEY_CHECK: &str = "key-check";
 const MACHINE_TOKEN: &str = "machine_token.";
 const ENV_VALUE: &str = "env.";
+const ACCOUNT: &str = "account.";
 
 const HUB_SERVICES: &[&str] = &[EXA];
 const INTERNAL: &[&str] = &[GITHUB_SIGN_IN, CHATGPT_SIGN_IN, VAPID, KEY_CHECK];
-const INTERNAL_FAMILIES: &[&str] = &[MACHINE_TOKEN, ENV_VALUE];
+const INTERNAL_FAMILIES: &[&str] = &[MACHINE_TOKEN, ENV_VALUE, ACCOUNT];
 
 pub fn machine_token(machine: MachineId) -> String {
     format!("{MACHINE_TOKEN}{machine}")
@@ -36,6 +37,10 @@ pub fn machine_token(machine: MachineId) -> String {
 
 pub fn env_value(key: &str) -> String {
     format!("{ENV_VALUE}{key}")
+}
+
+pub fn account(id: &str) -> String {
+    format!("{ACCOUNT}{id}")
 }
 
 pub fn kind_of(name: &str, cloud_keys: &[&str]) -> Option<Kind> {

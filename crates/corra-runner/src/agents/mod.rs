@@ -651,7 +651,14 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
             up_to_date(&ctx, first.as_ref()),
             ready_to_run(&ctx, ready, first.as_ref()),
         );
-        ctx.initial = first.map(|m| Message { input, note, ..m });
+        ctx.initial = first.map(|m| {
+            let notes: Vec<String> = note.into_iter().chain(m.note).collect();
+            Message {
+                input,
+                note: (!notes.is_empty()).then(|| notes.join("\n\n")),
+                ..m
+            }
+        });
         {
             let mut b = ctx.baseline.lock().await;
             for (name, path) in crate::git::repos(&ctx.cwd) {
@@ -731,7 +738,10 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
         None => {}
     }
     for (t, stale) in sources {
-        match sync.restore_replacing(t, &base, &stale).await {
+        match sync
+            .restore_replacing(ctx.spec.agent, t, &base, &stale)
+            .await
+        {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),
             Ok(_) => {}
             Err(e) => tracing::warn!(%thread, "couldn't restore session files: {e:#}"),
@@ -916,6 +926,7 @@ mod tests {
                 github_sign_in: false,
                 images: Default::default(),
                 agent_version: None,
+                handoff: None,
                 project: None,
             },
             cwd: PathBuf::from("/tmp"),

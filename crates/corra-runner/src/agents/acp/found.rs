@@ -57,6 +57,7 @@ pub(super) fn detached(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
         },
         cwd,
         extra_dirs: vec![],

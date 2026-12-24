@@ -6,9 +6,9 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
-use corra_proto::ThreadId;
 use corra_proto::files::{Missing, Needed, SessionFile};
 use corra_proto::runner::RunnerRequest;
+use corra_proto::{AgentKind, ThreadId};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -52,15 +52,22 @@ fn safe_rel(p: &str) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+#[derive(Deserialize)]
+pub struct OfAgent {
+    #[serde(default)]
+    agent: Option<AgentKind>,
+}
+
 pub async fn list(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlPath(thread): UrlPath<ThreadId>,
+    Query(of): Query<OfAgent>,
 ) -> Response {
     if !may_read(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match s.hub.session_files(thread).await {
+    match s.hub.session_files(thread, of.agent).await {
         Ok(files) => Json(files).into_response(),
         Err(e) => failed("list a thread's files", &e),
     }
@@ -70,6 +77,7 @@ pub async fn save(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlPath(thread): UrlPath<ThreadId>,
+    Query(of): Query<OfAgent>,
     Json(files): Json<Vec<SessionFile>>,
 ) -> Response {
     if !allowed(&s, &headers, thread).await {
@@ -78,7 +86,7 @@ pub async fn save(
     if files.iter().any(|f| safe_rel(&f.path).is_none()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match s.hub.save_session_files(thread, files).await {
+    match s.hub.save_session_files(thread, of.agent, files).await {
         Ok(Ok(())) => Json(json!({})).into_response(),
         Ok(Err(missing)) => (
             StatusCode::CONFLICT,

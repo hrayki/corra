@@ -228,6 +228,7 @@ mod all {
     mod started;
     mod status;
     mod strays;
+    mod switch;
     mod themes;
     mod titles;
     mod tools_scope;

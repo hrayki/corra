@@ -2,16 +2,20 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 use corra_proto::files::{CHUNK, Links, Missing, SessionFile, Upload};
-use corra_proto::{ThreadId, now_ms};
+use corra_proto::{AgentKind, ThreadId, now_ms};
 
 use super::Hub;
 use crate::blobs::{is_sha256, sha256_hex};
 use crate::session_files as files;
 
 impl Hub {
-    pub async fn session_files(&self, thread: ThreadId) -> Result<Vec<SessionFile>> {
+    pub async fn session_files(
+        &self,
+        thread: ThreadId,
+        agent: Option<AgentKind>,
+    ) -> Result<Vec<SessionFile>> {
         self.files_ready(thread).await?;
-        self.db.read(move |c| files::list(c, thread)).await
+        self.db.read(move |c| files::list(c, thread, agent)).await
     }
 
     pub async fn missing_chunks(&self, mut chunks: Vec<String>) -> Result<Missing> {
@@ -57,6 +61,7 @@ impl Hub {
     pub async fn save_session_files(
         &self,
         thread: ThreadId,
+        agent: Option<AgentKind>,
         files: Vec<SessionFile>,
     ) -> Result<Result<(), Vec<String>>> {
         self.files_ready(thread).await?;
@@ -95,7 +100,7 @@ impl Hub {
         let _writing = self.files_lock(thread).await;
         let now = now_ms();
         self.db
-            .write(move |c| files::save(c, thread, &files, now))
+            .write(move |c| files::save(c, thread, agent, &files, now))
             .await?;
         Ok(Ok(()))
     }

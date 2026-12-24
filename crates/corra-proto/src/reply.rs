@@ -4,9 +4,9 @@ use ts_rs::TS;
 
 use crate::app::{Found, HubSettings, Searched, SkillDetails, UsageReport};
 use crate::{
-    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock, GithubSignIn,
-    HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
-    ThreadId,
+    AgentAccount, AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock,
+    GithubSignIn, HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog,
+    StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -350,6 +350,11 @@ pub struct AppReplies {
     pub update_runner: (),
     pub fork_thread: Thread,
     pub rewind_thread: (),
+    pub switch_agent: (),
+    pub add_account: AgentAccount,
+    pub change_account: (),
+    pub sign_in_account: (),
+    pub remove_account: (),
     pub db_stats: DbStats,
     pub hub_version: HubVersion,
     pub check_agents: (),

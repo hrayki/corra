@@ -78,10 +78,11 @@ impl Runner {
             }
             return;
         }
+        let handoff = spec.handoff.take();
         let initial = first.as_ref().map(|m| Message {
             id: m.id.clone(),
             input: m.input.clone(),
-            note: None,
+            note: handoff,
         });
         if spec
             .resume_session
@@ -277,7 +278,7 @@ impl Runner {
                 None => None,
             };
             let exported = harness.export_session(cwd, session, files);
-            let result = sync.upload_after(thread, &base, exported).await;
+            let result = sync.upload_after(agent, thread, &base, exported).await;
             if let Err(e) = &result {
                 tracing::warn!(%thread, "couldn't save session files to the hub: {e:#}");
             }
@@ -641,7 +642,7 @@ impl Runner {
         }
     }
 
-    fn next_spec(
+    pub(super) fn next_spec(
         next: Option<StartSpec>,
         fallback: StartSpec,
         session_id: Option<String>,
@@ -649,7 +650,10 @@ impl Runner {
     ) -> StartSpec {
         match next {
             Some(mut next) => {
-                if next.resume_session.is_none() {
+                if next.resume_session.is_none()
+                    && next.handoff.is_none()
+                    && next.agent == fallback.agent
+                {
                     next.resume_session = session_id;
                 }
                 next.next_seq = next.next_seq.max(next_seq);

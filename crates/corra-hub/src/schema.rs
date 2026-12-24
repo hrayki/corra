@@ -186,6 +186,7 @@ const MIGRATIONS: &[Migration] = &[
     nothing_lost_on_the_way,
     bypass_everything_in_the_cloud,
     setups_per_machine,
+    accounts_and_switches,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2303,6 +2304,33 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn accounts_and_switches(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE agent_accounts (
+             id TEXT PRIMARY KEY,
+             agent TEXT NOT NULL,
+             name TEXT NOT NULL,
+             key TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE parked_sessions (
+             thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             agent TEXT NOT NULL,
+             session TEXT NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (thread, agent)
+         ) WITHOUT ROWID;
+         CREATE TABLE agent_epochs (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+             since INTEGER NOT NULL,
+             handoff_from INTEGER
+         ) WITHOUT ROWID;
+         ALTER TABLE session_files ADD COLUMN agent TEXT;
+         UPDATE session_files SET agent = (SELECT agent FROM threads WHERE id = session_files.thread);",
     )?;
     Ok(())
 }

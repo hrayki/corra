@@ -131,7 +131,7 @@ function Page(props: { item: Shown; title: string }) {
             aria-label={full() ? props.title : undefined}
             onPointerEnter={() => setOver(true)}
             onPointerLeave={() => setOver(false)}
-            class="m-0 flex flex-col overflow-hidden bg-paper p-0 text-ink"
+            class="m-0 flex flex-col overflow-hidden bg-bg p-0 text-ink"
             classList={{
               'fixed inset-0 h-dvh max-h-none w-screen max-w-none border-0': full(),
               'h-full w-full rounded-xl border border-line': !full(),

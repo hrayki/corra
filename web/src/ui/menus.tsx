@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { escapeCloses } from '../lib/keymap'
 
@@ -17,7 +17,9 @@ export type MenuItem =
     }
   | 'sep'
   | 'col'
-  | { heading: string }
+  | { heading: string; note?: string }
+
+export type RailItem = { label: string; icon: JSX.Element; shown: boolean; current: boolean; onSelect: () => void }
 
 type Box = { x: number; y: number; w: number; h: number }
 
@@ -33,6 +35,8 @@ const moved = (el: Element, at: Box) => {
 
 export function Menu(props: {
   items: MenuItem[]
+  rail?: RailItem[]
+  onOpen?: () => void
   align?: 'start' | 'end'
   side?: 'top' | 'bottom' | 'right'
   label: string
@@ -43,6 +47,7 @@ export function Menu(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal<Box>({ x: 0, y: 0, w: 0, h: 0 })
+  const [first, setFirst] = createSignal<{ w: number; h: number }>()
   let btn!: HTMLButtonElement
   let menuEl: HTMLDivElement | undefined
   let focusLast = false
@@ -52,6 +57,13 @@ export function Menu(props: {
     if (inside && btn.isConnected) btn.focus()
   }
   escapeCloses(open, close)
+  createEffect(
+    on(open, (now) => {
+      if (!now) return setFirst(undefined)
+      untrack(() => props.onOpen?.())
+      if (props.rail) queueMicrotask(() => menuEl && setFirst({ w: menuEl.offsetWidth, h: menuEl.offsetHeight }))
+    }),
+  )
   createEffect(() => {
     if (!open()) return
     queueMicrotask(() => {
@@ -176,12 +188,39 @@ export function Menu(props: {
             ref={menuEl}
             role="menu"
             data-ui="menu"
-            style={style()}
+            style={{
+              ...style(),
+              'min-width': first() && `min(${first()!.w}px, calc(100vw - 1rem))`,
+              'min-height': first() && `${first()!.h}px`,
+            }}
             onKeyDown={onMenuKey}
             class="z-50 flex min-w-44 flex-col rounded-xl border border-line p-1 text-[13px]"
             classList={{ 'shadow-[var(--shadow)]': true }}
           >
             <div class="flex min-h-0 gap-1">
+              <Show when={props.rail?.length}>
+                <div class="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line pr-1">
+                  <For each={props.rail}>
+                    {(r) => (
+                      <button
+                        data-ui="button"
+                        type="button"
+                        aria-label={r.label}
+                        aria-pressed={r.shown}
+                        title={r.label}
+                        class="relative flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-11"
+                        classList={{ 'bg-ink/[0.07] text-ink': r.shown }}
+                        onClick={r.onSelect}
+                      >
+                        {r.icon}
+                        <Show when={r.current}>
+                          <span class="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" />
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
               {columns().map((items, i) => (
                 <div
                   class="min-w-28 flex-auto overflow-y-auto overscroll-contain sm:min-w-36"
@@ -191,7 +230,12 @@ export function Menu(props: {
                     it === 'sep' ? (
                       <div class="my-1 h-px bg-line" />
                     ) : 'heading' in it ? (
-                      <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{it.heading}</div>
+                      <>
+                        <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{it.heading}</div>
+                        <Show when={it.note}>
+                          <div class="max-w-64 px-2.5 pb-1.5 text-[12px] leading-snug text-mute">{it.note}</div>
+                        </Show>
+                      </>
                     ) : (
                       <button
                         data-ui="button"

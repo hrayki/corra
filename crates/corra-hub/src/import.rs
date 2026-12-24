@@ -44,7 +44,7 @@ async fn awake(hub: &HubRef, machine: MachineId, so: &str) -> Result<()> {
 pub async fn sign_in(hub: &HubRef, machine: MachineId, agent: AgentKind) -> Result<AgentSignIn> {
     awake(hub, machine, "sign in there").await?;
     let attempt = new_id().to_string();
-    let launch = hub.agent_launch(agent, machine).await?;
+    let launch = hub.agent_launch(agent, machine, None).await?;
     let started = hub
         .runner_request_timeout(
             machine,
@@ -100,7 +100,7 @@ pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions>
     for agent in AgentKind::ALL {
         agents.push(AgentEnv {
             agent,
-            launch: hub.agent_launch(agent, machine).await?,
+            launch: hub.agent_launch(agent, machine, None).await?,
         });
     }
     let mut found: AgentSessions = serde_json::from_value(
@@ -190,7 +190,7 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
                 agent: w.agent,
                 session: w.session.clone(),
                 cwd: chosen.as_ref().map(Hub::project_cwd),
-                launch: hub.agent_launch(w.agent, w.machine).await?,
+                launch: hub.agent_launch(w.agent, w.machine, None).await?,
             },
             BRINGING_IN_FOR,
         )

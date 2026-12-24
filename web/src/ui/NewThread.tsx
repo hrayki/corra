@@ -28,10 +28,11 @@ import {
   type Sent,
 } from './Composer'
 import { UploadCancelled } from '../lib/upload'
-import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
+import { AgentIcon, SeatIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { FolderPicker } from './FolderPicker'
+import { MAIN, seatIn, seatsOf } from '../lib/accounts'
 import { IconBtn, quietMenu } from './controls'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { folderBasename, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
@@ -158,11 +159,13 @@ export function NewThread(props: { project?: string }) {
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {
     const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
-    return { ...last, ...picked() }
+    const gone = last.account && !state.accounts.some((a) => a.id === last.account)
+    return { ...last, ...(gone ? { account: MAIN } : {}), ...picked() }
   })
-  const setAgent = (a: AgentKind) => {
+  const seat = () => seatIn(seatsOf(state.harnesses, state.accounts), agent(), settings())
+  const setAgent = (a: AgentKind, account = MAIN) => {
     setAgentRaw(a)
-    setPicked({})
+    setPicked({ account })
   }
   const input = useInput(() => 'new')
   const { error, setError } = input
@@ -487,20 +490,36 @@ export function NewThread(props: { project?: string }) {
                   side="top"
                   align="end"
                   class={`${quietMenu} ml-auto shrink-0`}
-                  items={agents().map((o) => ({
-                    label: o.harness.name,
-                    icon: <AgentIcon agent={o.harness.kind} size={14} />,
-                    hint: o.harness.vendor,
-                    detail:
-                      o.note ??
-                      (o.harness.works_without_login && !hubLogins().includes(o.harness.kind) ? 'Free models without a login' : undefined),
-                    disabled: !o.ready,
-                    checked: agent() === o.harness.kind,
-                    onSelect: () => setAgent(o.harness.kind),
-                  }))}
+                  items={agents().flatMap((o) => [
+                    {
+                      label: o.harness.name,
+                      icon: <AgentIcon agent={o.harness.kind} size={14} />,
+                      hint: o.harness.vendor,
+                      detail:
+                        o.note ??
+                        (o.harness.works_without_login && !hubLogins().includes(o.harness.kind)
+                          ? 'Free models without a login'
+                          : undefined),
+                      disabled: !o.ready,
+                      checked: agent() === o.harness.kind && seat().account === MAIN,
+                      onSelect: () => setAgent(o.harness.kind),
+                    },
+                    ...state.accounts
+                      .filter((a) => a.agent === o.harness.kind)
+                      .map((a) => ({
+                        label: a.name,
+                        icon: <SeatIcon agent={a.agent} name={a.name} size={14} />,
+                        hint: o.harness.name,
+                        disabled: !o.ready || !a.ready,
+                        checked: seat().account === a.id,
+                        onSelect: () => setAgent(a.agent, a.id),
+                      })),
+                  ])}
                 >
-                  <AgentIcon agent={agent()} size={14} />
-                  {offered()?.harness.name ?? agent()}
+                  <span classList={{ 'mr-1': !!seat().name }}>
+                    <SeatIcon agent={agent()} name={seat().name} size={14} />
+                  </span>
+                  {seat().name ? seat().label : (offered()?.harness.name ?? agent())}
                   {chevron()}
                 </Menu>
               </div>

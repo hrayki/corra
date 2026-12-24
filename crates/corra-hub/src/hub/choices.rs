@@ -321,7 +321,7 @@ impl Hub {
     }
 
     async fn ask_choices(&self, machine: MachineId, agent: AgentKind) -> Result<()> {
-        let launch = self.agent_launch(agent, machine).await?;
+        let launch = self.agent_launch(agent, machine, None).await?;
         let got = self
             .runner_request_timeout(
                 machine,

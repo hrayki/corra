@@ -158,7 +158,10 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
         &r.first,
         corra_host::Transfers::for_host(corra_host::Host::read()),
     );
-    first.upload(r.thread, base, files_in(base)).await.unwrap();
+    first
+        .upload(AgentKind::Claude, r.thread, base, files_in(base))
+        .await
+        .unwrap();
     let stored = blobs_stored(r.data.path());
     assert_eq!(stored, 4 + 5 + 1 + 1, "every chunk of every file, once");
 
@@ -171,7 +174,10 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     db[150_000] ^= 0xff;
     std::fs::write(base.join("conv.db"), &db).unwrap();
     std::fs::remove_file(base.join("conv.db-wal")).unwrap();
-    first.upload(r.thread, base, files_in(base)).await.unwrap();
+    first
+        .upload(AgentKind::Claude, r.thread, base, files_in(base))
+        .await
+        .unwrap();
     assert_eq!(
         blobs_stored(r.data.path()),
         stored + 2,
@@ -185,11 +191,14 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
         &r.second,
         corra_host::Transfers::for_host(corra_host::Host::read()),
     );
-    second.restore(r.thread, there.path()).await.unwrap();
+    second
+        .restore(AgentKind::Claude, r.thread, there.path())
+        .await
+        .unwrap();
     same_files(base, there.path());
     assert!(!there.path().join("conv.db-wal").exists());
 
-    let files = r.hub.session_files(r.thread).await.unwrap();
+    let files = r.hub.session_files(r.thread, None).await.unwrap();
     let wal = files.iter().find(|f| f.path == "conv.db-wal").unwrap();
     assert_eq!((wal.size, wal.chunks.len()), (0, 0));
 }
@@ -205,7 +214,12 @@ async fn a_restore_completes_a_partial_copy() {
         corra_host::Transfers::for_host(corra_host::Host::read()),
     );
     first
-        .upload(r.thread, here.path(), files_in(here.path()))
+        .upload(
+            AgentKind::Claude,
+            r.thread,
+            here.path(),
+            files_in(here.path()),
+        )
         .await
         .unwrap();
 
@@ -216,7 +230,13 @@ async fn a_restore_completes_a_partial_copy() {
         &r.second,
         corra_host::Transfers::for_host(corra_host::Host::read()),
     );
-    assert_eq!(second.restore(r.thread, there.path()).await.unwrap(), 1);
+    assert_eq!(
+        second
+            .restore(AgentKind::Claude, r.thread, there.path())
+            .await
+            .unwrap(),
+        1
+    );
     same_files(here.path(), there.path());
 }
 
@@ -398,7 +418,7 @@ async fn a_starting_runner_exports_only_a_few_sessions_at_once() {
     let mut tick = tokio::time::interval(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(8), async {
         for t in &threads {
-            while r.hub.session_files(*t).await.unwrap().is_empty() {
+            while r.hub.session_files(*t, None).await.unwrap().is_empty() {
                 tick.tick().await;
             }
         }

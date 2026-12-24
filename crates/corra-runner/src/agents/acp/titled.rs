@@ -128,6 +128,7 @@ async fn said(
         model: Some(model.clone()),
         effort: Some("low".into()),
         permission_mode: None,
+        account: None,
     };
     apply_settings(ctx, acp, &mut st, settings, true).await?;
     acp.early.clear();

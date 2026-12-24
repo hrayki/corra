@@ -202,6 +202,7 @@ async fn replay_and_stay(
         github_sign_in: false,
         images: Default::default(),
         agent_version: None,
+        handoff: None,
         project: None,
     };
     let ctx = SessionCtx {
@@ -600,6 +601,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: "/tmp".into(),
@@ -1384,6 +1386,7 @@ async fn record_with(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: cwd.clone(),
@@ -1537,6 +1540,7 @@ async fn session_left_with_a_background_command(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd,

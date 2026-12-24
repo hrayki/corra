@@ -164,6 +164,7 @@ async fn silent_hub(
         picks: vec![],
         harnesses: vec![],
         logins: vec![],
+        accounts: vec![],
         choices: vec![],
         phone: None,
     };

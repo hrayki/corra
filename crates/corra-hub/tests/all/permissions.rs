@@ -67,6 +67,7 @@ async fn thread(s: &Setup, agent: AgentKind, mode: Option<&str>, session: Option
         model: None,
         effort: Some("high".into()),
         permission_mode: mode.map(String::from),
+        account: None,
     };
     thread_with(s, agent, settings, session).await
 }
@@ -420,6 +421,7 @@ async fn a_child_on_another_harness_says_which_model_it_runs_and_drops_what_the_
             model: Some("gpt-6".into()),
             effort: Some("ultra".into()),
             permission_mode: Some("workspace-write".into()),
+            account: None,
         },
         None,
     )
@@ -502,6 +504,7 @@ fn pick(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> AgentS
         model: model.map(String::from),
         effort: effort.map(String::from),
         permission_mode: mode.map(String::from),
+        account: None,
     }
 }
 

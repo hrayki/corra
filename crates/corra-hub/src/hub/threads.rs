@@ -552,6 +552,7 @@ impl Hub {
         let mut settings = match self.pick(n.agent).await {
             Some(k) => AgentSettings {
                 permission_mode: None,
+                account: self.still_there(n.agent, k.settings.account).await,
                 ..k.settings
             },
             None => Self::project_defaults(&p, n.agent),
@@ -1278,12 +1279,18 @@ impl Hub {
         let tools = crate::tools::defs_for_async(self, &p).await;
         let given = self.project_env(&p).await;
         let context = self.runtime_context(&p, &given);
-        let mut agent_env = self.agent_env_for_machine(t.agent, machine).await?;
+        let mut agent_env = self
+            .agent_env_on(t.agent, machine, t.settings.other_account())
+            .await?;
         agent_env.extend(given);
         let account = self
             .session_account(t.agent, Some(machine), &agent_env)
             .await;
         let notes = self.launch_notes(thread).await?;
+        let handoff = match self.epoch(thread).await?.handoff_from {
+            Some(from) => self.handoff(t, from).await?,
+            None => None,
+        };
         Ok(StartSpec {
             thread,
             project: Some(t.project),
@@ -1305,6 +1312,7 @@ impl Hub {
             github_sign_in: p.trusted,
             images: self.db.held_images(thread).await?,
             agent_version: None,
+            handoff,
         })
     }
 
@@ -1645,6 +1653,12 @@ impl Hub {
             Applied::Unchanged(_) => return Ok(()),
             Applied::Gone | Applied::Missing => bail!("no such thread"),
         };
+        if settings.account.is_some()
+            && t.session_id.is_some()
+            && !t.agent.harness().sessions_change_account
+        {
+            self.start_over(thread).await?;
+        }
         self.publish_thread(t.id).await;
         self.tell_fitted(thread, &notices).await;
         if let Some(m) = t.machine
@@ -1932,9 +1946,16 @@ impl Hub {
             .session_id
             .clone()
             .ok_or_else(|| anyhow!("this thread hasn't started a session yet"))?;
+        let since = self.epoch(thread).await?.since;
         let marks = self.db.turn_marks(thread).await?;
         let (seq, anchor) = turn_end(&marks, turn.as_deref())
             .ok_or_else(|| anyhow!("that turn hasn't finished"))?;
+        if seq <= since {
+            bail!(
+                "another agent ran that turn; fork from a turn {} ran since the switch",
+                h.name
+            );
+        }
         let last = turn_end(&marks, None).map(|(s, _)| s);
         if last != Some(seq) {
             if !h.supports_fork_at_turn {
@@ -1977,6 +1998,9 @@ impl Hub {
                 "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
                 params![fork_id.to_string(), session, anchor, thread.to_string()],
             )?;
+            if since > 0 {
+                super::switch::begin_epoch(c, fork_id, since, None)?;
+            }
             if changed > 0 {
                 corra_core::changes::note(
                     c,
@@ -2001,7 +2025,12 @@ impl Hub {
         thread: ThreadId,
         turn: &str,
     ) -> Result<(i64, Option<String>, Vec<String>)> {
-        let marks = self.db.turn_marks(thread).await?;
+        let since = self.epoch(thread).await?.since;
+        let mut marks = self.db.turn_marks(thread).await?;
+        if turn_before(&marks, turn).is_some_and(|(seq, _)| seq < since) {
+            bail!("another agent ran that turn, so it can't be rewound");
+        }
+        marks.retain(|e| e.seq > since);
         let (seq, anchor) =
             turn_before(&marks, turn).ok_or_else(|| anyhow!("can't rewind to that turn"))?;
         let turns = marks
@@ -2015,7 +2044,7 @@ impl Hub {
         Ok((seq, anchor, turns))
     }
 
-    async fn refuse_while_busy(&self, thread: ThreadId) -> Result<()> {
+    pub(super) async fn refuse_while_busy(&self, thread: ThreadId) -> Result<()> {
         if self.busy(thread).await || self.delivering(thread).await {
             bail!("stop the agent first");
         }
@@ -2061,6 +2090,7 @@ impl Hub {
                 self.db
                     .modify_thread(thread, move |t| t.session_id.take().is_some())
                     .await?;
+                self.hand_over_again(thread).await?;
             }
         }
         drop(guard);

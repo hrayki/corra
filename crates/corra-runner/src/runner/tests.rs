@@ -151,6 +151,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         github_sign_in: false,
         images: Default::default(),
         agent_version: None,
+        handoff: None,
         project: None,
     };
     Session {
@@ -206,6 +207,27 @@ async fn a_thread_restarts_only_for_a_newer_agent_its_machine_can_have() {
     assert!(!session.spec_changed(&newer, Some(&theirs("2.1.8"))));
     session.spec.agent_version = Some("2.1.9".into());
     assert!(!session.spec_changed(&newer, Some(&here("2.1.8", None))));
+}
+
+#[test]
+fn a_thread_switched_to_another_agent_never_resumes_the_old_ones_session() {
+    let (cmds, _) = mpsc::unbounded_channel();
+    let old = closing_session(new_id(), cmds).spec;
+    let next = |agent, handoff: Option<&str>| {
+        let spec = StartSpec {
+            agent,
+            handoff: handoff.map(String::from),
+            ..old.clone()
+        };
+        Runner::next_spec(Some(spec), old.clone(), Some("claude-1".into()), 1).resume_session
+    };
+    assert_eq!(
+        next(AgentKind::Claude, None).as_deref(),
+        Some("claude-1"),
+        "the same agent lost its session"
+    );
+    assert_eq!(next(AgentKind::Codex, None), None);
+    assert_eq!(next(AgentKind::Claude, Some("[corra] so far")), None);
 }
 
 #[tokio::test]

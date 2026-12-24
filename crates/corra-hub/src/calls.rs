@@ -29,15 +29,18 @@ pub async fn from_runner(
             id,
             agent,
             force_refresh,
+            account,
         } => {
             let hub = hub.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let (token, account_id, plan_type, error) =
-                    match hub.agent_token(machine, agent, force_refresh).await {
-                        Ok(t) => (Some(t.token), t.account_id, t.plan_type, None),
-                        Err(e) => (None, None, None, Some(format!("{e:#}"))),
-                    };
+                let (token, account_id, plan_type, error) = match hub
+                    .agent_token(machine, agent, force_refresh, account.as_deref())
+                    .await
+                {
+                    Ok(t) => (Some(t.token), t.account_id, t.plan_type, None),
+                    Err(e) => (None, None, None, Some(format!("{e:#}"))),
+                };
                 crate::hub::tell(
                     &tx,
                     HubMsg::AgentToken {
@@ -259,6 +262,19 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
         c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
         call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
+        call @ AppCall::SwitchAgent { .. } => to(switch_agent(hub, call), |r| r.switch_agent),
+        call @ AppCall::AddAccount { .. } => to(add_account(hub, call), |r| r.add_account),
+        call @ AppCall::ChangeAccount { .. } => to(change_account(hub, call), |r| r.change_account),
+        AppCall::SignInAccount { account } => {
+            to(async move { hub.sign_in_account(&account).await }, |r| {
+                r.sign_in_account
+            })
+        }
+        AppCall::RemoveAccount { account } => {
+            to(async move { hub.remove_account(&account).await }, |r| {
+                r.remove_account
+            })
+        }
         AppCall::AgentSessions { machine } => {
             to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
         }
@@ -832,6 +848,44 @@ async fn rewind_thread(hub: &HubRef, call: AppCall) -> Result<()> {
     };
     hub.rewind_thread(thread, turn).await?;
     Ok(())
+}
+
+async fn switch_agent(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::SwitchAgent {
+        thread,
+        agent,
+        settings,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.switch_agent(thread, agent, settings).await
+}
+
+async fn add_account(hub: &HubRef, call: AppCall) -> Result<AgentAccount> {
+    let AppCall::AddAccount {
+        agent,
+        name,
+        key,
+        value,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.add_account(agent, &name, &key, value.as_deref()).await
+}
+
+async fn change_account(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::ChangeAccount {
+        account,
+        name,
+        value,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.change_account(&account, name.as_deref(), value.as_deref())
+        .await
 }
 
 async fn import_session(hub: &HubRef, call: AppCall) -> Result<Imported> {

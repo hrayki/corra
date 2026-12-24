@@ -34,7 +34,7 @@ pub async fn save_file(hub: &HubRef, thread: ThreadId, path: &str, bytes: &[u8])
         size: bytes.len() as u64,
         chunks,
     };
-    hub.save_session_files(thread, vec![file])
+    hub.save_session_files(thread, None, vec![file])
         .await
         .unwrap()
         .unwrap();
@@ -42,7 +42,7 @@ pub async fn save_file(hub: &HubRef, thread: ThreadId, path: &str, bytes: &[u8])
 
 pub async fn read_file(hub: &HubRef, thread: ThreadId, path: &str) -> Option<Vec<u8>> {
     let f = hub
-        .session_files(thread)
+        .session_files(thread, None)
         .await
         .unwrap()
         .into_iter()
@@ -212,7 +212,7 @@ fn old_thread() -> OldThread {
 
 async fn files_read_back(hub: &HubRef, old: &OldThread) {
     let listed: Vec<(String, u64, usize)> = hub
-        .session_files(old.thread)
+        .session_files(old.thread, None)
         .await
         .unwrap()
         .into_iter()
@@ -422,7 +422,9 @@ async fn nine_old_threads_resumed_at_once_all_get_their_files() {
         );
     }
     let hub = migrate(dir.path()).await;
-    let resumes = ids.iter().map(|id| hub.session_files(id.parse().unwrap()));
+    let resumes = ids
+        .iter()
+        .map(|id| hub.session_files(id.parse().unwrap(), None));
     let listed = tokio::time::timeout(
         std::time::Duration::from_secs(8),
         futures_util::future::join_all(resumes),

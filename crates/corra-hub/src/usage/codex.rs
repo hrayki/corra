@@ -11,7 +11,13 @@ use crate::hub::HubRef;
 
 pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
     Box::pin(async move {
-        if !hub.chatgpt().usable().await {
+        let mut sign_ins = vec![];
+        for chatgpt in hub.chatgpt_sign_ins().await {
+            if chatgpt.usable().await {
+                sign_ins.push(chatgpt);
+            }
+        }
+        if sign_ins.is_empty() {
             return;
         }
         if during_turns && !working(hub).await {
@@ -25,29 +31,31 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
         if !hub.claim_usage_check(AgentKind::Codex, now_ms(), gap) {
             return;
         }
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            match load(&hub).await {
-                Ok((account, windows)) => {
-                    ingest_usage(
-                        &hub,
-                        account,
-                        AgentUsage {
-                            source: Some("chatgpt-usage".into()),
-                            account: None,
-                            agent: AgentKind::Codex,
-                            updated_at: now_ms(),
-                            windows,
-                            error: None,
-                            refreshable: true,
-                            complete: true,
-                        },
-                    )
-                    .await;
+        for chatgpt in sign_ins {
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                match load(&hub, &chatgpt).await {
+                    Ok((account, windows)) => {
+                        ingest_usage(
+                            &hub,
+                            account,
+                            AgentUsage {
+                                source: Some("chatgpt-usage".into()),
+                                account: None,
+                                agent: AgentKind::Codex,
+                                updated_at: now_ms(),
+                                windows,
+                                error: None,
+                                refreshable: true,
+                                complete: true,
+                            },
+                        )
+                        .await;
+                    }
+                    Err(e) => tracing::debug!("checking Codex usage failed: {e:#}"),
                 }
-                Err(e) => tracing::debug!("checking Codex usage failed: {e:#}"),
-            }
-        });
+            });
+        }
     })
 }
 
@@ -66,8 +74,10 @@ fn account_of(credentials: &ChatgptCredentials) -> Result<String> {
         .context("the ChatGPT sign-in names no account")
 }
 
-async fn load(hub: &HubRef) -> Result<(String, Vec<UsageWindow>)> {
-    let chatgpt = hub.chatgpt();
+async fn load(
+    hub: &HubRef,
+    chatgpt: &crate::chatgpt::Chatgpt,
+) -> Result<(String, Vec<UsageWindow>)> {
     let first = chatgpt.credentials(false).await?;
     let backend = chatgpt.backend();
     let (status, body) = fetch_once(hub.http(), &backend, &first).await?;

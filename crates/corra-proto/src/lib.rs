@@ -235,6 +235,8 @@ pub struct HarnessInfo {
     #[serde(default)]
     pub supports_images: bool,
     #[serde(default)]
+    pub sessions_change_account: bool,
+    #[serde(default)]
     pub installs_itself: bool,
     #[serde(default)]
     pub auto_mode_per_model: bool,
@@ -369,6 +371,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         supports_effort: false,
         supports_permission_modes: true,
         supports_images: true,
+        sessions_change_account: false,
         installs_itself: false,
         auto_mode_per_model: false,
         versions_bring_models: false,
@@ -414,6 +417,7 @@ impl HarnessInfo {
                 supports_usage: true,
                 supports_effort: true,
                 auto_mode_per_model: true,
+                sessions_change_account: true,
                 versions_bring_models: true,
                 installs_itself: true,
                 title_model: Some("claude-haiku-5-5".into()),
@@ -469,6 +473,7 @@ impl HarnessInfo {
                 vendor: "OpenAI".into(),
                 model_provider: "OpenAI".into(),
                 protocol: HarnessProtocol::CodexAppServer,
+                sessions_change_account: true,
                 versions_bring_models: true,
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
@@ -497,6 +502,7 @@ impl HarnessInfo {
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
                 works_without_login: true,
+                sessions_change_account: true,
                 images: images::opencode(),
                 titles_itself: true,
                 compaction: Compaction::of("/compact", None, None, true, false),
@@ -622,9 +628,35 @@ pub struct AgentSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account: Option<String>,
+}
+
+pub const MAIN_ACCOUNT: &str = "main";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentAccount {
+    pub id: String,
+    pub agent: AgentKind,
+    pub name: String,
+    pub key: String,
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sign_in: Option<ChatgptSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub usage: Option<AgentUsage>,
 }
 
 impl AgentSettings {
+    pub fn other_account(&self) -> Option<&str> {
+        self.account.as_deref().filter(|a| *a != MAIN_ACCOUNT)
+    }
+
     pub fn merge(&mut self, other: &AgentSettings) {
         if other.model.is_some() {
             self.model = other.model.clone();
@@ -634,6 +666,9 @@ impl AgentSettings {
         }
         if other.permission_mode.is_some() {
             self.permission_mode = other.permission_mode.clone();
+        }
+        if other.account.is_some() {
+            self.account = other.account.clone();
         }
     }
 }
@@ -1102,6 +1137,9 @@ pub struct StartSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub agent_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub handoff: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

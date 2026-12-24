@@ -645,6 +645,10 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     return m && m.status !== 'connected' ? m.name : null
   }
+  const current = () => {
+    const view = state.views[props.thread.id]
+    return view?.harness && view.harness.kind !== props.thread.agent ? undefined : view
+  }
   const pickers = SettingsPickers({
     get settings() {
       return props.thread.settings
@@ -659,17 +663,24 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
       return props.thread.machine ? state.machines[props.thread.machine] : undefined
     },
     get session() {
-      return state.views[props.thread.id]
+      return current()
     },
     get efforts() {
-      return state.views[props.thread.id]?.efforts
+      return current()?.efforts
     },
     get mode() {
-      return state.views[props.thread.id]?.permissionMode
+      return current()?.permissionMode
     },
     onChange: (s) =>
       void call({ op: 'update_thread', thread: props.thread.id, settings: s })
         .then(() => rememberPick(props.thread.agent, s))
+        .catch((e) => setError(errorText(e))),
+    get busy() {
+      return holdsTurn(props.thread.status)
+    },
+    onSwitch: (agent, s) =>
+      void call({ op: 'switch_agent', thread: props.thread.id, agent, settings: s })
+        .then(() => rememberPick(agent, s))
         .catch((e) => setError(errorText(e))),
   })
   const edit = (parts: InputPart[]) => {

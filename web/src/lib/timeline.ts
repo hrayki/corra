@@ -65,6 +65,7 @@ export type TurnView = {
   resetsAt?: number
   ended?: number
   anchored?: boolean
+  by?: string
   unread?: boolean
 }
 
@@ -280,6 +281,11 @@ export function apply(v: ThreadView, e: StoredEvent) {
   v.lastSeq = e.seq
   switch (e.kind) {
     case 'session':
+      if (e.harness && v.harness && e.harness.kind !== v.harness.kind) {
+        v.models = undefined
+        v.efforts = undefined
+        v.modes = undefined
+      }
       v.sessionId = e.session_id
       v.model = e.model
       v.slashCommands = e.slash_commands
@@ -359,6 +365,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       t.resetsAt = e.resets_at
       t.ended = e.ts
       t.anchored = !!e.anchor
+      t.by = v.harness?.name
       for (const x of t.entries)
         if (x.type === 'item') {
           x.item.live = undefined

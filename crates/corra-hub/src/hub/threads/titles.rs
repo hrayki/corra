@@ -16,6 +16,7 @@ struct Asking {
     id: ThreadId,
     machine: MachineId,
     agent: AgentKind,
+    account: Option<String>,
     seed: String,
     prompt: String,
 }
@@ -153,6 +154,7 @@ impl Hub {
             id,
             machine,
             agent: t.agent,
+            account: t.settings.other_account().map(String::from),
             seed,
             prompt: Asking::title_prompt(&text),
         };
@@ -160,7 +162,10 @@ impl Hub {
     }
 
     async fn title_with(self: &Arc<Self>, a: &Asking) {
-        let Ok(launch) = self.agent_launch(a.agent, a.machine).await else {
+        let Ok(launch) = self
+            .agent_launch(a.agent, a.machine, a.account.as_deref())
+            .await
+        else {
             return;
         };
         let id = a.id;

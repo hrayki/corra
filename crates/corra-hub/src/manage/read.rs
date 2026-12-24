@@ -42,7 +42,7 @@ fn step(item: &Item) -> Option<Value> {
     Some(v)
 }
 
-fn what(input: &Value) -> String {
+pub(crate) fn what(input: &Value) -> String {
     let field = |k: &str| input[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     if let Some(said) = field("description")
         .or_else(|| field("command"))

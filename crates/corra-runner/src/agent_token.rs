@@ -18,17 +18,26 @@ pub type Reply = oneshot::Sender<Result<AgentCredentials, String>>;
 pub struct Ask {
     pub agent: AgentKind,
     pub force_refresh: bool,
+    pub account: Option<String>,
     pub reply: Reply,
 }
 
 #[derive(Clone)]
 pub struct Client {
     asks: mpsc::UnboundedSender<Ask>,
+    account: Option<String>,
 }
 
 impl Client {
     pub fn new(asks: mpsc::UnboundedSender<Ask>) -> Client {
-        Client { asks }
+        Client {
+            asks,
+            account: None,
+        }
+    }
+
+    pub fn of_account(self, account: Option<String>) -> Client {
+        Client { account, ..self }
     }
 
     pub async fn get(
@@ -41,6 +50,7 @@ impl Client {
             .send(Ask {
                 agent,
                 force_refresh,
+                account: self.account.clone(),
                 reply,
             })
             .map_err(|_| "the runner stopped handing out tokens".to_string())?;

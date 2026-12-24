@@ -324,6 +324,7 @@ fn spawn_claude(
         .env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
         .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
         .env("DISABLE_AUTOUPDATER", "1");
     for (k, v) in &ctx.spec.agent_env {
         let (k, v) = claude_var(k, v);
@@ -874,6 +875,7 @@ mod env_tests {
                     github_sign_in: false,
                     images: Default::default(),
                     agent_version: None,
+                    handoff: None,
                     project: None,
                 },
                 cwd: "/tmp".into(),

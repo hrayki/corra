@@ -288,6 +288,7 @@ async fn imported_settings_keep_each_agents_own_defaults_instead_of_a_claudes_pr
         model: Some("opus".into()),
         effort: Some("high".into()),
         permission_mode: Some("bypassPermissions".into()),
+        account: None,
     };
     let row = p.clone();
     r.hub

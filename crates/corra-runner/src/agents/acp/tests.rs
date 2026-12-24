@@ -207,6 +207,7 @@ fn launch_out(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: "/tmp".into(),
@@ -316,6 +317,7 @@ fn launch_shared(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: "/tmp".into(),
@@ -1289,6 +1291,7 @@ async fn startup_awaits_model_effort_and_mode_before_first_prompt() {
         model: Some("gemini-4-neon".into()),
         effort: Some("xhigh".into()),
         permission_mode: Some("auto".into()),
+        account: None,
     });
     sign_in(&mut agy).await;
     let new = agy.expect("session/new").await;
@@ -1629,6 +1632,7 @@ fn launch_with_bin(
             github_sign_in: false,
             images: Default::default(),
             agent_version: None,
+            handoff: None,
             project: None,
         },
         cwd: "/tmp".into(),

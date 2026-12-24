@@ -135,6 +135,8 @@ async fn change_stored(
         hub.publish(Outbound::All(HubToApp::Usage {
             usage: changed.clone(),
         }));
+    } else {
+        hub.publish_accounts().await;
     }
     Some(changed)
 }
@@ -155,6 +157,14 @@ fn nothing_read(agent: AgentKind, at: i64) -> AgentUsage {
 pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
     let account = hub.hub_account(agent).await;
     at_now(stored(hub.db(), agent, account).await?, now)
+}
+
+pub(crate) async fn load_account(
+    hub: &Hub,
+    agent: AgentKind,
+    account: String,
+) -> Option<AgentUsage> {
+    at_now(stored(hub.db(), agent, Some(account)).await?, now_ms())
 }
 
 pub async fn load_for(hub: &Hub, t: &Thread, agent: AgentKind, now: i64) -> Option<AgentUsage> {

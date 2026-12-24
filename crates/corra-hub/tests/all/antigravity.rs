@@ -102,6 +102,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         model: Some("gemini-4-neon".into()),
         effort: Some("high".into()),
         permission_mode: Some("bypassPermissions".into()),
+        account: None,
     };
     let row = agy.clone();
     hub.db()
@@ -188,6 +189,7 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
         model: Some("opus".into()),
         effort: Some("high".into()),
         permission_mode: None,
+        account: None,
     };
     let row = p.clone();
     hub.db()
@@ -262,6 +264,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
             model: Some("sonnet".into()),
             effort: Some("high".into()),
             permission_mode: None,
+            account: None,
         },
     )
     .await
@@ -272,6 +275,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
             model: None,
             effort: Some("max".into()),
             permission_mode: Some("bypassPermissions".into()),
+            account: None,
         },
     )
     .await
@@ -315,6 +319,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
                 model: Some("sonnet".into()),
                 effort: Some("max".into()),
                 permission_mode: Some("bypassPermissions".into()),
+                account: None,
             },
         }]
     );

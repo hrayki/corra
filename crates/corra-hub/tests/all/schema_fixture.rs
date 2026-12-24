@@ -78,6 +78,7 @@ async fn fixture_project(hub: &HubRef) -> Project {
             model: Some("opus".into()),
             effort: Some("high".into()),
             permission_mode: None,
+            account: None,
         },
     )
     .await
@@ -339,6 +340,28 @@ async fn fixture_field_clocks_and_gone(
     )
     .await
     .unwrap();
+    let work = hub
+        .add_account(
+            AgentKind::Claude,
+            "Work",
+            "claude.token",
+            Some("fixture-token"),
+        )
+        .await
+        .unwrap();
+    let switched = thread(hub, project, machine, "a switched fixture thread").await;
+    hub.update_settings(
+        switched.id,
+        AgentSettings {
+            account: Some(work.id),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.switch_agent(switched.id, AgentKind::Codex, AgentSettings::default())
+        .await
+        .unwrap();
     let removed = thread(hub, project, machine, "a deleted fixture thread").await;
     hub.db().delete_thread(removed.id).await.unwrap();
 }

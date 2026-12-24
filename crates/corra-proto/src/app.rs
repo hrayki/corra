@@ -4,9 +4,9 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart, LiveDelta,
-    Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent,
-    Thread, ThreadId,
+    AgentAccount, AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart,
+    LiveDelta, Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, SetupLog,
+    StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +181,35 @@ pub enum AppCall {
     RewindThread {
         thread: ThreadId,
         turn: String,
+    },
+    SwitchAgent {
+        thread: ThreadId,
+        agent: AgentKind,
+        #[serde(default)]
+        settings: AgentSettings,
+    },
+    AddAccount {
+        agent: AgentKind,
+        name: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        value: Option<String>,
+    },
+    ChangeAccount {
+        account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        value: Option<String>,
+    },
+    SignInAccount {
+        account: String,
+    },
+    RemoveAccount {
+        account: String,
     },
     DbStats,
     HubVersion {
@@ -1065,6 +1094,8 @@ pub enum HubToApp {
         #[serde(default)]
         logins: Vec<AgentKind>,
         #[serde(default)]
+        accounts: Vec<AgentAccount>,
+        #[serde(default)]
         choices: Vec<crate::AgentChoices>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -1075,6 +1106,9 @@ pub enum HubToApp {
     },
     Picks {
         picks: Vec<AgentPick>,
+    },
+    Accounts {
+        accounts: Vec<AgentAccount>,
     },
     Logins {
         logins: Vec<AgentKind>,

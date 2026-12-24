@@ -31,7 +31,11 @@ pub fn on_a_machine(account: &str) -> bool {
 }
 
 impl Hub {
-    async fn login_account(&self, agent: AgentKind, env: &[(String, String)]) -> Option<String> {
+    pub(crate) async fn login_account(
+        &self,
+        agent: AgentKind,
+        env: &[(String, String)],
+    ) -> Option<String> {
         let logins: Vec<LoginKey> = agent.logins().concat();
         for login in logins {
             let given = env
@@ -41,7 +45,8 @@ impl Hub {
                 .map(|(_, value)| value.trim())
                 .filter(|value| !value.is_empty());
             let value = match given {
-                Some(_) if login.on_hub => self.chatgpt().account_part().await,
+                Some("1") if login.on_hub => self.chatgpt().account_part().await,
+                Some(id) if login.on_hub => self.account_chatgpt(id).account_part().await,
                 other => other.map(String::from),
             };
             if let Some(value) = value {
@@ -73,9 +78,10 @@ impl Hub {
     }
 
     pub async fn thread_account(&self, t: &Thread, agent: AgentKind) -> String {
+        let account = t.settings.other_account().filter(|_| t.agent == agent);
         let logins = match t.machine {
-            Some(m) => self.agent_env_for_machine(agent, m).await,
-            None => self.agent_env_with_keys(agent, true).await,
+            Some(m) => self.agent_env_on(agent, m, account).await,
+            None => self.agent_env_with(agent, true, account).await,
         };
         let mut env = logins.unwrap_or_else(|e| {
             tracing::warn!("couldn't read {}'s logins: {e:#}", agent.name());

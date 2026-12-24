@@ -259,7 +259,7 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
                 }
                 events += 1;
             }
-            for f in hub.session_files(t.id).await.unwrap() {
+            for f in hub.session_files(t.id, None).await.unwrap() {
                 let bytes = super::session_files::read_file(&hub, t.id, &f.path).await;
                 assert_eq!(bytes.map(|b| b.len() as u64), Some(f.size), "{name}");
             }

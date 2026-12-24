@@ -1,4 +1,5 @@
 pub mod access;
+mod accounts;
 mod approvals;
 mod blobs;
 pub mod browse;
@@ -13,6 +14,7 @@ mod requests;
 mod runner;
 mod search;
 mod sessions;
+mod switch;
 pub mod threads;
 mod updates;
 mod waits;
@@ -163,6 +165,7 @@ pub struct Hub {
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
     chatgpt: Arc<crate::chatgpt::ChatgptAuth>,
+    account_sign_ins: Mutex<HashMap<String, Arc<crate::chatgpt::ChatgptAuth>>>,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
@@ -287,6 +290,7 @@ impl Hub {
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
             chatgpt: chatgpt_auth(apps.clone()),
+            account_sign_ins: Mutex::default(),
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
@@ -1007,6 +1011,7 @@ impl Hub {
             picks,
             harnesses: HarnessInfo::all(),
             logins: self.agents_with_login().await,
+            accounts: self.accounts().await,
             choices: self.agent_choices().await,
             phone: Some(crate::phone::status(self).await),
         };
@@ -1416,8 +1421,19 @@ impl Hub {
         agent: AgentKind,
         include_keys: bool,
     ) -> Result<Vec<(String, String)>> {
+        self.agent_env_with(agent, include_keys, None).await
+    }
+
+    pub(crate) async fn agent_env_with(
+        &self,
+        agent: AgentKind,
+        include_keys: bool,
+        account: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
         let mut env = vec![];
-        if include_keys {
+        if let Some(account) = account {
+            env.push(self.account_login(agent, account).await?);
+        } else if include_keys {
             for group in agent.logins() {
                 for login in *group {
                     let value = if login.on_hub {
@@ -1454,9 +1470,10 @@ impl Hub {
         &self,
         agent: AgentKind,
         machine: MachineId,
+        account: Option<&str>,
     ) -> Result<corra_proto::runner::AgentLaunch> {
         Ok(corra_proto::runner::AgentLaunch {
-            env: self.agent_env_for_machine(agent, machine).await?,
+            env: self.agent_env_on(agent, machine, account).await?,
             telemetry: self.shared_session().telemetry,
         })
     }
@@ -1466,8 +1483,17 @@ impl Hub {
         agent: AgentKind,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
-        self.agent_env_with_keys(agent, self.machine_prefs(machine).await.use_hub_logins)
-            .await
+        self.agent_env_on(agent, machine, None).await
+    }
+
+    pub(crate) async fn agent_env_on(
+        &self,
+        agent: AgentKind,
+        machine: MachineId,
+        account: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let include_keys = self.machine_prefs(machine).await.use_hub_logins;
+        self.agent_env_with(agent, include_keys, account).await
     }
 
     pub async fn agent_token(
@@ -1475,6 +1501,7 @@ impl Hub {
         machine: MachineId,
         agent: AgentKind,
         force_refresh: bool,
+        account: Option<&str>,
     ) -> Result<AgentCredentials> {
         if !agent
             .logins()
@@ -1484,10 +1511,13 @@ impl Hub {
         {
             anyhow::bail!("{} has no sign-in on the hub", agent.name());
         }
-        if !self.machine_prefs(machine).await.use_hub_logins {
-            anyhow::bail!("this computer keeps its own agent logins");
-        }
-        let credentials = self.chatgpt().credentials(force_refresh).await?;
+        let chatgpt = match account {
+            Some(id) if self.account_on(machine, id).await? => self.account_chatgpt(id),
+            Some(_) => anyhow::bail!("no thread on this machine uses that account"),
+            None if self.machine_prefs(machine).await.use_hub_logins => self.chatgpt(),
+            None => anyhow::bail!("this computer keeps its own agent logins"),
+        };
+        let credentials = chatgpt.credentials(force_refresh).await?;
         Ok(AgentCredentials {
             token: credentials.access_token,
             account_id: credentials.account_id,
@@ -1498,6 +1528,7 @@ impl Hub {
     pub fn chatgpt(&self) -> crate::chatgpt::Chatgpt {
         crate::chatgpt::Chatgpt::new(
             self.chatgpt.clone(),
+            crate::keys::CHATGPT_SIGN_IN.to_string(),
             self.secrets.clone(),
             self.http.clone(),
         )

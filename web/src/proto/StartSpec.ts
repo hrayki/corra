@@ -7,4 +7,4 @@ import type { Repo } from "./Repo";
 import type { SharedSession } from "./SharedSession";
 import type { ToolDef } from "./ToolDef";
 
-export type StartSpec = { thread: string, project?: string, agent: AgentKind, cwd: string, extra_dirs: Array<string>, resume_session?: string, settings: AgentSettings, next_seq: number, tools: Array<ToolDef>, repos: Array<Repo>, agent_env?: Array<[string, string]>, account?: string, resume_at: string | null, fork_of: ForkSource | null, context?: string, shared?: SharedSession, rules?: string, github_sign_in?: boolean, images: HeldImages, agent_version?: string, };
+export type StartSpec = { thread: string, project?: string, agent: AgentKind, cwd: string, extra_dirs: Array<string>, resume_session?: string, settings: AgentSettings, next_seq: number, tools: Array<ToolDef>, repos: Array<Repo>, agent_env?: Array<[string, string]>, account?: string, resume_at: string | null, fork_of: ForkSource | null, context?: string, shared?: SharedSession, rules?: string, github_sign_in?: boolean, images: HeldImages, agent_version?: string, handoff?: string, };

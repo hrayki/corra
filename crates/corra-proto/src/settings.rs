@@ -411,6 +411,7 @@ pub fn fit(
             model,
             effort,
             permission_mode: Some(mode),
+            account: wanted.account.clone().filter(|_| from.kind == target.kind),
         },
         changes,
     })

@@ -25,9 +25,12 @@ pub enum Auth {
 }
 
 pub fn auth_for(env: &[(String, String)], tokens: Option<Client>) -> Result<Auth> {
-    if given_var(env, CHATGPT_AUTH).is_some_and(|v| v.trim() != "0") {
+    if let Some(which) = given_var(env, CHATGPT_AUTH).filter(|v| v.trim() != "0") {
+        let account = Some(which).filter(|v| v != "1");
         return match tokens {
-            Some(client) => Ok(Auth::ChatgptTokens { client }),
+            Some(client) => Ok(Auth::ChatgptTokens {
+                client: client.of_account(account),
+            }),
             None => bail!("{}", SIGN_IN),
         };
     }

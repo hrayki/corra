@@ -244,6 +244,7 @@ fn effort_goes_to_the_nearest_lower_one_the_model_offers_and_models_stay_home() 
         model: Some("gpt-6".into()),
         effort: Some(e.into()),
         permission_mode: Some("workspace-write".into()),
+        account: None,
     };
     let f = fitted(AgentKind::Claude, &wanted("ultra"), AgentKind::Codex, &none).unwrap();
     assert_eq!(f.settings.effort.as_deref(), Some("max"));

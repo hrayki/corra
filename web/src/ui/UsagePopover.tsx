@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onMount, type JSX } from 'solid-js'
+import { For, Show, createMemo, createSignal, createUniqueId, onMount, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Gauge from 'lucide-solid/icons/gauge'
@@ -19,7 +19,9 @@ import {
 } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
 import type { UsageWindow } from '../proto/UsageWindow'
-import { AgentIcon } from './icons'
+import { MAIN, seatsOf } from '../lib/accounts'
+import type { AgentUsage } from '../proto/AgentUsage'
+import { SeatIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
 import { ago } from '../lib/format'
 
@@ -48,16 +50,27 @@ export function UsageMeter() {
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
-  const providers = createMemo((): { agent: AgentKind; name: string }[] =>
-    usageProviders(state.harnesses, state.usage, state.threads, now()),
-  )
+  const providers = createMemo((): Limits[] => {
+    const known = new Set(usageProviders(state.harnesses, state.usage, state.threads, now()).map((p) => p.agent))
+    return seatsOf(
+      state.harnesses.filter((h) => h.supports_usage),
+      state.accounts,
+    )
+      .filter((s) => s.account !== MAIN || known.has(s.agent))
+      .map((s) => ({
+        agent: s.agent,
+        name: s.label,
+        badge: s.name,
+        usage: s.account === MAIN ? state.usage[s.agent] : state.accounts.find((a) => a.id === s.account)?.usage,
+      }))
+  })
   const columns = createMemo(() =>
     limitColumns(
-      providers().flatMap((p) => activeWindows(state.usage[p.agent], now())),
+      providers().flatMap((p) => activeWindows(p.usage, now())),
       now(),
     ),
   )
-  const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
+  const anyBlocked = createMemo(() => providers().some((p) => limitedNow(p.usage, now())))
 
   const close = () => setOpen(false)
   escapeCloses(open, close)
@@ -123,7 +136,7 @@ export function UsageMeter() {
                   {(head) => <span class="text-right">{head}</span>}
                 </Columns>
                 <div class="divide-y divide-line">
-                  <For each={providers()}>{(p) => <Agent agent={p.agent} name={p.name} columns={columns()} now={now()} />}</For>
+                  <For each={providers()}>{(p) => <Agent {...p} columns={columns()} now={now()} />}</For>
                 </div>
               </Show>
             </div>
@@ -146,19 +159,21 @@ function Columns(props: { columns: string[]; name: JSX.Element; class?: string; 
   )
 }
 
-function Agent(props: { agent: AgentKind; name: string; columns: string[]; now: number }) {
+type Limits = { agent: AgentKind; name: string; badge: string; usage?: AgentUsage }
+
+function Agent(props: Limits & { columns: string[]; now: number }) {
   const [open, setOpen] = createSignal(false)
-  const usage = () => state.usage[props.agent]
+  const usage = () => props.usage
   const windows = createMemo(() => activeWindows(usage(), props.now))
   const pools = createMemo(() => limitPools(windows(), props.now))
   const main = () => pools().find((p) => p.name === '')
   const verdict = () => limitVerdict(windows(), props.now)
   const updated = () => usage()?.updated_at ?? 0
   const stale = () => updated() > 0 && props.now - updated() > STALE_MS
-  const details = `limits-${props.agent}`
+  const details = createUniqueId()
   const name = (
     <span class="flex items-center gap-2 text-[13.5px] leading-5 font-semibold text-ink">
-      <AgentIcon agent={props.agent} />
+      <SeatIcon agent={props.agent} name={props.badge} />
       <span class="truncate">{props.name}</span>
       <Show when={stale()}>
         <span class="shrink-0 text-[11.5px] font-normal text-faint">{ago(updated())} ago</span>

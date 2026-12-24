@@ -152,6 +152,8 @@ pub enum RunnerMsg {
         agent: AgentKind,
         #[serde(default)]
         force_refresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     SyncLocalThread {
         thread: ThreadId,
