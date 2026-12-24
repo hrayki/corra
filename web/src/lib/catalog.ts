@@ -19,7 +19,7 @@ export const makers = () => providers().filter((p) => p.creates_machines && p.co
 
 export function kindOf(provider: string | undefined, kind: string | null | undefined): KindInfo | undefined {
   const kinds = providerOf(provider)?.kinds ?? []
-  return kinds.find((k) => k.name === kind) ?? kinds[0]
+  return kind ? kinds.find((k) => k.name === kind) : kinds[0]
 }
 
 const exactSize = (size: string) => {

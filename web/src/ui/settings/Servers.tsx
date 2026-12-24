@@ -13,7 +13,7 @@ import type { Server } from '../../proto/Server'
 import type { ServerLine } from '../../proto/ServerLine'
 import type { ServerPlan } from '../../proto/ServerPlan'
 import { AddRow, Btn, InlineConfirm, inputClass } from '../controls'
-import { Card, Fold, Problem, Row } from '../kit'
+import { Card, Fold, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { code, listed, panelText } from './shared'
 
@@ -36,7 +36,7 @@ export function Servers() {
   const [error, setError] = createSignal('')
   const ids = createMemo(() => state.servers.map((s) => s.id))
   return (
-    <section>
+    <Section title="Your servers">
       <Card>
         <For
           each={ids()}
@@ -65,7 +65,7 @@ export function Servers() {
         </Show>
       </Card>
       <Problem text={error()} />
-    </section>
+    </Section>
   )
 }
 
@@ -85,13 +85,15 @@ function OneServer(props: { server: Server }) {
   const facts = () => {
     const f = props.server.facts
     const r = props.server.rented
-    return [
-      f && `${f.cpus} CPUs, ${gb(f.memory_mb + 512)} GB`,
-      f && `${gb(f.disk_free_mb)} of ${gb(f.disk_mb)} GB free`,
-      r && `${r.label}, ${money(r.monthly, r.currency)} a month`,
-    ]
-      .filter(Boolean)
-      .join(' · ')
+    return [f && `${gb(f.disk_free_mb)} GB free`, r && `${money(r.monthly, r.currency)} a month`].filter(Boolean).join(' · ')
+  }
+  const size = () => {
+    const f = props.server.facts
+    return f && `${f.cpus} CPUs, ${gb(f.memory_mb + 512)} GB of memory, ${gb(f.disk_mb)} GB of disk`
+  }
+  const about = () => {
+    const r = props.server.rented
+    return [props.server.facts?.os, r && `${r.label} ${r.plan} in ${r.region}`].filter(Boolean).join(' · ')
   }
   const low = () => {
     const f = props.server.facts
@@ -136,11 +138,12 @@ function OneServer(props: { server: Server }) {
         }
       >
         {(m) => (
-          <Row indent title={machineProject(m)} detail={m.info?.disk_used_mb ? `${gb(m.info.disk_used_mb)} GB of disk` : undefined}>
+          <Row indent title={machineProject(m)}>
             <Dot tone={machineLook(m).tone} text={machineLook(m).word} />
           </Row>
         )}
       </For>
+      <Show when={size()}>{(text) => <Row indent title={text()} detail={about()} />}</Show>
       <Row indent title="Name">
         <input
           data-ui="input"
@@ -153,13 +156,7 @@ function OneServer(props: { server: Server }) {
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
       </Row>
-      <Row
-        indent
-        title={props.server.rented ? 'Delete this server' : 'Remove this server'}
-        detail={[props.server.facts?.os, props.server.rented && `${props.server.rented.plan} in ${props.server.rented.region}`]
-          .filter(Boolean)
-          .join(' · ')}
-      >
+      <Row indent title={props.server.rented ? 'Delete this server' : 'Remove this server'}>
         <InlineConfirm
           label={props.server.rented ? 'Delete' : 'Remove'}
           confirmLabel={props.server.rented ? 'Delete server' : 'Remove server'}
@@ -194,7 +191,7 @@ function Line(props: { done: () => void; onError: (e: string) => void }) {
     <div>
       <Row
         title="Add a server you have"
-        detail="Paste this on it over SSH. It needs Ubuntu 24.04, Debian 13, Fedora or AlmaLinux 10, or newer, and at least 2 GB of memory. What already runs there stays, but the machines share its Linux kernel, so don't use a server that holds something precious."
+        detail="Paste this on it over SSH. It needs 2 GB of memory or more, and Ubuntu 22.04, Debian 12, AlmaLinux 9, Fedora or newer. What runs there keeps running, but agents share its Linux kernel, so don't add a server that holds something precious."
       >
         <Btn small kind="ghost" class="max-md:h-10" disabled={get.busy()} onClick={fetchLine}>
           New line
@@ -204,7 +201,7 @@ function Line(props: { done: () => void; onError: (e: string) => void }) {
         </Btn>
       </Row>
       <div class="flex items-center gap-2 px-4 pb-3">
-        <code class={`min-h-7 min-w-0 flex-1 overflow-x-auto whitespace-nowrap ${code}`}>{line()?.line ?? ' '}</code>
+        <code class={`min-w-0 flex-1 overflow-x-auto py-1.5 ${code}`}>{line()?.line ?? ' '}</code>
         <Btn small kind="ghost" class="max-md:h-10" disabled={!line()} onClick={() => void copy()}>
           <Show when={copied()} fallback={<Copy size={13} />}>
             <Check size={13} class="text-ok" />
@@ -218,7 +215,7 @@ function Line(props: { done: () => void; onError: (e: string) => void }) {
 }
 
 const planText = (p: ServerPlan) =>
-  `${p.cpus} ${p.shared ? 'shared ' : ''}CPU${p.cpus === 1 ? '' : 's'}, ${p.memory_gb} GB, ${p.disk_gb} GB disk · ${money(p.monthly, p.currency)} a month · ${p.id}`
+  `${money(p.monthly, p.currency)} a month · ${p.cpus} ${p.shared ? 'shared ' : ''}CPU${p.cpus === 1 ? '' : 's'}, ${p.memory_gb} GB, ${p.disk_gb} GB disk · ${p.id}`
 
 function Rent(props: { done: () => void }) {
   const has = (key: string) => !!providerOf('server')?.credentials.find((c) => c.name === key)?.set
@@ -227,17 +224,17 @@ function Rent(props: { done: () => void }) {
     () => has(host().key) && host().id,
     (from) => call({ op: 'server_offers', from }),
   )
-  const [region, setRegion] = createSignal('')
+  const [picked, setRegion] = createSignal('')
+  const region = () => {
+    const known = (id?: string) => ready()?.regions.find((r) => r.id === id || r.name === id)?.id
+    return known(picked()) ?? known(state.servers.findLast((s) => s.rented?.from === host().id)?.rented?.region) ?? ''
+  }
   const [plan, setPlan] = createSignal('')
   const [name, setName] = createSignal('')
   const { run, busy, error } = useAction()
   const ready = () => (offers.error ? undefined : offers())
   const plans = () => (ready()?.plans ?? []).filter((p) => p.regions.includes(region()))
   const chosen = () => plans().find((p) => p.id === plan())
-  createEffect(() => {
-    const all = ready()?.regions ?? []
-    if (all.length && !all.some((r) => r.id === region())) setRegion(all[0].id)
-  })
   createEffect(() => {
     const all = plans()
     if (all.length && !all.some((p) => p.id === plan())) setPlan((all.find((p) => p.cpus >= 4 && p.memory_gb >= 8) ?? all[0]).id)
@@ -277,15 +274,18 @@ function Rent(props: { done: () => void }) {
             </span>
           }
         >
-          <select
-            data-ui="input"
-            class={pick}
-            aria-label="Region"
-            disabled={!ready()}
-            onChange={(e) => setRegion(ready()?.regions[e.currentTarget.selectedIndex]?.id ?? '')}
-          >
+          <select data-ui="input" class={pick} aria-label="Region" disabled={!ready()} onChange={(e) => setRegion(e.currentTarget.value)}>
+            <Show when={ready() && !region()}>
+              <option value="" selected disabled>
+                Region
+              </option>
+            </Show>
             <For each={ready()?.regions} fallback={<option>Loading…</option>}>
-              {(r) => <option selected={r.id === region()}>{r.name}</option>}
+              {(r) => (
+                <option value={r.id} selected={r.id === region()}>
+                  {r.name}
+                </option>
+              )}
             </For>
           </select>
           <select
@@ -295,7 +295,7 @@ function Rent(props: { done: () => void }) {
             disabled={!plans().length}
             onChange={(e) => setPlan(plans()[e.currentTarget.selectedIndex]?.id ?? '')}
           >
-            <For each={plans()} fallback={<option>Loading…</option>}>
+            <For each={plans()} fallback={<option>{ready() ? 'Size' : 'Loading…'}</option>}>
               {(p) => <option selected={p.id === plan()}>{planText(p)}</option>}
             </For>
           </select>

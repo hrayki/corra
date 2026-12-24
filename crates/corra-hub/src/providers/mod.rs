@@ -214,7 +214,7 @@ fn changes_note(provider: &dyn Provider, kinds: &[KindInfo]) -> String {
     };
     let kind = match kinds.len() > 1 {
         true if provider.kinds_share_disk() => "A change to its kind applies at its next wake.",
-        true => "Another kind starts on a new machine, without this one's files.",
+        true => "Changing this starts a new machine, without this one's files.",
         false => "",
     };
     [size, kind]

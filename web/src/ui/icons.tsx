@@ -3,6 +3,7 @@ import { Dynamic } from 'solid-js/web'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
+import Server from 'lucide-solid/icons/server'
 import { authVersion } from '../lib/auth'
 import { paired } from '../lib/catalog'
 import { hubConnected } from '../lib/state'
@@ -340,9 +341,11 @@ export function ProviderIcon(props: MarkProps & { provider: Provider | (string &
     <Show
       when={brand()}
       fallback={
-        <Show when={paired(props.provider)} fallback={<Cloud size={props.size ?? 15} class={props.class} />}>
-          <Laptop size={props.size ?? 15} class={props.class} />
-        </Show>
+        <Dynamic
+          component={paired(props.provider) ? Laptop : props.provider === 'server' ? Server : Cloud}
+          size={props.size ?? 15}
+          class={props.class}
+        />
       }
     >
       {(Icon) => <Dynamic component={Icon()} size={props.size} mono={props.mono} class={props.class} />}

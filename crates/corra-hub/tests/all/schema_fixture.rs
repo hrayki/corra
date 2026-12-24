@@ -655,6 +655,16 @@ async fn make_the_schema_fixture() {
          INSERT INTO untold (thread, seq) SELECT thread, MAX(seq) FROM events WHERE kind = 'turn_completed' GROUP BY thread LIMIT 1;",
     )
     .unwrap();
+    c.execute(
+        "INSERT INTO servers (id, name, token_hash, joined, created_at, facts, rented, rental)
+           VALUES ('01a00000-0000-7000-8000-000000000001', 'Studio', 'hash', 1, 1764000000000, ?1, ?2, ?3)",
+        [
+            json!({ "os": "Debian GNU/Linux 13 (trixie)", "cpus": 4, "memory_mb": 7947, "disk_mb": 161059, "disk_free_mb": 140039 }).to_string(),
+            json!({ "from": "digitalocean", "label": "DigitalOcean", "region": "Amsterdam 3", "plan": "s-4vcpu-8gb", "monthly": 48.0, "currency": "USD" }).to_string(),
+            "7".to_string(),
+        ],
+    )
+    .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
         .unwrap();
 }
@@ -667,6 +677,16 @@ async fn an_older_database_gets_the_default_sleep_and_temporary_limits() {
     assert_eq!(settings.idle_minutes, 15);
     assert_eq!(settings.max_temporary_machines_per_project, 3);
     assert_eq!(settings.max_temporary_machines_total, 6);
+}
+
+#[tokio::test]
+async fn a_rented_server_is_still_there_after_an_update() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let servers = hub.servers().await;
+    assert_eq!(servers[0].name, "Studio");
+    assert_eq!(servers[0].facts.as_ref().unwrap().cpus, 4);
+    assert_eq!(servers[0].rented.as_ref().unwrap().monthly, 48.0);
 }
 
 #[tokio::test]

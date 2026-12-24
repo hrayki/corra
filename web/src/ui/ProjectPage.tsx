@@ -12,7 +12,7 @@ import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
 import { agoText, minutesText } from '../lib/format'
 import { cpuLabel, fitSize, kindOf, paired, parseSize, providerLabel, providerOf, sizeLabel } from '../lib/catalog'
-import { isAwake, projectMachine, seenAgo } from '../lib/machines'
+import { diskText, isAwake, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
 import { projectIconPng } from '../lib/projectIcon'
 import { href } from '../lib/route'
@@ -226,6 +226,7 @@ function MachineLine(props: {
   const name = () => places().find((x) => x.key === placeKey())?.label ?? providerLabel(props.p.provider)
   const detail = () => {
     if (!makes()) return 'Your computer'
+    if (!kind()) return 'Its server was removed'
     return [kind()?.label, kind()?.limits && sizeLabel(fitSize(kind()!.limits!, props.p.size))].filter(Boolean).join(' · ') || undefined
   }
   const versions = () => (props.machine ? agentVersions(props.machine, state.harnesses) : [])
@@ -233,7 +234,7 @@ function MachineLine(props: {
     const m = props.machine
     if (!m) return makes() ? 'Wake it or start a thread to make its machine.' : 'Its computer is gone. Pick another place to run.'
     return [
-      m.info?.disk_used_mb ? `${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk used` : '',
+      diskText(m),
       m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : '',
       makes() ? `sleeps after ${minutesText(state.settings?.idle_minutes ?? 15)} idle` : 'Corra never starts or stops it',
     ]

@@ -231,6 +231,36 @@ clones the repos of the projects that run there and, when the computer has mise,
 mise files name; a project's own tools, packages and script and the shared skills wait until it's on. The shared rules
 and the settings an agent takes per session reach Corra's threads either way.
 
+### A server split into machines
+
+A server runs `corra-runner server run` as `corra-server.service`, which keeps a WebSocket to the hub at `/server` and
+does what the hub asks (`ServerWork` in `corra-proto/src/server.rs`): prepare the base system, then make, start, pause,
+delete or look at a machine. The work itself is one bash script, `corra-runner/src/server/server.sh`, carried in the
+runner. The runner inside each machine is an ordinary one with its own connection to the hub, so nothing after `start`
+differs from any other provider. The provider `server` offers each server as a kind.
+
+- **Files.** Everything is under `/var/lib/corra-host`. The base system is Ubuntu's own base archive, checked against
+  its checksum, plus the hub's setup script; it's named by the hash of that script, so a changed script builds a new
+  one. A machine is a plain folder with a copy of it. The copy is unpacked inside the machine's own range of user IDs,
+  so its files belong to the right users on any kernel and file system.
+- **Walls.** Each machine is an unprivileged LXC container with 65,536 user IDs of its own. It keeps the capabilities
+  Docker needs, which count only inside it. AppArmor or SELinux is used as the server has it: LXC 6's generated profile,
+  a profile of Corra's for LXC 4 and 5, or `spc_t`.
+- **Network.** A bridge `corra0` on 10.77.0.0/16 with NAT, and one `nftables` table that closes the server itself, the
+  other machines and `169.254.0.0/16`, where clouds keep a server's metadata. The runner checks it every 10 seconds,
+  since a firewall that reloads can drop it.
+- **Sleep.** `pause` freezes the machine and pushes its memory out, to swap or back to files; Corra makes a swap file
+  when a server has none. `start` thaws it.
+- **After a restart.** Machines run as `systemd-run` units, so restarting or updating the server's runner leaves them
+  alone. When a server connects, the hub asks for the state of each machine it thinks is awake, and one that stopped, as
+  after a power cut, is started by its next message.
+- **Updates.** The server's runner replaces itself with the hub's build when it's doing nothing.
+
+The pasted line runs `/server/<code>`, which is `corra-hub/src/server.sh`. It downloads the runner and runs
+`corra-runner server join`, which checks the server, installs LXC and only then uses the code up, so a line that failed
+can be pasted again. A rented server gets the same line as its first-boot script. The hub adds an SSH key nobody holds
+when the account has none, since DigitalOcean would otherwise email a root password.
+
 ### The phone
 
 The hub can run one Android phone for all its threads: an Agent37 VM from the `agent37-android` template (Android 14

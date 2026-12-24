@@ -140,3 +140,9 @@ export function recentFolders(project: Project): string[] {
   for (const t of list) add(t.cwd)
   return out
 }
+
+export function diskText(m: Machine): string {
+  const server = m.provider === 'server' ? state.servers.find((s) => s.id === m.kind) : undefined
+  if (server) return server.facts ? `${Math.round(server.facts.disk_free_mb / 1024)} GB free on ${server.name}` : ''
+  return m.info?.disk_used_mb ? `${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk used` : ''
+}

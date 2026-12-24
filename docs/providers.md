@@ -83,6 +83,7 @@ resume and fork and on every turn: `auto_review` in Auto review and `user` in ev
 | Daytona | its disk | see their page | you pick it | [daytona.io](https://www.daytona.io/pricing) |
 | E2B | its disk and running programs | see their page | set by its template | [e2b.dev](https://e2b.dev/pricing) |
 | Agent37 | its disk and running programs | the whole size while awake, only the disk asleep | you pick it | [agent37.com](https://www.agent37.com/) |
+| Your own server, or one Corra rents for you | its disk and running programs | the server, asleep or not | shared by all its machines | [DigitalOcean](https://www.digitalocean.com/pricing/droplets), [Hetzner](https://www.hetzner.com/cloud) |
 | Your own Linux computer | Corra never puts it to sleep | nothing | what it has | |
 
 A project's page picks its provider and size, and can change them later. The rest of this section is how each works.
@@ -134,6 +135,14 @@ A project's page picks its provider and size, and can change them later. The res
   Sail's own automatic sleep is off, and `pause` is used because a machine put to `sleep` could wake on its own. A new
   size applies at the next wake without restarting programs, and a disk only grows. When the account runs out of credit
   Sail pauses every machine, and Corra keeps them asleep until there is some.
+- **Your servers**: supported. Corra splits a Linux server into a machine for each project with the LXC that the
+  server's own package manager installs. All of them share its CPU, memory and disk, so one that works alone gets
+  everything. Add one you have with a line to paste, or rent one at DigitalOcean or Hetzner with your own key there, as
+  in [self-hosting.md](self-hosting.md#a-server-split-into-machines). Docker and systemd work inside a machine; KVM
+  doesn't. Asleep, a machine is frozen and its memory goes to swap where there is some, so programs carry on when it
+  wakes; a server that restarts starts its machines from their disks. A rented server costs the same whether its
+  machines sleep or not, until you delete it. Corra keeps no copy of a machine's disk, so what isn't pushed is lost with
+  the server. How it works is in [architecture.md](architecture.md#a-server-split-into-machines).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder
   at `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and
@@ -142,4 +151,3 @@ A project's page picks its provider and size, and can change them later. The res
 ## Not supported
 
 - **Gemini CLI** and **Cursor**: not built.
-- **DigitalOcean**: supported until 89779da, which removed it as unused.

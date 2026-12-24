@@ -113,6 +113,7 @@ swap() {
 }
 
 network() {
+  [[ -d $machines ]] || return 0
   if [[ ! -d /sys/class/net/$bridge ]]; then
     ip link add "$bridge" type bridge
     ip addr add "$net.0.1/16" dev "$bridge"
@@ -237,6 +238,13 @@ profile "$own" flags=(attach_disconnected,mediate_deleted) {
 }
 EOF
   echo "lxc.apparmor.profile = $own//&:$own:unconfined"
+}
+
+forget_profile() {
+  local own=lxc-corra-$1 at=/sys/kernel/security/apparmor
+  [[ -d $at/policy/namespaces/$own ]] || return 0
+  rmdir "$at/policy/namespaces/$own" || true
+  printf '%s' "$own" >"$at/.remove" || true
 }
 
 configure() {
@@ -365,6 +373,7 @@ delete() {
   [[ $(state) != FROZEN ]] || lxc unfreeze
   [[ $(state) == STOPPED ]] || lxc stop -k
   rm -rf --one-file-system "$dir.gone"
+  forget_profile "$(cat "$dir/index")"
   mv "$dir" "$dir.gone"
   rm -rf --one-file-system "$dir.gone"
 }
@@ -395,15 +404,18 @@ remove() {
   for name in $(list | cut -d' ' -f1); do
     delete
   done
-  ip link del "$bridge" 2>/dev/null || true
-  nft delete table ip corra 2>/dev/null || true
+  [[ ! -f $root/swap ]] || swapoff "$root/swap" 2>/dev/null || true
+  rm -rf --one-file-system "$root" /etc/modules-load.d/corra.conf
+  sed -i "/^root:$first_id:/d" /etc/subuid /etc/subgid
+  if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd -q --zone=trusted --remove-interface="$bridge" || true
+  fi
   if command -v iptables >/dev/null; then
     iptables -w 10 -D FORWARD -i "$bridge" -j ACCEPT 2>/dev/null || true
     iptables -w 10 -D FORWARD -o "$bridge" -j ACCEPT 2>/dev/null || true
   fi
-  [[ ! -f $root/swap ]] || swapoff "$root/swap" 2>/dev/null || true
-  rm -rf --one-file-system "$root" /etc/modules-load.d/corra.conf
-  sed -i "/^root:$first_id:/d" /etc/subuid /etc/subgid
+  nft delete table ip corra 2>/dev/null || true
+  ip link del "$bridge" 2>/dev/null || true
 }
 
 command=$1

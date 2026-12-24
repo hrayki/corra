@@ -54,7 +54,7 @@ export function PlaceAndKindPicker(props: {
           <ChevronDown size={13} class="text-faint" />
         </Menu>
       </Show>
-      <Show when={props.kinds.length > 1}>
+      <Show when={props.kinds.length > (props.selectedKind ? 1 : 0)}>
         <Menu
           label="Kind"
           class={placePill}
@@ -65,7 +65,7 @@ export function PlaceAndKindPicker(props: {
             onSelect: () => props.onSelectKind(k.name),
           }))}
         >
-          <span>{props.selectedKind?.label}</span>
+          <span>{props.selectedKind?.label ?? 'Pick one'}</span>
           <ChevronDown size={13} class="text-faint" />
         </Menu>
       </Show>

@@ -6,7 +6,7 @@ import { hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
 import { clock, minutesText } from '../../lib/format'
-import { createPairingCode, isAwake, isPhone, machineLook, projectMachine, seenAgo } from '../../lib/machines'
+import { createPairingCode, diskText, isAwake, isPhone, machineLook, projectMachine, seenAgo } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
@@ -84,12 +84,7 @@ export function MachinesPage() {
 const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
 
 function machineFacts(m: Machine): string[] {
-  const disk = m.info?.disk_used_mb
-  return [
-    m.name,
-    disk ? `${(disk / 1024).toFixed(1)} GB of disk used` : '',
-    m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : '',
-  ].filter(Boolean)
+  return [m.name, diskText(m), m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : ''].filter(Boolean)
 }
 
 function openThreads(p: Project): string {

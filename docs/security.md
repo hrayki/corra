@@ -26,6 +26,7 @@ These happen only when you use the feature:
 - The hub calls GitHub, OpenAI, OpenCode, Exa or a cloud provider once you add its login or key.
 - The hub and runners reach your storage bucket.
 - Notifications go through your browser's push service, which sees the hub's address but not the text.
+- A server you add downloads Ubuntu's base system from `cdimage.ubuntu.com` and packages from its own mirrors.
 - Machines download a project's tools and packages. The Android phone gets scrcpy from GitHub.
 
 Agents connect to their model providers and anywhere else they choose.
@@ -51,6 +52,7 @@ neither has OpenCode.
 | GitHub sign-in | encrypted | manager machines, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
 | Env vars | encrypted | wherever their project runs, and for up to 24 hours where you allowed a thread one, in `~/.corra/access` | **Settings › Accounts**; **End now** in the thread |
+| Server token | hashed | `/etc/corra-server`, on the server and not in its machines | **Settings › Machines** |
 | Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
 | Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
 
@@ -106,6 +108,9 @@ GitHub Actions may run it with the repo's secrets or let it write to main.
   that read every file you can, without asking, and tell it what they find. They ask before they change anything, and it
   can message, stop and read only those, until the access ends. A no, or **End now**, holds for the whole project and
   for the threads that one started or was started by, until you write in it or in the one that asks.
+- **Your servers:** the same as a cloud machine. Each project has a container of its own, closed off from the server and
+  the other projects' machines, but they share one Linux kernel, so a hole in it could let an agent out. Use a server
+  that holds nothing you couldn't lose.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
   The push guard doesn't cover your own credentials.
 - **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It

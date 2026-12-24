@@ -338,11 +338,15 @@ impl Hub {
             links.get(&server).map(|l| l.tx.clone())
         };
         let Some(link) = link else {
-            let name = self.server_row(server).await?.map(|r| r.server.name);
-            bail!(
-                "{} isn't connected; check that it's running",
-                name.as_deref().unwrap_or("the server")
-            );
+            match self.server_row(server).await? {
+                Some(row) => bail!(
+                    "{} isn't connected; check that it's running",
+                    row.server.name
+                ),
+                None => bail!(
+                    "this project's server was removed from Corra; pick where it runs on the project's page"
+                ),
+            }
         };
         self.server_links
             .asked
@@ -527,7 +531,7 @@ impl Hub {
         };
         let machines = self.machines_on(id).await?;
         for m in &machines {
-            if self.busy_machine(m.id).await {
+            if self.agent_works_on(m.id).await {
                 bail!("an agent is working on {}; stop it first", server.name);
             }
         }

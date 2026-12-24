@@ -69,7 +69,8 @@ Open the address, sign in with the key, and in Settings add:
   sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B,
-  `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail.
+  `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail. `digitalocean.token` (read and
+  write) and `hetzner.token` (read and write) let Corra rent servers there.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 
 An agent that lacks something can ask for it: one of these env vars, a GitHub repo, or a paired computer. A card in its
@@ -95,6 +96,26 @@ as a user service with a local socket, so Corra Desktop can talk to it directly 
 `--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code
 process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings ›
 Machines removes a paired machine and revokes its token.
+
+## A server split into machines
+
+Settings › Machines › Your servers adds a server that Corra splits into a machine for each project. It needs an x86-64
+processor, 2 GB of memory, 10 GB of free disk, systemd, Linux 5.11 or newer and LXC 4 or newer. Corra installs LXC
+itself with `apt` or `dnf`, as on Ubuntu 22.04, Debian 12, Fedora, AlmaLinux 9, Rocky Linux 9 and CentOS Stream 9 or
+newer; elsewhere, install `lxc` and `nftables` first. A server that is itself a container, as some cheap ones are, can't
+be split; pair it as one computer instead.
+
+- **Add a server you have** shows a line to paste on it as root. It works once, within 30 minutes.
+- **Rent a server** makes one at DigitalOcean or Hetzner with your key and connects it in a minute or two. It costs
+  money until you delete it in Corra.
+
+What already runs on the server keeps running. Agents can reach the internet and their own machine, not the server's own
+services or each other, but all of them share its Linux kernel, so don't use a server that holds something precious. No
+machine can take all the memory: each may use the server's memory less 10 percent, and at least 700 MB less. Nothing
+limits a machine's disk, and Settings warns when the server's disk is nearly full.
+
+Removing a server you added deletes its machines and everything Corra put there except the packages. If it isn't
+connected, run `/usr/local/libexec/corra/corra-runner server leave` on it. Deleting a rented one deletes the server.
 
 ## Projects
 

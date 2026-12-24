@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const SCRIPT: &str = include_str!("server.sh");
 const UNIT: &str = "corra-server.service";
+const PROGRAM: &str = "/usr/local/libexec/corra/corra-runner";
 const REPAIR_EVERY: Duration = Duration::from_secs(10);
 const FACTS_EVERY: Duration = Duration::from_secs(60);
 const SILENT_FOR: Duration = Duration::from_secs(60);
@@ -190,26 +191,46 @@ pub async fn join(hub: &str, code: &str, name: Option<String>) -> Result<()> {
 }
 
 pub async fn leave() -> Result<()> {
+    systemctl(&["stop", UNIT])?;
     done(&["remove"], "").await?;
     forget()?;
     println!("Removed this server's machines and Corra's service.");
     Ok(())
 }
 
+fn systemctl(args: &[&str]) -> Result<()> {
+    let status = std::process::Command::new("systemctl")
+        .args(args)
+        .stderr(Stdio::null())
+        .status()?;
+    tracing::info!("systemctl {}: {status}", args.join(" "));
+    Ok(())
+}
+
 fn forget() -> Result<()> {
-    for path in [unit_path(), home().join("token"), home().join("hub")] {
+    systemctl(&["disable", UNIT])?;
+    let program = Path::new(PROGRAM);
+    for path in [
+        unit_path(),
+        home().join("token"),
+        home().join("hub"),
+        program.to_path_buf(),
+    ] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
     }
-    let status = std::process::Command::new("systemctl")
-        .args(["disable", "--now", "--no-block", UNIT])
-        .stderr(Stdio::null())
-        .status()?;
-    tracing::info!("the service was stopped: {status}");
-    Ok(())
+    for folder in [Some(home().as_path()), program.parent()]
+        .into_iter()
+        .flatten()
+    {
+        if let Err(e) = std::fs::remove_dir(folder) {
+            tracing::info!("left {}: {e}", folder.display());
+        }
+    }
+    systemctl(&["stop", "--no-block", UNIT])
 }
 
 type Tx = mpsc::UnboundedSender<ServerToHub>;

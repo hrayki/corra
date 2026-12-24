@@ -823,6 +823,16 @@ impl Hub {
     }
 
     pub(crate) async fn busy_machine(&self, machine: MachineId) -> bool {
+        let recent = self
+            .activity
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|at| now_ms() - at < 60_000);
+        recent || self.agent_works_on(machine).await
+    }
+
+    pub(crate) async fn agent_works_on(&self, machine: MachineId) -> bool {
         let threads = match self.db.threads_on_machine(machine).await {
             Ok(threads) => threads,
             Err(e) => {
@@ -831,17 +841,10 @@ impl Hub {
             }
         };
         let delivering = self.delivering.lock().unwrap();
-        let recent = self
-            .activity
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .is_some_and(|at| now_ms() - at < 60_000);
-        recent
-            || threads.iter().any(|t| {
-                matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting)
-                    || delivering.contains_key(&t.id)
-            })
+        threads.iter().any(|t| {
+            matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting)
+                || delivering.contains_key(&t.id)
+        })
     }
 
     pub async fn publish_machine(&self, id: MachineId) {
