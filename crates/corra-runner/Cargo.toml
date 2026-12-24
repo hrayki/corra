@@ -28,8 +28,6 @@ pty-process = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
 rustls = { workspace = true }
-rustls-pki-types = { workspace = true }
-rustls-webpki = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -44,7 +42,6 @@ uuid = { workspace = true }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
-aws-lc-rs = { workspace = true }
 corra-hub = { path = "../corra-hub" }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

@@ -352,8 +352,7 @@ default branch, needs no such look. Approvals are kept in the hub's database wit
 survive a restart and a runner's lost connection. A workflow that runs on any branch runs that branch's code with the
 repo's secrets, so secrets belong in workflows that run only on the default branch or tags.
 
-Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
-and runners reject P-256 CA certificate chains.
+Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback.
 
 Beside the harness's own tools, agents get Corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, a workflow run's failed logs and re-running it, issues, merging, and creating a repo, which joins the

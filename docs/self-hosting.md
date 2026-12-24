@@ -91,9 +91,8 @@ install projects' tools, packages and setup scripts and the shared skills there.
 projects that run there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner
 as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass
 `--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code
-process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS
-rejects P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired
-machine and revokes its token.
+process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings ›
+Machines removes a paired machine and revokes its token.
 
 ## Projects
 
