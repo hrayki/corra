@@ -667,7 +667,8 @@ one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside
 the hub downloads that one from `/dist/runner` and restarts into it once nothing has needed it for two minutes and
-nothing runs in the background, or on demand as soon as no turn and no terminal command runs. `PROTOCOL_VERSION` in
+nothing runs in the background, or on demand as soon as no turn and no terminal command runs. Background work ends with
+its agent, even one that crashed, so it can't hold an update back. `PROTOCOL_VERSION` in
 `crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.
 Everything else has its own version, `RUNNER_API`, which a runner sends when it connects; one that sends none counts as
 1. Each hub message names the `RUNNER_API` that brought it (`since` in `runner.rs`), and the hub refuses to send a

@@ -581,6 +581,9 @@ impl Runner {
         self.settle_handed(thread, error.as_deref(), tx);
         self.give_back(thread, tx, true);
         let ended = self.sessions.remove(&thread);
+        if ended.as_ref().is_some_and(|s| s.background != (0, 0)) {
+            self.on_status(thread, Event::work(vec![]), tx);
+        }
         if let Some(s) = ended.filter(|s| {
             s.restart.is_some()
                 || !s.held.is_empty()

@@ -1762,6 +1762,7 @@ impl Hub {
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
                 if owned {
+                    self.background_gone(thread).await;
                     let status = if error.is_some() {
                         ThreadStatus::Error
                     } else {

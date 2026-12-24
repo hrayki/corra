@@ -750,6 +750,33 @@ async fn background_work_is_stopped_for_an_update_only_when_asked() {
 }
 
 #[tokio::test]
+async fn background_work_of_an_agent_that_crashed_holds_no_update_back() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let thread = rig.thread;
+    let works = RunningThread {
+        thread,
+        last_seq: 0,
+        status: ThreadStatus::Idle,
+        agents: Some(1),
+        commands: Some(1),
+    };
+    let api = Some(RUNNER_API - 1);
+    let mut old = connect_as(&rig, api, "another build", false, vec![works], vec![]).await;
+    until("the update to wait for the background work", || async {
+        shown(&rig).await.updating == waits(UpdateWait::Threads)
+    })
+    .await;
+
+    let error = Some("killed".to_string());
+    send(&mut old, &RunnerMsg::ThreadEnded { thread, error }).await;
+    until("the crashed agent's work to stop counting", || async {
+        rig.hub.background(thread) == Default::default()
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_update_says_which_terminal_it_waits_for() {
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
