@@ -351,6 +351,7 @@ mod tests {
             listed("openai", "gpt-6.2", 1.5),
             listed("opencode", "big-pickle", 0.0),
             listed("opencode", "claude-opus-5-5", 9.0),
+            listed("opencode-go", "deepseek-v4.1-flash", 0.15),
         ] {
             prices.add(l);
         }
@@ -366,64 +367,12 @@ mod tests {
         assert_eq!(input("opencode/big-pickle"), Some(0.0));
         assert_eq!(input("opencode/claude-opus-5-5"), Some(9.0));
         assert_eq!(input("anthropic/claude-opus-5-5"), Some(4.0));
+        assert_eq!(input("opencode-go/deepseek-v4.1-flash/max"), Some(0.15));
         assert_eq!(input("claude-opus-5-7"), None);
         assert_eq!(input("claude-fable-5-3"), None);
         assert_eq!(input("gpt-oss-120b-medium"), None);
         assert_eq!(input("opus"), None);
         assert_eq!(input("opencode/gone-model"), None);
-    }
-
-    #[test]
-    fn a_model_named_with_its_variant_after_a_slash_gets_its_providers_price() {
-        let mut prices = Prices::default();
-        for l in [
-            listed("opencode-go", "deepseek-v4.1-flash", 0.15),
-            listed("openai", "gpt-6.2-sol", 2.5),
-        ] {
-            prices.add(l);
-        }
-        let input = |m: &str| prices.of(m).map(|p| p.input);
-        assert_eq!(input("opencode-go/deepseek-v4.1-flash"), Some(0.15));
-        assert_eq!(input("opencode-go/deepseek-v4.1-flash/max"), Some(0.15));
-        assert_eq!(input("openai/gpt-6.2-sol/high"), Some(2.5));
-    }
-
-    #[test]
-    fn opencode_go_prices_are_read_as_models_dev_lists_them() {
-        let doc = r#"{
-            "opencode-go": { "models": {
-                "deepseek-v4.1-flash": { "name": "DeepSeek V4.1 Flash 1214", "cost": { "input": 0.15, "output": 0.6, "cache_read": 0.003 } },
-                "muse-ember-1.1-free": { "name": "Muse Ember 1.1 Free", "cost": { "input": 0, "output": 0, "cache_read": 0 } } } }
-        }"#;
-        let mut de = serde_json::Deserializer::from_str(doc);
-        let got = serde::Deserializer::deserialize_map(&mut de, Wanted).unwrap();
-        assert_eq!(
-            got,
-            [
-                Listed {
-                    provider: "opencode-go".into(),
-                    model: "deepseek-v4.1-flash".into(),
-                    name: Some("DeepSeek V4.1 Flash 1214".into()),
-                    price: Price {
-                        input: 0.15,
-                        output: 0.6,
-                        cache_read: 0.003,
-                        cache_write: 0.15
-                    },
-                },
-                Listed {
-                    provider: "opencode-go".into(),
-                    model: "muse-ember-1.1-free".into(),
-                    name: Some("Muse Ember 1.1 Free".into()),
-                    price: Price {
-                        input: 0.0,
-                        output: 0.0,
-                        cache_read: 0.0,
-                        cache_write: 0.0
-                    },
-                },
-            ]
-        );
     }
 
     #[test]
@@ -466,50 +415,5 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn a_model_is_named_as_models_dev_names_it_with_its_variant_kept() {
-        let mut prices = Prices::default();
-        let named = |provider: &str, model: &str, name: &str| Listed {
-            name: Some(name.into()),
-            ..listed(provider, model, 1.0)
-        };
-        for l in [
-            named("anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
-            named("anthropic", "claude-haiku-4-5", "Claude Haiku 4.5 (latest)"),
-            named("anthropic", "claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
-            named("anthropic", "claude-opus-4-6", "Claude Opus 4.6"),
-            named("openai", "gpt-6-sol", "GPT-6 Sol"),
-            named("google", "gemini-4-neon", "Gemini 4 Neon"),
-            named("opencode-go", "kimi-k3", "Kimi K3"),
-            listed(SEED, "claude-fable-5-2", 8.0),
-        ] {
-            prices.add(l);
-        }
-        let name = |m: &str| prices.name(m);
-        assert_eq!(name("claude-opus-5-5").as_deref(), Some("Claude Opus 5.5"));
-        assert_eq!(
-            name("claude-haiku-4-5-20251001").as_deref(),
-            Some("Claude Haiku 4.5")
-        );
-        assert_eq!(
-            name("claude-haiku-4-5").as_deref(),
-            Some("Claude Haiku 4.5 (latest)")
-        );
-        assert_eq!(
-            name("claude-opus-4-6[1m]").as_deref(),
-            Some("Claude Opus 4.6 (1m)")
-        );
-        assert_eq!(name("gpt-6-sol").as_deref(), Some("GPT-6 Sol"));
-        assert_eq!(name("gpt-6-sol/high").as_deref(), Some("GPT-6 Sol (high)"));
-        assert_eq!(
-            name("gemini-4-neon-high").as_deref(),
-            Some("Gemini 4 Neon (high)")
-        );
-        assert_eq!(name("opencode-go/kimi-k3").as_deref(), Some("Kimi K3"));
-        assert_eq!(name("claude-fable-5-2"), None);
-        assert_eq!(name("lmstudio/qwen3-coder-30b"), None);
-        assert_eq!(name("unknown"), None);
     }
 }

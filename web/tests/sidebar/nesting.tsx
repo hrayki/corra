@@ -63,13 +63,6 @@ const threads = [
     status: 'waiting',
   }),
   thread('plain-open', 300, { title: 'Plain open' }),
-  ...(new URLSearchParams(location.search).has('family')
-    ? [
-        thread('a1', 400, { title: 'Lead' }),
-        thread('c1', 401, { title: 'First helper', started_by: 'a1', nested: true }),
-        thread('c2', 402, { title: 'Second helper', started_by: 'a1', nested: true }),
-      ]
-    : []),
 ]
 
 setState({
@@ -80,9 +73,6 @@ setState({
 
 render(() => <Sidebar />, document.getElementById('root')!)
 
-const setSettled = (e: Event, at: number | undefined) => {
-  if (e instanceof CustomEvent && typeof e.detail === 'string') setState('threads', e.detail, 'settled_at', at)
-}
-
-window.addEventListener('settle-thread', (e) => setSettled(e, 600))
-window.addEventListener('reopen-thread', (e) => setSettled(e, undefined))
+window.addEventListener('settle-thread', (e) => {
+  if (e instanceof CustomEvent && typeof e.detail === 'string') setState('threads', e.detail, 'settled_at', 600)
+})

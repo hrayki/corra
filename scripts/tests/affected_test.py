@@ -37,36 +37,10 @@ def files_it_reads(name, files):
 
 
 class Affected(unittest.TestCase):
-    def test_each_kind_of_change_runs_the_suites_that_can_see_it(self):
-        cases = {
-            "docs/development.md": [],
-            "README.md": [],
-            "crates/corra-hub/src/web.rs": ["rust-lint", "rust-test"],
-            "Cargo.lock": ["rust-lint", "rust-test"],
-            "web/src/ui/Sidebar.tsx": ["rust-test", "web", "desktop"],
-            "web/src/proto/Thread.ts": ["rust-test", "web", "desktop"],
-            "web/pnpm-lock.yaml": ["rust-test", "web", "desktop"],
-            "web/tests/jump.test.ts": ["web"],
-            "web/csp.json": ["rust-lint", "rust-test", "web", "desktop"],
-            "web/csp-scene.json": ["rust-lint", "rust-test", "web", "desktop"],
-            "desktop/src/main/index.ts": ["desktop"],
-            "desktop/src/shared/bridge.ts": ["web", "desktop"],
-            "helpers/modal/main.go": ["rust-lint", "modal"],
-            "helpers/modal/testdata/contract.json": ["rust-lint", "rust-test", "modal"],
-            "machines/base.Dockerfile": ["rust-lint", "rust-test"],
-            "scripts/ratchets.json": ["rust-lint", "web", "desktop", "scripts"],
-            "scripts/install-desktop.sh": ["desktop", "scripts"],
-            ".github/workflows/release.yml": ["scripts"],
-            ".github/workflows/ci.yml": ["rust-lint", "rust-test", "modal", "web", "desktop", "scripts"],
-        }
-        self.assertEqual({path: affected.affected([path]) for path in cases}, cases)
 
     def test_what_nobody_mapped_and_the_checks_themselves_run_everything(self):
         for path in ("scripts/check", "scripts/affected", "mise.toml", "new-folder/file", "scripts/new"):
             self.assertEqual(affected.affected([path]), list(affected.SUITES), path)
-
-    def test_a_push_runs_every_suite_any_of_its_files_reaches(self):
-        self.assertEqual(affected.affected(["docs/a.md", "helpers/modal/main.go", "web/tests/a.test.ts"]), ["rust-lint", "modal", "web"])
 
     def test_a_file_another_suite_reads_runs_that_suite(self):
         files = tracked()

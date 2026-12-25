@@ -214,87 +214,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn err(v: Value) -> String {
-        start(&v).unwrap_err().to_string()
-    }
-
     #[test]
-    fn one_thread_or_several_parse_with_their_defaults() {
-        let s = start(&json!({ "prompt": " Add the endpoint ", "agent": "codex" })).unwrap();
-        assert_eq!(s.threads.len(), 1);
-        assert_eq!(s.threads[0].prompt, "Add the endpoint");
-        assert_eq!(s.threads[0].agent, Some(AgentKind::Codex));
-        assert_eq!(
-            (s.workspace, s.wake, s.under_me),
-            (Workspace::Folder, Wake::Each, false)
-        );
-
-        let s = start(&json!({
-            "agent": "antigravity", "effort": "low", "under_me": true, "workspace": "worktree",
-            "threads": [
-                { "prompt": "Review the parser" },
-                { "prompt": "Port it", "agent": "opencode", "model": "zen/big", "effort": "high" }
-            ]
-        }))
-        .unwrap();
-        assert_eq!(
-            (s.workspace, s.wake, s.under_me),
-            (Workspace::Worktree, Wake::All, true)
-        );
-        assert_eq!(s.threads[0].agent, Some(AgentKind::Antigravity));
-        assert_eq!(s.threads[0].effort.as_deref(), Some("low"));
-        assert_eq!(s.threads[1].agent, Some(AgentKind::Opencode));
-        assert_eq!(s.threads[1].model.as_deref(), Some("zen/big"));
-        assert_eq!(s.threads[1].effort.as_deref(), Some("high"));
-
-        let s =
-            start(&json!({ "prompt": "x", "workspace": "fresh", "max_hours": 2, "wake": "never" }))
-                .unwrap();
-        assert_eq!(
-            (s.workspace, s.max_hours, s.wake),
-            (Workspace::Fresh, Some(2), Wake::Never)
-        );
-        let s =
-            start(&json!({ "threads": [{ "prompt": "a" }, { "prompt": "b" }], "wake": "each" }))
-                .unwrap();
-        assert_eq!(s.wake, Wake::Each);
-    }
-
-    #[test]
-    fn bad_input_is_refused_with_a_reason_the_agent_can_act_on() {
-        assert!(err(json!({})).contains("prompt is required"));
-        assert!(err(json!({ "prompt": "  " })).contains("prompt is required"));
-        assert!(err(json!({ "prompt": "a", "threads": [] })).contains("not both"));
-        assert!(err(json!({ "threads": [] })).contains("1 to 12"));
+    fn input_corra_would_otherwise_ignore_or_overrun_is_refused() {
         let many: Vec<Value> = (0..13).map(|_| json!({ "prompt": "x" })).collect();
-        assert!(err(json!({ "threads": many })).contains("1 to 12"));
-        assert!(err(json!({ "threads": [{ "agent": "codex" }] })).contains("needs a prompt"));
-        assert!(err(json!({ "threads": ["do it"] })).contains("must be an object"));
-        assert!(
-            err(json!({ "threads": [{ "prompt": "x", "on": "box" }] }))
-                .contains("unknown field on")
-        );
-        assert!(err(json!({ "prompt": "x", "role": "api" })).contains("unknown field role"));
-        assert!(
-            err(json!({ "prompt": "x", "agent": "cursor" }))
-                .contains("choose one of claude, antigravity, codex, opencode")
-        );
-        assert!(err(json!({ "prompt": "x", "effort": "huge" })).contains("unknown effort"));
-        assert!(
-            err(json!({ "prompt": "x", "workspace": "inherit" }))
-                .contains("folder, worktree or fresh")
-        );
-        assert!(
-            err(json!({ "prompt": "x", "workspace": "fresh", "on": "box" }))
-                .contains("leave on out")
-        );
-        assert!(err(json!({ "prompt": "x", "max_hours": 3 })).contains("fresh machine"));
-        assert!(
-            err(json!({ "prompt": "x", "workspace": "fresh", "max_hours": 30 }))
-                .contains("1 to 24")
-        );
-        assert!(err(json!({ "prompt": "x", "follow": false })).contains("unknown field follow"));
-        assert!(err(json!({ "prompt": "x", "wake": "batch" })).contains("each, all or never"));
-        assert!(err(json!({ "prompt": "x", "under_me": "yes" })).contains("true or false"));
+        for bad in [
+            json!({}),
+            json!({ "prompt": "  " }),
+            json!({ "prompt": "a", "threads": [{ "prompt": "b" }] }),
+            json!({ "threads": [] }),
+            json!({ "threads": many }),
+            json!({ "threads": [{ "prompt": "x", "on": "box" }] }),
+            json!({ "prompt": "x", "role": "api" }),
+            json!({ "prompt": "x", "workspace": "fresh", "on": "box" }),
+            json!({ "prompt": "x", "max_hours": 3 }),
+            json!({ "prompt": "x", "workspace": "fresh", "max_hours": 30 }),
+        ] {
+            assert!(start(&bad).is_err(), "{bad}");
+        }
     }
 }

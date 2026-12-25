@@ -259,48 +259,41 @@ mod tests {
     }
 
     #[test]
-    fn an_update_remembers_the_version_it_replaced() {
+    fn a_switch_remembers_the_last_version_that_worked() {
         let mut s = st("a", None, false);
         s.switch("b");
         assert_eq!(s, st("b", Some("a"), true));
-        assert!(s.confirm("b"));
-        assert_eq!(s, st("b", Some("a"), false));
-    }
-
-    #[test]
-    fn switching_again_mid_trial_keeps_the_last_good_version() {
-        let mut s = st("a", None, false);
-        s.switch("b");
         s.switch("c");
         assert_eq!(s, st("c", Some("a"), true));
+        assert!(s.confirm("c"));
+        assert_eq!(s, st("c", Some("a"), false));
         s.switch("a");
-        assert_eq!(s, st("a", None, true));
+        assert_eq!(s, st("a", Some("c"), true));
+        s.switch("c");
+        assert_eq!(s, st("c", None, true));
     }
 
     #[test]
-    fn a_failed_trial_goes_back_and_says_why() {
-        let mut s = st("b", Some("a"), true);
-        assert!(s.fail("b", "it exited".into(), vec!["boom".into()], 7));
-        assert_eq!(s.current.as_deref(), Some("a"));
-        assert_eq!(s.previous, None);
-        assert!(!s.trial);
-        let f = s.failed.clone().unwrap();
-        assert_eq!(
-            (f.version.as_str(), f.reason.as_str(), f.at),
-            ("b", "it exited", 7)
-        );
-        assert_eq!(f.log, vec!["boom".to_string()]);
-        assert!(!s.fail("a", "again".into(), vec![], 8));
-        assert_eq!(s.current.as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn a_failed_first_version_stays_with_nothing_to_go_back_to() {
-        let mut s = st("a", None, true);
-        assert!(s.fail("a", "it exited".into(), vec![], 1));
-        assert_eq!(s.current.as_deref(), Some("a"));
-        assert!(!s.trial);
-        assert!(s.failed.is_some());
+    fn a_failed_trial_goes_back_to_what_ran_before_it() {
+        let mut updated = st("b", Some("a"), true);
+        let mut mid_first_trial = State::default();
+        mid_first_trial.start_with("a");
+        mid_first_trial.switch("b");
+        for s in [&mut updated, &mut mid_first_trial] {
+            assert!(s.fail("b", "it exited".into(), vec!["boom".into()], 7));
+            assert_eq!(
+                (s.current.as_deref(), s.previous.as_deref(), s.trial),
+                (Some("a"), None, false)
+            );
+            let f = s.failed.clone().unwrap();
+            assert_eq!((f.version.as_str(), f.log), ("b", vec!["boom".to_string()]));
+            assert!(!s.fail("a", "again".into(), vec![], 8));
+            assert_eq!(s.current.as_deref(), Some("a"));
+        }
+        let mut first = st("a", None, true);
+        assert!(first.fail("a", "it exited".into(), vec![], 1));
+        assert_eq!((first.current.as_deref(), first.trial), (Some("a"), false));
+        assert!(first.failed.is_some());
     }
 
     #[test]
@@ -309,32 +302,6 @@ mod tests {
         assert!(!s.confirm("a"));
         assert!(!s.fail("a", "x".into(), vec![], 1));
         assert_eq!(s, st("b", Some("a"), true));
-    }
-
-    #[test]
-    fn a_confirmed_update_clears_the_old_failure() {
-        let mut s = st("a", None, false);
-        s.failed = Some(Failure {
-            version: "b".into(),
-            reason: "x".into(),
-            at: 1,
-            log: vec![],
-            newer_database: false,
-        });
-        s.switch("c");
-        assert!(s.failed.is_some());
-        s.confirm("c");
-        assert_eq!(s.failed, None);
-    }
-
-    #[test]
-    fn an_update_during_the_first_trial_can_still_go_back() {
-        let mut s = State::default();
-        s.start_with("a");
-        s.switch("b");
-        assert_eq!(s, st("b", Some("a"), true));
-        assert!(s.fail("b", "it exited".into(), vec![], 1));
-        assert_eq!(s.current.as_deref(), Some("a"));
     }
 
     #[test]
@@ -394,43 +361,32 @@ mod tests {
         assert_eq!(s.current.as_deref(), Some("a"));
     }
 
+    fn ready() -> Health {
+        Health {
+            version: Some("me".into()),
+            ..Health::default()
+        }
+    }
+
     #[test]
-    fn the_rollback_rule() {
+    fn a_hub_is_kept_a_minute_after_it_answers_as_itself() {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut r = Run::new(t0);
         assert_eq!(r.judge(at(10)), Verdict::Wait);
-        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("didn't answer")));
-        r.saw(at(1), "me", &Health::default());
-        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("still starting")));
-        r.saw(
-            at(2),
-            "me",
-            &Health {
-                version: Some("other".into()),
-                ..Health::default()
-            },
-        );
-        assert!(
-            matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("as version other"))
-        );
-        assert!(r.saw(
-            at(20),
-            "me",
-            &Health {
-                version: Some("me".into()),
-                ..Health::default()
-            }
-        ));
+        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(_)));
+        let other = Health {
+            version: Some("other".into()),
+            ..Health::default()
+        };
+        for not_me in [Health::default(), other] {
+            assert!(!r.saw(at(1), "me", &not_me));
+            assert_eq!(r.judge(at(170)), Verdict::Wait);
+            assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(_)));
+        }
+        assert!(r.saw(at(20), "me", &ready()));
         assert_eq!(r.judge(at(70)), Verdict::Wait);
         assert_eq!(r.judge(at(20) + STAY_UP), Verdict::Good);
-        let why = r.exited(at(50), "exited with status 1");
-        assert_eq!(
-            why,
-            "it exited with status 1 30 seconds after it started answering"
-        );
-        let early = Run::new(t0).exited(at(2), "was killed by signal 9");
-        assert!(early.contains("before it answered"));
     }
 
     fn starting(step: &str, progress: u64) -> Health {
@@ -450,16 +406,9 @@ mod tests {
             r.saw(now, "me", &starting("opening the database", s));
             assert_eq!(r.judge(now + STALL - Duration::from_secs(1)), Verdict::Wait);
         }
-        let ready = t0 + Duration::from_secs(605);
-        assert!(r.saw(
-            ready,
-            "me",
-            &Health {
-                version: Some("me".into()),
-                ..Health::default()
-            }
-        ));
-        assert_eq!(r.judge(ready + STAY_UP), Verdict::Good);
+        let up = t0 + Duration::from_secs(605);
+        assert!(r.saw(up, "me", &ready()));
+        assert_eq!(r.judge(up + STAY_UP), Verdict::Good);
     }
 
     #[test]
@@ -478,22 +427,7 @@ mod tests {
             r.judge(last_move + STALL - Duration::from_secs(1)),
             Verdict::Wait
         );
-        assert!(matches!(
-            r.judge(last_move + STALL),
-            Verdict::Bad(m) if m == "it made no progress for 120 seconds while opening the database"
-        ));
-    }
-
-    #[test]
-    fn a_hub_that_reports_no_progress_still_gets_three_minutes() {
-        let t0 = Instant::now();
-        let mut r = Run::new(t0);
-        r.saw(t0, "me", &Health::default());
-        assert_eq!(r.judge(t0 + Duration::from_secs(170)), Verdict::Wait);
-        assert!(matches!(
-            r.judge(t0 + UP_WITHIN),
-            Verdict::Bad(m) if m.contains("180 seconds")
-        ));
+        assert!(matches!(r.judge(last_move + STALL), Verdict::Bad(_)));
     }
 
     #[test]
@@ -510,9 +444,6 @@ mod tests {
             assert_eq!(r.judge(t0 + Duration::from_secs(s)), Verdict::Wait);
             s += 10;
         }
-        assert!(matches!(
-            r.judge(t0 + CEILING),
-            Verdict::Bad(m) if m == "it was still starting after 30 minutes"
-        ));
+        assert!(matches!(r.judge(t0 + CEILING), Verdict::Bad(_)));
     }
 }

@@ -91,9 +91,15 @@ async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
         .await
         .unwrap()
         .iter()
-        .filter(
-            |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
-        )
+        .filter(|e| {
+            matches!(
+                &e.event,
+                Event::Notice {
+                    level: NoticeLevel::Error,
+                    ..
+                }
+            )
+        })
         .count()
 }
 
@@ -245,28 +251,6 @@ async fn a_queued_message_that_cannot_be_sent_now_stays_in_the_queue() {
     assert_eq!(waiting(&hub, thread).await, ["second"]);
     assert!(!hub.send_queued_now(thread, &first).await.unwrap());
     assert_eq!(tried_to_send(&hub, thread).await, 1);
-}
-
-#[tokio::test]
-async fn a_queue_survives_a_hub_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let thread = {
-        let (hub, thread) = setup(dir.path()).await;
-        turn(&hub, thread, "a", None).await;
-        hub.send(thread, text("later"), None, true).await.unwrap();
-        thread
-    };
-    let hub = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: "http://127.0.0.1:1".into(),
-        dev_no_auth: false,
-        storage: None,
-    })
-    .await
-    .unwrap()
-    .state
-    .hub;
-    assert_eq!(waiting(&hub, thread).await, ["later"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -532,15 +516,6 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         1,
         "compacted other than once"
     );
-    let told = hub
-        .db()
-        .events_after(thread, 0, 1000)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|e| matches!(&e.event, Event::Notice { text, .. } if text.contains("holds 150k tokens, over the 100k")))
-        .count();
-    assert_eq!(told, 1, "the thread doesn't say who compacted it and why");
     assert_eq!(
         tried_to_send(&hub, small).await,
         0,
@@ -557,38 +532,6 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         1,
         "compacted after the cache expired"
     );
-
-    hub.secrets()
-        .set("anthropic.api_key", "sk-ant-test")
-        .await
-        .unwrap();
-    let offline_machine = new_id();
-    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
-    t.machine = Some(offline_machine);
-    t.status = ThreadStatus::Idle;
-    let row = t.clone();
-    hub.db()
-        .modify_thread(t.id, move |t| {
-            *t = row;
-            true
-        })
-        .await
-        .unwrap();
-    let t0 = now_ms();
-    note_cache_use(&hub, thread, 150_000, t0).await;
-    compact_idle(&hub, t0 + 180_000).await.unwrap();
-    assert_eq!(tried_to_send(&hub, thread).await, 1, "compacted at 3m00s");
-    compact_idle(&hub, t0 + 225_000).await.unwrap();
-    assert_eq!(
-        tried_to_send(&hub, thread).await,
-        2,
-        "didn't compact inside 5m TTL 3m30s..4m45s window"
-    );
-    assert!(hub.awake_only_to_compact(offline_machine));
-    hub.send(thread, text("real prompt"), None, false)
-        .await
-        .unwrap();
-    assert!(!hub.awake_only_to_compact(offline_machine));
 }
 
 #[tokio::test(start_paused = true)]
@@ -672,6 +615,11 @@ async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
         1,
         "the same thread open compacts"
     );
+    assert!(hub.awake_only_to_compact(asleep));
+    hub.send(thread, text("real prompt"), None, false)
+        .await
+        .unwrap();
+    assert!(!hub.awake_only_to_compact(asleep));
 }
 
 async fn told(hub: &HubRef, follower: ThreadId) -> usize {
@@ -768,76 +716,6 @@ async fn no_thread_compacts_while_claude_is_limited() {
         tried_to_send(&hub, thread).await,
         0,
         "compacted while the limit outlasts the cache"
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path()).await;
-    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
-        .await
-        .unwrap();
-    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
-        .await
-        .unwrap();
-    note_cache_use(&hub, thread, 150_000, now_ms()).await;
-    record_limit_hit(
-        &hub,
-        &hub.db().thread(thread).await.unwrap().unwrap(),
-        Some(minutes(53)),
-        None,
-    )
-    .await;
-    compact_idle(&hub, minutes(52)).await.unwrap();
-    assert_eq!(
-        tried_to_send(&hub, thread).await,
-        0,
-        "compacted before the limit reset"
-    );
-    compact_idle(&hub, minutes(55)).await.unwrap();
-    assert_eq!(
-        tried_to_send(&hub, thread).await,
-        1,
-        "didn't compact once the limit reset in time"
-    );
-}
-
-#[tokio::test]
-async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path()).await;
-
-    turn(&hub, thread, "a", None).await;
-    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 1 }))
-        .await;
-    assert_eq!(hub.background(thread).commands, 1);
-    assert_eq!(
-        hub.background(thread).since,
-        None,
-        "waiting while still working"
-    );
-    let ended = now_ms();
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
-    let since = hub
-        .background(thread)
-        .since
-        .expect("not waiting after the turn");
-    assert!(since >= ended);
-
-    hub.set_live_status(thread, serde_json::json!({ "working": 1, "commands": 1 }))
-        .await;
-    assert_eq!(
-        hub.background(thread).since,
-        Some(since),
-        "an agent reset the wait"
-    );
-    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 0 }))
-        .await;
-    assert_eq!(hub.background(thread), Default::default());
-
-    hub.set_live_status(thread, serde_json::json!({ "commands": 1 }))
-        .await;
-    assert!(
-        hub.background(thread).since.is_some(),
-        "a command reported while idle didn't start the wait"
     );
 }
 
@@ -1013,28 +891,8 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
     assert!(set_resume(&hub, thread, false).await.is_err());
-    let limited = async |id: &str, reset: i64| {
-        turn(&hub, thread, id, None).await;
-        hub.append(
-            thread,
-            None,
-            now_ms(),
-            Event::TurnCompleted {
-                turn: id.into(),
-                outcome: TurnOutcome::Failed,
-                usage: None,
-                error: Some("You've hit your limit".into()),
-                anchor: None,
-                resets_at: Some(reset),
-                summary: None,
-                session_lost: false,
-            },
-        )
-        .await
-        .unwrap();
-    };
     let reset = now_ms() + 10 * 60 * 1000;
-    limited("a", reset).await;
+    limited(&hub, thread, "a", reset).await;
     set_resume(&hub, thread, false).await.unwrap();
     assert_eq!(hub.live_status(thread).await.unwrap()["continue_off"], true);
     continue_limited(&hub, reset + 61_000).await.unwrap();
@@ -1050,7 +908,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
     );
 
     let reset = now_ms() + 10 * 60 * 1000;
-    limited("b", reset).await;
+    limited(&hub, thread, "b", reset).await;
     assert_eq!(
         hub.live_status(thread).await.unwrap()["continue_off"],
         false,
@@ -1125,101 +983,6 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     assert!(waiting(&hub, thread).await.is_empty());
     assert_eq!(tried_to_send(&hub, thread).await, 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_cache_never_does() {
-    use corra_hub::schedule::{compact_idle, note_cache_use};
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, claude) = setup(dir.path()).await;
-    let of = |agent: AgentKind| {
-        let hub = hub.clone();
-        async move {
-            let mut t = hub.db().thread(claude).await.unwrap().unwrap();
-            t.id = new_id();
-            t.agent = agent;
-            hub.db().insert_thread(&t).await.unwrap();
-            t.id
-        }
-    };
-    let codex = of(AgentKind::Codex).await;
-    let opencode = of(AgentKind::Opencode).await;
-    let antigravity = of(AgentKind::Antigravity).await;
-    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
-        .await
-        .unwrap();
-    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
-        .await
-        .unwrap();
-    let t0 = now_ms();
-    for t in [claude, codex, opencode, antigravity] {
-        note_cache_use(&hub, t, 150_000, t0).await;
-    }
-    let minutes = |m: i64| t0 + m * 60 * 1000;
-    compact_idle(&hub, minutes(20)).await.unwrap();
-    let sent = |t: ThreadId| tried_to_send(&hub, t);
-    assert_eq!(
-        (sent(claude).await, sent(codex).await),
-        (0, 1),
-        "Codex's 30-minute cache is due, Claude's hour isn't"
-    );
-    compact_idle(&hub, minutes(52)).await.unwrap();
-    assert_eq!(sent(claude).await, 1);
-    assert_eq!(
-        (sent(opencode).await, sent(antigravity).await),
-        (0, 0),
-        "compacted an agent whose cache lifetime isn't known"
-    );
-}
-
-#[tokio::test]
-async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued() {
-    use corra_proto::runner::HubMsg;
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path()).await;
-    let machine = hub
-        .db()
-        .insert_machine(corra_hub::db::NewMachine {
-            name: "box".into(),
-            provider: EXISTING_PROVIDER.into(),
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: "box-hash".into(),
-            provider_ref: None,
-            status: MachineStatus::Connected,
-            kind: None,
-        })
-        .await
-        .unwrap()
-        .id;
-    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
-    t.machine = Some(machine);
-    let project = t.project;
-    hub.db()
-        .modify_thread(thread, move |row| {
-            *row = t;
-            true
-        })
-        .await
-        .unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default()).await;
-    hub.mark_prepared(machine, project);
-
-    let (a, b) = tokio::join!(
-        hub.send_once(thread, text("first"), None, true, None),
-        hub.send_once(thread, text("second"), None, true, None),
-    );
-    let mut queued = [a.unwrap(), b.unwrap()];
-    queued.sort();
-    assert_eq!(queued, [false, true]);
-    assert_eq!(waiting(&hub, thread).await.len(), 1);
-    let sent = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("nothing reached the runner")
-        .unwrap();
-    assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

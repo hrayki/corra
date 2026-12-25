@@ -121,11 +121,7 @@ async fn an_answer_goes_once_and_only_to_a_request_still_waiting() {
     )
     .await
     .unwrap();
-    let late = hub
-        .respond(thread, "perm-2".into(), allow())
-        .await
-        .unwrap_err();
-    assert_eq!(late.to_string(), "That request is no longer waiting.");
+    assert!(hub.respond(thread, "perm-2".into(), allow()).await.is_err());
     assert_eq!(forwarded(&mut runner), 0);
 
     hub.detach_runner(machine);

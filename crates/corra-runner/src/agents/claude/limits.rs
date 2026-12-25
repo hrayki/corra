@@ -222,7 +222,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_fable_bucket_gets_claude_codes_key_and_name() {
+    fn a_replys_headers_and_claude_codes_event_name_the_same_window() {
         let mut h = HeaderMap::new();
         h.insert(
             "anthropic-ratelimit-unified-7d_oi-utilization",
@@ -232,13 +232,22 @@ mod tests {
             "anthropic-ratelimit-unified-7d_oi-reset",
             "1796400000".parse().unwrap(),
         );
-        let w = in_headers(&h);
-        assert_eq!(
-            w.iter()
-                .map(|w| (w.key.as_str(), w.label.as_str(), w.used_pct))
-                .collect::<Vec<_>>(),
-            [("seven_day_overage_included", "Weekly (Fable)", Some(2.0))]
+        let event = json!({
+            "status": "allowed", "rateLimitType": "seven_day_overage_included",
+            "utilization": 0.02, "resetsAt": 1_796_400_000
+        });
+        let read = |windows: Vec<UsageWindow>| {
+            let read = windows.into_iter();
+            read.map(|w| (w.key, w.used_pct, w.resets_at))
+                .collect::<Vec<_>>()
+        };
+        let want = (
+            "seven_day_overage_included".to_string(),
+            Some(2.0),
+            Some(1_796_400_000_000),
         );
+        assert_eq!(read(in_headers(&h)), std::slice::from_ref(&want));
+        assert_eq!(read(in_event(&event)), [want]);
     }
 
     #[test]
@@ -250,35 +259,16 @@ mod tests {
                 "seven_day": { "resetsAt": 1_796_400_000, "status": "allowed", "utilization": 0.25 }
             }
         });
-        let read = |info: &Value| {
-            in_event(info)
-                .into_iter()
-                .map(|w| (w.key, w.label, w.used_pct, w.resets_at, w.blocked))
-                .collect::<Vec<_>>()
-        };
+        let windows = in_event(&info);
         assert_eq!(
-            read(&info),
+            windows
+                .iter()
+                .map(|w| (w.key.as_str(), w.used_pct, w.resets_at, w.blocked))
+                .collect::<Vec<_>>(),
             [
-                (
-                    "five_hour".to_string(),
-                    "5-hour".to_string(),
-                    Some(100.0),
-                    Some(1_796_000_000_000),
-                    true
-                ),
-                (
-                    "seven_day".to_string(),
-                    "Weekly".to_string(),
-                    Some(25.0),
-                    Some(1_796_400_000_000),
-                    false
-                ),
+                ("five_hour", Some(100.0), Some(1_796_000_000_000), true),
+                ("seven_day", Some(25.0), Some(1_796_400_000_000), false),
             ]
         );
-        let fable = json!({
-            "status": "allowed", "rateLimitType": "seven_day_overage_included",
-            "utilization": 0.02, "resetsAt": 1_796_400_000
-        });
-        assert_eq!(read(&fable)[0].1, "Weekly (Fable)");
     }
 }

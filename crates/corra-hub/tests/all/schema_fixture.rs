@@ -1,5 +1,5 @@
 use corra_hub::blobs::sha256_hex;
-use corra_hub::db::{NewMachine, SCHEMA_VERSION, schema_of};
+use corra_hub::db::{NewMachine, SCHEMA_VERSION};
 use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::*;
 use serde_json::json;
@@ -670,89 +670,73 @@ async fn make_the_schema_fixture() {
 }
 
 #[tokio::test]
-async fn an_older_database_gets_the_default_sleep_and_temporary_limits() {
+async fn an_older_database_gets_the_limits_and_disks_it_had_no_columns_for() {
     let dir = fixture_of("corra-v55.db");
     let hub = migrate(dir.path()).await;
     let settings = hub.settings();
     assert_eq!(settings.idle_minutes, 15);
     assert_eq!(settings.max_temporary_machines_per_project, 3);
     assert_eq!(settings.max_temporary_machines_total, 6);
+
+    let dir = fixture_of("corra-v56.db");
+    let hub = migrate(dir.path()).await;
+    let projects = hub.db().projects().await.unwrap();
+    assert!(!projects.is_empty());
+    assert!(projects.iter().all(|p| p.disk_gb.is_none()));
+    let machines = hub.db().machines().await.unwrap();
+    assert!(machines.iter().all(|m| m.disk_gb.is_none()));
 }
 
 #[tokio::test]
-async fn a_rented_server_is_still_there_after_an_update() {
+async fn everything_the_current_fixture_stores_still_opens() {
     let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
     let hub = migrate(dir.path()).await;
+
     let servers = hub.servers().await;
     assert_eq!(servers[0].name, "Studio");
     assert_eq!(servers[0].facts.as_ref().unwrap().cpus, 4);
     assert_eq!(servers[0].rented.as_ref().unwrap().monthly, 48.0);
-}
 
-#[tokio::test]
-async fn what_a_stop_took_back_is_offered_after_an_update() {
-    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
-    let hub = migrate(dir.path()).await;
-    let threads = hub.db().threads().await.unwrap();
-    let mut offered = vec![];
-    for t in threads {
-        offered.extend(hub.left_behind(t.id, now_ms()).await.unwrap());
-    }
-    assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0].messages[0].id, "given-back-fixture");
-}
-
-#[tokio::test]
-async fn the_latest_fixture_keeps_its_sleep_and_temporary_limits() {
-    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
-    let hub = migrate(dir.path()).await;
     let settings = hub.settings();
     assert_eq!(settings.idle_minutes, 20);
     assert_eq!(settings.max_temporary_machines_per_project, 4);
     assert_eq!(settings.max_temporary_machines_total, 9);
-}
 
-#[tokio::test]
-async fn a_database_from_before_disks_migrates_with_no_disk_chosen() {
-    let dir = fixture_of("corra-v56.db");
-    let hub = migrate(dir.path()).await;
-    assert_eq!(
-        schema_of(&dir.path().join("corra.db")).unwrap(),
-        Some(SCHEMA_VERSION)
-    );
-    let projects = hub.db().projects().await.unwrap();
-    assert!(!projects.is_empty());
-    for p in &projects {
-        assert_eq!(p.disk_gb, None, "{}", p.name);
-    }
-    for m in hub.db().machines().await.unwrap() {
-        assert_eq!(m.disk_gb, None, "{}", m.name);
-    }
-}
-
-#[tokio::test]
-async fn the_current_fixture_keeps_the_disk_its_project_chose() {
-    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
-    let hub = migrate(dir.path()).await;
-    let p = hub
-        .db()
-        .project_by_name("fixture-disk")
-        .await
-        .unwrap()
-        .unwrap();
+    let p = hub.db().project_by_name("fixture-disk").await.unwrap();
+    let p = p.unwrap();
     assert_eq!(
         (p.kind.as_deref(), p.size.as_str(), p.disk_gb),
         (Some("performance"), "4x16", Some(80))
     );
-    let m = hub
-        .db()
-        .machines()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|m| m.name == "fixture-disk-machine")
-        .unwrap();
-    assert_eq!(m.disk_gb, Some(80));
+    let machines = hub.db().machines().await.unwrap();
+    let m = machines.iter().find(|m| m.name == "fixture-disk-machine");
+    assert_eq!(m.unwrap().disk_gb, Some(80));
+
+    let threads = hub.db().threads().await.unwrap();
+    let titled = |title: &str| threads.iter().find(|t| t.title == title).unwrap();
+    for (title, mode) in [
+        ("a codex thread in auto review", "agent"),
+        ("an opencode thread in a custom agent", "docs"),
+    ] {
+        let kept = titled(title).settings.permission_mode.as_deref();
+        assert_eq!(kept, Some(mode), "{title}");
+    }
+
+    let mut offered = vec![];
+    for t in &threads {
+        offered.extend(hub.left_behind(t.id, now_ms()).await.unwrap());
+    }
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].messages[0].id, "given-back-fixture");
+
+    let asker = titled("asks for access").id;
+    hub.restore_requests().await.unwrap();
+    let live = hub.live_access(asker).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].ask.things[0].named(), "Allowed");
+    let cards = hub.asking_access().await;
+    assert_eq!(cards.len(), 1);
+    assert!(format!("{:?}", cards[0]).contains(&asker.to_string()));
 }
 
 async fn fixture_modes(hub: &HubRef, project: ProjectId) {
@@ -835,51 +819,4 @@ async fn stored_modes_move_onto_ones_their_harness_offers() {
             (AgentKind::Opencode, Some("docs".into())),
         ]
     );
-}
-
-#[tokio::test]
-async fn the_current_fixture_keeps_its_fitted_and_custom_modes() {
-    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
-    let hub = migrate(dir.path()).await;
-    let threads = hub.db().threads().await.unwrap();
-    let mode = |title: &str| {
-        threads
-            .iter()
-            .find(|t| t.title == title)
-            .and_then(|t| t.settings.permission_mode.clone())
-    };
-    assert_eq!(
-        mode("a codex thread in auto review").as_deref(),
-        Some("agent")
-    );
-    assert_eq!(
-        mode("an opencode thread in a custom agent").as_deref(),
-        Some("docs")
-    );
-}
-
-#[tokio::test]
-async fn stored_access_still_opens_beside_a_card_that_waits() {
-    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
-    let hub = migrate(dir.path()).await;
-    let asker = hub
-        .db()
-        .threads()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|t| t.title == "asks for access")
-        .unwrap();
-    hub.restore_requests().await.unwrap();
-    let live = hub.live_access(asker.id).await.unwrap();
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].ask.things[0].named(), "Allowed");
-    let cards: Vec<String> = hub
-        .asking_access()
-        .await
-        .iter()
-        .map(|m| format!("{m:?}"))
-        .collect();
-    assert_eq!(cards.len(), 1);
-    assert!(cards[0].contains(&asker.id.to_string()), "{cards:?}");
 }

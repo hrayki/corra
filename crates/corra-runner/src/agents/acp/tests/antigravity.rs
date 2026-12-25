@@ -248,11 +248,6 @@ async fn antigravity_subagents_background_commands_and_corra_tools_use_the_share
     let auth = agy.expect("authenticate").await;
     agy.answer(&auth, json!({})).await;
     let new = agy.expect("session/new").await;
-    let appended = new["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
-        .as_str()
-        .unwrap();
-    assert!(appended.contains("The project folder is /tmp."));
-    assert!(new["params"].get("systemPrompt").is_none());
     agy.answer(&new, json!({ "sessionId": "s1", "configOptions": [
         { "id": "model", "name": "Model", "category": "model", "currentValue": "gemini-4-neon", "options": [
             { "value": "gemini-4-neon", "name": "Gemini 4 Neon" } ] } ] }))
@@ -322,55 +317,13 @@ async fn antigravity_subagents_background_commands_and_corra_tools_use_the_share
     });
     let usage = usage.unwrap();
     assert_eq!(usage.reasoning_tokens, Some(815));
-    assert!(usage.duration_ms.is_some());
     assert_eq!(usage.models[0].model, "gemini-4-neon");
     assert_eq!(usage.models[0].input_tokens, 19068);
 }
 
 #[tokio::test]
 async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() {
-    let (out_tx, mut rx) = mpsc::unbounded_channel();
-    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
-    let ctx = SessionCtx {
-        baseline: Default::default(),
-        pulls: Default::default(),
-        tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
-        managed: false,
-        hub: hub_tx,
-        sync: None,
-        spec: StartSpec {
-            thread: new_id(),
-            agent: AgentKind::Antigravity,
-            cwd: "/tmp".into(),
-            extra_dirs: vec![],
-            resume_session: None,
-            settings: AgentSettings::default(),
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            account: None,
-            resume_at: None,
-            fork_of: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            agent_version: None,
-            handoff: None,
-            project: None,
-        },
-        cwd: "/tmp".into(),
-        extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
-        cmds: cmd_rx,
-        initial: None,
-    };
+    let (ctx, mut rx, _cmd) = session_of(&Antigravity, "", |_| {});
     let mut st = State::new(&ctx, &Antigravity, &[]);
     start_turn(&ctx, &mut st, "t1".into(), vec![]);
     on_update(

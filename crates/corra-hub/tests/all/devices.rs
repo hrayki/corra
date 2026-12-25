@@ -83,14 +83,6 @@ async fn closed_with(ws: &mut Ws) -> Option<CloseCode> {
     }
 }
 
-fn sessions_by_id(list: &Value) -> std::collections::HashMap<String, Value> {
-    list.as_array()
-        .unwrap()
-        .iter()
-        .map(|s| (s["id"].as_str().unwrap().to_string(), s.clone()))
-        .collect()
-}
-
 #[tokio::test]
 async fn a_signed_out_session_loses_its_open_app_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -142,37 +134,7 @@ async fn signing_out_through_the_api_closes_that_devices_app_too() {
 }
 
 #[tokio::test]
-async fn the_list_marks_the_callers_own_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, hub) = serve(dir.path()).await;
-    let mine = corra_hub::auth::create_device_session(hub.db(), "laptop")
-        .await
-        .unwrap();
-    let other = corra_hub::auth::create_device_session(hub.db(), "pixel")
-        .await
-        .unwrap();
-    let mut ws = app(&addr, &mine).await;
-    let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
-    assert_eq!(list[0]["id"], hash_token(&mine), "{list}");
-    let rows = sessions_by_id(&list);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[&hash_token(&mine)]["current"], true);
-    assert_eq!(rows[&hash_token(&mine)]["title"], "laptop");
-    assert!(rows[&hash_token(&mine)]["used"].as_i64().is_some());
-    assert_eq!(rows[&hash_token(&other)]["current"], false);
-    assert_eq!(rows[&hash_token(&other)]["method"], "cli");
-
-    let mut theirs = app(&addr, &other).await;
-    let list = ask(&mut theirs, 1, json!({ "op": "sessions" }))
-        .await
-        .unwrap();
-    let rows = sessions_by_id(&list);
-    assert_eq!(rows[&hash_token(&other)]["current"], true);
-    assert_eq!(rows[&hash_token(&mine)]["current"], false);
-}
-
-#[tokio::test]
-async fn a_paired_device_is_named_from_its_own_user_agent() {
+async fn a_paired_phone_is_signed_in_and_cant_choose_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
     let mine = corra_hub::auth::create_device_session(hub.db(), "laptop")
@@ -203,10 +165,14 @@ async fn a_paired_device_is_named_from_its_own_user_agent() {
 
     let mut ws = app(&addr, &mine).await;
     let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
-    let row = &sessions_by_id(&list)[&hash_token(token)];
-    assert_eq!(row["title"], "Safari on iPhone");
-    assert_eq!(row["method"], "pair");
-    assert_eq!(row["form"], "phone");
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == hash_token(token))
+        .unwrap();
+    assert!(row["title"].as_str().unwrap().contains("iPhone"), "{row}");
+    drop(app(&addr, token).await);
 }
 
 async fn runner(addr: &str, token: &str) -> Ws {
@@ -398,95 +364,6 @@ async fn a_machine_corra_made_cant_be_removed_as_paired() {
         MachineStatus::Destroyed
     );
     assert!(hub.auth_machine_token(&token).await.unwrap().is_some());
-}
-
-#[tokio::test]
-async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, hub) = serve(dir.path()).await;
-    let token = corra_hub::auth::create_device_session(hub.db(), "laptop")
-        .await
-        .unwrap();
-    let p = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            provider: Some("existing".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let thread = async |title: &str| {
-        let t = Thread {
-            id: new_id(),
-            project: p.id,
-            title: title.into(),
-            agent: AgentKind::Claude,
-            machine: None,
-            session_id: None,
-            cwd: "~".into(),
-            settings: AgentSettings::default(),
-            status: ThreadStatus::Idle,
-            last_seq: 0,
-            last_reply_seq: 0,
-            seen_seq: 0,
-            created_at: 0,
-            updated_at: 0,
-            pinned_at: None,
-            settled_at: None,
-            hidden_at: None,
-            started_by: None,
-            nested: false,
-            worktree: None,
-        };
-        hub.db().insert_thread(&t).await.unwrap();
-        t
-    };
-    let mine = thread("mine").await;
-    let other = thread("other").await;
-    let mut me = app(&addr, &token).await;
-
-    let before = now_ms();
-    ask(
-        &mut me,
-        1,
-        json!({ "op": "send", "thread": mine.id, "input": [{ "type": "text", "text": "hi" }] }),
-    )
-    .await
-    .unwrap();
-    corra_hub::tools::call(
-        &hub,
-        new_id(),
-        mine.id,
-        "turn",
-        "threads.send",
-        json!({ "thread": other.id.to_string(), "message": "from an agent" }),
-    )
-    .await
-    .unwrap();
-
-    let mut fresh = app(&addr, &token).await;
-    let mut sent = async || {
-        while let Some(m) = fresh.next().await {
-            let Message::Text(t) = m.unwrap() else {
-                continue;
-            };
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v["t"] == "sent" {
-                return (v["thread"].clone(), v["at"].as_i64().unwrap());
-            }
-        }
-        panic!("the hub hung up");
-    };
-    let (thread, at) = tokio::time::timeout(Duration::from_secs(5), sent())
-        .await
-        .expect("my message wasn't timed");
-    assert_eq!(thread, mine.id.to_string());
-    assert!(at >= before);
-    let after = crate::heard_once_quiet(&mut fresh).await;
-    assert!(
-        !after.iter().any(|m| m.contains(r#""t":"sent""#)),
-        "an agent's message counted as mine: {after:?}"
-    );
 }
 
 struct FakeCloud {

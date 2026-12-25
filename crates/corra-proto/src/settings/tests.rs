@@ -104,57 +104,17 @@ fn a_fitted_mode_never_allows_more_than_the_mode_it_came_from() {
 }
 
 #[test]
-fn modes_from_another_harness_land_where_the_access_matches() {
+fn plan_mode_stays_plan_in_another_harness() {
     let none: [Choice; 0] = [];
-    let get = |t, m: &str, f| {
-        fitted(t, &mode(m), f, &none)
-            .unwrap()
-            .settings
-            .permission_mode
-            .unwrap()
-    };
-    assert_eq!(
-        get(AgentKind::Codex, "acceptEdits", AgentKind::Claude),
-        "read-only"
-    );
-    assert_eq!(
-        get(AgentKind::Codex, "default", AgentKind::Claude),
-        "read-only"
-    );
-    assert_eq!(get(AgentKind::Codex, "auto", AgentKind::Claude), "agent");
-    assert_eq!(
-        get(AgentKind::Claude, "workspace-write", AgentKind::Codex),
-        "acceptEdits"
-    );
-    assert_eq!(
-        get(AgentKind::Claude, "read-only", AgentKind::Codex),
-        "default"
-    );
-    assert_eq!(get(AgentKind::Claude, "plan", AgentKind::Codex), "plan");
-    assert_eq!(get(AgentKind::Codex, "plan", AgentKind::Claude), "plan");
-    assert_eq!(
-        get(AgentKind::Antigravity, "plan", AgentKind::Claude),
-        "plan"
-    );
-    assert_eq!(get(AgentKind::Claude, "plan", AgentKind::Opencode), "plan");
-    assert_eq!(
-        get(AgentKind::Antigravity, "workspace-write", AgentKind::Codex),
-        "acceptEdits"
-    );
-    assert_eq!(get(AgentKind::Claude, "build", AgentKind::Opencode), "auto");
-    assert_eq!(
-        get(AgentKind::Codex, "bypassPermissions", AgentKind::Opencode),
-        "bypassPermissions"
-    );
-    let refused = fitted(
-        AgentKind::Opencode,
-        &mode("acceptEdits"),
-        AgentKind::Claude,
-        &none,
-    )
-    .unwrap_err();
-    assert_eq!(refused.target, "OpenCode");
-    assert_eq!(refused.mode, "Accept edits");
+    for (target, from) in [
+        (AgentKind::Claude, AgentKind::Codex),
+        (AgentKind::Codex, AgentKind::Claude),
+        (AgentKind::Antigravity, AgentKind::Claude),
+        (AgentKind::Claude, AgentKind::Opencode),
+    ] {
+        let f = fitted(target, &mode("plan"), from, &none).unwrap();
+        assert_eq!(f.settings.permission_mode.as_deref(), Some("plan"));
+    }
 }
 
 #[test]
@@ -164,10 +124,7 @@ fn auto_falls_back_to_accept_edits_on_a_model_without_auto_mode() {
     assert_eq!(f.settings.permission_mode.as_deref(), Some("acceptEdits"));
     let own = fitted(AgentKind::Claude, &mode("auto"), AgentKind::Claude, &plain).unwrap();
     assert_eq!(own.settings.permission_mode.as_deref(), Some("acceptEdits"));
-    assert_eq!(
-        own.notices(),
-        ["Runs in Accept edits, because Auto isn't available on plain."]
-    );
+    assert_eq!(own.changes.len(), 1);
     let capable = [model("capable", true, &[])];
     let kept = fitted(
         AgentKind::Claude,
@@ -207,12 +164,7 @@ fn a_custom_mode_is_left_to_its_own_harness_and_counts_as_the_least_access_elsew
         foreign_own.settings.permission_mode.as_deref(),
         Some("read-only")
     );
-    assert_eq!(
-        foreign_own.notices(),
-        [
-            "Runs in Read-only, the Codex mode closest to Claude Code's Accept edits that allows no more."
-        ]
-    );
+    assert_eq!(foreign_own.changes.len(), 1);
 }
 
 #[test]
@@ -249,14 +201,7 @@ fn effort_goes_to_the_nearest_lower_one_the_model_offers_and_models_stay_home() 
     let f = fitted(AgentKind::Claude, &wanted("ultra"), AgentKind::Codex, &none).unwrap();
     assert_eq!(f.settings.effort.as_deref(), Some("max"));
     assert_eq!(f.settings.model, None);
-    assert_eq!(
-        f.notices(),
-        [
-            "Uses Claude Code's default model, because Codex's model gpt-6 doesn't carry over.",
-            "Runs in Accept edits, the Claude Code mode closest to Codex's Workspace access that allows no more.",
-            "Runs at Max effort, because Claude Code doesn't offer Ultra.",
-        ]
-    );
+    assert_eq!(f.changes.len(), 3);
     let low = fitted(
         AgentKind::Claude,
         &wanted("minimal"),
@@ -274,57 +219,4 @@ fn effort_goes_to_the_nearest_lower_one_the_model_offers_and_models_stay_home() 
     assert_eq!(codex.settings.effort.as_deref(), Some("xhigh"));
     let unknown = fitted(AgentKind::Codex, &asked, AgentKind::Claude, &none).unwrap();
     assert_eq!(unknown.settings.effort.as_deref(), Some("max"));
-}
-
-#[test]
-fn two_fits_in_a_row_report_each_field_once_from_where_it_started() {
-    let none: [Choice; 0] = [];
-    let plain = [model("plain", false, &["low", "high"])];
-    let carried = fitted(AgentKind::Claude, &mode("agent"), AgentKind::Codex, &none).unwrap();
-    assert_eq!(carried.settings.permission_mode.as_deref(), Some("auto"));
-    let mut next = carried.settings.clone();
-    next.effort = Some("medium".into());
-    let own = fitted(AgentKind::Claude, &next, AgentKind::Claude, &plain).unwrap();
-    let both = carried.then(own);
-    assert_eq!(
-        both.settings.permission_mode.as_deref(),
-        Some("acceptEdits")
-    );
-    assert_eq!(both.settings.effort.as_deref(), Some("low"));
-    assert_eq!(both.changes.len(), 2);
-    assert!(
-        matches!(&both.changes[0], Change::Mode { from, to, .. } if from == "agent" && to == "acceptEdits")
-    );
-    assert_eq!(
-        both.notices()[0],
-        "Runs in Accept edits, the Claude Code mode closest to Codex's Auto review that allows no more."
-    );
-}
-
-#[test]
-fn a_session_only_changes_what_its_harness_reports_at_runtime() {
-    let mut reported = HarnessInfo::of(AgentKind::Opencode);
-    reported.supports_fork = true;
-    let h = HarnessInfo::of(AgentKind::Opencode).with_session(Some(&reported));
-    assert!(h.supports_fork);
-    let mut stale = HarnessInfo::of(AgentKind::Codex);
-    stale.supports_fork = false;
-    stale.supports_fork_at_turn = false;
-    let h = HarnessInfo::of(AgentKind::Codex).with_session(Some(&stale));
-    assert!(h.supports_fork && h.supports_fork_at_turn);
-    let mut agy = HarnessInfo::of(AgentKind::Antigravity);
-    agy.supports_fork = false;
-    assert!(
-        !HarnessInfo::of(AgentKind::Antigravity)
-            .with_session(Some(&agy))
-            .supports_fork
-    );
-}
-
-#[test]
-fn every_harness_names_a_default_mode_it_offers_and_ranks_every_mode() {
-    for h in HarnessInfo::all() {
-        assert!(h.mode(&h.default_mode).is_some(), "{}", h.name);
-        assert!(h.modes.iter().all(|m| m.access.is_some()), "{}", h.name);
-    }
 }

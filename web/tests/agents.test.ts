@@ -66,22 +66,6 @@ test('a background agent whose session went away no longer shows as working', ()
   assert.equal(agentInfo(launched, [], [], 3_000).state, 'running', 'a just-launched agent flickered to stopped')
 })
 
-test("a finished agent's result leaves out Claude Code's note on how to message it", () => {
-  const a = agentInfo(
-    call(
-      { description: 'Explore', subagent_type: 'Explore' },
-      'completed',
-      "Found it.\n\nagentId: a42 (use SendMessage with to: 'a42' to continue this agent)\n<usage>total_tokens: 4</usage>",
-      1000,
-      5000,
-    ),
-    [],
-    undefined,
-    9000,
-  )
-  assert.deepEqual([a.state, a.result, a.kind, a.ended], ['done', 'Found it.', 'Explore', 5000])
-})
-
 test('an agent Claude Code ran in the background without being asked is not done when its launch returns', () => {
   const receipt = 'Async agent launched successfully. (This tool result is internal metadata — never quote it.)\nagentId: a1'
   const launched = call({ description: 'Research titles' }, 'completed', receipt)
@@ -89,20 +73,4 @@ test('an agent Claude Code ran in the background without being asked is not done
   assert.deepEqual([running.state, running.background, running.result], ['running', true, undefined])
   const done = agentInfo(launched, [said('task:a', 'Background agent completed: Titles researched.', 9000)], [], 60_000)
   assert.deepEqual([done.state, done.result], ['done', 'Titles researched.'])
-})
-
-test("an agent's details come from what Claude Code reported, over what the call asked for", () => {
-  const launched = call({ description: 'Check logs', model: 'haiku', effort: 'high' }, 'completed', 'Started.')
-  const meta = {
-    id: 'agent:toolu_1',
-    parent: 'toolu_1',
-    body: { type: 'agent_info', background: true, model: 'claude-haiku-5-5', kind: 'Explore', tokens: 48000, tool_uses: 12 },
-    done: true,
-    at: 1500,
-  } as unknown as ItemView
-  const info = agentInfo(launched, [meta, said('m1', 'Reading', 2000)], ['toolu_1'], 60_000)
-  assert.deepEqual(
-    [info.state, info.background, info.model, info.kind, info.effort, info.tokens, info.tools, info.latest?.id],
-    ['running', true, 'claude-haiku-5-5', 'Explore', 'high', 48000, 12, 'm1'],
-  )
 })

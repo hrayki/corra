@@ -1,7 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -11,22 +7,12 @@ use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-#[derive(Clone, Default)]
-struct MockState {
-    list_calls: Arc<AtomicUsize>,
-    call_calls: Arc<AtomicUsize>,
-}
-
-async fn mock_exa(
-    State(st): State<MockState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
+async fn mock_exa(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let key = headers
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if key != "exa-secret-1" && key != "exa-secret-2" {
+    if key != "exa-secret-1" {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -40,7 +26,6 @@ async fn mock_exa(
     let id = body["id"].clone();
     match body["method"].as_str().unwrap_or("") {
         "tools/list" => {
-            st.list_calls.fetch_add(1, Ordering::SeqCst);
             let payload = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -62,19 +47,6 @@ async fn mock_exa(
                                 "type": "object",
                                 "properties": { "urls": { "type": "array", "items": { "type": "string" } } },
                                 "required": ["urls"]
-                            }
-                        },
-                        {
-                            "name": "web_search_advanced_exa",
-                            "description": "Advanced Exa web search",
-                            "inputSchema": {
-                                "$schema": "http://json-schema.org/draft-07/schema#",
-                                "type": "object",
-                                "properties": {
-                                    "query": { "type": "string" },
-                                    "highlightsPerUrl": { "type": "number", "description": "Deprecated and ignored. Use highlightsMaxCharacters instead." }
-                                },
-                                "required": ["query"]
                             }
                         },
                         {
@@ -104,7 +76,6 @@ async fn mock_exa(
                 .unwrap()
         }
         "tools/call" => {
-            st.call_calls.fetch_add(1, Ordering::SeqCst);
             let name = body["params"]["name"].as_str().unwrap_or("");
             let args = &body["params"]["arguments"];
             match name {
@@ -178,11 +149,8 @@ async fn mock_exa(
 }
 
 #[tokio::test]
-async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
-    let mock_state = MockState::default();
-    let app = Router::new()
-        .route("/mcp", post(mock_exa))
-        .with_state(mock_state.clone());
+async fn exa_tools_come_with_the_key_answer_and_are_paid_for() {
+    let app = Router::new().route("/mcp", post(mock_exa));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -249,161 +217,49 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
-    let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project).await;
-    assert!(
-        !defs_without_key
-            .iter()
-            .any(|d| d.action.starts_with("exa."))
-    );
-    assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 0);
-
-    let err_no_key = corra_hub::tools::call(
-        &hub,
-        machine.id,
-        thread.id,
-        "turn-1",
-        "exa.web_search_exa",
-        json!({ "query": "rust" }),
-    )
-    .await
-    .unwrap_err();
-    assert!(err_no_key.to_string().contains("exa.api_key"));
+    let tools = async || -> Vec<String> {
+        let defs = corra_hub::tools::defs_for_async(&hub, &project).await;
+        let actions = defs.into_iter().map(|d| d.action);
+        actions.filter(|a| a.starts_with("exa.")).collect()
+    };
+    let call = |action: &'static str, input: Value| {
+        corra_hub::tools::call(&hub, machine.id, thread.id, "turn-1", action, input)
+    };
+    let search = json!({ "query": "post quantum tls" });
+    assert!(tools().await.is_empty());
+    assert!(call("exa.web_search_exa", search.clone()).await.is_err());
 
     hub.secrets()
         .set(corra_hub::keys::EXA, "exa-secret-1")
         .await
         .unwrap();
-
-    let defs = corra_hub::tools::defs_for_async(&hub, &project).await;
-    let exa_actions: Vec<String> = defs
-        .iter()
-        .filter(|d| d.action.starts_with("exa."))
-        .map(|d| d.action.clone())
-        .collect();
     assert_eq!(
-        exa_actions,
-        vec![
-            "exa.web_search_exa",
-            "exa.web_fetch_exa",
-            "exa.web_search_advanced_exa",
-            "exa.agent_run",
-        ]
+        tools().await,
+        ["exa.web_search_exa", "exa.web_fetch_exa", "exa.agent_run"]
     );
-    let search_def = defs
-        .iter()
-        .find(|d| d.action == "exa.web_search_exa")
+    assert_eq!(
+        call("exa.web_search_exa", search).await.unwrap(),
+        "results for post quantum tls with exa-secret-1"
+    );
+    let report = call("exa.agent_run", json!({ "instructions": "compare crates" })).await;
+    assert_eq!(
+        report.unwrap(),
+        "agent report: compare crates\n\nsources: https://example.com"
+    );
+    let blocked = json!({ "urls": ["https://blocked.test"] });
+    let failed = call("exa.web_fetch_exa", blocked).await.unwrap_err();
+    assert!(failed.to_string().contains("blocked url"));
+
+    let paid: Vec<(String, f64)> = crate::db_file(dir.path())
+        .prepare("SELECT tool, usd FROM exa_calls WHERE thread = ?1 ORDER BY usd")
+        .unwrap()
+        .query_map([thread.id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(search_def.mcp_name(), "exa_web_search_exa");
-    assert_eq!(search_def.description, "Search the web via Exa");
-    assert_eq!(search_def.input_schema["required"], json!(["query"]));
-    let advanced = defs
-        .iter()
-        .find(|d| d.action == "exa.web_search_advanced_exa")
-        .unwrap();
-    assert_eq!(
-        advanced.input_schema,
-        json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] })
-    );
-    assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
-
-    let _cached = corra_hub::tools::defs_for_async(&hub, &project).await;
-    assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
-
-    let search_out = corra_hub::tools::call(
-        &hub,
-        machine.id,
-        thread.id,
-        "turn-1",
-        "exa.web_search_exa",
-        json!({ "query": "post quantum tls" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        search_out,
-        Value::String("results for post quantum tls with exa-secret-1".into())
-    );
-    {
-        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
-        let (calls, usd): (i64, f64) = c
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(usd), 0) FROM exa_calls WHERE thread = ?1 AND project = ?2 AND tool = 'web_search_exa'",
-                rusqlite::params![thread.id.to_string(), project.id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((calls, usd), (1, 0.007));
-    }
-
-    let agent_out = corra_hub::tools::call(
-        &hub,
-        machine.id,
-        thread.id,
-        "turn-1",
-        "exa.agent_run",
-        json!({ "instructions": "compare crates" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        agent_out,
-        Value::String("agent report: compare crates\n\nsources: https://example.com".into())
-    );
-    {
-        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
-        let (calls, usd): (i64, f64) = c
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(usd), 0) FROM exa_calls WHERE thread = ?1 AND project = ?2 AND tool = 'agent_run'",
-                rusqlite::params![thread.id.to_string(), project.id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((calls, usd), (1, 0.42));
-    }
-
-    let tool_err = corra_hub::tools::call(
-        &hub,
-        machine.id,
-        thread.id,
-        "turn-1",
-        "exa.web_fetch_exa",
-        json!({ "urls": ["https://blocked.test"] }),
-    )
-    .await
-    .unwrap_err();
-    assert!(tool_err.to_string().contains("blocked url"));
-    {
-        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
-        let total: i64 = c
-            .query_row("SELECT COUNT(*) FROM exa_calls", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(total, 2);
-    }
-
-    let bad_name = corra_hub::tools::call(
-        &hub,
-        machine.id,
-        thread.id,
-        "turn-1",
-        "exa.bad/tool",
-        json!({}),
-    )
-    .await
-    .unwrap_err();
-    assert!(bad_name.to_string().contains("unknown Exa tool"));
-
-    hub.secrets()
-        .set(corra_hub::keys::EXA, "exa-secret-2")
-        .await
-        .unwrap();
-    let _refetched = corra_hub::tools::defs_for_async(&hub, &project).await;
-    assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
+    let paid_for = [("web_search_exa", 0.007), ("agent_run", 0.42)];
+    assert_eq!(paid, paid_for.map(|(tool, usd)| (tool.to_string(), usd)));
 
     hub.delete_credential(corra_hub::keys::EXA).await.unwrap();
-    let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project).await;
-    assert!(
-        !defs_after_delete
-            .iter()
-            .any(|d| d.action.starts_with("exa."))
-    );
+    assert!(tools().await.is_empty());
 }

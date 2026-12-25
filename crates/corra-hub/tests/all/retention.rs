@@ -117,10 +117,12 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     }
     let fork = hub.fork_thread(parent, None).await.unwrap().id;
 
-    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(30)))
-        .await
-        .unwrap();
-    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
+    for (days, swept) in [(None, 0), (Some(500), 0), (Some(30), 1)] {
+        hub.change_setting(corra_proto::app::SettingChange::RetentionDays(days))
+            .await
+            .unwrap();
+        assert_eq!(hub.sweep_hidden(now).await.unwrap(), swept, "{days:?}");
+    }
     assert!(gone(&hub, old).await);
     for t in [recent, visible, parent] {
         assert!(hub.db().thread(t).await.unwrap().is_some());
@@ -171,31 +173,6 @@ async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
     }
     assert!(hub.delete_thread(visible).await.is_err());
     assert!(hub.db().thread(visible).await.unwrap().is_some());
-}
-
-#[tokio::test]
-async fn a_trash_set_to_never_keeps_everything() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path()).await;
-    let p = project(&hub).await;
-    let now = now_ms();
-    let old = thread(&hub, p, Some(400), now).await;
-
-    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(None))
-        .await
-        .unwrap();
-    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
-    assert!(hub.db().thread(old).await.unwrap().is_some());
-
-    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(500)))
-        .await
-        .unwrap();
-    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
-    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(30)))
-        .await
-        .unwrap();
-    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
-    assert!(gone(&hub, old).await);
 }
 
 #[tokio::test]

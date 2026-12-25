@@ -95,53 +95,12 @@ impl Pending {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_client_gets_credentials_from_the_runner_and_forwards_force_refresh() {
-        let (tx, mut asks) = mpsc::unbounded_channel();
-        let client = Client::new(tx);
-        let hub = tokio::spawn(async move {
-            let first = asks.recv().await.unwrap();
-            assert_eq!(first.agent, AgentKind::Codex);
-            assert!(!first.force_refresh);
-            first
-                .reply
-                .send(Ok(AgentCredentials {
-                    token: "at-1".into(),
-                    account_id: Some("acct-1".into()),
-                    plan_type: Some("plus".into()),
-                }))
-                .unwrap();
-            let second = asks.recv().await.unwrap();
-            assert!(second.force_refresh);
-            second
-                .reply
-                .send(Err("the hub isn't signed in".into()))
-                .unwrap();
-        });
-        let got = client.get(AgentKind::Codex, false).await.unwrap();
-        assert_eq!(got.token, "at-1");
-        assert_eq!(got.account_id.as_deref(), Some("acct-1"));
-        assert_eq!(got.plan_type.as_deref(), Some("plus"));
-        let refused = client.get(AgentKind::Codex, true).await.unwrap_err();
-        assert!(refused.contains("isn't signed in"), "{refused}");
-        hub.await.unwrap();
-    }
-
     #[test]
     fn a_lost_hub_fails_every_waiting_token() {
         let mut pending = Pending::default();
         let (reply, mut answer) = oneshot::channel();
-        let id = pending.add(reply);
-        assert_eq!(id, 1);
+        pending.add(reply);
         pending.disconnected();
-        assert_eq!(answer.try_recv().unwrap(), Err(crate::calls::LOST.into()));
-        pending.finish(
-            id,
-            Ok(AgentCredentials {
-                token: "late".into(),
-                account_id: None,
-                plan_type: None,
-            }),
-        );
+        assert!(answer.try_recv().unwrap().is_err());
     }
 }

@@ -996,7 +996,7 @@ mod tests {
         }
     }
 
-    fn turn_prefix() -> Vec<StoredEvent> {
+    fn turn_began() -> Vec<StoredEvent> {
         vec![
             stored(
                 1,
@@ -1006,51 +1006,7 @@ mod tests {
                 2,
                 json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] }),
             ),
-            stored(
-                3,
-                json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
-            ),
         ]
-    }
-
-    #[test]
-    fn an_offline_window_folds_completed_steps_and_fetches_them_on_demand() {
-        let mut events = turn_prefix();
-        events.truncate(2);
-        events.push(stored(
-            3,
-            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "output": { "text": "src", "is_error": false }, "status": "completed" } }),
-        ));
-        events.push(stored(
-            4,
-            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "a.rs" }, "output": { "text": "fn main() {}", "is_error": false }, "status": "completed" } }),
-        ));
-        events.push(stored(
-            5,
-            json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "answer", "type": "agent_message", "text": "Done." } }),
-        ));
-        events.push(stored(
-            6,
-            json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
-        ));
-        let last = 6;
-        let source = MemorySource::new(events, last);
-        let id = new_id();
-        let window = tail_window_if_needed(&source, id, 0, last, 4)
-            .unwrap()
-            .unwrap();
-        let folds = window.folds.expect("completed steps should fold");
-        assert_eq!(folds.len(), 1);
-        assert_eq!((folds[0].at, folds[0].steps), (0, 2));
-        assert_eq!(
-            window.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-            vec![1, 2, 5, 6]
-        );
-        let fetched = fold_events(&source, id, &folds[0].ranges).unwrap();
-        assert_eq!(
-            fetched.iter().map(|e| e.seq).collect::<Vec<_>>(),
-            vec![3, 4]
-        );
     }
 
     #[test]
@@ -1067,8 +1023,7 @@ mod tests {
                 json!({ "kind": "item_completed", "turn": "t1", "item": { "id": id, "type": "agent_message", "text": id } }),
             )
         };
-        let mut events = turn_prefix();
-        events.truncate(2);
+        let mut events = turn_began();
         events.extend([
             tool(3, "a"),
             tool(4, "b"),
@@ -1107,15 +1062,8 @@ mod tests {
 
     #[test]
     fn mid_turn_messages_and_trailing_thoughts_keep_their_fold_positions() {
-        let events = vec![
-            stored(
-                1,
-                json!({ "kind": "session", "session_id": "s", "cwd": "~", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
-            ),
-            stored(
-                2,
-                json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] }),
-            ),
+        let mut events = turn_began();
+        events.extend([
             stored(
                 3,
                 json!({ "kind": "item_started", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "status": "running" } }),
@@ -1148,7 +1096,7 @@ mod tests {
                 10,
                 json!({ "kind": "turn_completed", "turn": "t1", "outcome": "completed" }),
             ),
-        ];
+        ]);
         let source = MemorySource::new(events, 10);
         let id = new_id();
         let window = tail_window_if_needed(&source, id, 0, 10, 4)

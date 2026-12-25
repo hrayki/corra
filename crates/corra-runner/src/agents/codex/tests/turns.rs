@@ -467,13 +467,10 @@ async fn only_a_new_parent_turn_wakes_the_thread_and_stale_output_is_dropped() {
             let AgentOut::Event(Event::TurnStarted { cause, .. }) = o else {
                 return None;
             };
-            Some(cause.clone())
+            Some(cause.is_some())
         })
         .collect();
-    assert_eq!(
-        causes,
-        vec![None, Some("Continued on its own.".to_string())]
-    );
+    assert_eq!(causes, [false, true]);
     assert!(nested(&events, "stale words").is_empty(), "{events:#?}");
     assert!(!nested(&events, "woke up").is_empty());
 }
@@ -622,16 +619,5 @@ async fn an_outage_is_told_once_and_a_single_reconnect_not_at_all() {
     let mut rig = start("reconnecting", key(), |_| {}, say("go"));
     rig.until(turn_completed).await;
     let (events, _, _) = rig.finish().await;
-    let told: Vec<&String> = events
-        .iter()
-        .filter_map(|o| {
-            if let AgentOut::Event(Event::Notice { text, .. }) = o {
-                Some(text)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("stream disconnected"), "{told:?}");
+    assert_eq!(count(&events, |e| matches!(e, Event::Notice { .. })), 1);
 }

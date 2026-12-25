@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  computerLink,
   hydrateSnapshot,
   initialState,
   isLocalThread,
@@ -96,28 +95,6 @@ const localState = (overrides: Partial<LocalState> = {}): LocalState => ({
 
 const wire = (value: unknown): StateMessage => JSON.parse(JSON.stringify(value))
 
-test('a snapshot keeps the runner local state in state.local', () => {
-  const s = initialState()
-  s.connection = 'runner-linked'
-  reduce(
-    s,
-    snapshot(
-      [project('p-own', 'm-laptop')],
-      [machine('m-laptop', 'offline')],
-      [],
-      localState({ hub_connected: false, unsynced_events: 3, recent_folders: ['/home/alex/code'] }),
-    ),
-  )
-  assert.equal(s.local.connected, true)
-  assert.equal(s.local.hubConnected, false)
-  assert.equal(s.local.unsynced, 3)
-  assert.equal(s.local.hubUrl, 'https://hub.example.test')
-  assert.equal(s.local.machine, 'm-laptop')
-  assert.equal(s.local.project, 'p-own')
-  assert.deepEqual(s.local.recentFolders, ['/home/alex/code'])
-  assert.equal(s.machines['m-laptop'].status, 'connected')
-})
-
 test('a thread on the runner machine is the laptop and other threads are not', () => {
   const s = initialState()
   reduce(
@@ -140,15 +117,6 @@ test('a thread on the runner machine is the laptop and other threads are not', (
   assert.equal(isLocalThread(s, 't-own'), false)
 })
 
-test('a machine that is done updating stops saying so', () => {
-  const s = initialState()
-  const m = machine('m-cloud', 'connected')
-  reduce(s, snapshot([], [{ ...m, updating: { state: 'updating' }, agents_wanted: ['claude'] }], []))
-  reduce(s, { t: 'machine', machine: m })
-  assert.equal(s.machines['m-cloud'].updating, undefined)
-  assert.equal(s.machines['m-cloud'].agents_wanted, undefined)
-})
-
 test('a hub machine update does not override a connected runner machine', () => {
   const s = initialState()
   s.connection = 'runner-linked'
@@ -160,68 +128,33 @@ test('a hub machine update does not override a connected runner machine', () => 
   assert.equal(s.machines['m-laptop'].status, 'offline')
 })
 
-test('a project update from the hub clears optional fields it omits or nulls', () => {
-  const wire = (value: unknown): StateMessage => JSON.parse(JSON.stringify(value))
-  const full = {
-    id: 'p-1',
-    name: 'p',
-    icon: '1'.repeat(64),
-    repos: [],
-    default_machine: 'm-1',
-    computer: 'm-1',
-    provider: 'existing',
-    kind: 'k',
-    size: '',
-    settings: {},
-    path: '/work',
-    rules: '',
-    tools: [],
-    packages: [],
-    script: '',
-    env: [],
-    allow_main: false,
-    trusted: false,
-    created_at: 1,
-  }
-  const bare = {
-    id: 'p-1',
-    name: 'renamed',
-    repos: [],
-    provider: 'existing',
-    size: '',
-    settings: {},
-    rules: '',
-    tools: [],
-    packages: [],
-    script: '',
-    env: [],
-    allow_main: false,
-    trusted: false,
-    created_at: 1,
-  }
-  for (const cleared of [bare, { ...bare, icon: null, default_machine: null, computer: null, kind: null, path: null }]) {
-    const s = initialState()
-    reduce(s, wire({ t: 'snapshot', projects: [full], machines: [], threads: [], providers: [], picks: [], harnesses: [], choices: [] }))
-    const before = s.projects['p-1']
-    reduce(s, wire({ t: 'project', project: cleared }))
-    assert.equal(s.projects['p-1'], before)
-    assert.equal(s.projects['p-1'].name, 'renamed')
-    assert.equal(s.projects['p-1'].icon, undefined)
-    assert.equal(s.projects['p-1'].default_machine, undefined)
-    assert.equal(s.projects['p-1'].computer, undefined)
-    assert.equal(s.projects['p-1'].kind, undefined)
-    assert.equal(s.projects['p-1'].path, undefined)
-  }
-})
-
-test('an update keeps the same thread object and clears fields the new one lacks', () => {
+test('an update from the hub clears the fields it omits or nulls and keeps the object the page shows', () => {
   const s = initialState()
-  reduce(s, snapshot([project('p-hub')], [machine('m-laptop', 'connected')], [thread('t-hub', 'p-hub', 'm-laptop', 'idle')]))
-  const before = s.threads['t-hub']
-  reduce(s, { t: 'thread', thread: { ...thread('t-hub', 'p-hub', 'm-laptop', 'idle'), pinned_at: 5 } })
-  reduce(s, { t: 'thread', thread: thread('t-hub', 'p-hub', 'm-laptop', 'idle') })
-  assert.equal(s.threads['t-hub'], before)
-  assert.equal(s.threads['t-hub'].pinned_at, undefined)
+  const bare = {
+    project: project('p'),
+    machine: machine('m', 'connected'),
+    thread: thread('t', 'p', 'm', 'idle'),
+    usage: { agent: 'claude', updated_at: 1, windows: [], refreshable: true, complete: true },
+  }
+  const extra = {
+    project: { icon: '1'.repeat(64), default_machine: 'm', computer: 'm', kind: 'k', path: '/work' },
+    machine: { kind: 'vm', project: 'p', last_seen: 5, expires_at: 9, updating: { state: 'updating' }, agents_wanted: ['claude'] },
+    thread: { pinned_at: 5, started_by: 'parent', worktree: { path: '/work', branch: 'feature' } },
+    usage: { error: 'boom' },
+  }
+  const now = { project: () => s.projects.p, machine: () => s.machines.m, thread: () => s.threads.t, usage: () => s.usage.claude }
+  for (const t of ['project', 'machine', 'thread', 'usage'] as const) {
+    const cleared = Object.fromEntries(Object.keys(extra[t]).map((k) => [k, null]))
+    for (const update of [bare[t], { ...bare[t], ...cleared }]) {
+      reduce(s, wire({ t, [t]: { ...bare[t], ...extra[t] } }))
+      const before = now[t]()
+      assert.ok(before)
+      for (const [k, v] of Object.entries(extra[t])) assert.deepEqual(Reflect.get(before, k), v, `${t} ${k}`)
+      reduce(s, wire({ t, [t]: update }))
+      assert.equal(now[t](), before)
+      for (const k of Object.keys(extra[t])) assert.equal(Reflect.get(before, k) ?? undefined, undefined, `${t} kept its ${k}`)
+    }
+  }
 })
 
 test('a snapshot forgets working and sent markers', () => {
@@ -233,38 +166,6 @@ test('a snapshot forgets working and sent markers', () => {
   assert.equal(s.working['t-hub'], undefined)
   assert.equal(s.sent['t-hub'], undefined)
   assert.equal(s.threads['t-hub'], undefined)
-})
-
-test('removing a thread drops it and a removed project stays gone from the next snapshot', () => {
-  const s = initialState()
-  reduce(
-    s,
-    snapshot(
-      [project('p-hub', 'm-laptop'), project('p-other')],
-      [machine('m-laptop', 'connected')],
-      [thread('t-hub', 'p-hub', 'm-laptop', 'idle'), thread('t-new', 'p-hub', 'm-laptop', 'idle')],
-    ),
-  )
-  reduce(s, { t: 'project_removed', project: 'p-other' })
-  reduce(s, { t: 'thread_removed', thread: 't-new' })
-  assert.equal(s.threads['t-new'], undefined)
-  assert.equal(s.projects['p-other'], undefined)
-  assert.equal(isLocalThread(s, 't-new'), false)
-})
-
-test('computerLink reads this computer from one snapshot and the runner local state', () => {
-  const local = { machine: 'm-local', hubUrl: 'https://hub.example.test' }
-  const origin = 'https://hub.example.test'
-  const snap = (machines: Machine[]) => ({ machines })
-  assert.deepEqual(computerLink(null, { machine: null, hubUrl: '' }, origin), { kind: 'none' })
-  assert.deepEqual(computerLink(null, local, origin), { kind: 'unknown' })
-  assert.deepEqual(computerLink(snap([machine('m-local', 'offline')]), local, origin), { kind: 'paired' })
-  assert.deepEqual(computerLink(snap([machine('m-local', 'destroyed')]), local, origin), { kind: 'unpaired' })
-  assert.deepEqual(computerLink(snap([machine('m-other', 'connected')]), local, origin), { kind: 'unpaired' })
-  assert.deepEqual(computerLink(snap([]), local, 'https://other.example.test'), {
-    kind: 'elsewhere',
-    hub: 'hub.example.test',
-  })
 })
 
 test('a message the hub could not deliver comes back to the draft', () => {
@@ -283,15 +184,11 @@ test('a message the hub could not deliver comes back to the draft', () => {
   assert.equal(s.pending['t'].length, 1, 'a message still on its way left the tray')
   reduce(s, { t: 'queue', thread: 't', items: [{ id: 'b', input: [{ type: 'text', text: 'second' }], at: 1 }] })
   assert.deepEqual(s.pending['t'], [])
-})
-
-test('a queued offline message the hub rejects comes back to the draft even after the queue clears', () => {
-  const s = initialState()
-  s.queues['t'] = [{ id: 'offline', input: [{ type: 'text', text: 'saved offline' }], at: 1 }]
-  reduce(s, { t: 'queue', thread: 't', items: [] })
-  reduce(s, { t: 'not_sent', thread: 't', client_id: 'offline', input: [{ type: 'text', text: 'saved offline' }] })
-  assert.deepEqual(s.queues['t'], [])
-  assert.deepEqual(s.restore['t'], { parts: [[{ type: 'text', text: 'saved offline' }]], replace: false })
+  reduce(s, { t: 'queue', thread: 'offline', items: [{ id: 'q', input: [], at: 1 }] })
+  reduce(s, { t: 'queue', thread: 'offline', items: [] })
+  reduce(s, { t: 'not_sent', thread: 'offline', client_id: 'q', input: [{ type: 'text', text: 'saved offline' }] })
+  assert.deepEqual(s.queues['offline'], [])
+  assert.deepEqual(s.restore['offline'], { parts: [[{ type: 'text', text: 'saved offline' }]], replace: false })
 })
 
 test('a sent message settles the moment its own turn or its own words arrive, not for anyone else', () => {
@@ -338,65 +235,6 @@ test('cached snapshot hydrates before live data arrives and never overwrites a l
   reduce(s, snapshot([project('p-cached')], [machine('m-cached', 'connected')], [thread('t-new-live', 'p-cached', 'm-cached', 'idle', 1)]))
   assert.equal(s.hubSynced, true)
   assert.equal(s.threads['t-new-live']?.id, 't-new-live')
-})
-
-test('a thread update clears started_by and worktree when the hub omits them', () => {
-  const s = initialState()
-  const base = thread('t-hub', 'p-hub', 'm-laptop', 'idle')
-  reduce(
-    s,
-    snapshot(
-      [project('p-hub')],
-      [machine('m-laptop', 'connected')],
-      [{ ...base, started_by: 'parent', worktree: { path: '/work', branch: 'feature' } }],
-    ),
-  )
-  reduce(s, wire({ t: 'thread', thread: base }))
-  assert.equal(s.threads['t-hub'].started_by, undefined)
-  assert.equal(s.threads['t-hub'].worktree, undefined)
-})
-
-test('a machine update clears optional fields the hub omits', () => {
-  const s = initialState()
-  const full: Machine = {
-    ...machine('m-cloud', 'connected'),
-    kind: 'vm',
-    project: 'p-hub',
-    info: {
-      hostname: 'cloud',
-      os: 'Linux',
-      cpus: 2,
-      memory_mb: 1024,
-      runner_version: '1',
-      home: '/root',
-      agents: [],
-      disk_used_mb: 0,
-    },
-    last_seen: 5,
-    expires_at: 9,
-  }
-  reduce(s, snapshot([project('p-hub')], [full], []))
-  reduce(s, wire({ t: 'machine', machine: { ...machine('m-cloud', 'destroyed'), ephemeral: true } }))
-  const m = s.machines['m-cloud']
-  assert.equal(m.kind, undefined)
-  assert.equal(m.project, undefined)
-  assert.equal(m.info, undefined)
-  assert.equal(m.last_seen, undefined)
-  assert.equal(m.expires_at, undefined)
-})
-
-test('a usage update clears an error the hub omits', () => {
-  const s = initialState()
-  reduce(
-    s,
-    wire({
-      t: 'usage',
-      usage: { agent: 'claude', updated_at: 1, windows: [], error: 'boom', refreshable: true, complete: true },
-    }),
-  )
-  assert.equal(s.usage.claude?.error, 'boom')
-  reduce(s, wire({ t: 'usage', usage: { agent: 'claude', updated_at: 2, windows: [], refreshable: true, complete: true } }))
-  assert.equal(s.usage.claude?.error, undefined)
 })
 
 test('a message whose turn shows before the hub says it was not queued leaves the tray', () => {

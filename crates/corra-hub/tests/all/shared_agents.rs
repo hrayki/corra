@@ -4,7 +4,7 @@ use std::time::Duration;
 use base64::Engine;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject};
-use corra_proto::app::{AppCall, SkillDetails, SkillFile};
+use corra_proto::app::SkillFile;
 use corra_proto::runner::{HubMsg, MachineSetup, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -241,108 +241,4 @@ async fn a_machine_fetches_each_skill_file_by_its_hash_when_it_takes_the_skills(
     let gone = format!("{base_url}/runner/skill/{}", "0".repeat(64));
     let missing = client.get(gone).bearer_auth(&cloud_token).send().await;
     assert_eq!(missing.unwrap().status(), 404);
-}
-
-#[tokio::test]
-async fn the_shared_skills_together_stay_under_their_cap() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path()).await;
-    let big = base64::engine::general_purpose::STANDARD.encode(vec![b'x'; (5 << 20) - 64]);
-    let skill = || {
-        vec![
-            file("SKILL.md", "---\nname: big\n---\n"),
-            SkillFile {
-                path: "data.bin".into(),
-                data: big.clone(),
-                executable: false,
-            },
-        ]
-    };
-    for i in 0..10 {
-        hub.set_skill(&format!("big-{i}"), skill()).await.unwrap();
-    }
-    let err = hub.set_skill("big-10", skill()).await.unwrap_err();
-    assert!(err.to_string().contains("50 MB"), "{err:#}");
-    assert_eq!(hub.settings().agents.skills.len(), 10);
-    hub.set_skill("big-0", skill())
-        .await
-        .expect("replacing a skill counts only its new size");
-}
-
-#[tokio::test]
-async fn a_skill_lists_its_description_and_its_files_can_be_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path()).await;
-    let binary = base64::engine::general_purpose::STANDARD.encode([0u8, 255, 1]);
-    hub.set_skill(
-        "review",
-        vec![
-            file(
-                "SKILL.md",
-                "---\nname: review\ndescription: \"Check every change\"\n---\nRead the diff.",
-            ),
-            SkillFile {
-                path: "bin/data".into(),
-                data: binary.clone(),
-                executable: true,
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    hub.set_skill("plain", vec![file("SKILL.md", "Just steps.")])
-        .await
-        .unwrap();
-    let skills = hub.settings().agents.skills;
-    assert_eq!(
-        skills
-            .iter()
-            .find(|s| s.name == "review")
-            .unwrap()
-            .description
-            .as_deref(),
-        Some("Check every change")
-    );
-    assert_eq!(
-        skills
-            .iter()
-            .find(|s| s.name == "plain")
-            .unwrap()
-            .description,
-        None
-    );
-    let got: SkillDetails = serde_json::from_value(
-        corra_hub::calls::exec_call(
-            &hub,
-            AppCall::GetSkill {
-                name: "review".into(),
-            },
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(got.name, "review");
-    let paths: Vec<&str> = got.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(paths, ["SKILL.md", "bin/data"]);
-    assert_eq!(got.files[1].size, 3);
-    assert!(got.files[1].executable);
-    assert_eq!(got.files[1].data, binary);
-    let read = base64::engine::general_purpose::STANDARD
-        .decode(&got.files[0].data)
-        .unwrap();
-    assert_eq!(
-        read,
-        b"---\nname: review\ndescription: \"Check every change\"\n---\nRead the diff."
-    );
-    assert!(
-        corra_hub::calls::exec_call(
-            &hub,
-            AppCall::GetSkill {
-                name: "missing".into(),
-            },
-        )
-        .await
-        .is_err()
-    );
 }

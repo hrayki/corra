@@ -39,15 +39,13 @@ const thread = (id: string, project: string, created: number, extra: Partial<Thr
   ...extra,
 })
 
-const names = ['ab', 'abcd', ...Array.from({ length: 10 }, (_, i) => `filler ${i + 1}`), 'last']
+const names = ['ab', 'abcd']
 const threads = [
   thread('quiet', 'ab', 900),
   thread('settled', 'ab', 950, { settled_at: 960, status: 'waiting' }),
   thread('lead', 'abcd', 800),
   thread('helper asks', 'abcd', 801, { started_by: 'lead', nested: true, status: 'waiting' }),
   thread('helper rests', 'abcd', 802, { started_by: 'lead', nested: true }),
-  ...Array.from({ length: 10 }, (_, i) => thread(`f${i}`, `filler ${i + 1}`, 700 - i)),
-  ...Array.from({ length: 30 }, (_, i) => thread(`l${i}`, 'last', 100 + i)),
 ]
 
 setState({

@@ -5,12 +5,10 @@ import type { HubSettings } from '../../src/proto/HubSettings.ts'
 export type Call = {
   op: string
   settings?: unknown
-  name?: string
   version?: string
   machine?: string
   thread?: string
   hidden?: boolean
-  use_hub_logins?: boolean
 }
 
 declare global {
@@ -66,19 +64,6 @@ window.settingsRules = {
 function applySettings(change: Partial<HubSettings> & Record<string, unknown>): HubSettings {
   if ('agent_rules' in change) {
     current = { ...current, agents: { ...current.agents, rules: String(change.agent_rules ?? '') } }
-  } else if ('agent_memory' in change || 'ai_attribution' in change || 'agent_telemetry' in change) {
-    current = {
-      ...current,
-      agents: {
-        ...current.agents,
-        ...('agent_memory' in change ? { memory: !!change.agent_memory } : {}),
-        ...('ai_attribution' in change ? { attribution: !!change.ai_attribution } : {}),
-        ...('agent_telemetry' in change ? { telemetry: !!change.agent_telemetry } : {}),
-      },
-    }
-  } else if ('git_identity' in change) {
-    const id = change.git_identity as { name: string; email: string }
-    current = { ...current, agents: { ...current.agents, git_name: id.name, git_email: id.email } }
   } else {
     current = { ...current, ...change } as HubSettings
   }
@@ -110,13 +95,5 @@ export function call(c: Call): Promise<unknown> {
     return Promise.resolve(applySettings(change))
   }
   if (c.op === 'get_settings') return Promise.resolve(current)
-  if (c.op === 'create_pairing_code') {
-    return Promise.resolve({
-      code: 'ABCD2345',
-      expires_in: 600,
-      hub_url: 'http://127.0.0.1:7830',
-      command: 'curl -fsSL http://127.0.0.1:7830/pair/ABCD2345 | sh',
-    })
-  }
   return Promise.resolve({})
 }

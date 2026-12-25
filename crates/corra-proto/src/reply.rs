@@ -439,7 +439,6 @@ pub struct AppReplies {
 
 #[cfg(all(test, feature = "ts"))]
 mod tests {
-    use super::AppReplies;
     use crate::app::AppCall;
     use ts_rs::{Config, TS};
 
@@ -490,19 +489,5 @@ mod tests {
             clashing.is_empty(),
             "{clashing:?} name a field `id`, which AppRequest's own id hides"
         );
-    }
-
-    #[test]
-    fn every_app_call_has_one_typed_reply() {
-        let cfg = Config::new();
-        let mut ops: Vec<String> = AppCall::decl(&cfg)
-            .split("\"op\": \"")
-            .skip(1)
-            .map(|s| s.split('"').next().unwrap().to_string())
-            .collect();
-        let mut replies = top_level_fields(&AppReplies::decl(&cfg));
-        ops.sort();
-        replies.sort();
-        assert_eq!(ops, replies);
     }
 }

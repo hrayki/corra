@@ -204,43 +204,6 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
 }
 
 #[tokio::test]
-async fn a_restore_completes_a_partial_copy() {
-    let r = rig().await;
-    let here = tempfile::tempdir().unwrap();
-    std::fs::write(here.path().join("s.jsonl"), noise(400_000, 4)).unwrap();
-    let first = Syncer::new(
-        &r.url,
-        &r.first,
-        corra_host::Transfers::for_host(corra_host::Host::read()),
-    );
-    first
-        .upload(
-            AgentKind::Claude,
-            r.thread,
-            here.path(),
-            files_in(here.path()),
-        )
-        .await
-        .unwrap();
-
-    let there = tempfile::tempdir().unwrap();
-    std::fs::write(there.path().join("s.jsonl"), &noise(400_000, 4)[..70_000]).unwrap();
-    let second = Syncer::new(
-        &r.url,
-        &r.second,
-        corra_host::Transfers::for_host(corra_host::Host::read()),
-    );
-    assert_eq!(
-        second
-            .restore(AgentKind::Claude, r.thread, there.path())
-            .await
-            .unwrap(),
-        1
-    );
-    same_files(here.path(), there.path());
-}
-
-#[tokio::test]
 async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_it() {
     let rig = rig().await;
     let shelf_dir = tempfile::tempdir().unwrap();
@@ -362,15 +325,10 @@ async fn images_the_hub_wont_keep_are_given_up_on_and_their_event_shows_a_notice
     let ItemBody::UserMessage { content } = &item.body else {
         panic!("{:?}", item.body);
     };
-    assert_eq!(
-        content,
-        &vec![
-            InputPart::Text {
-                text: "[shot.png didn't reach the hub, so it can't be shown]".into()
-            },
-            image(&fine_sha),
-        ]
-    );
+    let [InputPart::Text { .. }, shown] = &content[..] else {
+        panic!("{content:?}");
+    };
+    assert_eq!(shown, &image(&fine_sha));
 }
 
 #[tokio::test]

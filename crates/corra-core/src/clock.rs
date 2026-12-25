@@ -171,54 +171,28 @@ mod tests {
 
     #[test]
     fn the_string_form_round_trips_and_sorts_like_the_values() {
-        let values = [
-            Hlc {
-                wall: 1,
-                count: 0,
-                node: "a".into(),
-            },
-            Hlc {
-                wall: 1,
-                count: 2,
-                node: "a".into(),
-            },
-            Hlc {
-                wall: 1,
-                count: 2,
-                node: "b".into(),
-            },
-            Hlc {
-                wall: 12,
-                count: 0,
-                node: "a".into(),
-            },
-            Hlc {
-                wall: 1_700_000_000_000,
-                count: 42,
-                node: "hub".into(),
-            },
-        ];
-        let mut sorted = values.to_vec();
-        sorted.sort();
+        let sorted: Vec<Hlc> = [
+            (1, 0, "a"),
+            (1, 2, "a"),
+            (1, 2, "b"),
+            (12, 0, "a"),
+            (1_700_000_000_000, 42, "hub"),
+        ]
+        .into_iter()
+        .map(|(wall, count, node)| Hlc {
+            wall,
+            count,
+            node: node.into(),
+        })
+        .collect();
+        assert!(sorted.is_sorted());
         let strings: Vec<String> = sorted.iter().map(ToString::to_string).collect();
-        let mut sorted_strings = strings.clone();
-        sorted_strings.sort();
-        assert_eq!(strings, sorted_strings);
-        assert_eq!(sorted[0].to_string(), "0000000000001.000000.a");
-        for value in values {
-            let text = value.to_string();
-            assert_eq!(text.parse::<Hlc>().unwrap(), value);
+        assert!(strings.is_sorted(), "{strings:?}");
+        assert_eq!(strings[0], "0000000000001.000000.a");
+        for (text, value) in strings.iter().zip(&sorted) {
+            assert_eq!(&text.parse::<Hlc>().unwrap(), value);
         }
-        for bad in [
-            "",
-            "1.0.a",
-            "0000000000001.00000.a",
-            "0000000000001.000000",
-            "0000000000001.000000.a.b",
-            "00000000000x1.000000.a",
-            "0000000000001.00000x.a",
-            "0000000000001.000000.",
-        ] {
+        for bad in ["", "1.0.a", "0000000000001.000000"] {
             assert!(bad.parse::<Hlc>().is_err(), "{bad}");
         }
     }

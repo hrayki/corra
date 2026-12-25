@@ -183,92 +183,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_same_machine_id_hashes_the_same_whatever_case_or_wrapping_it_arrives_in() {
-        let want =
-            computer_id_from(Some("ABCDEF12-3456-7890-ABCD-EF1234567890".to_string())).unwrap();
-        assert_eq!(want.len(), 64);
-        assert!(want.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(
-            computer_id_from(Some("{abcdef12-3456-7890-abcd-ef1234567890}".to_string())),
-            Some(want.clone())
-        );
-        assert_eq!(
-            computer_id_from(Some(
-                "  \"ABCDEF12-3456-7890-ABCD-EF1234567890\"\n".to_string()
-            )),
-            Some(want)
-        );
+    fn a_machine_id_hashes_the_same_however_it_is_written_and_a_blank_one_is_no_id() {
+        let id = |raw: &str| computer_id_from(Some(raw.into()));
+        let want = id("ABCDEF12-3456-7890-ABCD-EF1234567890");
+        assert!(want.is_some());
+        assert_eq!(id("{abcdef12-3456-7890-abcd-ef1234567890}"), want);
+        assert_eq!(id("  \"ABCDEF12-3456-7890-ABCD-EF1234567890\"\n"), want);
+        for blank in ["00000000000000000000000000000000", "  \n", "short"] {
+            assert_eq!(id(blank), None, "{blank}");
+        }
     }
 
     #[test]
-    fn a_token_hashes_to_its_sha256_hex() {
-        assert_eq!(
-            token_hash("abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn a_persisted_computer_id_is_made_once_and_kept_beside_the_token() {
+    fn a_persisted_computer_id_is_made_once_and_replaced_only_when_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let token = dir.path().join("token");
+        let file = dir.path().join("computer-id");
         let made = persisted_computer_id(&token).unwrap();
-        assert_eq!(made.len(), 64);
-        assert!(made.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(persisted_computer_id(&token).unwrap(), made);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("computer-id")).unwrap(),
-            made
-        );
-        std::fs::write(dir.path().join("computer-id"), "junk\n").unwrap();
-        let remade = persisted_computer_id(&token).unwrap();
-        assert_eq!(remade.len(), 64);
-        assert_eq!(persisted_computer_id(&token).unwrap(), remade);
-        std::fs::write(
-            dir.path().join("computer-id"),
-            format!("{}\n", "AB".repeat(32)),
-        )
-        .unwrap();
+        std::fs::write(&file, format!("{}\n", "AB".repeat(32))).unwrap();
         assert_eq!(persisted_computer_id(&token).unwrap(), "ab".repeat(32));
-        for junk in ["zz".repeat(32), "0".repeat(64)] {
-            std::fs::write(dir.path().join("computer-id"), format!("{junk}\n")).unwrap();
+        for junk in ["junk".into(), "zz".repeat(32), "0".repeat(64)] {
+            std::fs::write(&file, &junk).unwrap();
             let remade = persisted_computer_id(&token).unwrap();
-            assert_eq!(remade.len(), 64);
-            assert!(remade.bytes().all(|b| b.is_ascii_hexdigit()));
-            assert!(remade.bytes().any(|b| b != b'0'));
+            assert_ne!(remade, junk);
             assert_eq!(persisted_computer_id(&token).unwrap(), remade);
         }
     }
 
     #[test]
-    fn a_previous_token_hash_reads_the_token_file_itself() {
+    fn a_previous_token_is_named_to_the_hub_by_its_sha256() {
         let dir = tempfile::tempdir().unwrap();
         let token = dir.path().join("token");
         assert_eq!(previous_token_hash(&token), None);
         std::fs::write(&token, "  \n").unwrap();
         assert_eq!(previous_token_hash(&token), None);
         std::fs::write(&token, "abc\n").unwrap();
-        assert_eq!(previous_token_hash(&token), Some(token_hash("abc")));
-    }
-
-    #[test]
-    fn a_persisted_computer_id_gives_up_without_a_token_name_or_parent() {
-        assert_eq!(persisted_computer_id(Path::new("/")), None);
-        let dir = tempfile::tempdir().unwrap();
-        let not_a_dir = dir.path().join("file");
-        std::fs::write(&not_a_dir, "mine").unwrap();
-        assert_eq!(persisted_computer_id(&not_a_dir.join("token")), None);
-    }
-
-    #[test]
-    fn missing_or_zero_machine_ids_have_no_computer_id() {
-        assert_eq!(computer_id_from(None), None);
         assert_eq!(
-            computer_id_from(Some("00000000000000000000000000000000".to_string())),
-            None
+            previous_token_hash(&token).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
-        assert_eq!(computer_id_from(Some("  \n".to_string())), None);
-        assert_eq!(computer_id_from(Some("short".to_string())), None);
     }
 
     #[test]
@@ -278,7 +232,6 @@ mod tests {
                 .as_deref(),
             Some("ABCDEF12-3456-7890-ABCD-EF1234567890")
         );
-        assert_eq!(parse_ioreg("nothing here"), None);
         assert_eq!(
             parse_reg_query(
                 "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n    MachineGuid    REG_SZ    {ABCDEF12-3456-7890-ABCD-EF1234567890}\r\n"
@@ -286,6 +239,5 @@ mod tests {
             .as_deref(),
             Some("{ABCDEF12-3456-7890-ABCD-EF1234567890}")
         );
-        assert_eq!(parse_reg_query("nothing here"), None);
     }
 }

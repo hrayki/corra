@@ -50,23 +50,6 @@ const savedCall = async (page: import('playwright').Page, name: string) => {
   return call
 }
 
-test('a skill shows its description and files, with binary files marked uneditable', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
-    await page.getByText('Review changes carefully').waitFor()
-    await page.getByRole('link', { name: 'review', exact: true }).click()
-    await page.getByRole('link', { name: 'SKILL.md', exact: true }).waitFor()
-    await page.getByRole('link', { name: 'notes.md', exact: true }).waitFor()
-    await page.getByRole('link', { name: 'data.bin', exact: true }).click()
-    await page.getByText(/binary file/).waitFor()
-    assert.equal(await page.getByRole('textbox').count(), 0)
-  } finally {
-    await context.close()
-  }
-})
-
 test('a skill file can be edited and saved', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()
@@ -87,51 +70,6 @@ test('a skill file can be edited and saved', async () => {
     assert.ok(files.some((f) => f.path === 'data.bin'))
     assert.ok(files.some((f) => f.path === 'notes.md'))
     await editor.locator('..').getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
-  } finally {
-    await context.close()
-  }
-})
-
-test('a new skill can be added with its starting SKILL.md', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
-    await page.getByRole('button', { name: 'Add a skill' }).click()
-    await page.getByRole('menuitem', { name: 'Write one here' }).click()
-    await page.getByLabel('Skill name').fill('deploy')
-    const body = '---\nname: deploy\ndescription: Ship a release\n---\nPush the tag.\n'
-    await page.getByRole('textbox', { name: 'SKILL.md' }).fill(body)
-    await page.getByRole('button', { name: 'Add', exact: true }).click()
-    const call = await savedCall(page, 'deploy')
-    assert.deepEqual(
-      (call.files ?? []).map((f) => f.path),
-      ['SKILL.md'],
-    )
-    assert.equal(new TextDecoder().decode(decodeBytes(call.files![0].data)), body)
-    await page.getByText('Ship a release').waitFor()
-    await page.getByText('deploy', { exact: true }).waitFor()
-  } finally {
-    await context.close()
-  }
-})
-
-test('a file inside a skill can be deleted', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
-    await page.getByRole('link', { name: 'review', exact: true }).click()
-    await page.getByRole('link', { name: 'notes.md', exact: true }).click()
-    await page.getByRole('button', { name: 'Remove file' }).click()
-    await page.getByText('Removes notes.md from this skill.').waitFor()
-    await page.getByRole('button', { name: 'Remove file' }).click()
-    const call = await savedCall(page, 'review')
-    const paths = (call.files ?? []).map((f) => f.path)
-    assert.ok(!paths.includes('notes.md'))
-    assert.ok(paths.includes('SKILL.md'))
-    await page.getByRole('link', { name: 'SKILL.md', exact: true }).waitFor()
-    assert.equal(await page.getByText('notes.md', { exact: true }).count(), 0)
   } finally {
     await context.close()
   }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{hash_token, new_token};
+use corra_hub::hub::{HubRef, hash_token, new_token};
 use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
@@ -49,6 +49,47 @@ async fn connect_runner(
     ws
 }
 
+async fn serve() -> (tempfile::TempDir, HubRef, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, built.router)
+            .await
+            .expect("the hub serves");
+    });
+    (dir, hub, format!("ws://{addr}"))
+}
+
+async fn computer(hub: &HubRef, name: &str) -> (Machine, String) {
+    let token = new_token("cm");
+    let machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: name.into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            disk_gb: None,
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    (machine, token)
+}
+
 async fn next_ack(
     ws: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -71,58 +112,11 @@ async fn next_ack(
 
 #[tokio::test]
 async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: format!("http://{addr}"),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, built.router).await;
-    });
-
-    let tok_a = new_token("cm");
-    let machine_a = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "laptop-a".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&tok_a),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let tok_b = new_token("cm");
-    let _machine_b = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "laptop-b".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&tok_b),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-
-    let base_ws = format!("ws://{addr}");
+    let (_dir, hub, base) = serve().await;
+    let (machine_a, tok_a) = computer(&hub, "laptop-a").await;
+    let (_, tok_b) = computer(&hub, "laptop-b").await;
     let mut apps = hub.subscribe();
-    let mut ws_a = connect_runner(&base_ws, &tok_a).await;
+    let mut ws_a = connect_runner(&base, &tok_a).await;
 
     let tid = new_id();
     let now = now_ms();
@@ -252,7 +246,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         "replaying already-acked events must not duplicate rows"
     );
 
-    let mut ws_b = connect_runner(&base_ws, &tok_b).await;
+    let mut ws_b = connect_runner(&base, &tok_b).await;
     let hijack = RunnerMsg::SyncLocalThread {
         project: None,
         thread: tid,
@@ -304,41 +298,10 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
 
 #[tokio::test]
 async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connects() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: format!("http://{addr}"),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, built.router).await {
-            eprintln!("the test hub stopped: {e}");
-        }
-    });
-    let token = new_token("cm");
-    let machine = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "workstation".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
+    let (_dir, hub, base) = serve().await;
+    let (machine, token) = computer(&hub, "workstation").await;
     let mut apps = hub.subscribe();
-    let _ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let _ws = connect_runner(&base, &token).await;
     let project = loop {
         let msg = tokio::time::timeout(Duration::from_secs(5), apps.recv())
             .await
@@ -360,39 +323,9 @@ async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connect
 
 #[tokio::test]
 async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connection_keeps_working() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: format!("http://{addr}"),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    tokio::spawn(async move {
-        axum::serve(listener, built.router)
-            .await
-            .expect("the hub serves");
-    });
-    let token = new_token("cm");
-    hub.db()
-        .insert_machine(NewMachine {
-            name: "laptop".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let (_dir, hub, base) = serve().await;
+    let (_, token) = computer(&hub, "laptop").await;
+    let mut ws = connect_runner(&base, &token).await;
     let thread = new_id();
     let now = now_ms();
     let mut send = async |msg: RunnerMsg| {
@@ -442,39 +375,9 @@ async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connectio
 #[tokio::test]
 async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: format!("http://{addr}"),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    tokio::spawn(async move {
-        axum::serve(listener, built.router)
-            .await
-            .expect("the hub serves");
-    });
-    let token = new_token("cm");
-    hub.db()
-        .insert_machine(NewMachine {
-            name: "laptop".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let (_dir, hub, base) = serve().await;
+    let (_, token) = computer(&hub, "laptop").await;
+    let mut ws = connect_runner(&base, &token).await;
     let thread = new_id();
     let now = now_ms();
     let sync = RunnerMsg::SyncLocalThread {
@@ -547,39 +450,9 @@ async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
 
 #[tokio::test]
 async fn a_local_thread_settled_pinned_or_hidden_before_pairing_stays_that_way_on_the_hub() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: format!("http://{addr}"),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    tokio::spawn(async move {
-        axum::serve(listener, built.router)
-            .await
-            .expect("the hub serves");
-    });
-    let token = new_token("cm");
-    hub.db()
-        .insert_machine(NewMachine {
-            name: "laptop".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let (_dir, hub, base) = serve().await;
+    let (_, token) = computer(&hub, "laptop").await;
+    let mut ws = connect_runner(&base, &token).await;
     let now = now_ms();
     let kept = [
         (Some(now - 3), None, None),
@@ -617,35 +490,9 @@ async fn a_local_thread_settled_pinned_or_hidden_before_pairing_stays_that_way_o
 
 #[tokio::test]
 async fn an_offline_thread_keeps_its_project_unless_that_project_isnt_for_this_computer() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: "http://127.0.0.1:1".into(),
-        dev_no_auth: false,
-        storage: None,
-    })
-    .await
-    .unwrap()
-    .state
-    .hub;
-    let computer = |name: &str| NewMachine {
-        name: name.into(),
-        provider: EXISTING_PROVIDER.into(),
-        kind: None,
-        project: None,
-        size: String::new(),
-        disk_gb: None,
-        token_hash: hash_token(&new_token("cm")),
-        provider_ref: None,
-        status: MachineStatus::Offline,
-    };
-    let laptop = hub
-        .db()
-        .insert_machine(computer("laptop"))
-        .await
-        .unwrap()
-        .id;
-    let desk = hub.db().insert_machine(computer("desk")).await.unwrap().id;
+    let (_dir, hub, _base) = serve().await;
+    let laptop = computer(&hub, "laptop").await.0.id;
+    let desk = computer(&hub, "desk").await.0.id;
     let project = async |name: &str, provider: &str, machine: Option<MachineId>, trusted: bool| {
         hub.create_project(corra_hub::hub::NewProject {
             name: name.into(),

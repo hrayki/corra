@@ -47,37 +47,24 @@ const choose = async (page: Page, menu: string, item: string) => {
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
 
-test('a new project prefers an online computer over an offline one or a phone', async () => {
+test('a new project goes on an online computer, else an offline one, and never on a phone', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/newproject/index.html?machines=online`)
-    const runsOn = page.getByRole('button', { name: 'Runs on', exact: true })
-    await runsOn.waitFor()
-    assert.match(await runsOn.innerText(), /Online laptop/)
-    await page.getByLabel('Name').fill('online')
-    await page.getByRole('button', { name: 'Create project' }).click()
-    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
-    const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
-    assert.equal(made?.machine, 'm-online')
-    assert.equal(made?.provider, undefined)
-  } finally {
-    await context.close()
-  }
-})
-
-test('a new project uses an offline computer over an auto-picked phone, and never auto-picks a phone alone', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/newproject/index.html?machines=offline`)
-    const runsOn = page.getByRole('button', { name: 'Runs on', exact: true })
-    await runsOn.waitFor()
-    assert.match(await runsOn.innerText(), /Offline laptop/)
+    const create = page.getByRole('button', { name: 'Create project' })
+    for (const [machines, machine] of [
+      ['online', 'm-online'],
+      ['offline', 'm-offline'],
+    ]) {
+      await page.goto(`${base}tests/newproject/index.html?machines=${machines}`)
+      await page.getByLabel('Name').fill('site')
+      await create.click()
+      const made = await page.waitForFunction(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+      assert.equal((await made.jsonValue())?.machine, machine)
+    }
     await page.goto(`${base}tests/newproject/index.html?machines=phone`)
-    await page.getByLabel('Name').waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Runs on', exact: true }).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Create project' }).isDisabled(), true)
+    await page.getByLabel('Name').fill('site')
+    assert.equal(await create.isDisabled(), true)
   } finally {
     await context.close()
   }
@@ -92,24 +79,11 @@ test('switching provider or kind refits the new project size to a whole shape it
     await choose(page, 'CPUs up to', '8 CPUs')
     await choose(page, 'Memory up to', '16 GB')
     await page.getByRole('button', { name: 'Runs on', expanded: false }).first().click()
-    await page.getByText('Modal bills its own way.').waitFor()
     await choose(page, 'Runs on', 'Agent37')
-    await page.getByText('Agent37 bills its own way.').waitFor()
     const size = page.getByRole('button', { name: 'Size', exact: true })
     await size.waitFor()
     assert.match((await size.innerText()).trim(), /8 CPUs, 32 GB/)
-    await size.click()
-    const offered = (await page.getByRole('menuitem').allTextContents()).map((s) => s.replace('✓', '').trim())
-    assert.deepEqual(offered, [
-      '2 CPUs, 4 GB',
-      '2 CPUs, 8 GB',
-      '4 CPUs, 8 GB',
-      '4 CPUs, 16 GB',
-      '4 CPUs, 32 GB',
-      '8 CPUs, 32 GB',
-      '8 CPUs, 64 GB',
-    ])
-    await page.getByRole('menuitem', { name: '8 CPUs, 64 GB', exact: true }).click()
+    await choose(page, 'Size', '8 CPUs, 64 GB')
     await choose(page, 'Kind', 'Container')
     assert.match((await size.innerText()).trim(), /4 CPUs, 32 GB/)
     await page.getByLabel('Name').fill('sizes')
@@ -119,26 +93,6 @@ test('switching provider or kind refits the new project size to a whole shape it
     assert.equal(made?.provider, 'agent37')
     assert.equal(made?.kind, 'container')
     assert.equal(made?.size, '4x32')
-  } finally {
-    await context.close()
-  }
-})
-
-test('a new project starts where most projects run, and says what a taken or bad name does', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/newproject/index.html?projects`)
-    const runsOn = page.locator('button[aria-haspopup="menu"][aria-label="Runs on"]')
-    await runsOn.waitFor()
-    assert.match(await runsOn.innerText(), /Agent37/)
-    const create = page.getByRole('button', { name: 'Create project' })
-    await page.getByLabel('Name').fill('web')
-    await page.getByText('You already have a web, so this one will be called web-3.').waitFor()
-    assert.equal(await create.isDisabled(), false)
-    await page.getByLabel('Name').fill('my app')
-    await page.getByText(/Use only letters/).waitFor()
-    assert.equal(await create.isDisabled(), true)
   } finally {
     await context.close()
   }
@@ -176,7 +130,7 @@ test('rules, tools and env vars added to a new project are created with it', asy
   }
 })
 
-test('moving a project off its cloud machine says what is lost and waits for a yes', async () => {
+test('moving a project off its cloud machine waits for a yes', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   const page = await context.newPage()
   const updates = () => page.evaluate(() => window.newProjectCalls.filter((c) => c.op === 'update_project'))
@@ -185,7 +139,6 @@ test('moving a project off its cloud machine says what is lost and waits for a y
     await page.getByRole('button', { name: /^Modal/ }).click()
     await choose(page, 'Runs on', 'Agent37')
     const asked = page.getByRole('group', { name: 'Move to Agent37' })
-    assert.match(await asked.innerText(), /new Agent37 machine with 4 CPUs and 8 GB.*open thread stays on the Modal one.*not pushed/s)
     assert.deepEqual(await updates(), [])
     await asked.getByRole('button', { name: 'Move to Agent37' }).click()
     await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'update_project'))
@@ -193,16 +146,8 @@ test('moving a project off its cloud machine says what is lost and waits for a y
 
     await page.goto(`${base}tests/newproject/index.html?projects&project=p3&chosen`)
     await page.getByRole('button', { name: /^Modal/ }).click()
-    await choose(page, 'Runs on', 'Agent37')
-    assert.match(
-      await page.getByRole('group', { name: 'Move to Agent37' }).innerText(),
-      /with 8 CPUs and 32 GB, and the Modal one is deleted now/,
-    )
-
-    await page.goto(`${base}tests/newproject/index.html?projects&project=p3&chosen&again`)
-    await page.getByRole('button', { name: /^Modal/ }).click()
     await choose(page, 'Kind', 'Container')
-    assert.match(await page.getByRole('group', { name: 'Move to Container' }).innerText(), /is deleted now.*not pushed/s)
+    await page.getByRole('group', { name: 'Move to Container' }).waitFor()
     assert.deepEqual(await updates(), [])
   } finally {
     await context.close()

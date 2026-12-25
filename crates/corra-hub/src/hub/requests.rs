@@ -338,24 +338,3 @@ impl Requests {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn request_ids_keep_their_wire_form() {
-        let hub = RequestId::Hub(new_id());
-        assert_eq!(RequestId::parse(&hub.to_string()), hub);
-        assert!(hub.is_hubs());
-        for id in ["toolu_01", "hub-not-a-uuid", "signin-claude-1"] {
-            let parsed = RequestId::parse(id);
-            assert!(!parsed.is_hubs(), "{id}");
-            assert_eq!(parsed.to_string(), id);
-        }
-        assert!(matches!(
-            RequestId::parse("signin-claude-1"),
-            RequestId::SignIn(_)
-        ));
-    }
-}

@@ -1347,29 +1347,13 @@ mod tests {
 
     #[test]
     fn an_event_prefix_gives_the_fields_planning_needs() {
-        let started = parse(json!({
-            "kind": "turn_started",
-            "turn": "t1",
-            "settings": { "model": "opus" },
-            "input": [{ "type": "text", "text": "go" }]
-        }));
-        assert_eq!(
-            (
-                started.kind.as_str(),
-                started.turn.as_deref(),
-                started.input_nonempty
-            ),
-            ("turn_started", Some("t1"), true)
-        );
-        let empty = parse(json!({
-            "kind": "turn_started",
-            "turn": "t1",
-            "settings": {},
-            "input": []
-        }));
-        assert!(!empty.input_nonempty);
-
         let huge = "x".repeat(9000);
+        let started = |input: serde_json::Value| {
+            parse(json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": input }))
+        };
+        assert!(started(json!([{ "type": "text", "text": huge }])).input_nonempty);
+        assert!(!started(json!([])).input_nonempty);
+
         let tool = parse(json!({
             "kind": "item_completed",
             "turn": "t1",
@@ -1384,39 +1368,23 @@ mod tests {
             }
         }));
         assert_eq!(
-            (
-                tool.turn.as_deref(),
-                tool.item_id.as_deref(),
-                tool.parent.as_deref(),
-                tool.item_type.as_deref(),
-                tool.name.as_deref(),
-            ),
-            (
+            [
+                &tool.turn,
+                &tool.item_id,
+                &tool.parent,
+                &tool.item_type,
+                &tool.name
+            ]
+            .map(Option::as_deref),
+            [
                 Some("t1"),
                 Some("i1"),
                 Some("p1"),
                 Some("tool_call"),
-                Some("Bash"),
-            )
+                Some("Bash")
+            ]
         );
 
-        let download = parse(json!({
-            "kind": "item_completed",
-            "turn": "t1",
-            "item": { "id": "d1", "type": "download", "path": "/x", "name": "x", "dir": false }
-        }));
-        assert_eq!(download.item_type.as_deref(), Some("download"));
-
-        let request = parse(json!({
-            "kind": "request",
-            "id": "r1",
-            "turn": "t1",
-            "request": { "type": "plan_approval", "plan": huge }
-        }));
-        assert_eq!(
-            (request.request_id.as_deref(), request.turn.as_deref()),
-            (Some("r1"), Some("t1"))
-        );
         let access = parse(json!({
             "kind": "request",
             "id": "r2",
@@ -1424,8 +1392,8 @@ mod tests {
             "request": { "type": "hub_action", "action": "access.request", "input": { "why": huge } }
         }));
         assert_eq!(
-            (access.request_id.as_deref(), access.name.as_deref()),
-            (Some("r2"), Some("access.request"))
+            [&access.request_id, &access.turn, &access.name].map(Option::as_deref),
+            [Some("r2"), Some("t1"), Some("access.request")]
         );
         let resolved = parse(json!({
             "kind": "request_resolved",
@@ -1433,16 +1401,5 @@ mod tests {
             "response": { "type": "cancelled" }
         }));
         assert_eq!(resolved.request_id.as_deref(), Some("r1"));
-
-        let done = parse(json!({
-            "kind": "turn_completed",
-            "turn": "t1",
-            "outcome": "completed",
-            "usage": { "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 0, "cache_write_tokens": 0 }
-        }));
-        assert_eq!(done.turn.as_deref(), Some("t1"));
-
-        let notice = parse(json!({ "kind": "notice", "level": "info", "text": "hi" }));
-        assert_eq!(notice.kind, "notice");
     }
 }

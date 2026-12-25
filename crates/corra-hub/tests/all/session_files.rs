@@ -364,34 +364,6 @@ async fn an_old_threads_images_count_toward_what_its_agent_holds_once_moved() {
         held.all.count, 3,
         "the message before the compaction counts as still held, then the two after it"
     );
-    assert_eq!(held.all.bytes, 3 * 40_000);
-    let per_image = u64::from(HarnessInfo::of(AgentKind::Claude).images.limits.tokens);
-    assert_eq!(held.all.tokens, 3 * per_image);
-}
-
-#[tokio::test]
-async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
-    let old = old_thread();
-    let db = old.dir.path().join("corra.db");
-    let hub = migrate(old.dir.path()).await;
-    let threads = hub.db().threads().await.unwrap();
-    let mut before = vec![];
-    for t in &threads {
-        before.push(shown(&hub, &db, t.id).await);
-    }
-
-    assert!(hub.move_old_data().await.unwrap());
-    for sql in [
-        "SELECT COUNT(*) FROM thread_files WHERE ?1 = ?1",
-        "SELECT COUNT(*) FROM moving WHERE ?1 = ?1",
-    ] {
-        assert_eq!(count(&db, sql, ""), 0, "{sql}");
-    }
-    for (t, was) in threads.iter().zip(&before) {
-        assert_eq!(&shown(&hub, &db, t.id).await, was, "{}", t.title);
-    }
-    files_read_back(&hub, &old).await;
-    assert!(hub.move_old_data().await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

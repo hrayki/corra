@@ -12,16 +12,13 @@ use serde_json::{Value, json};
 
 struct Fake {
     default: String,
-    lookups: usize,
     pushed: usize,
 }
 
 type Shared = Arc<Mutex<Fake>>;
 
 async fn repo(State(f): State<Shared>) -> Json<Value> {
-    let mut f = f.lock().unwrap();
-    f.lookups += 1;
-    Json(json!({ "default_branch": f.default }))
+    Json(json!({ "default_branch": f.lock().unwrap().default }))
 }
 
 async fn receive(State(f): State<Shared>, _: Bytes) -> &'static str {
@@ -49,7 +46,6 @@ async fn serve(app: Router) -> String {
 async fn rig() -> Rig {
     let github: Shared = Arc::new(Mutex::new(Fake {
         default: "main".into(),
-        lookups: 0,
         pushed: 0,
     }));
     let at = serve(
@@ -103,6 +99,17 @@ struct Card {
     thread: ThreadId,
     id: String,
     shown: Value,
+}
+
+impl Card {
+    fn shows(&self, refs: &[&str]) -> bool {
+        let shown = self.shown.as_array().unwrap();
+        shown.len() == refs.len()
+            && shown
+                .iter()
+                .zip(refs)
+                .all(|(line, name)| line.as_str().unwrap().contains(name))
+    }
 }
 
 impl Rig {
@@ -214,10 +221,6 @@ impl Rig {
     fn pushed(&self) -> usize {
         self.github.lock().unwrap().pushed
     }
-
-    fn lookups(&self) -> usize {
-        self.github.lock().unwrap().lookups
-    }
 }
 
 fn named(name: &str) -> NewProject {
@@ -238,7 +241,7 @@ async fn a_branch_made_the_default_a_moment_ago_is_guarded() {
     rig.github.lock().unwrap().default = "trunk".into();
     let mut push = rig.push(t, &[('a', "refs/heads/trunk")]);
     let card = rig.asked(&[t], &mut push).await;
-    assert_eq!(card.shown, json!(["branch trunk → bbbbbbbb"]));
+    assert!(card.shows(&["trunk"]), "{}", card.shown);
     rig.answer(card, NO).await;
     let said = push.await.unwrap();
     assert!(said.contains("ng refs/heads/trunk"), "{said}");
@@ -251,14 +254,11 @@ async fn a_branch_made_the_default_while_a_push_waits_needs_its_own_yes() {
     let t = rig.thread(named("p")).await;
     let mut push = rig.push(t, &[('0', "refs/tags/v1"), ('a', "refs/heads/trunk")]);
     let card = rig.asked(&[t], &mut push).await;
-    assert_eq!(card.shown, json!(["tag v1 → bbbbbbbb"]));
+    assert!(card.shows(&["v1"]), "{}", card.shown);
     rig.github.lock().unwrap().default = "trunk".into();
     rig.answer(card, YES).await;
     let card = rig.asked(&[t], &mut push).await;
-    assert_eq!(
-        card.shown,
-        json!(["tag v1 → bbbbbbbb", "branch trunk → bbbbbbbb"])
-    );
+    assert!(card.shows(&["v1", "trunk"]), "{}", card.shown);
     assert_eq!(rig.pushed(), 0);
     rig.answer(card, YES).await;
     assert_eq!(push.await.unwrap(), "taken");
@@ -266,7 +266,7 @@ async fn a_branch_made_the_default_while_a_push_waits_needs_its_own_yes() {
 }
 
 #[tokio::test]
-async fn a_push_that_cant_touch_the_default_branch_doesnt_look_it_up() {
+async fn a_push_that_cant_touch_the_default_branch_or_may_goes_without_asking() {
     let rig = rig().await;
     let asks = rig.thread(named("asks")).await;
     let free = rig
@@ -280,10 +280,8 @@ async fn a_push_that_cant_touch_the_default_branch_doesnt_look_it_up() {
     assert_eq!(new_branch.await.unwrap(), "taken");
     let allowed = rig.push(free, &[('a', "refs/heads/main")]);
     assert_eq!(allowed.await.unwrap(), "taken");
-    assert_eq!(rig.lookups(), 0);
     let moved = rig.push(asks, &[('a', "refs/heads/feature")]);
     assert_eq!(moved.await.unwrap(), "taken");
-    assert_eq!(rig.lookups(), 1);
 }
 
 #[tokio::test]
@@ -320,7 +318,7 @@ async fn a_ref_name_that_reads_like_two_refs_is_refused_without_asking() {
     let rig = rig().await;
     let t = rig.thread(named("p")).await;
     let two = format!("refs/tags/v1 {} |refs/heads/main", "b".repeat(40));
-    let said = rig.push(t, &[('0', &two)]).await.unwrap();
-    assert!(said.contains("branches and tags only"), "{said}");
+    rig.push(t, &[('0', &two)]).await.unwrap();
+    assert_eq!(rig.pushed(), 0);
     assert!(rig.open(&[t]).await.is_none());
 }

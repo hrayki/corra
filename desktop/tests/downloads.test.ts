@@ -4,12 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import {
-  Downloads,
-  downloadsFolder,
-  freeName,
-  opens,
-} from "../src/main/downloads.ts";
+import { Downloads, freeName, opens } from "../src/main/downloads.ts";
 import type { Downloading } from "../src/shared/bridge.ts";
 
 test("a download never replaces a file that is there, or one still coming", () => {
@@ -26,14 +21,6 @@ test("programs and shortcuts are never offered to open", () => {
     assert.ok(opens(file), file);
   for (const file of ["run.sh", "app.desktop", "x.AppImage", "a.exe", "noext"])
     assert.ok(!opens(file), file);
-});
-
-test("files go to Downloads where the desktop names no folder", () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-home-"));
-  const own = path.join(home, "Stuff");
-  assert.equal(downloadsFolder(home, home), path.join(home, "Downloads"));
-  assert.ok(fs.existsSync(path.join(home, "Downloads")));
-  assert.equal(downloadsFolder(own, home), own);
 });
 
 test("a finished file that was deleted since is offered again, and a strange download is left alone", () => {

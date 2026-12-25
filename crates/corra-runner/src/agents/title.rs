@@ -94,31 +94,21 @@ mod title_tests {
 
 #[cfg(test)]
 mod folder_tests {
-    use super::{Scratch, is_folder, under};
+    use super::{Scratch, under};
 
     #[test]
-    fn only_a_title_sessions_own_folder_counts_as_one() {
-        let made = Scratch::new().unwrap();
-        assert!(is_folder(&made.path().to_string_lossy()));
-        assert!(is_folder(&made.path().join("src").to_string_lossy()));
-        let tmp = std::env::temp_dir();
-        assert!(!is_folder(&tmp.join("corra-titles").to_string_lossy()));
-        assert!(!is_folder(
-            &tmp.join("work/corra-title-x").to_string_lossy()
-        ));
-        assert!(!is_folder("/home/me/corra-title-x"));
-    }
-
-    #[test]
-    fn a_title_folder_counts_when_the_agent_names_it_by_its_real_path() {
+    fn only_a_title_sessions_own_folder_counts_as_one_even_by_its_real_path() {
         let root = tempfile::tempdir().unwrap();
         let real = root.path().join("real");
-        std::fs::create_dir_all(real.join("corra-title-1")).unwrap();
+        std::fs::create_dir_all(real.join("corra-title-1/src")).unwrap();
         let link = root.path().join("tmp");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(under(&real.join("corra-title-1"), &link));
-        assert!(under(&link.join("corra-title-1"), &real));
-        assert!(!under(&real.join("other"), &link));
+        assert!(under(&link.join("corra-title-1/src"), &real));
+        for other in ["other", "corra-titles", "work/corra-title-x"] {
+            assert!(!under(&real.join(other), &link), "{other}");
+        }
+        assert!(!under(&root.path().join("corra-title-x"), &real));
     }
 
     #[test]

@@ -361,28 +361,7 @@ fn moving_a_synced_thread_into_a_copy_holding_it_sends_only_changed_fields() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
-    let existing = Thread {
-        id,
-        project: new_id(),
-        title: "Hub title".into(),
-        agent: AgentKind::Claude,
-        machine: Some(new_id()),
-        session_id: None,
-        cwd: "/work/offline".into(),
-        settings: AgentSettings::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: 1,
-        updated_at: 1,
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
+    let existing = thread(id, new_id(), new_id(), "Hub title");
     let copy = Copy::open(&data.join("copy.db")).unwrap();
     copy.seed_thread(&existing).unwrap();
     drop(copy);

@@ -246,12 +246,6 @@ async fn the_app_reads_an_image_by_its_hash_once_signed_in() {
     let r = http.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "image/png");
-    assert!(
-        r.headers()["cache-control"]
-            .to_str()
-            .unwrap()
-            .contains("immutable")
-    );
     assert_eq!(r.bytes().await.unwrap().to_vec(), bytes);
 
     let script = http

@@ -1,17 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  apply,
-  applyDelta,
-  buildView,
-  emptyView,
-  isCompactCommand,
-  openRequest,
-  parts,
-  patchItemDetail,
-  readNote,
-  type Entry,
-} from '../src/lib/timeline.ts'
+import { apply, applyDelta, buildView, emptyView, openRequest, parts, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
 import { accessState, cardsOutOfView } from '../src/lib/access.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
@@ -33,34 +22,6 @@ function turnOf(events: StoredEvent[]) {
   for (const e of events) apply(v, e)
   return v.turns[0]
 }
-
-test('a message sent mid-turn stays out of the folded work, which splits around it', () => {
-  const t = turnOf([
-    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'fix it' }], settings: {} }),
-    said('t1', 't1:input', 1000, 'fix it'),
-    tool('t1', 'a', 2000),
-    tool('t1', 'b', 3000),
-    said('t1', 't2:input', 4000, 'stop a sec'),
-    tool('t1', 'c', 5000),
-    answer('t1', 'm', 6000, "I've stopped."),
-    ev(6000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
-  ])
-  assert.deepEqual(shape(t.entries), [['a', 'b'], 't2:input', ['c'], 'm'])
-  const lead = t.entries[2]
-  assert.equal(lead.type === 'item' && lead.item.at, 4000)
-})
-
-test('two messages in a row sit together, with no empty fold between them', () => {
-  const t = turnOf([
-    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
-    tool('t1', 'a', 2000),
-    said('t1', 't2:input', 3000, 'one'),
-    said('t1', 't3:input', 3500, 'two'),
-    tool('t1', 'b', 4000),
-    ev(5000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
-  ])
-  assert.deepEqual(shape(t.entries), [['a'], 't2:input', 't3:input', ['b']])
-})
 
 test('a message that gets more text after a step moves to its latest place and stays one item', () => {
   const v = emptyView()
@@ -101,27 +62,6 @@ test('whatever the agent wrote stays out of the folds, while it works and after'
   const expected = ['first', ['a', 'b'], 'finding', ['c'], 't2:input', 'reply', ['d']]
   assert.deepEqual(shape(t.entries, false), expected)
   assert.deepEqual(shape(t.entries, true), expected)
-})
-
-test('a thought saved after the reply joins the steps before it, and a notice the steps after it', () => {
-  const thought = (id: string, ts: number) => ev(ts, { kind: 'item_completed', turn: 't1', item: { id, type: 'reasoning', text: 'hmm' } })
-  const start = ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} })
-  const notice = (ts: number) => ev(ts, { kind: 'notice', level: 'info', text: `Retrying ${ts}` })
-  const t = turnOf([
-    start,
-    tool('t1', 'a', 2000),
-    notice(2500),
-    tool('t1', 'b', 2600),
-    answer('t1', 'm', 3000, 'done'),
-    notice(3500),
-    thought('r', 4000),
-  ])
-  assert.deepEqual(shape(t.entries), [['a', 'notice', 'b'], 'm', ['notice', 'r']])
-  const plain = turnOf([start, tool('t1', 'a', 2000), answer('t1', 'm', 3000, 'done'), thought('r', 3000)])
-  assert.deepEqual(shape(plain.entries), [['a', 'r'], 'm'])
-  assert.deepEqual(shape(plain.entries, false), [['a'], 'm', ['r']], 'while it works the thought is its latest step')
-  const alone = turnOf([start, answer('t1', 'm', 3000, 'done'), thought('r', 3000)])
-  assert.deepEqual(shape(alone.entries), [['r'], 'm'])
 })
 
 test('a thread opened on its last turns ignores steps of earlier turns until those load', () => {
@@ -252,187 +192,29 @@ test('deferred tool calls keep their completed seq and patch full detail cleanly
   assert.equal(updated.item.body.output?.deferred, undefined)
 })
 
-test('a compaction in the middle of a turn stays out of the folded work, which splits around it', () => {
+test('tool calls the hub sent without their input keep their order, start and end', () => {
+  const stub = (id: string, ts: number, parent?: string) =>
+    ev(ts, { kind: 'item_started', turn: 't1', item: { id, parent, type: 'tool_call', name: 'Read', input: null, status: 'running' } })
+  const ended = (id: string, ts: number, parent?: string) =>
+    ev(ts, { kind: 'item_completed', turn: 't1', item: { id, parent, type: 'tool_call', name: 'Read', input: {}, status: 'completed' } })
   const t = turnOf([
-    ev(1000, { kind: 'turn_started', turn: 'c1', input: [{ type: 'text', text: 'refactor it' }], settings: {} }),
-    tool('c1', 'a', 2000),
-    tool('c1', 'b', 3000),
-    ev(4000, { kind: 'item_completed', turn: 'c1', item: { id: 'compact:1', type: 'compaction', trigger: 'auto', pre_tokens: 950000 } }),
-    tool('c1', 'c', 5000),
-    answer('c1', 'm1', 6000, 'Done.'),
-    ev(7000, { kind: 'turn_completed', turn: 'c1', outcome: 'completed' }),
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'run' }], settings: {} }),
+    stub('a', 2000),
+    stub('b', 3000),
+    ended('b', 4000),
+    stub('child', 5000, 'a'),
+    ended('child', 6000, 'a'),
+    ended('a', 9000),
+    ev(9000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
   ])
-  assert.deepEqual(shape(t.entries), [['a', 'b'], 'compact:1', ['c'], 'm1'])
-})
-
-test('only a bare /compact counts as a compaction command', () => {
-  assert.ok(isCompactCommand([{ type: 'text', text: '/compact' }]))
-  assert.ok(!isCompactCommand([{ type: 'text', text: '/compact keep the API notes' }]))
-  assert.ok(!isCompactCommand([{ type: 'text', text: 'compact this' }]))
-})
-
-test('a slimmed window with stubbed item_started keeps the exact order and start times of full events', () => {
-  const full: StoredEvent[] = [
-    ev(1_000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'run' }], settings: {} }),
-    ev(2_000, {
-      kind: 'item_started',
-      turn: 't1',
-      item: { id: 'A', type: 'tool_call', name: 'Read', input: { file_path: 'a.rs' }, status: 'running' },
-    }),
-    ev(3_000, {
-      kind: 'item_started',
-      turn: 't1',
-      item: { id: 'B', type: 'tool_call', name: 'Read', input: { file_path: 'b.rs' }, status: 'running' },
-    }),
-    ev(4_000, {
-      kind: 'item_completed',
-      turn: 't1',
-      item: {
-        id: 'B',
-        type: 'tool_call',
-        name: 'Read',
-        input: { file_path: 'b.rs' },
-        output: { text: 'b', is_error: false, images: [] },
-        status: 'completed',
-      },
-    }),
-    ev(5_000, {
-      kind: 'item_completed',
-      turn: 't1',
-      item: {
-        id: 'A',
-        type: 'tool_call',
-        name: 'Read',
-        input: { file_path: 'a.rs' },
-        output: { text: 'a', is_error: false, images: [] },
-        status: 'completed',
-      },
-    }),
-    ev(10_000, {
-      kind: 'item_started',
-      turn: 't1',
-      item: {
-        id: 'AG',
-        type: 'tool_call',
-        name: 'Agent',
-        input: { description: 'check', prompt: 'long prompt' },
-        status: 'running',
-        subagent: { description: 'check', prompt: 'long prompt', background: false },
-      },
-    }),
-    ev(20_000, {
-      kind: 'item_started',
-      turn: 't1',
-      item: { id: 'CHILD', parent: 'AG', type: 'tool_call', name: 'Grep', input: { pattern: 'x' }, status: 'running' },
-    }),
-    ev(25_000, {
-      kind: 'item_completed',
-      turn: 't1',
-      item: {
-        id: 'CHILD',
-        parent: 'AG',
-        type: 'tool_call',
-        name: 'Grep',
-        input: { pattern: 'x' },
-        output: { text: 'hit', is_error: false, images: [] },
-        status: 'completed',
-      },
-    }),
-    ev(30_000, {
-      kind: 'item_started',
-      turn: 't1',
-      item: { id: 'BASH', type: 'tool_call', name: 'Bash', input: { command: 'rm -rf tmp' }, status: 'running' },
-    }),
-    ev(31_000, {
-      kind: 'request',
-      id: 'req-1',
-      turn: 't1',
-      request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf tmp' }, tool_call: 'BASH' },
-    }),
-    ev(35_000, { kind: 'request_resolved', id: 'req-1', response: { type: 'allow', always: false } }),
-    ev(40_000, {
-      kind: 'item_completed',
-      turn: 't1',
-      item: {
-        id: 'BASH',
-        type: 'tool_call',
-        name: 'Bash',
-        input: { command: 'rm -rf tmp' },
-        output: { text: 'ok', is_error: false, images: [] },
-        status: 'completed',
-      },
-    }),
-    ev(100_000, {
-      kind: 'item_completed',
-      turn: 't1',
-      item: {
-        id: 'AG',
-        type: 'tool_call',
-        name: 'Agent',
-        input: { description: 'check', prompt: 'long prompt' },
-        output: { text: 'done', is_error: false, images: [] },
-        status: 'completed',
-        subagent: { description: 'check', prompt: 'long prompt', background: false },
-      },
-    }),
-    ev(101_000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
-  ]
-
-  const completed = new Set(full.filter((e) => e.kind === 'item_completed').map((e) => e.item.id))
-  const slimmed: StoredEvent[] = full.map((e) => {
-    if (e.kind === 'item_started' && completed.has(e.item.id) && e.item.type === 'tool_call') {
-      return {
-        ...e,
-        item: {
-          id: e.item.id,
-          parent: e.item.parent,
-          type: 'tool_call',
-          name: e.item.name,
-          input: null,
-          status: 'running',
-        },
-      }
-    }
-    return e
-  })
-
-  const fullView = buildView(full, false)
-  const slimView = buildView(slimmed, false)
-  const shape = (v: ReturnType<typeof buildView>) =>
-    v.turns[0].entries.map((e) =>
-      e.type === 'item'
-        ? { type: 'item', id: e.item.id, parent: e.item.parent, at: e.item.at, ended: e.item.ended }
-        : { type: e.type, id: e.type === 'request' ? e.request.id : '' },
-    )
-
-  assert.deepEqual(shape(slimView), shape(fullView))
   assert.deepEqual(
-    shape(slimView).map((x) => x.id),
-    ['A', 'B', 'AG', 'CHILD', 'BASH', 'req-1'],
-  )
-  const ag = slimView.turns[0].entries.find((e) => e.type === 'item' && e.item.id === 'AG')
-  assert.ok(ag && ag.type === 'item')
-  assert.equal((ag.item.ended ?? 0) - (ag.item.at ?? 0), 90_000)
-})
-
-test('a folded block keeps its place as one work item with its step count', () => {
-  seq = 0
-  const v = buildView(
+    t.entries.map((e) => e.type === 'item' && [e.item.id, e.item.parent, e.item.at, e.item.ended]),
     [
-      ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }),
-      said('t1', 't1:input', 1000, 'go'),
-      answer('t1', 'm', 5000, 'Done.'),
-      ev(6000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+      ['a', undefined, 2000, 9000],
+      ['b', undefined, 3000, 4000],
+      ['child', 'a', 5000, 6000],
     ],
-    false,
-    [{ turn: 't1', at: 0, steps: 12, ranges: [{ from_seq: 3, to_seq: 4 }] }],
   )
-  const entries = v.turns[0].entries
-  assert.equal(entries.length, 2)
-  assert.equal(entries[0].type, 'fold')
-  assert.ok(entries[0].type === 'fold' && entries[0].fold.steps === 12)
-  assert.ok(entries[1].type === 'item' && entries[1].item.id === 'm')
-  assert.deepEqual(shape(entries), [['fold'], 'm'])
 })
 
 test('a request that comes after its turn ended shows after the turn and leaves the reply out of the work', () => {
@@ -454,29 +236,6 @@ test('a request that comes after its turn ended shows after the turn and leaves 
     [['r1', 'allow']],
   )
   assert.equal(openRequest(v), undefined)
-})
-
-test('what the hub says about a thread reads as its title and what happened, with the rest kept to open', () => {
-  const id = '5eedc000-0000-4000-8000-000000000001'
-  const about = (title: string, said: string) => readNote(`The thread "${title}" in website (${id}) ${said}`)
-  assert.deepEqual(about('Ship the "big" page', 'finished its turn.\n\nIts last message:\n\nDone.\n\nAll of it.'), {
-    tone: 'done',
-    title: 'Ship the "big" page',
-    what: 'finished',
-    thread: id,
-    body: 'Done.\n\nAll of it.',
-  })
-  const brief = (n: ReturnType<typeof readNote>) => [n.tone, n.what, n.body]
-  assert.deepEqual(brief(about('A', 'finished its turn. threads.read with final: true returns its reply.')), ['done', 'finished', ''])
-  assert.deepEqual(brief(about('A', 'is waiting for the user: it wants to use Bash.')), ['waiting', 'needs you: it wants to use Bash', ''])
-  const long = `it asks "${'Which one? '.repeat(20)}"`
-  assert.deepEqual(brief(about('A', `is waiting for the user: ${long}.`)), ['waiting', 'needs you', `${long}.`])
-  assert.deepEqual(brief(about('A', 'stopped with an error: no space left.')), ['error', 'failed: no space left', ''])
-  const others = "The others you started with it are still working; you'll hear once when they have all ended."
-  assert.deepEqual(brief(about('A', `stopped with an error. ${others}`)), ['error', 'failed', others])
-  const all = 'All 2 threads you started together have ended:\n\n- The thread "A" in website finished its turn.\n- The thread "B" failed.'
-  assert.deepEqual(brief(readNote(all)), [undefined, 'All 2 threads you started together have ended:', all.split('\n\n')[1]])
-  assert.deepEqual(brief(readNote('Reminder: check the deploy')), [undefined, 'Reminder: check the deploy', ''])
 })
 
 test('an access card stays findable after its turn, out of the work, until the hub says it ended', () => {

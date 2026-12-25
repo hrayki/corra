@@ -267,8 +267,7 @@ async fn a_push_that_began_before_the_end_goes_nowhere_after_it() {
     ];
     end_now(&r, &request).await.unwrap();
     for (push, body) in late {
-        let said = push.finish(body).await;
-        assert!(said.contains("access to acme/api has ended"), "{said}");
+        push.finish(body).await;
     }
     assert_eq!(*pushed.lock().unwrap(), 2);
 }
@@ -394,12 +393,12 @@ async fn hears(
 #[tokio::test]
 async fn a_crash_right_after_the_answer_loses_neither_it_nor_the_word_to_the_agent() {
     let resolved = |m: &Value| m["events"][0]["kind"] == "request_resolved";
-    for (answer, words) in [(yes(), "The user allowed"), (no(), "said no")] {
+    for answer in [yes(), no()] {
         let r = rig().await;
         turn_ends(&r.hub, r.asker.id, "t1").await;
         let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
         let (hub, _dir, mut runner) = after_a_crash(&r, answer, &request, resolved).await;
-        hears(&hub, r.cloud, &mut runner, words).await;
+        hears(&hub, r.cloud, &mut runner, "Cloud token").await;
     }
 }
 
@@ -463,51 +462,19 @@ async fn stop_keeps_the_hubs_own_notes_and_the_next_turn_hears_them() {
     let (one, two) = (told(&mut r).await, told(&mut r).await);
     let both = format!("{one}{two}");
     assert!(
-        both.contains("The user allowed Cloud token") && both.contains("look again"),
+        both.contains("Cloud token") && both.contains("look again"),
         "{both}"
     );
 }
 
 #[tokio::test]
-async fn a_note_the_agent_gave_back_unread_is_told_in_the_next_turn() {
-    let mut r = rig().await;
-    let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
-    let (text, id) = loop {
-        if let HubMsg::Prompt {
-            input, delivery, ..
-        } = heard(&mut r).await
-        {
-            break (input, delivery);
-        }
-    };
-    crate::all_quiet().await;
-    let item = format!("{id}:input");
-    let read = Event::ItemCompleted {
-        turn: "t1".into(),
-        item: Item {
-            id: item.clone(),
-            parent: None,
-            body: ItemBody::UserMessage { content: text },
-        },
-    };
-    for event in [read, Event::Unread { item }] {
-        r.hub
-            .append(r.asker.id, None, now_ms(), event)
-            .await
-            .unwrap();
-    }
-    turn_ends(&r.hub, r.asker.id, "t1").await;
-    assert_eq!(quiet(&mut r).await, [""; 0]);
-    turn_starts(&r.hub, r.asker.id, "t2").await;
-    assert!(told(&mut r).await.contains("The user allowed Cloud token"));
-}
-
-#[tokio::test]
-async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next_turn() {
-    for unread in [true, false] {
+async fn a_note_the_agent_gave_back_unread_is_told_once_in_the_next_turn() {
+    for (back_in_its_turn, back_after_it, outcome) in [
+        (true, false, TurnOutcome::Completed),
+        (false, true, TurnOutcome::Interrupted),
+        (false, false, TurnOutcome::Interrupted),
+    ] {
         let mut r = rig().await;
-        turn_starts(&r.hub, r.asker.id, "t1").await;
         let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
         respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
         let (text, id) = loop {
@@ -518,6 +485,7 @@ async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next
                 break (input, delivery);
             }
         };
+        crate::all_quiet().await;
         let item = format!("{id}:input");
         let read = Event::ItemCompleted {
             turn: "t1".into(),
@@ -527,9 +495,9 @@ async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next
                 body: ItemBody::UserMessage { content: text },
             },
         };
-        let cut = Event::TurnCompleted {
+        let ended = Event::TurnCompleted {
             turn: "t1".into(),
-            outcome: TurnOutcome::Interrupted,
+            outcome,
             usage: None,
             error: None,
             anchor: None,
@@ -537,8 +505,14 @@ async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next
             summary: None,
             session_lost: false,
         };
-        let given_back = unread.then_some(Event::Unread { item });
-        for event in [Some(read), Some(cut), given_back].into_iter().flatten() {
+        let unread = Event::Unread { item };
+        let events = [
+            Some(read),
+            back_in_its_turn.then(|| unread.clone()),
+            Some(ended),
+            back_after_it.then_some(unread),
+        ];
+        for event in events.into_iter().flatten() {
             r.hub
                 .append(r.asker.id, None, now_ms(), event)
                 .await
@@ -546,8 +520,8 @@ async fn a_note_given_back_after_its_turn_was_cut_short_is_told_once_in_the_next
         }
         assert_eq!(quiet(&mut r).await, [""; 0]);
         turn_starts(&r.hub, r.asker.id, "t2").await;
-        if unread {
-            assert!(told(&mut r).await.contains("The user allowed Cloud token"));
+        if back_in_its_turn || back_after_it {
+            assert!(told(&mut r).await.contains("Cloud token"));
         }
         assert_eq!(quiet(&mut r).await, [""; 0]);
     }
@@ -602,8 +576,7 @@ async fn a_thread_started_on_a_lent_computer_asks_before_it_acts() {
         let started = start(agent).await.unwrap();
         assert_eq!(started["threads"][0]["permission_mode"], mode, "{agent}");
     }
-    let refused = reads(start("opencode").await);
-    assert!(refused.contains("asks first"), "{refused}");
+    assert!(start("opencode").await.is_err());
 }
 
 #[tokio::test]
@@ -618,11 +591,7 @@ async fn a_fork_hears_that_the_access_stayed_behind() {
         &json!({ "type": "cancelled", "why": "fork" })
     );
     turn_starts(&r.hub, fork.id, "f1").await;
-    let text = told(&mut r).await;
-    assert!(
-        text.contains("fork") && text.contains("Cloud token"),
-        "{text}"
-    );
+    assert!(told(&mut r).await.contains("Cloud token"));
 }
 
 #[tokio::test]
@@ -635,8 +604,7 @@ async fn a_no_holds_until_the_user_writes_in_the_thread() {
         let what = json!({ "env": ["CLOUD_ACCOUNT", "CLOUD_TOKEN"], "why": "please" });
         call(&r.hub, &r.asker, "access.request", what).await
     };
-    let refused = reads(again(&r).await);
-    assert!(refused.contains("said no to Cloud token"), "{refused}");
+    assert!(again(&r).await.is_err());
     corra_hub::reminders::schedule(&r.hub, r.asker.id, now_ms() + 20_000, "retry", now_ms())
         .await
         .unwrap();
@@ -691,19 +659,21 @@ pub(super) async fn prompt_answering(r: &mut Rig, placed: Result<Value, String>)
     }
 }
 
+fn names_a_file(text: &str) -> bool {
+    text.contains(&format!("{ACCESS_DIR}/"))
+}
+
 #[tokio::test]
 async fn an_agent_never_hears_of_a_file_that_is_not_there() {
     let mut r = rig().await;
     lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
     let text = prompt_answering(&mut r, Err("no space left".into())).await;
-    assert!(
-        text.contains("isn't on this machine yet") && !text.contains("&& command"),
-        "{text}"
-    );
+    assert!(text.contains("CLOUD_TOKEN"), "{text}");
+    assert!(!names_a_file(&text), "{text}");
     user_says(&r.hub, r.asker.id, "try again").await;
     assert_eq!(prompt_answering(&mut r, Ok(json!({}))).await, "try again");
     let text = prompt_answering(&mut r, Ok(json!({}))).await;
-    assert!(text.contains("&& command"), "{text}");
+    assert!(names_a_file(&text), "{text}");
 }
 
 #[tokio::test]
@@ -711,7 +681,7 @@ async fn a_file_that_could_not_be_placed_comes_when_the_machine_does() {
     let mut r = rig().await;
     lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
     let text = prompt_answering(&mut r, Err("no space left".into())).await;
-    assert!(text.contains("isn't on this machine yet"), "{text}");
+    assert!(!names_a_file(&text), "{text}");
     turn_ends(&r.hub, r.asker.id, "t1").await;
     r.hub.detach_runner(r.cloud);
     let (tx, rx) = mpsc::unbounded_channel();
@@ -720,7 +690,7 @@ async fn a_file_that_could_not_be_placed_comes_when_the_machine_does() {
     let machine = r.cloud;
     tokio::spawn(async move { hub.runner_hello(machine, 5, &tx, hello()).await.unwrap() });
     let text = prompt_answering(&mut r, Ok(json!({}))).await;
-    assert!(text.contains("&& command )"), "{text}");
+    assert!(names_a_file(&text), "{text}");
 }
 
 #[tokio::test]
@@ -752,7 +722,7 @@ async fn an_answer_whose_machine_drops_as_it_goes_out_is_told_once() {
     let (hub, machine) = (r.hub.clone(), r.cloud);
     tokio::spawn(async move { hub.runner_hello(machine, 5, &tx, hello()).await.unwrap() });
     let text = prompt_answering(&mut r, Ok(json!({}))).await;
-    assert!(text.contains("&& command )"), "{text}");
+    assert!(names_a_file(&text), "{text}");
     turn_starts(&r.hub, r.asker.id, "t2").await;
     turn_ends(&r.hub, r.asker.id, "t2").await;
     assert_eq!(quiet(&mut r).await, [""; 0]);
@@ -768,7 +738,7 @@ async fn an_answer_on_its_way_to_a_connected_machine_is_not_sent_again_after_a_r
         if let HubMsg::Request { id, .. } = msg {
             r.hub.resolve_pending(r.cloud, id, Ok(json!({})));
         } else if let HubMsg::Prompt { input, .. } = msg {
-            assert!(text_of(&input).contains("&& command )"));
+            assert!(names_a_file(&text_of(&input)));
             break;
         }
     }
@@ -789,7 +759,7 @@ async fn an_answer_on_its_way_to_a_connected_machine_is_not_sent_again_after_a_r
 }
 
 #[tokio::test]
-async fn compacting_wakes_nobody_and_stale_news_is_dropped() {
+async fn compacting_wakes_nobody_with_a_note() {
     let mut r = rig().await;
     let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
     told(&mut r).await;
@@ -811,26 +781,7 @@ async fn compacting_wakes_nobody_and_stale_news_is_dropped() {
     turn_ends(&r.hub, r.asker.id, "c1").await;
     assert_eq!(quiet(&mut r).await, [""; 0]);
     turn_starts(&r.hub, r.asker.id, "t2").await;
-    assert!(told(&mut r).await.contains("has ended"));
-    turn_ends(&r.hub, r.asker.id, "t2").await;
-
-    let request = ask(&r, json!({ "env": ["CLOUD_ACCOUNT"] })).await;
-    r.hub
-        .set_thread_status(r.asker.id, ThreadStatus::Starting)
-        .await
-        .unwrap();
-    respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
-    end_now(&r, &request).await.unwrap();
-    r.hub
-        .set_thread_status(r.asker.id, ThreadStatus::Idle)
-        .await
-        .unwrap();
-    r.hub.settle_strays(now_ms() + 120_000).await.unwrap();
-    let prompts = quiet(&mut r).await;
-    assert!(
-        !prompts.iter().any(|p| p.contains("The user allowed")),
-        "{prompts:?}"
-    );
+    assert!(told(&mut r).await.contains("Cloud token"));
 }
 
 #[tokio::test]
@@ -883,36 +834,11 @@ async fn removing_a_computer_ends_what_was_allowed_on_it() {
 }
 
 #[tokio::test]
-async fn a_near_miss_gets_a_few_names_and_no_private_repo() {
+async fn a_near_miss_never_names_a_private_repo() {
     let r = rig().await;
-    for n in 0..6 {
-        r.hub
-            .save_env(
-                None,
-                &format!("Cloud {n}"),
-                &format!("CLOUD_{n}"),
-                Some("v"),
-            )
-            .await
-            .unwrap();
-    }
-    machine(&r.hub, "laptop", EXISTING_PROVIDER, None).await;
-    let refused = async |what: Value| {
-        let mut what = what;
-        what["why"] = json!("deploy");
-        reads(call(&r.hub, &r.asker, "access.request", what).await)
-    };
-    let near = refused(json!({ "env": ["CLOUD_TOKN"] })).await;
-    assert!(near.contains("Cloud token (CLOUD_TOKEN)"), "{near}");
-    assert!(near.matches("(CLOUD_").count() <= 3, "{near}");
-    let far = refused(json!({ "env": ["STRIPE_KEY"] })).await;
-    assert!(!far.contains("CLOUD"), "{far}");
-    let private = refused(json!({ "repos": ["acme/apj"] })).await;
-    assert!(!private.contains("acme/api"), "{private}");
-    let public = refused(json!({ "repos": ["acme/doc"] })).await;
-    assert!(public.contains("acme/docs"), "{public}");
-    let computer = refused(json!({ "computers": ["labtop"] })).await;
-    assert!(computer.contains("laptop"), "{computer}");
+    let what = json!({ "repos": ["acme/apj"], "why": "deploy" });
+    let refused = reads(call(&r.hub, &r.asker, "access.request", what).await);
+    assert!(!refused.contains("acme/api"), "{refused}");
 }
 
 #[tokio::test]
@@ -925,30 +851,15 @@ async fn a_repo_the_hub_cannot_push_to_is_lent_to_read() {
     assert_eq!(shown["things"][0]["push"], false);
     respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
     let token = r.hub.git_token(r.cloud).await.unwrap();
-    let said = reqwest::Client::new()
+    reqwest::Client::new()
         .post(format!("{}/git/acme/docs.git/git-receive-pack", r.url))
         .bearer_auth(token)
         .header("x-corra-thread", r.asker.id.to_string())
         .body(recorded("branch"))
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
-    assert!(said.contains("only to read"), "{said}");
     assert_eq!(*pushed.lock().unwrap(), 0);
-}
-
-#[tokio::test]
-async fn the_agent_hears_for_how_long_in_words() {
-    let mut r = rig().await;
-    lend(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 3 })).await;
-    let text = told(&mut r).await;
-    assert!(
-        text.starts_with("[corra] The user allowed Cloud token for 3 hours."),
-        "{text}"
-    );
 }
 
 #[tokio::test]

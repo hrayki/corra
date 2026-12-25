@@ -2,7 +2,6 @@ import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ProjectPage } from '../../src/ui/ProjectPage'
-import { syncDeviceToken } from '../../src/lib/auth'
 import { setState } from '../../src/lib/state'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
@@ -49,7 +48,6 @@ setState({
 })
 
 window.setHubConnection = (open: boolean) => setState({ conn: open ? 'open' : 'closed' })
-window.syncAuth = syncDeviceToken
 
 render(
   () => (

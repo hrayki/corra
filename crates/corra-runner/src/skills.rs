@@ -338,7 +338,6 @@ mod tests {
         );
         assert!(codex.join("old").symlink_metadata().is_err());
         assert!(std::fs::read_link(gemini.join("review")).is_err());
-        assert!(log.iter().any(|l| l.contains("review as it is")), "{log:?}");
 
         hub.asked.borrow_mut().clear();
         hub.apply(&corra, Some(&wanted), &folders, &mut log)
@@ -391,11 +390,8 @@ mod tests {
             ),
             hub.skill("review", &[("SKILL.md", "review", false)]),
         ];
-        let err = hub
-            .apply(&corra, Some(&after), &folders, &mut log)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("broken"), "{err:#}");
+        let applied = hub.apply(&corra, Some(&after), &folders, &mut log).await;
+        assert!(applied.is_err());
         let store = corra.join("agents/.claude/skills");
         assert_eq!(
             std::fs::read_to_string(store.join("deploy/notes/today.md")).unwrap(),

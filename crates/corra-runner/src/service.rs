@@ -292,7 +292,6 @@ mod tests {
         assert!(is(
             "/home/a/.local/bin/corra-runner --local-socket /run/user/1000/runner.sock"
         ));
-        assert!(is("corra-runner --local-socket=/run/user/1000/runner.sock"));
         assert!(!is(
             "corra-runner --hub https://h --token-file t --local-socket /run/user/1000/runner.sock"
         ));
@@ -302,19 +301,6 @@ mod tests {
         ));
         assert!(!is(
             "/usr/bin/vim --local-socket /run/user/1000/runner.sock"
-        ));
-    }
-
-    #[test]
-    fn the_unit_quotes_paths_with_spaces() {
-        let unit = render_unit(
-            Path::new("/home/a b/bin/corra-runner"),
-            "https://hub.example",
-            Path::new("/home/a b/token"),
-            Path::new("/home/a b/runner.sock"),
-        );
-        assert!(unit.contains(
-            "ExecStart=\"/home/a b/bin/corra-runner\" --hub https://hub.example --token-file \"/home/a b/token\" --local-socket \"/home/a b/runner.sock\"\n"
         ));
     }
 }

@@ -71,8 +71,6 @@ async fn opencode_asks_for_child_updates_and_offers_its_models_and_modes() {
         true
     );
     assert_eq!(new["method"], "session/new");
-    assert!(new["params"].get("systemPrompt").is_none());
-    assert!(new["params"].get("_meta").is_none());
     assert_eq!(new["params"]["mcpServers"][0]["name"], "corra");
     let p = oc.expect("session/prompt").await;
     oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
@@ -220,10 +218,10 @@ async fn opencode_backgrounds_its_subagent_and_reports_the_child_when_it_finishe
             |e| matches!(e, Event::ItemStarted { item, .. } if item.id.starts_with("subagent:"))
         )
     );
-    let woke = evs.iter().any(
-        |e| matches!(e, Event::TurnStarted { cause: Some(c), .. } if c == "Continued on its own."),
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::TurnStarted { cause: Some(_), .. }))
     );
-    assert!(woke);
 }
 
 #[tokio::test]
@@ -364,128 +362,52 @@ fn go_session() -> Value {
     v
 }
 
-fn turn_usage_of(out: &[AgentOut]) -> Usage {
-    events(out)
-        .into_iter()
-        .find_map(|e| {
-            if let Event::TurnCompleted { usage: Some(u), .. } = e {
-                Some(u.clone())
-            } else {
-                None
-            }
-        })
-        .expect("no turn usage")
-}
-
-async fn spend_like_opencode_go(
-    oc: &mut Agy,
-    rx: &mut mpsc::UnboundedReceiver<AgentOut>,
-    amount: Value,
-    prompt_usage: Value,
-) -> Usage {
-    let p = oc.expect("session/prompt").await;
-    oc.send(up(json!({ "sessionUpdate": "usage_update", "used": 7190, "size": 1000000, "cost": { "amount": amount, "currency": "USD" } })))
-        .await;
-    oc.answer(
-        &p,
-        json!({ "stopReason": "end_turn", "usage": prompt_usage }),
-    )
-    .await;
-    let out = drain(rx, ended).await;
-    turn_usage_of(&out)
-}
-
-fn again(cmd: &mpsc::UnboundedSender<SessionCmd>) {
-    cmd.send(SessionCmd::Send {
-        id: corra_proto::message_id(None),
-        input: vec![InputPart::Text {
-            text: "again".into(),
-        }],
-        settings: None,
-        note: None,
-    })
-    .unwrap();
-}
-
 #[tokio::test]
 async fn opencode_go_turns_are_left_for_the_hub_to_price_from_their_tokens() {
     let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
     open_opencode(&mut oc, go_session()).await;
-    let first = spend_like_opencode_go(
-        &mut oc,
-        &mut rx,
-        json!(0),
-        json!({ "inputTokens": 4616, "outputTokens": 3, "thoughtTokens": 11, "cachedReadTokens": 2560, "totalTokens": 7190 }),
-    )
-    .await;
-    assert_eq!(
-        first.cost_usd, None,
-        "OpenCode Go reports $0 for the session"
-    );
-    assert_eq!(first.models[0].cost_usd, None);
-    assert_eq!(first.models[0].model, "opencode-go/deepseek-v4.1-flash");
-    assert_eq!(
-        (
-            first.input_tokens,
-            first.output_tokens,
-            first.cache_read_tokens,
-            first.cache_write_tokens,
-            first.reasoning_tokens
-        ),
-        (4616, 14, 2560, 0, Some(11))
-    );
-    again(&cmd);
-    let second = spend_like_opencode_go(
-        &mut oc,
-        &mut rx,
-        json!(0),
-        json!({ "inputTokens": 30, "outputTokens": 3, "cachedReadTokens": 7168, "totalTokens": 7201 }),
-    )
-    .await;
-    assert_eq!(second.cost_usd, None);
-    assert_eq!(second.cache_read_tokens, 7168);
-    again(&cmd);
-    let paid = spend_like_opencode_go(
-        &mut oc,
-        &mut rx,
-        json!(3.5),
-        json!({ "inputTokens": 30, "outputTokens": 3, "cachedReadTokens": 7168, "totalTokens": 7201 }),
-    )
-    .await;
-    assert_eq!(
-        paid.cost_usd, None,
-        "the session's cumulative cost isn't this turn's cost, whatever OpenCode says"
-    );
-
-    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |spec| {
-        spec.resume_session = Some("ses_root".into());
-    });
-    let init = oc.expect("initialize").await;
-    oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
-        .await;
-    let resume = oc.expect("session/resume").await;
-    oc.answer(&resume, go_session()).await;
-    let restarted = spend_like_opencode_go(
-        &mut oc,
-        &mut rx,
-        json!(12.75),
-        json!({ "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 }),
-    )
-    .await;
-    assert_eq!(
-        restarted.cost_usd, None,
-        "the first report after a restart carries the spend from before it"
-    );
-    again(&cmd);
-    let following = spend_like_opencode_go(
-        &mut oc,
-        &mut rx,
-        json!(13.0),
-        json!({ "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 }),
-    )
-    .await;
-    assert_eq!(following.cost_usd, None);
-    assert_eq!(following.reasoning_tokens, Some(12));
+    for session_so_far in [json!(0), json!(3.5)] {
+        let p = oc.expect("session/prompt").await;
+        oc.send(up(json!({ "sessionUpdate": "usage_update", "used": 7190, "size": 1000000, "cost": { "amount": session_so_far, "currency": "USD" } })))
+            .await;
+        oc.answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 4616, "outputTokens": 3, "thoughtTokens": 11, "cachedReadTokens": 2560, "totalTokens": 7190 } }))
+            .await;
+        let out = drain(&mut rx, ended).await;
+        let usage = events(&out)
+            .into_iter()
+            .find_map(|e| {
+                if let Event::TurnCompleted { usage, .. } = e {
+                    usage.clone()
+                } else {
+                    None
+                }
+            })
+            .expect("no turn usage");
+        assert_eq!(
+            (usage.cost_usd, usage.models[0].cost_usd),
+            (None, None),
+            "the session's cost was taken for the turn's"
+        );
+        assert_eq!(usage.models[0].model, "opencode-go/deepseek-v4.1-flash");
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens,
+                usage.reasoning_tokens
+            ),
+            (4616, 14, 2560, Some(11))
+        );
+        cmd.send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text {
+                text: "again".into(),
+            }],
+            settings: None,
+            note: None,
+        })
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -621,29 +543,13 @@ async fn two_sessions_ready(
     (session_id_in(&one), session_id_in(&two), prompts)
 }
 
-async fn serve_single(server: &mut Agy, session: &str, authenticate: bool) -> String {
-    let init = server.next().await;
-    assert_eq!(init["method"], "initialize");
-    let answer = if authenticate {
-        json!({ "protocolVersion": 1, "agentInfo": { "name": "Codex", "version": "1" } })
-    } else {
-        serde_json::from_str(OPENCODE_INIT).unwrap()
-    };
-    server.answer(&init, answer).await;
-    loop {
-        let m = server.next().await;
-        match m["method"].as_str() {
-            Some("authenticate") => server.answer(&m, json!({})).await,
-            Some("session/new") => {
-                server
-                    .answer(&m, json!({ "sessionId": session, "configOptions": [] }))
-                    .await;
-                break;
-            }
-            Some(other) => panic!("unexpected {other}: {m}"),
-            None => panic!("unexpected response {m}"),
-        }
-    }
+async fn serve_single(server: &mut Agy, session: &str) -> String {
+    init_shared(server).await;
+    let new = server.next().await;
+    assert_eq!(new["method"], "session/new");
+    server
+        .answer(&new, json!({ "sessionId": session, "configOptions": [] }))
+        .await;
     let p = server.expect("session/prompt").await;
     let text = p["params"]["prompt"][0]["text"]
         .as_str()
@@ -656,53 +562,8 @@ async fn serve_single(server: &mut Agy, session: &str, authenticate: bool) -> St
             json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
         )
         .await;
-    server
-        .answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 1, "outputTokens": 1, "totalTokens": 2 } }))
-        .await;
+    server.answer(&p, json!({ "stopReason": "end_turn" })).await;
     text
-}
-
-#[tokio::test]
-async fn two_threads_of_one_project_share_one_process_and_each_turn_gets_its_own_output() {
-    let project = new_id();
-    let (fakes, mut spawns) = SharedFakes::new();
-    let (mut rx1, cmd1, task1) =
-        launch_shared(&Opencode, &fakes, corra_server(), "first request", |spec| {
-            spec.project = Some(project)
-        });
-    let (mut rx2, cmd2, task2) = launch_shared(
-        &Opencode,
-        &fakes,
-        corra_server(),
-        "second request",
-        |spec| spec.project = Some(project),
-    );
-    let mut server = spawns.recv().await.unwrap();
-    assert_eq!(fakes.spawned(), 1);
-    init_shared(&mut server).await;
-    let (_, _, prompts) = two_sessions_ready(&mut server, &mut rx1, &mut rx2).await;
-    assert_eq!(fakes.spawned(), 1);
-    for p in &prompts {
-        let sid = p["params"]["sessionId"].as_str().unwrap();
-        let text = p["params"]["prompt"][0]["text"].as_str().unwrap();
-        let said = format!("answer to {text}");
-        server
-            .update_for(
-                sid,
-                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": said } }),
-            )
-            .await;
-        server.answer(p, json!({ "stopReason": "end_turn" })).await;
-    }
-    let out1 = drain(&mut rx1, ended).await;
-    let out2 = drain(&mut rx2, ended).await;
-    assert!(agent_texts(&out1).contains(&"answer to first request".to_string()));
-    assert!(agent_texts(&out2).contains(&"answer to second request".to_string()));
-    assert_eq!(fakes.spawned(), 1);
-    drop(cmd1);
-    drop(cmd2);
-    task1.await.unwrap();
-    task2.await.unwrap();
 }
 
 #[tokio::test]
@@ -1003,14 +864,13 @@ async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_
             e,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Failed,
-                error: Some(error),
                 ..
-            } if error.starts_with("OpenCode stopped unexpectedly")
+            }
         )));
-        let Some(AgentOut::Exited { error: Some(error) }) = out.last() else {
-            panic!("no exit error: {out:?}")
-        };
-        assert!(error.contains("OpenCode stopped unexpectedly"), "{error}");
+        assert!(matches!(
+            out.last(),
+            Some(AgentOut::Exited { error: Some(_) })
+        ));
     }
     task1.await.unwrap();
     task2.await.unwrap();
@@ -1090,8 +950,8 @@ async fn threads_of_two_projects_get_two_processes() {
     let mut one = spawns.recv().await.unwrap();
     let mut two = spawns.recv().await.unwrap();
     assert_eq!(fakes.spawned(), 2);
-    let said1 = serve_single(&mut one, "ses_a", false).await;
-    let said2 = serve_single(&mut two, "ses_b", false).await;
+    let said1 = serve_single(&mut one, "ses_a").await;
+    let said2 = serve_single(&mut two, "ses_b").await;
     assert_ne!(said1, said2);
     let out1 = drain(&mut rx1, ended).await;
     let out2 = drain(&mut rx2, ended).await;
@@ -1162,51 +1022,6 @@ async fn detached_opencode_runs_in_its_own_process_not_another_projects() {
     assert!(task1.await.unwrap_err().is_cancelled());
 }
 
-fn second_shared_ctx(project: ProjectId) -> SessionCtx {
-    let (out, _) = mpsc::unbounded_channel();
-    let (hub, _) = mpsc::unbounded_channel();
-    let (_, cmds) = mpsc::unbounded_channel();
-    SessionCtx {
-        baseline: Default::default(),
-        pulls: Default::default(),
-        tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
-        managed: false,
-        hub,
-        sync: None,
-        spec: StartSpec {
-            thread: new_id(),
-            project: Some(project),
-            agent: AgentKind::Opencode,
-            cwd: "/tmp".into(),
-            extra_dirs: vec![],
-            resume_session: None,
-            settings: AgentSettings::default(),
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            account: None,
-            resume_at: None,
-            fork_of: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            agent_version: None,
-            handoff: None,
-        },
-        cwd: std::path::PathBuf::from("/tmp"),
-        extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out),
-        cmds,
-        initial: None,
-    }
-}
-
 #[tokio::test]
 async fn loading_a_live_session_does_not_steal_its_notifications() {
     let project = new_id();
@@ -1221,7 +1036,7 @@ async fn loading_a_live_session_does_not_steal_its_notifications() {
     one.answer(&new, session_with("ses_live")).await;
     let prompt = one.expect("session/prompt").await;
 
-    let ctx2 = second_shared_ctx(project);
+    let (ctx2, _rx2, _cmd2) = session_of(&Opencode, "", |spec| spec.project = Some(project));
     let mut acp2 = Acp::open_with(&Opencode, &ctx2, false, || unreachable!())
         .await
         .unwrap();

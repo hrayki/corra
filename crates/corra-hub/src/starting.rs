@@ -182,11 +182,11 @@ mod tests {
             (step, count)
         };
         let (_, before) = health().await;
-        starting.phase("opening the database");
+        starting.phase("reading");
         let mut migrating = starting.ticker();
         migrating();
         let (step, after) = health().await;
-        assert_eq!(step, "opening the database");
+        assert_eq!(step, "reading");
         assert_eq!(after, before + 2);
         let app = reqwest::get(format!("http://{addr}/app")).await.unwrap();
         assert_eq!(app.status(), 503);

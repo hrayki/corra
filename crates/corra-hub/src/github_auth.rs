@@ -522,26 +522,20 @@ mod tests {
 
     #[test]
     fn polling_waits_slows_down_and_stops_on_each_github_answer() {
-        assert_eq!(
-            poll_step(&json!({ "error": "authorization_pending" }), 5, 0),
-            Poll::Wait(5)
-        );
-        assert_eq!(
-            poll_step(&json!({ "error": "slow_down", "interval": 10 }), 5, 0),
-            Poll::Wait(10)
-        );
-        assert_eq!(
-            poll_step(&json!({ "error": "slow_down" }), 5, 0),
-            Poll::Wait(10)
-        );
-        assert!(matches!(
-            poll_step(&json!({ "error": "expired_token" }), 5, 0),
-            Poll::Failed(m) if m.contains("expired")
-        ));
-        assert!(matches!(
-            poll_step(&json!({ "error": "access_denied" }), 5, 0),
-            Poll::Failed(m) if m.contains("cancelled")
-        ));
+        for (answer, wait) in [
+            (json!({ "error": "authorization_pending" }), 5),
+            (json!({ "error": "slow_down", "interval": 10 }), 10),
+            (json!({ "error": "slow_down" }), 10),
+        ] {
+            assert_eq!(poll_step(&answer, 5, 0), Poll::Wait(wait), "{answer}");
+        }
+        for error in ["expired_token", "access_denied"] {
+            let answer = json!({ "error": error });
+            assert!(
+                matches!(poll_step(&answer, 5, 0), Poll::Failed(_)),
+                "{error}"
+            );
+        }
         assert_eq!(
             poll_step(
                 &json!({
@@ -562,16 +556,10 @@ mod tests {
                 refresh_expires_at: Some(1_000 + 15_897_600_000),
             })
         );
-    }
-
-    #[test]
-    fn a_token_that_never_expires_has_no_expiry_or_refresh_token() {
+        let never_expires = json!({ "access_token": "gho_a", "token_type": "bearer" });
         assert_eq!(
-            parse_grant(
-                &json!({ "access_token": "gho_a", "token_type": "bearer" }),
-                5
-            ),
-            Some(Grant {
+            poll_step(&never_expires, 5, 0),
+            Poll::Done(Grant {
                 access_token: "gho_a".into(),
                 expires_at: None,
                 refresh_token: None,

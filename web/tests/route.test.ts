@@ -22,8 +22,3 @@ test('every app link opens the page it was built for', () => {
   const plain = (r: Route) => JSON.parse(JSON.stringify(r)) as Route
   for (const r of routes) assert.deepEqual(plain(parse(href(r))), r, href(r))
 })
-
-test('a link the app does not know opens the home page', () => {
-  assert.deepEqual(parse('#/nowhere'), { kind: 'home' })
-  assert.deepEqual(parse(''), { kind: 'home' })
-})

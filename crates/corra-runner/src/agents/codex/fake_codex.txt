@@ -318,10 +318,6 @@ for line in sys.stdin:
             item("thread-1","turn-1","completed",msg_item("msg-1","first done"))
             ended("thread-1","turn-1")
             threading.Timer(0.2, wake_later).start()
-        elif scenario == "hold_open":
-            notif("turn/started",{"threadId":"thread-1","turn":turn_obj("inProgress")})
-            notif("item/started",{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"msg-1","text":"","phase":None,"moderation":None,"memoryCitation":None,"delivery":None,"questions":None}})
-            notif("item/agentMessage/delta",{"threadId":"thread-1","turnId":"turn-1","itemId":"msg-1","delta":"working"})
         else:
             basic_items(); complete_turn()
     elif m == "turn/steer" and scenario == "steer_stop":

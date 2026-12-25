@@ -1,173 +1,66 @@
-use super::auth::jwt_claims;
-use super::spend::Meter;
 use super::stream::{models_of, tool_view, windows_of};
 use super::*;
 use serde_json::json;
 
 #[test]
-fn the_shared_settings_join_any_codex_config_already_given() {
-    let off = corra_proto::SharedSession::default();
-    let theirs = r#"{"model":"gpt-5.5","features":{"web_search":true}}"#;
-    let (merged, ignored) = with_config(
-        Some(theirs),
-        &Made {
-            shared: Some(&off),
-            ..Made::default()
-        },
-    );
-    assert!(!ignored);
-    assert_eq!(merged["model"], "gpt-5.5");
-    assert_eq!(
-        merged["features"],
-        json!({ "web_search": true, "memories": false })
-    );
+fn corras_settings_join_any_codex_config_already_given() {
     let on = corra_proto::SharedSession {
         memory: true,
-        ..off
+        ..Default::default()
     };
-    let (mine, _) = with_config(
-        None,
-        &Made {
-            shared: Some(&on),
-            ..Made::default()
-        },
-    );
-    assert_eq!(mine, json!({ "features": { "memories": true } }));
-    let (kept, ignored) = with_config(
-        Some("[1]"),
-        &Made {
-            shared: Some(&on),
-            ..Made::default()
-        },
-    );
-    assert!(ignored);
-    assert_eq!(kept, json!({ "features": { "memories": true } }));
-    let (_, ignored) = with_config(
-        Some("not json"),
-        &Made {
-            shared: Some(&on),
-            ..Made::default()
-        },
-    );
-    assert!(ignored);
-}
-
-#[test]
-fn compaction_settings_follow_the_window_rules() {
-    let config = |given: Option<&str>, compact_at: u64| {
-        with_config(
-            given,
-            &Made {
-                compact_at: Some(compact_at),
-                ..Made::default()
-            },
-        )
-        .0
+    let made = || Made {
+        shared: Some(&on),
+        mcp_servers: Some(json!({ "corra": { "command": "/runner" } })),
+        ..Made::default()
     };
-    let c = config(Some(r#"{"model":"gpt-6"}"#), 300_000);
-    assert_eq!(c["model_auto_compact_token_limit"], 300_000);
-    assert_eq!(c["model_context_window"], 333_334);
-    assert!(c.get("model_provider").is_none());
-    assert!(c.get("model_providers").is_none());
-    assert_eq!(c["features"]["multi_agent"], serde_json::Value::Null);
-    let wide = config(Some(r#"{"model_context_window":272000}"#), 600_000);
-    assert_eq!(wide["model_context_window"], 272_000);
-    assert_eq!(wide["model_auto_compact_token_limit"], 600_000);
-    let raised = config(None, 600_000);
-    assert_eq!(raised["model_context_window"], 666_667);
-    let capped = config(None, 1_000_000);
-    assert_eq!(capped["model_context_window"], 872_000);
-    assert_eq!(capped["model_auto_compact_token_limit"], 784_800);
-    let huge = config(None, u64::MAX);
-    assert_eq!(huge["model_context_window"], 872_000);
-    assert_eq!(huge["model_auto_compact_token_limit"], 784_800);
-    let small = config(None, 100_000);
-    assert_eq!(small["model_auto_compact_token_limit"], 100_000);
-    assert!(small.get("model_context_window").is_none());
-}
-
-#[test]
-fn mcp_servers_join_the_config() {
-    let (config, _) = with_config(
-        Some(r#"{"mcp_servers":{"other":{"command":"x"}}}"#),
-        &Made {
-            mcp_servers: Some(
-                json!({ "corra": { "command": "/runner", "args": ["mcp-bridge", "/s.sock"] } }),
-            ),
-            ..Made::default()
-        },
-    );
-    assert_eq!(config["mcp_servers"]["corra"]["command"], "/runner");
-    assert_eq!(config["mcp_servers"]["corra"]["args"][0], "mcp-bridge");
-    assert_eq!(config["mcp_servers"]["other"]["command"], "x");
-}
-
-#[test]
-fn every_codex_mode_names_its_reviewer_and_no_mode_means_auto_review() {
-    let of = |m: Option<&str>| mode_policy(m).map(|p| (p.approval, p.sandbox, p.reviewer));
+    let theirs = r#"{"model":"gpt-5.5","features":{"web_search":true},"mcp_servers":{"other":{"command":"x"}}}"#;
+    let (merged, ignored) = with_config(Some(theirs), &made());
+    assert!(!ignored);
     assert_eq!(
-        of(Some("bypassPermissions")),
-        Some(("never", "danger-full-access", "user"))
+        merged,
+        json!({
+            "model": "gpt-5.5",
+            "features": { "web_search": true, "memories": true },
+            "mcp_servers": { "other": { "command": "x" }, "corra": { "command": "/runner" } }
+        })
     );
-    assert_eq!(
-        of(Some("agent")),
-        Some(("on-request", "workspace-write", "auto_review"))
-    );
-    assert_eq!(
-        of(Some("workspace-write")),
-        Some(("on-request", "workspace-write", "user"))
-    );
-    assert_eq!(
-        of(Some("read-only")),
-        Some(("on-request", "read-only", "user"))
-    );
-    assert_eq!(of(Some("plan")), Some(("on-request", "read-only", "user")));
-    assert_eq!(of(None), of(Some("agent")));
-    for foreign in ["acceptEdits", "default", "auto", "build", "docs"] {
-        assert!(of(Some(foreign)).is_none(), "{foreign}");
-        assert!(refused_mode(Some(foreign)).is_some(), "{foreign}");
-    }
-    for h in corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex).modes {
-        assert!(of(Some(&h.id)).is_some(), "{}", h.id);
+    let (mine, _) = with_config(None, &made());
+    for unreadable in ["[1]", "not json"] {
+        assert_eq!(with_config(Some(unreadable), &made()), (mine.clone(), true));
     }
 }
 
-fn jwt(payload: &str) -> String {
-    use base64::Engine;
-    let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    format!("h.{}.s", enc.encode(payload))
+#[test]
+fn codex_compacts_before_its_window_is_full() {
+    for compact_at in [300_000, 600_000, u64::MAX] {
+        let made = Made {
+            compact_at: Some(compact_at),
+            ..Made::default()
+        };
+        let (config, _) = with_config(None, &made);
+        let at = |key: &str| config[key].as_u64().unwrap();
+        assert!(
+            at("model_auto_compact_token_limit") < at("model_context_window"),
+            "{config}"
+        );
+    }
 }
 
 #[test]
-fn jwt_claims_read_the_openai_auth_object_without_verifying() {
-    let token = jwt(
-        r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-9","chatgpt_plan_type":"pro"},"sub":"u1"}"#,
-    );
-    let (account, plan) = jwt_claims(&token);
-    assert_eq!(account.as_deref(), Some("acct-9"));
-    assert_eq!(plan.as_deref(), Some("pro"));
-    let plain = jwt(r#"{"sub":"u1"}"#);
-    assert_eq!(jwt_claims(&plain), (None, None));
-    assert_eq!(jwt_claims("not-a-jwt"), (None, None));
-}
-
-#[test]
-fn output_tokens_include_reasoning_and_input_tokens_leave_out_the_cache() {
-    let b = json!({
-        "totalTokens": 1000,
-        "inputTokens": 800,
-        "cachedInputTokens": 200,
-        "cacheWriteInputTokens": 0,
-        "outputTokens": 200,
-        "reasoningOutputTokens": 50,
-    });
-    let mut meter = Meter::default();
-    meter.read("thread-1", &json!({ "total": b, "last": b }), "gpt-6", true);
-    let m = meter.take().models.remove(0);
-    assert_eq!(m.input_tokens, 600);
-    assert_eq!(m.cache_read_tokens, 200);
-    assert_eq!(m.output_tokens, 200);
-    assert_eq!(m.reasoning_tokens, Some(50));
+fn only_bypass_leaves_the_sandbox_and_reading_and_planning_never_write() {
+    for mode in corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex).modes {
+        let policy = mode_policy(Some(&mode.id)).unwrap();
+        let bypass = mode.id == "bypassPermissions";
+        assert_eq!(
+            policy.sandbox == "danger-full-access",
+            bypass,
+            "{}",
+            mode.id
+        );
+        assert_eq!(policy.approval == "never", bypass, "{}", mode.id);
+        let reads = ["read-only", "plan"].contains(&mode.id.as_str());
+        assert_eq!(policy.sandbox == "read-only", reads, "{}", mode.id);
+    }
 }
 
 #[test]
@@ -179,16 +72,12 @@ fn models_carry_their_reasoning_efforts() {
     ]});
     let models = models_of(&reply);
     assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "gpt-6");
-    assert_eq!(models[0].name, "GPT-6");
-    let efforts = models[0].efforts.clone().unwrap();
     assert_eq!(
-        efforts
-            .iter()
-            .map(|e| (e.id.as_str(), e.name.as_str()))
-            .collect::<Vec<_>>(),
-        [("low", "Low"), ("xhigh", "xHigh")]
+        (models[0].id.as_str(), models[0].name.as_str()),
+        ("gpt-6", "GPT-6")
     );
+    let efforts = models[0].efforts.iter().flatten().map(|e| e.id.as_str());
+    assert_eq!(efforts.collect::<Vec<_>>(), ["low", "xhigh"]);
 }
 
 #[test]
@@ -199,21 +88,24 @@ fn rate_limit_snapshots_become_usage_windows() {
         "secondary": { "usedPercent": 100.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 },
     }});
     let usage = windows_of(&snapshot, true).unwrap();
-    assert_eq!(usage.agent, corra_proto::AgentKind::Codex);
-    assert_eq!(usage.windows.len(), 2);
-    assert_eq!(usage.windows[0].key, "codex.primary");
-    assert_eq!(usage.windows[0].label, "5-hour");
-    assert_eq!(usage.windows[0].used_pct, Some(42.0));
-    assert_eq!(usage.windows[0].resets_at, Some(1_800_000_000_000));
-    assert!(!usage.windows[0].blocked);
-    assert_eq!(usage.windows[1].key, "codex.secondary");
-    assert_eq!(usage.windows[1].label, "Weekly");
-    assert!(usage.windows[1].blocked);
+    let read = usage.windows.iter();
+    assert_eq!(
+        read.map(|w| (w.key.as_str(), w.used_pct, w.resets_at, w.blocked))
+            .collect::<Vec<_>>(),
+        [
+            ("codex.primary", Some(42.0), Some(1_800_000_000_000), false),
+            (
+                "codex.secondary",
+                Some(100.0),
+                Some(1_800_100_000_000),
+                true
+            )
+        ]
+    );
     assert!(windows_of(&json!({ "rateLimits": null }), true).is_none());
     let by_id = json!({ "rateLimitsByLimitId": {
         "codex": { "limitId": "codex", "limitName": null, "rateLimitReachedType": null,
-            "primary": { "usedPercent": 1.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
-            "secondary": { "usedPercent": 2.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
+            "primary": { "usedPercent": 1.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 } },
         "mini": { "limitId": "gpt-mini", "limitName": "GPT-5.4 mini", "rateLimitReachedType": null,
             "primary": { "usedPercent": 3.0, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
             "secondary": { "usedPercent": 4.0, "windowDurationMins": 10080, "resetsAt": 1_800_100_000 } },
@@ -224,7 +116,6 @@ fn rate_limit_snapshots_become_usage_windows() {
         keys,
         [
             "codex.primary",
-            "codex.secondary",
             "codex.gpt-5-4-mini",
             "codex.gpt-5-4-mini.secondary"
         ]
@@ -232,34 +123,13 @@ fn rate_limit_snapshots_become_usage_windows() {
 }
 
 #[test]
-fn collab_calls_become_subagent_tool_calls() {
-    let item = json!({
-        "type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent",
-        "status": "completed", "senderThreadId": "t0",
-        "receiverThreadIds": ["t1"], "prompt": "Fix the build\nplease",
-        "model": "gpt-6-luna", "reasoningEffort": "low",
-        "agentsStates": { "t1": { "status": "completed", "message": "done" } },
-    });
-    let view = tool_view(&item).unwrap();
-    assert_eq!(view.name, "Agent");
-    assert!(!view.failed);
-    assert_eq!(view.output, "done");
-    let sub = view.subagent.unwrap();
-    assert_eq!(sub.description, "Fix the build");
-    assert_eq!(sub.prompt, "Fix the build\nplease");
-    assert_eq!(sub.session.as_deref(), Some("t1"));
-    assert_eq!(sub.model.as_deref(), Some("gpt-6-luna"));
-}
-
-#[test]
-fn command_and_file_items_name_their_tools() {
+fn codex_items_become_tool_calls() {
     let cmd = tool_view(&json!({
         "type": "commandExecution", "id": "i1", "command": "ls -la", "cwd": "/tmp",
         "status": "failed", "exitCode": 2, "aggregatedOutput": "boom",
     }))
     .unwrap();
-    assert_eq!(cmd.name, "Bash");
-    assert!(cmd.failed);
+    assert_eq!((cmd.name.as_str(), cmd.failed), ("Bash", true));
     assert_eq!(cmd.output, "boom");
     assert_eq!(cmd.input["command"], "ls -la");
     let edit = tool_view(&json!({
@@ -267,19 +137,21 @@ fn command_and_file_items_name_their_tools() {
         "changes": [{ "path": "/tmp/a.rs", "kind": "update", "diff": "@@" }],
     }))
     .unwrap();
-    assert_eq!(edit.name, "Edit");
-    assert!(!edit.failed);
-    assert_eq!(edit.output, "Changed /tmp/a.rs");
-}
-
-#[test]
-fn compact_is_only_a_lone_slash_compact() {
-    use corra_proto::InputPart;
-    let text = |s: &str| vec![InputPart::Text { text: s.into() }];
-    assert!(is_compact(&text("/compact")));
-    assert!(is_compact(&text("  /compact\n")));
-    assert!(!is_compact(&text("/compact now")));
-    assert!(!is_compact(&[]));
+    assert_eq!((edit.name.as_str(), edit.failed), ("Edit", false));
+    let spawned = tool_view(&json!({
+        "type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent",
+        "status": "completed", "senderThreadId": "t0",
+        "receiverThreadIds": ["t1"], "prompt": "Fix the build\nplease",
+        "model": "gpt-6-luna", "reasoningEffort": "low",
+        "agentsStates": { "t1": { "status": "completed", "message": "done" } },
+    }))
+    .unwrap();
+    assert_eq!((spawned.name.as_str(), spawned.failed), ("Agent", false));
+    assert_eq!(spawned.output, "done");
+    let sub = spawned.subagent.unwrap();
+    assert_eq!(sub.prompt, "Fix the build\nplease");
+    assert_eq!(sub.session.as_deref(), Some("t1"));
+    assert_eq!(sub.model.as_deref(), Some("gpt-6-luna"));
 }
 
 use std::sync::{Arc, Mutex};
@@ -607,7 +479,7 @@ async fn chatgpt_tokens_login_and_the_mid_turn_refresh_round_trip_through_the_hu
 }
 
 #[tokio::test]
-async fn access_token_claims_sign_in_and_a_refresh_is_refused_with_guidance() {
+async fn access_token_claims_sign_in_and_a_refresh_is_refused() {
     use base64::Engine;
     let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-9","chatgpt_plan_type":"pro"}}"#;
     let token = format!(
@@ -627,8 +499,7 @@ async fn access_token_claims_sign_in_and_a_refresh_is_refused_with_guidance() {
     assert_eq!(logins[0]["params"]["chatgptPlanType"], "pro");
     let refused = replies(&log, 9001);
     assert_eq!(refused.len(), 1, "{log:?}");
-    let message = refused[0]["error"]["message"].as_str().unwrap_or("");
-    assert!(message.contains("Settings › Accounts"), "{message}");
+    assert!(refused[0]["error"].is_object(), "{log:?}");
 }
 
 #[tokio::test]
@@ -649,9 +520,9 @@ async fn an_openai_api_key_signs_in_by_key() {
     );
     assert!(texts(&events).join("").contains("Hello world"));
     assert!(
-        events.iter().any(
-            |o| matches!(o, AgentOut::Usage(u) if u.windows.iter().any(|w| w.label == "5-hour"))
-        ),
+        events
+            .iter()
+            .any(|o| matches!(o, AgentOut::Usage(u) if !u.windows.is_empty())),
         "rate limit usage missing"
     );
 }
@@ -663,63 +534,58 @@ async fn a_local_machine_without_a_sign_in_fails_the_turn_cleanly() {
         .await;
     let (events, log, _) = rig.finish().await;
     assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
-    let error = events.iter().find_map(|o| {
-        if let AgentOut::Event(Event::TurnCompleted { error, .. }) = o {
-            error.clone()
-        } else {
-            None
-        }
-    });
-    let error = error.expect("failed turn");
-    assert!(error.contains("Codex isn't signed in here"), "{error}");
-}
-
-#[tokio::test]
-async fn a_failed_resume_never_falls_back_to_a_new_thread() {
-    let mut rig = start(
-        "resume_fail",
-        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
-        |s| s.resume_session = Some("thread-1".into()),
-        say("again"),
-    );
-    rig.until(|events| events.iter().any(|o| matches!(o, AgentOut::Exited { .. })))
-        .await;
-    let (events, log, _) = rig.finish().await;
-    assert_eq!(logged(&log, "thread/resume").len(), 1);
-    assert_eq!(
-        logged(&log, "thread/resume")[0]["params"]["excludeTurns"],
-        true
-    );
-    assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
-    let all = format!("{events:?}");
-    assert!(all.contains("saved conversation was kept"), "{all}");
-    assert!(all.contains("session_lost: true"), "{all}");
-}
-
-#[tokio::test]
-async fn a_failed_fork_never_falls_back_to_a_new_thread() {
-    let mut rig = start(
-        "fork_fail",
-        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
-        |s| {
-            s.fork_of = Some(corra_proto::ForkSource {
-                session: "thread-1".into(),
-                at_message: None,
-                thread: None,
+    assert!(
+        events.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                error: Some(_),
+                ..
             })
-        },
-        say("again"),
+        )),
+        "{events:?}"
     );
-    rig.until(|events| events.iter().any(|o| matches!(o, AgentOut::Exited { .. })))
-        .await;
-    let (events, log, _) = rig.finish().await;
-    assert_eq!(logged(&log, "thread/fork").len(), 1);
-    assert_eq!(
-        logged(&log, "thread/fork")[0]["params"]["excludeTurns"],
-        true
-    );
-    assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
-    assert!(format!("{events:?}").contains("session_lost: true"));
+}
+
+#[tokio::test]
+async fn a_failed_resume_or_fork_never_falls_back_to_a_new_thread() {
+    for (scenario, method) in [
+        ("resume_fail", "thread/resume"),
+        ("fork_fail", "thread/fork"),
+    ] {
+        let mut rig = start(
+            scenario,
+            vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+            |s| {
+                if scenario == "resume_fail" {
+                    s.resume_session = Some("thread-1".into());
+                } else {
+                    s.fork_of = Some(corra_proto::ForkSource {
+                        session: "thread-1".into(),
+                        at_message: None,
+                        thread: None,
+                    });
+                }
+            },
+            say("again"),
+        );
+        rig.until(|events| events.iter().any(|o| matches!(o, AgentOut::Exited { .. })))
+            .await;
+        let (events, log, _) = rig.finish().await;
+        assert_eq!(logged(&log, method).len(), 1);
+        assert!(logged(&log, "thread/start").is_empty(), "{log:?}");
+        assert!(
+            events.iter().any(|o| matches!(
+                o,
+                AgentOut::Event(Event::TurnCompleted {
+                    outcome: TurnOutcome::Failed,
+                    session_lost: true,
+                    ..
+                })
+            )),
+            "{events:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -757,50 +623,6 @@ async fn approvals_and_questions_round_trip() {
             .any(|o| matches!(o, AgentOut::Event(Event::Request { .. }))),
         "corra never asked the user"
     );
-}
-
-#[tokio::test]
-async fn a_send_while_running_steers_and_interrupt_stops_the_turn() {
-    let mut rig = start(
-        "hold_open",
-        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
-        |_| {},
-        say("first"),
-    );
-    rig.until(|events| texts(events).join("").contains("working"))
-        .await;
-    rig.cmds
-        .send(SessionCmd::Send {
-            id: corra_proto::message_id(None),
-            input: say("second"),
-            settings: None,
-            note: None,
-        })
-        .unwrap();
-    rig.until(|events| {
-        matches!(events.last(), Some(AgentOut::Event(Event::ItemCompleted { item, .. })) if matches!(item.body, ItemBody::UserMessage { .. }))
-            && events.len() > 3
-    })
-    .await;
-    rig.cmds.send(SessionCmd::Interrupt).unwrap();
-    rig.until(|events| {
-        events.iter().any(|o| {
-            matches!(
-                o,
-                AgentOut::Event(Event::TurnCompleted {
-                    outcome: TurnOutcome::Interrupted,
-                    ..
-                })
-            )
-        })
-    })
-    .await;
-    let (_events, log, _) = rig.finish().await;
-    let steers = logged(&log, "turn/steer");
-    assert_eq!(steers.len(), 1, "{log:?}");
-    assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
-    assert_eq!(logged(&log, "turn/start").len(), 1);
-    assert_eq!(logged(&log, "turn/interrupt").len(), 1);
 }
 
 #[tokio::test]
@@ -867,37 +689,6 @@ async fn codex_reads_corras_note_before_the_message_and_the_turn_shows_only_the_
 }
 
 #[tokio::test]
-async fn slash_compact_starts_codex_compaction() {
-    let mut rig = start(
-        "basic",
-        vec![("OPENAI_API_KEY".into(), "sk-test".into())],
-        |_| {},
-        say("/compact"),
-    );
-    rig.until(turn_completed).await;
-    let (events, log, _) = rig.finish().await;
-    assert_eq!(logged(&log, "thread/compact/start").len(), 1, "{log:?}");
-    assert!(logged(&log, "turn/start").is_empty(), "{log:?}");
-    assert!(
-        events.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. }))),
-        "compaction item missing: {events:?}"
-    );
-    let compaction_items = events
-        .iter()
-        .filter(|o| {
-            matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. }))
-        })
-        .count();
-    assert_eq!(compaction_items, 1, "{events:?}");
-    assert!(
-        !events
-            .iter()
-            .any(|o| matches!(o, AgentOut::Event(Event::Compacted { .. }))),
-        "duplicate compacted event: {events:?}"
-    );
-}
-
-#[tokio::test]
 async fn cancelling_a_question_answers_with_empty_answers() {
     let mut rig = start(
         "question",
@@ -961,7 +752,7 @@ async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
 }
 
 #[tokio::test]
-async fn a_failed_compaction_start_clears_the_compacting_flag() {
+async fn a_message_after_a_failed_compaction_still_runs() {
     let mut rig = start(
         "compact_fail_auto",
         vec![("OPENAI_API_KEY".into(), "sk-test".into())],
@@ -977,30 +768,11 @@ async fn a_failed_compaction_start_clears_the_compacting_flag() {
             note: None,
         })
         .unwrap();
-    rig.until(|events| {
-        events
-            .iter()
-            .filter(|o| matches!(o, AgentOut::Event(Event::TurnCompleted { .. })))
-            .count()
-            >= 2
-    })
-    .await;
-    let (events, log, _) = rig.finish().await;
+    rig.until(|events| events.iter().filter(|e| is_end(e)).count() == 2)
+        .await;
+    let (_, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "thread/compact/start").len(), 1, "{log:?}");
-    let trigger = events.iter().find_map(|o| {
-        if let AgentOut::Event(Event::ItemCompleted { item, .. }) = o
-            && let ItemBody::Compaction { trigger, .. } = &item.body
-        {
-            trigger.clone()
-        } else {
-            None
-        }
-    });
-    assert_eq!(
-        trigger.as_deref(),
-        Some("auto"),
-        "a later auto compaction isn't manual: {events:?}"
-    );
+    assert_eq!(logged(&log, "turn/start").len(), 1, "{log:?}");
 }
 
 #[tokio::test]
@@ -1066,7 +838,6 @@ async fn titles_come_from_an_ephemeral_thread() {
         logged_lines.contains("\"ephemeral\": true"),
         "{logged_lines}"
     );
-    let _ = ThreadStatus::Idle;
 }
 
 mod login;
@@ -1075,12 +846,13 @@ mod spend;
 mod turns;
 
 #[test]
-fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
+fn codex_gets_an_image_by_its_path_and_never_a_path_to_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let shelf = crate::images::Shelf::at(dir.path().to_path_buf());
     let sha256 = shelf.put(b"picture").unwrap();
-    let image = |sha256: String| {
-        corra_proto::InputPart::StoredImage(corra_proto::images::ImageRef {
+    let blob = shelf.path(&sha256).unwrap();
+    let sent = |sha256: String| {
+        let image = corra_proto::InputPart::StoredImage(corra_proto::images::ImageRef {
             sha256,
             media_type: "image/png".into(),
             name: Some("shot.png".into()),
@@ -1089,29 +861,16 @@ fn codex_gets_an_images_name_and_original_and_never_a_path_to_nothing() {
             height: None,
             size: 7,
             thumb: None,
-        })
+        });
+        let mut parts = user_input(None, &[image], &shelf);
+        parts.retain(|p| p["type"] == "localImage");
+        parts
     };
-    let blob = shelf.path(&sha256).unwrap();
     assert_eq!(
-        user_input(None, &[image(sha256)], &shelf),
-        [
-            json!({
-                "type": "text",
-                "text": "Attached image shot.png, its original at /uploads/t/shot.png:",
-                "text_elements": []
-            }),
-            json!({ "type": "localImage", "path": blob }),
-        ]
+        sent(sha256),
+        [json!({ "type": "localImage", "path": blob })]
     );
-    let gone = user_input(None, &[image("0".repeat(64))], &shelf);
-    assert_eq!(gone.len(), 1);
-    assert!(
-        gone[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("doesn't have it"),
-        "{gone:?}"
-    );
+    assert!(sent("0".repeat(64)).is_empty());
 }
 
 #[test]

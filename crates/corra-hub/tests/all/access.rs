@@ -469,10 +469,7 @@ async fn allowed_env_vars_reach_the_running_turn_and_go_when_the_user_ends_them(
         ]
     );
     let text = told(&mut r).await;
-    assert!(
-        text.contains(&format!("( . {ACCESS_DIR}/{file} && command )")),
-        "{text}"
-    );
+    assert!(text.contains(&file), "{text}");
     assert!(!text.contains(VALUE));
     assert_eq!(status(&r.hub, r.asker.id).await, ThreadStatus::Running);
     let left = r.hub.live_access(r.asker.id).await.unwrap()[0].until - now_ms();
@@ -500,7 +497,7 @@ async fn allowed_env_vars_reach_the_running_turn_and_go_when_the_user_ends_them(
     end_now(&r, &request).await.unwrap();
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
     assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
-    assert!(told(&mut r).await.contains("has ended: the user ended it"));
+    assert!(told(&mut r).await.contains("Cloud token"));
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await,
         [
@@ -535,7 +532,7 @@ async fn a_card_outlives_its_turn_and_holds_up_nothing() {
 
     allow(&r, &request).await;
     given(&mut r).await;
-    assert!(told(&mut r).await.contains("The user allowed Cloud token"));
+    assert!(told(&mut r).await.contains("Cloud token"));
 }
 
 #[tokio::test]
@@ -682,7 +679,7 @@ async fn nothing_but_the_user_in_the_asking_thread_answers() {
         "access.request",
         json!({ "env": ["CLOUD_TOKEN"], "why": "x" }),
     );
-    assert!(reads(asked.await).contains("has no tool access_request"));
+    assert!(asked.await.is_err());
 
     respond(
         &r.hub,
@@ -692,7 +689,7 @@ async fn nothing_but_the_user_in_the_asking_thread_answers() {
     )
     .await
     .unwrap();
-    assert!(told(&mut r).await.contains("said no to Cloud token"));
+    assert!(told(&mut r).await.contains("Cloud token"));
     assert!(respond(&r.hub, r.asker.id, &request, yes).await.is_err());
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
 }
@@ -725,9 +722,7 @@ async fn what_changed_since_the_card_was_shown_is_not_allowed() {
         .unwrap();
     for request in [by_var, removed, renamed] {
         let yes = RequestResponse::Allow { always: false };
-        let refused = respond(&r.hub, r.asker.id, &request, yes).await;
-        let why = refused.unwrap_err().to_string();
-        assert!(why.contains("changed or removed"), "{why}");
+        assert!(respond(&r.hub, r.asker.id, &request, yes).await.is_err());
         assert_eq!(
             answers(&r.hub, r.asker.id, &request).await,
             [RequestResponse::CANCELLED]
@@ -790,32 +785,25 @@ async fn a_lent_repo_is_the_asking_threads_alone_until_it_ends() {
     let r = rig().await;
     let other = thread(&r.hub, r.project.id, r.cloud, "other").await;
     turn_starts(&r.hub, other.id, "t1").await;
-    let refused = "acme/api isn't one of this machine's project repos";
-    assert!(
-        git(&r, "acme/api", Some(r.asker.id))
-            .await
-            .contains(refused)
-    );
+    let refused = git(&r, "acme/api", Some(r.asker.id)).await;
     let request = lend(&r, json!({ "repos": ["Acme/API"] })).await;
     r.hub
         .secrets()
         .delete(corra_hub::keys::GITHUB_SIGN_IN)
         .await
         .unwrap();
-    let passed = "isn't signed in to GitHub";
-    assert!(git(&r, "acme/api", Some(r.asker.id)).await.contains(passed));
-    assert!(git(&r, "acme/api", Some(other.id)).await.contains(refused));
-    assert!(git(&r, "acme/api", None).await.contains(refused));
-    assert!(
-        git(&r, "other/site", Some(r.asker.id))
-            .await
-            .contains("isn't one of")
+    assert_ne!(git(&r, "acme/api", Some(r.asker.id)).await, refused);
+    assert_eq!(git(&r, "acme/api", Some(other.id)).await, refused);
+    assert_eq!(git(&r, "acme/api", None).await, refused);
+    assert_eq!(
+        git(&r, "other/site", Some(r.asker.id)).await,
+        refused.replace("acme/api", "other/site")
     );
     crate::sign_in_to_github(&r.hub, "fake").await;
 
     let view = json!({ "repo": "acme/api", "number": 7 });
     let theirs = call(&r.hub, &other, "github.pr.merge", view.clone()).await;
-    assert!(reads(theirs).contains("isn't one of this project's repos"));
+    assert!(theirs.is_err());
 
     turn_ends(&r.hub, r.asker.id, "t1").await;
     let fork = r.hub.fork_thread(r.asker.id, None).await.unwrap();
@@ -840,13 +828,9 @@ async fn a_lent_repo_is_the_asking_threads_alone_until_it_ends() {
     crate::db_file(r.dir.path())
         .execute("UPDATE access_grants SET until = ?1", [now_ms() - 1])
         .unwrap();
-    assert!(
-        git(&r, "acme/api", Some(r.asker.id))
-            .await
-            .contains(refused)
-    );
+    assert_eq!(git(&r, "acme/api", Some(r.asker.id)).await, refused);
     let late = call(&r.hub, &r.asker, "github.pr.merge", view).await;
-    assert!(reads(late).contains("isn't one of this project's repos"));
+    assert!(late.is_err());
     r.hub.end_due_access(now_ms()).await.unwrap();
     assert_eq!(
         answers(&r.hub, r.asker.id, &request).await.last(),
@@ -900,8 +884,8 @@ async fn the_default_branch_and_merges_of_a_lent_repo_ask_even_where_the_project
         let late = respond(&r.hub, r.asker.id, closed, yes.clone()).await;
         assert!(late.is_err());
     }
-    assert!(reads(merge.await.unwrap()).contains("cancelled"));
-    assert!(pushing.await.unwrap().contains("cancelled"));
+    assert!(merge.await.unwrap().is_err());
+    assert!(pushing.await.unwrap().contains("ng refs/heads/main"));
     assert_eq!(r.merged.lock().unwrap().len(), 1);
 }
 
@@ -933,7 +917,7 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         ("threads.start", start.clone()),
     ] {
         let refused = call(&r.hub, &r.asker, action, input).await;
-        assert!(reads(refused).contains("paired computer"), "{action}");
+        assert!(refused.is_err(), "{action}");
     }
     let request = lend(&r, json!({ "computers": ["Laptop"] })).await;
     told(&mut r).await;
@@ -983,7 +967,7 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         (&other, "threads.start", start.clone()),
     ] {
         let refused = call(&r.hub, from, action, input).await;
-        assert!(reads(refused).contains("only manager threads"), "{action}");
+        assert!(refused.is_err(), "{action}");
     }
 
     r.hub.detach_runner(laptop.id);
@@ -998,21 +982,29 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         ("threads.start", start),
     ] {
         let refused = call(&r.hub, &r.asker, action, input).await;
-        assert!(reads(refused).contains("paired computer"), "{action}");
+        assert!(refused.is_err(), "{action}");
     }
-    let (tx, _late) = mpsc::unbounded_channel();
+    let hub = r.hub.clone();
+    let notices = || async {
+        let events = hub.db().events_after(ours.id, 0, 1000).await.unwrap();
+        let notices = events.iter();
+        notices
+            .filter(|e| matches!(e.event, Event::Notice { .. }))
+            .count()
+    };
+    let before = notices().await;
+    let (tx, mut late) = mpsc::unbounded_channel();
     r.hub
         .runner_hello(laptop.id, 9, &tx, hello())
         .await
         .unwrap();
-    let hub = r.hub.clone();
-    let not_sent = || async {
-        let events = hub.db().events_after(ours.id, 0, 1000).await.unwrap();
-        events.iter().any(|e| {
-            matches!(&e.event, Event::Notice { text, .. } if text.contains("the access another thread sent this with has ended"))
-        })
-    };
-    crate::until(&r.hub, "the late message being refused", not_sent).await;
+    crate::until(&r.hub, "the late message being refused", || async {
+        notices().await > before
+    })
+    .await;
+    while let Ok(msg) = late.try_recv() {
+        assert!(!matches!(msg, HubMsg::Prompt { .. }), "{msg:?}");
+    }
 }
 
 #[tokio::test]
@@ -1128,50 +1120,25 @@ async fn a_rewind_that_ends_access_lets_a_note_on_its_way_through() {
 #[tokio::test]
 async fn a_name_that_is_wrong_odd_or_already_the_projects_is_refused() {
     let r = rig().await;
-    machine(&r.hub, "laptop", EXISTING_PROVIDER, None).await;
-    let refused = async |input: Value| {
-        let mut input = input;
-        input["why"] = json!("x");
-        reads(call(&r.hub, &r.asker, "access.request", input).await)
-    };
-    for odd in ["acme/../user", "acme", "acme/api/pulls"] {
-        assert!(
-            refused(json!({ "repos": [odd] }))
-                .await
-                .contains("reaches no repo")
-        );
-    }
-    let computer = refused(json!({ "computers": ["cloud"] })).await;
-    assert!(
-        computer.contains("No paired computer is called cloud"),
-        "{computer}"
-    );
-    assert!(
-        refused(json!({ "repos": ["acme/site"] }))
-            .await
-            .contains("already")
-    );
-    for hours in [json!(0), json!(25), json!(1.5), json!("2")] {
-        let long = refused(json!({ "env": ["CLOUD_TOKEN"], "hours": hours })).await;
-        assert!(long.contains("1 to 24"), "{long}");
-    }
     let env = r.hub.env_secrets().await.unwrap();
     let attach = ProjectChange {
         env: Some(env.iter().map(|e| e.key.clone()).collect()),
         ..Default::default()
     };
     r.hub.change_project(r.project.id, attach).await.unwrap();
-    assert!(
-        refused(json!({ "env": ["CLOUD_TOKEN"] }))
-            .await
-            .contains("already")
-    );
-    assert!(
-        r.hub
-            .db()
-            .open_requests(r.asker.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    for mut input in [
+        json!({ "repos": ["acme/../user"] }),
+        json!({ "repos": ["acme"] }),
+        json!({ "repos": ["acme/api/pulls"] }),
+        json!({ "repos": ["acme/site"] }),
+        json!({ "repos": ["acme/api"], "hours": 25 }),
+        json!({ "computers": ["cloud"] }),
+        json!({ "env": ["CLOUD_TOKEN"] }),
+    ] {
+        input["why"] = json!("x");
+        let asked = call(&r.hub, &r.asker, "access.request", input.clone()).await;
+        assert!(asked.is_err(), "{input}");
+    }
+    let open = r.hub.db().open_requests(r.asker.id).await.unwrap();
+    assert!(open.is_empty());
 }

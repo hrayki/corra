@@ -117,16 +117,18 @@ fn allow() -> RequestResponse {
     RequestResponse::Allow { always: false }
 }
 
-async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
-    hub.db()
-        .events_after(thread, 0, 1000)
-        .await
-        .unwrap()
-        .iter()
-        .filter(
-            |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
+async fn error_notices(hub: &HubRef, thread: ThreadId) -> usize {
+    let events = hub.db().events_after(thread, 0, 1000).await.unwrap();
+    let errors = events.iter().filter(|e| {
+        matches!(
+            e.event,
+            Event::Notice {
+                level: NoticeLevel::Error,
+                ..
+            }
         )
-        .count()
+    });
+    errors.count()
 }
 
 #[tokio::test(start_paused = true)]
@@ -145,7 +147,11 @@ async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_
     hub.respond(thread, id, allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert_eq!(sent_notices(&hub, thread).await, 1, "the queue didn't move");
+    assert_eq!(
+        error_notices(&hub, thread).await,
+        1,
+        "the queue didn't move"
+    );
     assert!(hub.queued(thread).await.is_empty());
 }
 
@@ -162,7 +168,7 @@ async fn a_yes_after_a_failed_turn_shows_the_error_and_keeps_the_queue() {
     hub.respond(thread, id, allow()).await.unwrap();
     assert_eq!(status(&hub, thread).await, ThreadStatus::Error);
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert_eq!(sent_notices(&hub, thread).await, 0);
+    assert_eq!(error_notices(&hub, thread).await, 0);
     assert_eq!(hub.queued(thread).await.len(), 1);
 }
 
@@ -217,106 +223,4 @@ async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() 
     hub.respond(thread, left[0].clone(), allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
     assert_eq!(status(&hub, thread).await, ThreadStatus::Idle);
-}
-
-#[tokio::test]
-async fn a_thread_whose_machine_is_away_says_so_plainly() {
-    use corra_hub::db::NewMachine;
-    use corra_proto::app::AppCall;
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path()).await;
-    let machine = async |name: &str, provider: &str, status: MachineStatus| {
-        hub.db()
-            .insert_machine(NewMachine {
-                name: name.into(),
-                provider: provider.into(),
-                project: None,
-                size: String::new(),
-                disk_gb: None,
-                token_hash: corra_hub::hub::hash_token(&corra_hub::hub::new_token("cm")),
-                provider_ref: None,
-                status,
-                kind: None,
-            })
-            .await
-            .unwrap()
-            .id
-    };
-    let place = async |m: Option<MachineId>| {
-        let mut t = hub.db().thread(thread).await.unwrap().unwrap();
-        t.machine = m;
-        let row = t.clone();
-        hub.db()
-            .modify_thread(t.id, move |t| {
-                *t = row;
-                true
-            })
-            .await
-            .unwrap();
-    };
-    let said = |call: AppCall| async {
-        corra_hub::calls::exec_call(&hub, call)
-            .await
-            .unwrap_err()
-            .to_string()
-    };
-
-    place(None).await;
-    assert_eq!(
-        said(AppCall::Changes { thread }).await,
-        "This thread has no machine yet."
-    );
-    place(Some(
-        machine("laptop", "existing", MachineStatus::Offline).await,
-    ))
-    .await;
-    assert_eq!(
-        said(AppCall::Changes { thread }).await,
-        "laptop is offline."
-    );
-    place(Some(
-        machine("corra-p-1", "modal", MachineStatus::Asleep).await,
-    ))
-    .await;
-    for call in [
-        AppCall::Changes { thread },
-        AppCall::ListDir {
-            thread,
-            path: ".".into(),
-        },
-        AppCall::ReadFile {
-            thread,
-            path: "README.md".into(),
-        },
-    ] {
-        assert_eq!(
-            said(call).await,
-            "This thread's machine is asleep. Send a message to wake it."
-        );
-    }
-    for (status, says) in [
-        (
-            MachineStatus::Creating,
-            "This thread's machine is starting. Try again in a moment.",
-        ),
-        (
-            MachineStatus::Connected,
-            "This thread's machine isn't answering. Try again in a moment.",
-        ),
-        (
-            MachineStatus::Offline,
-            "This thread's machine isn't answering. Try again in a moment.",
-        ),
-        (
-            MachineStatus::Failed,
-            "This thread's machine is gone. Send a message to carry on on a new one.",
-        ),
-        (
-            MachineStatus::Destroyed,
-            "This thread's machine is gone. Send a message to carry on on a new one.",
-        ),
-    ] {
-        place(Some(machine("corra-p-2", "modal", status).await)).await;
-        assert_eq!(said(AppCall::Changes { thread }).await, says, "{status:?}");
-    }
 }

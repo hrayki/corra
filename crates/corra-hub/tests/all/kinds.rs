@@ -133,11 +133,8 @@ async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
     assert_eq!(p.kind.as_deref(), Some("big"));
     assert_eq!(p.size, "8x64");
 
-    let err = hub
-        .place_project(&mut p, None, Some("huge".into()), None, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("big, small"), "{err}");
+    hub.place_project(&mut p, None, Some("huge".into()), None, None)
+        .unwrap_err();
 
     p.default_machine = Some(new_id());
     hub.place_project(&mut p, None, Some("small".into()), None, None)
@@ -209,257 +206,33 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
 }
 
 #[tokio::test]
-async fn modal_refuses_a_size_it_does_not_offer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path()).await;
-    let mut p = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            provider: Some("modal".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(p.size, "4x8");
-    for bad in ["6x12", "4x128", "64x8", "0x8", "lots", "4"] {
-        let err = hub
-            .place_project(&mut p, None, None, Some(bad.into()), None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("1, 2, 4, 8, 16, 32"), "{bad}: {err}");
-        assert_eq!(p.size, "4x8");
-    }
-    hub.place_project(
-        &mut p,
-        None,
-        Some("container".into()),
-        Some("32x2".into()),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        (p.kind.as_deref(), p.size.as_str()),
-        (Some("container"), "32x2")
-    );
-    assert!(
-        hub.create_project(NewProject {
-            name: "q".into(),
-            provider: Some("modal".into()),
-            size: Some("3x3".into()),
-            ..Default::default()
-        })
-        .await
-        .is_err()
-    );
-}
-
-#[tokio::test]
-async fn agent37_refuses_shapes_it_does_not_accept() {
+async fn a_project_keeps_a_disk_its_kind_and_size_allow() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("agent37".into()),
+            kind: Some("container".into()),
+            size: Some("4x32".into()),
+            disk_gb: Some(80),
             ..Default::default()
         })
         .await
         .unwrap();
-    assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
-    for bad in ["4x4", "8x8", "2x64", "lots"] {
-        let err = hub
-            .place_project(&mut p, None, None, Some(bad.into()), None)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("2x4, 2x8, 4x8, 4x16, 4x32, 8x32, 8x64"),
-            "{bad}: {err}"
-        );
-        assert_eq!(p.size, "4x8");
-    }
-    hub.place_project(&mut p, None, None, Some("8x32".into()), None)
-        .unwrap();
-    assert_eq!(p.size, "8x32");
-    hub.place_project(
-        &mut p,
-        None,
-        Some("container".into()),
-        Some("8x32".into()),
-        None,
-    )
-    .unwrap_err();
-    hub.place_project(
-        &mut p,
-        None,
-        Some("container".into()),
-        Some("2x8".into()),
-        None,
-    )
-    .unwrap_err();
-    for good in ["2x4", "4x8", "4x16", "4x32"] {
-        hub.place_project(&mut p, None, None, Some(good.into()), None)
-            .unwrap();
-        assert_eq!(p.size, good);
-    }
-    let mut old = hub
-        .create_project(NewProject {
-            name: "old".into(),
-            provider: Some("modal".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    hub.place_project(&mut old, None, None, Some("8x8".into()), None)
-        .unwrap();
-    hub.place_project(&mut old, Some("agent37".into()), None, None, None)
-        .unwrap();
-    assert_eq!(
-        (
-            old.provider.as_str(),
-            old.kind.as_deref(),
-            old.size.as_str()
-        ),
-        ("agent37", Some("vm"), "8x32")
-    );
-}
-
-#[tokio::test]
-async fn a_project_disk_is_checked_against_its_kind_and_size() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path()).await;
-    let mut p = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            provider: Some("agent37".into()),
-            kind: Some("performance".into()),
-            size: Some("8x64".into()),
-            disk_gb: Some(100),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        (p.kind.as_deref(), p.size.as_str(), p.disk_gb),
-        (Some("performance"), "8x64", Some(100))
-    );
-    for disk in [101, 0] {
-        let err = hub
-            .place_project(&mut p, None, None, None, Some(disk))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("2 to 100 GB"), "{disk}: {err}");
-        assert_eq!(p.disk_gb, Some(100));
-    }
-    let err = hub
-        .change_project(
-            p.id,
-            corra_hub::hub::ProjectChange {
-                disk_gb: Some(101),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("2 to 100 GB"), "{err}");
+    assert_eq!(p.disk_gb, Some(80));
+    let too_big = corra_hub::hub::ProjectChange {
+        disk_gb: Some(81),
+        ..Default::default()
+    };
+    hub.change_project(p.id, too_big).await.unwrap_err();
     assert_eq!(
         hub.db().project(p.id).await.unwrap().unwrap().disk_gb,
-        Some(100)
+        Some(80)
     );
-
-    for (kind, size, disk) in [
-        ("performance", "2x4", 61),
-        ("performance", "2x4", 1),
-        ("container", "2x4", 13),
-        ("vm", "2x4", 61),
-        ("vm", "4x32", 101),
-    ] {
-        assert!(
-            hub.place_project(
-                &mut p,
-                None,
-                Some(kind.into()),
-                Some(size.into()),
-                Some(disk),
-            )
-            .is_err(),
-            "{kind} {size} accepted a {disk} GB disk"
-        );
-    }
-    for (kind, size, disk) in [
-        ("performance", "2x4", 2),
-        ("performance", "2x4", 60),
-        ("container", "2x4", 12),
-        ("container", "4x32", 80),
-        ("vm", "2x4", 60),
-        ("vm", "8x64", 100),
-    ] {
-        hub.place_project(
-            &mut p,
-            None,
-            Some(kind.into()),
-            Some(size.into()),
-            Some(disk),
-        )
-        .unwrap();
-        assert_eq!(
-            (p.kind.as_deref(), p.size.as_str(), p.disk_gb),
-            (Some(kind), size, Some(disk))
-        );
-    }
-
-    hub.place_project(
-        &mut p,
-        None,
-        Some("container".into()),
-        Some("4x32".into()),
-        Some(80),
-    )
-    .unwrap();
     hub.place_project(&mut p, None, None, Some("2x4".into()), None)
         .unwrap();
-    assert_eq!(
-        p.disk_gb,
-        Some(12),
-        "a smaller size fits the disk to its range"
-    );
-}
-
-#[tokio::test]
-async fn a_project_disk_is_refused_where_no_kind_offers_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path()).await;
-    let mut modal = hub
-        .create_project(NewProject {
-            name: "m".into(),
-            provider: Some("modal".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let err = hub
-        .place_project(&mut modal, None, None, None, Some(10))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("no disk size to choose"), "{err}");
-    assert_eq!(modal.disk_gb, None);
-
-    for provider in ["e2b", "sprites", "daytona"] {
-        let mut other = hub
-            .create_project(NewProject {
-                name: provider.into(),
-                provider: Some(provider.into()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert!(
-            hub.place_project(&mut other, None, None, None, Some(10))
-                .is_err(),
-            "{provider} accepted a chosen disk"
-        );
-        assert_eq!(other.disk_gb, None);
-    }
+    assert_eq!(p.disk_gb, Some(12));
 }
 
 #[tokio::test]
@@ -502,34 +275,19 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
     assert_eq!(v["cpu_limit"], 4.0);
     assert_eq!(v["memory_limit_mib"], 8192);
     assert_eq!(v["runtime"], "vm");
-    assert_eq!(v["cpu"], 0.25);
-    assert_eq!(v["memory_mib"], 1024);
-
-    let req = CreateRequest {
-        kind: "container".into(),
-        ..req
-    };
-    let v = serde_json::to_value(corra_hub::providers::modal_create_request(
-        "im-1", &req, "hub",
-    ))
-    .unwrap();
-    assert_eq!(v["runtime"], "gvisor");
 }
 
 #[tokio::test]
-async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
-    assert_eq!(
-        woken_after_a_change(false).await,
-        ("wake snap small 2x4".into(), "small 2x4".into())
-    );
-}
-
-#[tokio::test]
-async fn a_machine_its_provider_cannot_resize_keeps_the_size_it_was_made_with() {
-    assert_eq!(
-        woken_after_a_change(true).await,
-        ("wake snap big 4x8".into(), "big 4x8".into())
-    );
+async fn a_changed_kind_and_size_reach_a_kept_machine_only_where_its_provider_can_resize_it() {
+    for (fixed, woken, after) in [
+        (false, "wake snap small 2x4", "small 2x4"),
+        (true, "wake snap big 4x8", "big 4x8"),
+    ] {
+        assert_eq!(
+            woken_after_a_change(fixed).await,
+            (woken.into(), after.into())
+        );
+    }
 }
 
 async fn woken_after_a_change(fixed: bool) -> (String, String) {

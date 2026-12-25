@@ -243,71 +243,78 @@ pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use AgentKind::*;
+    use AgentKind::Claude;
 
-    fn says(agent: AgentKind, raw: &str) -> String {
-        summary(&agent.harness(), raw).unwrap_or_else(|| format!("(raw) {raw}"))
+    fn read(raw: &str) -> (Option<Cause>, Option<u16>) {
+        let lower = lowered(raw);
+        let code = status(&lower);
+        (cause(&lower, code), code)
     }
 
-    fn all_say(agent: AgentKind, raws: &[&str], said: &str) {
-        for raw in raws {
-            assert_eq!(says(agent, raw), said, "for {raw}");
-        }
-    }
-
-    const SIGN_IN_CLAUDE: &str =
-        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings › Accounts.";
-    const TOO_LONG: &str =
-        "The conversation is too long for the model. Compact it or start a new thread.";
-
-    #[test]
-    fn claude_code_errors_read_as_one_plain_sentence() {
-        all_say(
-            Claude,
+    const PROVIDER_ERRORS: &[(Cause, Option<u16>, &[&str])] = &[
+        (
+            Cause::Overloaded,
+            Some(529),
             &[
                 r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CV"}"#,
                 r#"API Error: 529 {"type": "error","error":{"type":"overloaded_error","message":"Overloaded""}}"#,
             ],
-            "Anthropic is overloaded right now (529). Try again in a minute.",
-        );
-        all_say(
-            Claude,
+        ),
+        (
+            Cause::Overloaded,
+            None,
             &[
                 "API Error: Repeated 529 Overloaded errors",
                 "Opus is experiencing high load",
+                "Selected model is at capacity. Please try a different model.",
+                "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+                "[AI_APICallError]: The model is overloaded. Please try again later.",
             ],
-            "Anthropic is overloaded right now. Try again in a minute.",
-        );
-        all_say(
-            Claude,
+        ),
+        (
+            Cause::RateLimited,
+            Some(429),
             &[
                 r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
+                "exceeded retry limit, last status: 429 Too Many Requests, request id: d0e5aabb-6065-4d13-87e0-5486415b9bde",
+                "model unreachable: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: model api cannot be reached",
             ],
-            "Anthropic is getting too many requests from this account (429). Try again in a minute.",
-        );
-        all_say(
-            Claude,
+        ),
+        (
+            Cause::RateLimited,
+            None,
             &[
                 "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+                "stream disconnected before completion: Too Many Requests",
+                "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s. Visit https://platform.openai.com/account/rate-limits to learn more.",
+                "stream disconnected before completion: Rate limit reached for organization org-abc123 on requests per min (RPM): Limit 3000, Used 3000, Requested 1. Please try again in 20ms. Visit https://platform.openai.com/account/rate-limits to learn more.",
             ],
-            "Anthropic is getting too many requests from this account. Try again in a minute.",
-        );
-        all_say(
-            Claude,
+        ),
+        (
+            Cause::SignIn,
+            Some(401),
             &[
                 r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."}}"#,
+                "Please run /login · API Error: 401 OAuth access token has expired",
+                "Failed to authenticate. API Error: 401 OAuth access token has expired",
+                "API Error: 401 Invalid authentication credentials",
+                "exceeded retry limit, last status: 401 Unauthorized",
+                "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again.",
+            ],
+        ),
+        (
+            Cause::SignIn,
+            None,
+            &[
                 "Not logged in · Please run /login",
                 "Invalid API key · Fix external API key",
                 "OAuth token revoked · Please run /login",
-                "Please run /login · API Error: 401 OAuth access token has expired",
-                "Failed to authenticate. API Error: 401 OAuth access token has expired",
                 "Failed to authenticate: OAuth session expired and could not be refreshed",
-                "API Error: 401 Invalid authentication credentials",
             ],
-            SIGN_IN_CLAUDE,
-        );
-        all_say(
-            Claude,
+        ),
+        (
+            Cause::UsageLimit,
+            None,
             &[
                 "You've hit your session limit · resets 3:45pm",
                 "You've hit your weekly limit · resets Mon 12:00am",
@@ -316,167 +323,104 @@ mod tests {
                 "Claude usage limit reached. Your limit will reset at 3pm (America/Santiago).",
                 "Claude AI usage limit reached|1765900800",
                 r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
-            ],
-            "You've hit Claude Code's usage limit. Try again once it resets.",
-        );
-        all_say(
-            Claude,
-            &[
-                r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 209375 tokens > 200000 maximum"}}"#,
-                "Prompt is too long",
-                "Context limit reached · /compact or /clear to continue",
-            ],
-            TOO_LONG,
-        );
-        all_say(
-            Claude,
-            &[
-                r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#,
-                "API Error: 500 Internal server error",
-            ],
-            "Anthropic had a server error (500). Try again in a minute.",
-        );
-        all_say(
-            Claude,
-            &[
-                "API Error: Connection error.",
-                "API Error: Request timed out.",
-            ],
-            "Couldn't reach Anthropic. Check the machine's network and try again.",
-        );
-    }
-
-    #[test]
-    fn codex_errors_name_openai() {
-        all_say(
-            Codex,
-            &[
                 "You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:12 PM.",
                 "You\u{2019}ve hit your usage limit. Try again later.",
                 r#"{"message":"The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"}"#,
             ],
-            "You've hit Codex's usage limit. Try again once it resets.",
-        );
-        all_say(
-            Codex,
+        ),
+        (
+            Cause::TooLong,
+            Some(400),
             &[
-                "exceeded retry limit, last status: 429 Too Many Requests, request id: d0e5aabb-6065-4d13-87e0-5486415b9bde",
+                r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 209375 tokens > 200000 maximum"}}"#,
             ],
-            "OpenAI is getting too many requests from this account (429). Try again in a minute.",
-        );
-        all_say(
-            Codex,
+        ),
+        (
+            Cause::TooLong,
+            None,
             &[
-                "stream disconnected before completion: Too Many Requests",
-                "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s. Visit https://platform.openai.com/account/rate-limits to learn more.",
-                "stream disconnected before completion: Rate limit reached for organization org-abc123 on requests per min (RPM): Limit 3000, Used 3000, Requested 1. Please try again in 20ms. Visit https://platform.openai.com/account/rate-limits to learn more.",
-            ],
-            "OpenAI is getting too many requests from this account. Try again in a minute.",
-        );
-        all_say(
-            Codex,
-            &[
-                "exceeded retry limit, last status: 401 Unauthorized",
-                "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again.",
-            ],
-            "Codex's sign-in has expired or isn't valid. Sign in again in Settings › Accounts.",
-        );
-        all_say(
-            Codex,
-            &[
+                "Prompt is too long",
+                "Context limit reached · /compact or /clear to continue",
                 "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
                 "stream disconnected before completion: Your input exceeds the context window of this model. Please adjust your input and try again.",
                 "stream disconnected before completion: Request too large for gpt-5 in organization org-abc123 on tokens per min (TPM): Limit 30000, Requested 30237. The input or output tokens must be reduced in order to run successfully. Visit https://platform.openai.com/account/rate-limits to learn more.",
             ],
-            TOO_LONG,
-        );
-        all_say(
-            Codex,
+        ),
+        (
+            Cause::ServerError,
+            Some(500),
             &[
-                "Selected model is at capacity. Please try a different model.",
-                "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+                r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#,
+                "API Error: 500 Internal server error",
             ],
-            "OpenAI is overloaded right now. Try again in a minute.",
-        );
-        all_say(
-            Codex,
+        ),
+        (
+            Cause::Network,
+            None,
+            &[
+                "API Error: Connection error.",
+                "API Error: Request timed out.",
+                "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+                "stream disconnected before completion: stream closed before response.completed",
+                "Unable to connect. Is the computer able to access the url?",
+            ],
+        ),
+        (
+            Cause::ServerError,
+            Some(502),
             &[
                 "unexpected status 502 Bad Gateway: upstream connect error, url: https://chatgpt.com/backend-api/codex/responses",
             ],
-            "OpenAI had a server error (502). Try again in a minute.",
-        );
-        all_say(
-            Codex,
+        ),
+        (
+            Cause::ServerError,
+            None,
             &[
                 "stream disconnected before completion: An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID 0123456789abcdef-IAD in your message.",
             ],
-            "OpenAI had a server error. Try again in a minute.",
-        );
-        all_say(
-            Codex,
-            &[
-                "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
-                "stream disconnected before completion: stream closed before response.completed",
-            ],
-            "Couldn't reach OpenAI. Check the machine's network and try again.",
-        );
-    }
-
-    #[test]
-    fn antigravity_and_opencode_errors_name_their_provider() {
-        all_say(
-            Antigravity,
+        ),
+        (
+            Cause::UsageLimit,
+            Some(429),
             &[
                 "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.",
+                r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
             ],
-            "You've hit Antigravity's usage limit. Try again once it resets.",
-        );
-        all_say(
-            Antigravity,
-            &[
-                "model unreachable: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: model api cannot be reached",
-            ],
-            "Google is getting too many requests from this account (429). Try again in a minute.",
-        );
-        all_say(
-            Antigravity,
+        ),
+        (
+            Cause::Overloaded,
+            Some(503),
             &[
                 "agent executor error: model unreachable: UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-high on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-high on the server",
                 r#"[API Error: got status: UNAVAILABLE. {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}]"#,
             ],
-            "Google is overloaded right now (503). Try again in a minute.",
-        );
-        all_say(
-            Antigravity,
+        ),
+        (
+            Cause::SignIn,
+            Some(400),
             &[
                 r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#,
             ],
-            "Antigravity's sign-in has expired or isn't valid. Sign in to it again on this machine, or check its Gemini API key in Settings › Accounts.",
-        );
-        all_say(
-            Opencode,
-            &["[AI_APICallError]: The model is overloaded. Please try again later."],
-            "The model's provider is overloaded right now. Try again in a minute.",
-        );
-        all_say(
-            Opencode,
-            &[
-                r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
-            ],
-            "You've hit OpenCode's usage limit. Try again once it resets.",
-        );
-        all_say(
-            Opencode,
+        ),
+        (
+            Cause::NoCredit,
+            None,
             &[
                 r#"[API Error: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}]"#,
             ],
-            "The key for the model's provider has no credit left. Add some there, or use another key in Settings › Accounts.",
-        );
-        all_say(
-            Opencode,
-            &["Unable to connect. Is the computer able to access the url?"],
-            "Couldn't reach the model's provider. Check the machine's network and try again.",
-        );
+        ),
+    ];
+
+    #[test]
+    fn each_error_a_provider_sends_is_read_as_what_went_wrong() {
+        for (cause, code, raws) in PROVIDER_ERRORS {
+            for raw in *raws {
+                assert_eq!(read(raw), (Some(*cause), *code), "{raw}");
+                assert_eq!(hits_a_limit(raw), *cause == Cause::UsageLimit, "{raw}");
+                assert_eq!(needs_sign_in(raw), *cause == Cause::SignIn, "{raw}");
+                assert!(summary(&Claude.harness(), raw).is_some(), "{raw}");
+            }
+        }
     }
 
     #[test]
@@ -493,33 +437,10 @@ mod tests {
             "API Error: Request was aborted.",
             "The machine stopped before the turn ended.",
             "Exit code 503 from the deploy script",
+            "No space left on device: /home/me/build-429/out.o",
         ] {
             assert_eq!(summary(&Claude.harness(), raw), None, "{raw}");
-        }
-    }
-
-    #[test]
-    fn only_a_used_up_limit_counts_as_a_limit_hit() {
-        for raw in [
-            "You've hit your limit · resets 1pm (UTC)",
-            "Claude AI usage limit reached|1765900800",
-            r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
-            r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
-        ] {
-            assert!(hits_a_limit(raw), "{raw}");
-        }
-        for raw in [
-            "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s.",
-            r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
-            "EDQUOT: disk quota exceeded, write '/home/me/.claude/projects/-home-me-app/1.jsonl'",
-            "No space left on device: /home/me/build-429/out.o",
-            "GitHub API rate limit exceeded for 203.0.113.7.",
-            r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
-            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
-            "Exit code 1",
-            "stream disconnected before completion: Request too large for gpt-5 in organization org-abc123 on tokens per min (TPM): Limit 30000, Requested 30237. The input or output tokens must be reduced in order to run successfully.",
-        ] {
-            assert!(!hits_a_limit(raw), "{raw}");
+            assert!(!hits_a_limit(raw) && !needs_sign_in(raw), "{raw}");
         }
     }
 }

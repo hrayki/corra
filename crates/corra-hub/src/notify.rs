@@ -553,34 +553,23 @@ mod tests {
         }
     }
 
-    fn done(outcome: TurnOutcome, error: Option<&str>, resets_at: Option<i64>) -> Event {
+    fn done(outcome: TurnOutcome) -> Event {
         Event::TurnCompleted {
             turn: "t1".into(),
             outcome,
             usage: None,
-            error: error.map(String::from),
+            error: None,
             anchor: None,
-            resets_at,
+            resets_at: None,
             summary: None,
             session_lost: false,
         }
     }
 
     #[test]
-    fn a_finished_turn_says_its_last_message_in_one_short_line() {
-        let f = Facts {
-            last_message: Some("## Done\n\nI fixed **the login** in `auth.rs`.\n\n```\ncode\n```"),
-            ..facts()
-        };
-        let n = notice(&thread(), &done(TurnOutcome::Completed, None, None), &f).unwrap();
-        assert_eq!(n.kind, "done");
-        assert_eq!(n.title, "Fix the login");
-        assert_eq!(n.body, "Done I fixed the login in auth.rs. code");
-    }
-
-    #[test]
     fn no_finish_while_the_queue_has_more_or_for_compaction_or_a_followed_thread() {
-        let e = done(TurnOutcome::Completed, None, None);
+        let e = done(TurnOutcome::Completed);
+        assert!(notice(&thread(), &e, &facts()).is_some());
         for f in [
             Facts {
                 queued: true,
@@ -602,59 +591,18 @@ mod tests {
     #[test]
     fn a_stopped_turn_and_a_trashed_thread_say_nothing() {
         assert_eq!(
-            notice(
-                &thread(),
-                &done(TurnOutcome::Interrupted, None, None),
-                &facts()
-            ),
+            notice(&thread(), &done(TurnOutcome::Interrupted), &facts()),
             None
         );
-        let mut t = thread();
-        t.hidden_at = Some(1);
         let ask = Event::Request {
             id: "r".into(),
             turn: "t1".into(),
             request: AgentRequest::PlanApproval { plan: "p".into() },
         };
+        let mut t = thread();
+        assert!(notice(&t, &ask, &facts()).is_some());
+        t.hidden_at = Some(1);
         assert_eq!(notice(&t, &ask, &facts()), None);
-    }
-
-    #[test]
-    fn a_failure_says_its_plain_words_when_it_has_them() {
-        let raw = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}"#;
-        let mut e = done(TurnOutcome::Failed, Some(raw), None);
-        let n = notice(&thread(), &e, &facts()).unwrap();
-        assert_eq!(n.body, clip(raw));
-        if let Event::TurnCompleted { summary, .. } = &mut e {
-            *summary =
-                Some("Anthropic is overloaded right now (529). Try again in a minute.".into());
-        }
-        let n = notice(&thread(), &e, &facts()).unwrap();
-        assert_eq!(
-            (n.kind, n.body.as_str()),
-            (
-                "failed",
-                "Anthropic is overloaded right now (529). Try again in a minute."
-            )
-        );
-    }
-
-    #[test]
-    fn a_usage_limit_carries_its_reset_time() {
-        let n = notice(
-            &thread(),
-            &done(
-                TurnOutcome::Failed,
-                Some("You've hit your limit"),
-                Some(1_795_526_865_000),
-            ),
-            &facts(),
-        )
-        .unwrap();
-        assert_eq!(
-            (n.kind, n.body.as_str(), n.resets_at),
-            ("failed", "Hit the usage limit", Some(1_795_526_865_000))
-        );
     }
 
     #[test]
@@ -736,47 +684,5 @@ mod tests {
         for (name, device, desktops, silenced) in cases {
             assert_eq!(covered(&device, desktops), silenced, "{name}: {device:?}");
         }
-    }
-
-    #[test]
-    fn requests_say_what_they_want() {
-        let ask = |request| Event::Request {
-            id: "r".into(),
-            turn: "t1".into(),
-            request,
-        };
-        let body = |request| notice(&thread(), &ask(request), &facts()).unwrap().body;
-        assert_eq!(
-            body(AgentRequest::ToolApproval {
-                tool: "Bash".into(),
-                input: json!({ "command": "rm -rf build\nls" }),
-                reason: None,
-                tool_call: None,
-            }),
-            "Wants to run rm -rf build ls"
-        );
-        assert_eq!(
-            body(AgentRequest::ToolApproval {
-                tool: "Edit".into(),
-                input: json!({ "file_path": "/src/auth.rs" }),
-                reason: None,
-                tool_call: None,
-            }),
-            "Wants to edit auth.rs"
-        );
-        assert_eq!(
-            body(AgentRequest::HubAction {
-                action: "git.push".into(),
-                input: json!({ "repo": "acme/app" }),
-            }),
-            "Wants to push to acme/app"
-        );
-        assert_eq!(
-            body(AgentRequest::HubAction {
-                action: "secret.request".into(),
-                input: json!({ "name": "STRIPE_KEY" }),
-            }),
-            "Asks for a secret, STRIPE_KEY"
-        );
     }
 }

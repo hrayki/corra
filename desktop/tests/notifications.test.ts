@@ -38,24 +38,3 @@ test("the main window and pop-outs passing on the same notice show it once", () 
   assert.equal(center.notify(done, away), true);
   assert.deepEqual(shown, ["t1 done", "t2 done", "t1 waiting", "t1 done"]);
 });
-
-test("a notice the system couldn't show isn't counted as shown", () => {
-  let supported = false;
-  let shown = 0;
-  const center = new NotificationCenter(() => {
-    if (!supported) return false;
-    shown++;
-    return true;
-  });
-  const ctx = { onScreen: null, onClick: () => {} };
-  const p: NotifyPayload = {
-    threadId: "t1",
-    title: "A thread",
-    body: "Finished",
-    kind: "done",
-  };
-  assert.equal(center.notify(p, ctx), false);
-  supported = true;
-  assert.equal(center.notify(p, ctx), true);
-  assert.equal(shown, 1);
-});

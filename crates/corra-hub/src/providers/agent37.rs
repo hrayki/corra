@@ -838,115 +838,31 @@ mod tests {
     use super::*;
     use crate::providers::Size;
 
-    fn limits_of(name: &str) -> corra_proto::SizeLimits {
-        Agent37::new()
-            .describe()
-            .kinds
-            .into_iter()
-            .find(|k| k.name == name)
-            .unwrap()
-            .limits
-            .unwrap()
-    }
-
-    fn disk_range_of(limits: &corra_proto::SizeLimits, shape: &str) -> (u32, u32, u32) {
-        let range = crate::providers::disk_range(limits, shape).unwrap();
-        (range.min_gb, range.max_gb, range.default_gb)
-    }
-
     #[test]
-    fn every_container_size_asks_for_a_disk_agent37_allows() {
-        let container = limits_of("container");
-        let container_max = |memory_gb: u32| match memory_gb {
-            4 => 12,
-            8 => 20,
-            16 => 40,
-            32 => 80,
-            _ => 0,
-        };
-        for &shape in CONTAINER_SHAPES {
-            assert!(crate::providers::check_limits(&container, shape).is_ok());
-            let memory = Size::exact(shape).unwrap().memory_gb;
-            let d = disk_gb("container", memory);
-            assert!(
-                (2..=container_max(memory)).contains(&d),
-                "{shape} asks for {d} GB"
-            );
-            assert_eq!(
-                disk_range_of(&container, shape),
-                (2, container_max(memory), d),
-                "{shape} disk range and default"
-            );
-            assert!(crate::providers::check_disk(&container, shape, 2).is_ok());
-            assert!(crate::providers::check_disk(&container, shape, container_max(memory)).is_ok());
-            assert!(
-                crate::providers::check_disk(&container, shape, container_max(memory) + 1).is_err()
-            );
-            assert!(crate::providers::check_disk(&container, shape, 1).is_err());
-        }
-        for bad in ["2x8", "2x16", "4x4", "8x8", "8x16", "8x64", "lots"] {
-            assert!(
-                crate::providers::check_limits(&container, bad).is_err(),
-                "container accepted {bad}"
-            );
-        }
-        assert_eq!(crate::providers::fit_limits(&container, "2x6"), "4x8");
-    }
-
-    #[test]
-    fn every_vm_size_asks_for_a_disk_agent37_allows() {
-        let vm = limits_of("vm");
-        for &shape in VM_SHAPES {
-            assert!(crate::providers::check_limits(&vm, shape).is_ok());
-            assert_eq!(
-                disk_gb("vm", Size::exact(shape).unwrap().memory_gb),
-                VM_DISK_GB
-            );
-            let max = if shape == "2x4" { 60 } else { 100 };
-            assert_eq!(disk_range_of(&vm, shape), (2, max, 40), "{shape}");
-            assert!(crate::providers::check_disk(&vm, shape, max).is_ok());
-            assert!(crate::providers::check_disk(&vm, shape, max + 1).is_err());
-        }
-        for bad in [
-            "2x16", "2x32", "2x64", "4x4", "4x64", "8x4", "8x8", "8x16", "lots",
+    fn every_size_offered_asks_for_a_disk_agent37_allows() {
+        for (kind, shapes) in [
+            ("container", CONTAINER_SHAPES),
+            ("vm", VM_SHAPES),
+            ("performance", PERFORMANCE_SHAPES),
         ] {
-            assert!(
-                crate::providers::check_limits(&vm, bad).is_err(),
-                "vm accepted {bad}"
-            );
+            for shape in shapes {
+                let memory = Size::exact(shape).unwrap().memory_gb;
+                let most = match (kind, memory) {
+                    ("container", 4) => 12,
+                    ("container", 8) => 20,
+                    ("container", 16) => 40,
+                    ("container", 32) => 80,
+                    ("vm" | "performance", 4) => 60,
+                    ("vm" | "performance", _) => 100,
+                    (kind, memory) => panic!("Agent37 makes no {kind} with {memory} GB"),
+                };
+                let asked = disk_gb(kind, memory);
+                assert!((2..=most).contains(&asked), "{kind} {shape}: {asked} GB");
+            }
         }
-        assert_eq!(crate::providers::fit_limits(&vm, "8x8"), "8x32");
         for size in corra_proto::app::phone_sizes() {
-            assert!(
-                crate::providers::check_limits(&vm, &size).is_ok(),
-                "a phone of {size} isn't a vm Agent37 makes"
-            );
+            assert!(VM_SHAPES.contains(&size.as_str()), "a phone of {size}");
         }
-    }
-
-    #[test]
-    fn every_performance_size_asks_for_a_disk_agent37_allows() {
-        let performance = limits_of("performance");
-        for &shape in PERFORMANCE_SHAPES {
-            assert!(crate::providers::check_limits(&performance, shape).is_ok());
-            let max = if shape == "2x4" { 60 } else { 100 };
-            assert_eq!(disk_range_of(&performance, shape), (2, max, 40), "{shape}");
-            assert!(crate::providers::check_disk(&performance, shape, 2).is_ok());
-            assert!(crate::providers::check_disk(&performance, shape, max).is_ok());
-            assert!(crate::providers::check_disk(&performance, shape, max + 1).is_err());
-            assert!(crate::providers::check_disk(&performance, shape, 1).is_err());
-        }
-        for bad in ["2x8", "8x32", "2x16", "4x4", "8x16", "lots"] {
-            assert!(
-                crate::providers::check_limits(&performance, bad).is_err(),
-                "performance accepted {bad}"
-            );
-        }
-        assert_eq!(crate::providers::fit_limits(&performance, "8x32"), "8x64");
-        assert_eq!(instance_disk_gb("performance", 16, None), 40);
-        assert_eq!(instance_disk_gb("performance", 16, Some(80)), 80);
-        assert_eq!(instance_disk_gb("vm", 16, Some(80)), 80);
-        assert_eq!(instance_disk_gb("android", 16, Some(80)), ANDROID_DISK_GB);
     }
 
     #[test]

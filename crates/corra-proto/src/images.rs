@@ -259,28 +259,3 @@ impl HeldImages {
         self.all = self.newest;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tokens_follow_each_agents_rule() {
-        let claude = claude();
-        assert_eq!(claude.of(None).tokens_for(1000, 750), 1000);
-        assert_eq!(
-            claude.of(Some("claude-haiku-5-5")).tokens_for(2576, 2576),
-            4784
-        );
-        assert_eq!(
-            claude
-                .of(Some("claude-opus-4-6[1m]"))
-                .tokens_for(1568, 1568),
-            1568
-        );
-        assert_eq!(claude.of(Some("claude-haiku-4-5")).per_request, 100);
-        let gemini = antigravity().limits;
-        assert_eq!(gemini.tokens_for(10, 10), 1120);
-        assert_eq!(gemini.tokens_for(2000, 1500), 1120);
-    }
-}

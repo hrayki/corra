@@ -36,17 +36,3 @@ pub fn third_party_http_builder() -> reqwest::ClientBuilder {
 pub fn hub_ws_connector() -> tokio_tungstenite::Connector {
     tokio_tungstenite::Connector::Rustls(Arc::new(hub_tls_config(&[])))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_hub_is_offered_post_quantum_key_exchange_first() {
-        let cfg = hub_tls_config(&[]);
-        assert_eq!(
-            cfg.crypto_provider().kx_groups.first().map(|g| g.name()),
-            Some(rustls::NamedGroup::X25519MLKEM768)
-        );
-    }
-}

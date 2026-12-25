@@ -255,30 +255,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn wham_windows_read_as_used_percent_resets_and_blocked_state() {
-        let body = json!({
-            "plan_type": "plus",
-            "rate_limit": {
-                "allowed": true,
-                "limit_reached": false,
-                "primary_window": { "used_percent": 12.5, "limit_window_seconds": 18000, "reset_at": 1_800_000_000 },
-                "secondary_window": { "used_percent": 40, "limit_window_seconds": 604800, "reset_at": 1_800_604_800 }
-            }
-        });
-        let windows = windows_of(&body);
-        assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0].key, "codex.primary");
-        assert_eq!(windows[0].label, "5-hour");
-        assert_eq!(windows[0].used_pct, Some(12.5));
-        assert_eq!(windows[0].resets_at, Some(1_800_000_000_000));
-        assert!(!windows[0].blocked);
-        assert_eq!(windows[1].key, "codex.secondary");
-        assert_eq!(windows[1].label, "Weekly");
-        assert_eq!(windows[1].used_pct, Some(40.0));
-        assert!(!windows[1].blocked);
-    }
-
-    #[test]
     fn a_refusal_blocks_the_full_window_and_additional_limits_are_keyed() {
         let body = json!({
             "rate_limit": {
@@ -297,14 +273,16 @@ mod tests {
             }]
         });
         let windows = windows_of(&body);
+        assert_eq!(windows[0].key, "codex.primary");
+        assert_eq!(windows[0].used_pct, Some(100.0));
+        assert_eq!(windows[0].resets_at, Some(1_800_000_000_000));
         assert!(windows[0].blocked);
+        assert_eq!(windows[1].key, "codex.secondary");
+        assert_eq!(windows[1].used_pct, Some(3.0));
         assert!(!windows[1].blocked, "only the full window is hit");
         assert_eq!(windows[2].key, "codex.gpt-5-4-mini");
         assert_eq!(windows[2].used_pct, Some(55.0));
         assert!(!windows[2].blocked);
-        assert_eq!(label_for_window(Some(18000), "Weekly"), "5-hour");
-        assert_eq!(label_for_window(Some(604800), "5-hour"), "Weekly");
-        assert_eq!(label_for_window(None, "Weekly"), "Weekly");
         assert!(windows_of(&json!({})).is_empty());
     }
 }

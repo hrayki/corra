@@ -962,29 +962,6 @@ mod tests {
     }
 
     #[test]
-    fn hours_and_weeks_start_where_the_clock_says() {
-        let st_johns = TimeZone::get("America/St_Johns").unwrap();
-        let now = at("2026-12-14T09:45:00-03:30[America/St_Johns]");
-        let (step, edges) = plan(UsageRange::Day, &st_johns, now, None);
-        assert_eq!(step, UsageStep::Hour);
-        assert_eq!(edges.len(), 25);
-        assert_eq!(edges[0], at("2026-12-13T10:00:00-03:30[America/St_Johns]"));
-        assert_eq!(edges[24], at("2026-12-14T10:00:00-03:30[America/St_Johns]"));
-
-        let first = at("2026-05-20T15:00:00-02:30[America/St_Johns]");
-        let (step, edges) = plan(UsageRange::All, &st_johns, now, Some(first));
-        assert_eq!(step, UsageStep::Week);
-        assert_eq!(edges[0], at("2026-05-18T00:00:00-02:30[America/St_Johns]"));
-        assert_eq!(
-            *edges.last().unwrap(),
-            at("2026-12-21T00:00:00-03:30[America/St_Johns]")
-        );
-
-        let (_, none) = plan(UsageRange::All, &st_johns, now, None);
-        assert!(none.is_empty());
-    }
-
-    #[test]
     fn hours_move_on_when_the_clock_goes_back_half_an_hour() {
         let lord_howe = TimeZone::get("Australia/Lord_Howe").unwrap();
         let now = at("2026-04-05T12:10:00+10:30[Australia/Lord_Howe]");

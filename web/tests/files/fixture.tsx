@@ -62,7 +62,7 @@ setState({
   threads: { [thread.id]: thread },
 })
 
-setPanel({ kind: 'files', path: new URLSearchParams(location.search).get('file') ?? 'big.txt' })
+setPanel({ kind: 'files', path: 'big.txt' })
 
 render(
   () => (

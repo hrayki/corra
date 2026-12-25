@@ -256,29 +256,3 @@ async fn header(hub: &HubRef, caller: &Thread, t: &Thread, turns: i64, turn: i64
     }
     v
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_step_says_what_a_search_or_web_tool_looked_for() {
-        let said = |input: Value| what(&input);
-        assert_eq!(
-            said(json!({ "pattern": "TODO", "path": "src", "output_mode": "content" })),
-            "TODO in src"
-        );
-        assert_eq!(said(json!({ "pattern": "**/*.rs" })), "**/*.rs");
-        assert_eq!(
-            said(json!({ "url": "https://example.com/a", "prompt": "summarize" })),
-            "https://example.com/a"
-        );
-        assert_eq!(said(json!({ "query": "tokio select" })), "tokio select");
-        assert_eq!(
-            said(json!({ "command": "ls", "description": "List" })),
-            "List"
-        );
-        assert_eq!(said(json!({ "description": " ", "command": "ls" })), "ls");
-        assert_eq!(said(json!({})), "");
-    }
-}

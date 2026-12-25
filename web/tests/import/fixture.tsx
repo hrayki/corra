@@ -18,23 +18,6 @@ const laptop: Machine = {
   apply_setup: false,
 }
 
-const lab = (id: string, name: string, status: Machine['status'], kind?: string): Machine => ({
-  ...laptop,
-  id,
-  name,
-  kind,
-  status,
-})
+setState({ hubLoaded: true, machines: { [laptop.id]: laptop } })
 
-const mode = new URLSearchParams(location.search).get('machines')
-const machines = !mode
-  ? { [laptop.id]: laptop }
-  : {
-      'm-phone': lab('m-phone', 'Android phone', 'connected', 'android'),
-      ...(mode !== 'phone' ? { 'm-offline': lab('m-offline', 'Offline laptop', 'offline') } : {}),
-      ...(mode === 'online' ? { 'm-online': lab('m-online', 'Online laptop', 'connected') } : {}),
-    }
-
-setState({ hubLoaded: true, machines })
-
-render(() => (mode ? <ImportSession /> : <ImportSession machine={laptop.id} />), document.getElementById('root')!)
+render(() => <ImportSession machine={laptop.id} />, document.getElementById('root')!)

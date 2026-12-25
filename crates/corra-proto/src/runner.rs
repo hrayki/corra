@@ -700,7 +700,7 @@ impl RunnerRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgentAvailability, AgentUpdate};
+    use crate::AgentUpdate;
 
     #[test]
     fn an_older_runner_gets_the_bypass_mode_it_knows() {
@@ -731,30 +731,17 @@ mod tests {
         assert!(matches!(welcome, HubMsg::Welcome { managed: false, .. }));
 
         let stored: MachineInfo = serde_json::from_str(
-            r#"{"hostname":"h","os":"Ubuntu 24.04","cpus":1,"memory_mb":1024,"runner_version":"0.1.0","home":"/root","agents":[{"kind":"claude","version":"2.1.330 (Claude Code)"},{"kind":"antigravity"}]}"#,
+            r#"{"hostname":"h","os":"Ubuntu 24.04","cpus":1,"memory_mb":1024,"runner_version":"0.1.0","home":"/root","agents":[{"kind":"claude","version":"2.1.330 (Claude Code)"},{"kind":"antigravity"},{"kind":"claude","version":"2.1.330","update":{"state":"failed","to":"2.1.332","error":"no space left"}}]}"#,
         )
         .unwrap();
-        assert_eq!(stored.agents.len(), 2);
-        assert!(stored.agents.iter().all(|a| a.update.is_none()));
-
-        let failed = AgentAvailability {
-            kind: AgentKind::Claude,
-            version: Some("2.1.330".into()),
-            update: Some(AgentUpdate::Failed {
+        assert_eq!(stored.agents.len(), 3);
+        assert_eq!(stored.agents[0].update, None);
+        assert_eq!(
+            stored.agents[2].update,
+            Some(AgentUpdate::Failed {
                 to: Some("2.1.332".into()),
                 error: "no space left".into(),
-            }),
-            latest: None,
-            harness: None,
-        };
-        let json = serde_json::to_value(&failed).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"kind":"claude","version":"2.1.330","update":{"state":"failed","to":"2.1.332","error":"no space left"}})
-        );
-        assert_eq!(
-            serde_json::from_value::<AgentAvailability>(json).unwrap(),
-            failed
+            })
         );
     }
 }

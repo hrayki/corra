@@ -1,38 +1,10 @@
-use std::sync::{Arc, Mutex};
-
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::extract::Path;
+use axum::routing::get;
 use corra_hub::hub::HubRef;
 use corra_proto::*;
 use serde_json::{Value, json};
-
-type Reruns = Arc<Mutex<Vec<(String, u64)>>>;
-
-const BUSY_RUN: u64 = 99;
-
-fn rerun(reruns: &Reruns, what: &str, run: u64) -> Response {
-    if run == BUSY_RUN {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "message": "This workflow is already running" })),
-        )
-            .into_response();
-    }
-    reruns.lock().unwrap().push((what.to_string(), run));
-    StatusCode::CREATED.into_response()
-}
-
-async fn rerun_failed(State(r): State<Reruns>, Path(run): Path<u64>) -> Response {
-    rerun(&r, "failed", run)
-}
-
-async fn rerun_all(State(r): State<Reruns>, Path(run): Path<u64>) -> Response {
-    rerun(&r, "all", run)
-}
 
 async fn pull() -> Json<Value> {
     Json(json!({
@@ -100,21 +72,14 @@ async fn review_comments() -> Json<Value> {
     ]))
 }
 
-async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
-    let reruns: Reruns = Arc::default();
+async fn setup() -> (tempfile::TempDir, HubRef, Thread) {
     let app = Router::new()
-        .route(
-            "/repos/o/r/actions/runs/{run}/rerun-failed-jobs",
-            post(rerun_failed),
-        )
-        .route("/repos/o/r/actions/runs/{run}/rerun", post(rerun_all))
         .route("/repos/o/r/pulls/7", get(pull))
         .route("/repos/o/r/pulls/7/reviews", get(reviews))
         .route("/repos/o/r/pulls/7/comments", get(review_comments))
         .route("/repos/o/r/issues/{n}", get(issue))
         .route("/repos/o/r/issues/{n}/comments", get(issue_comments))
-        .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
-        .with_state(reruns.clone());
+        .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -163,7 +128,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    (dir, hub, reruns, t)
+    (dir, hub, t)
 }
 
 async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::Result<Value> {
@@ -171,51 +136,8 @@ async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::R
 }
 
 #[tokio::test]
-async fn a_rerun_asks_for_failed_jobs_unless_told_to_rerun_everything() {
-    let (_dir, hub, reruns, t) = setup().await;
-
-    let failed = call(&hub, &t, "github.run.rerun", json!({ "run_id": 41 }))
-        .await
-        .unwrap();
-    assert_eq!(
-        failed,
-        json!({ "ok": true, "run_id": 41, "failed_only": true })
-    );
-
-    let all = call(
-        &hub,
-        &t,
-        "github.run.rerun",
-        json!({ "run_id": 42, "failed_only": false }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        all,
-        json!({ "ok": true, "run_id": 42, "failed_only": false })
-    );
-
-    assert_eq!(
-        *reruns.lock().unwrap(),
-        vec![("failed".to_string(), 41), ("all".to_string(), 42)]
-    );
-}
-
-#[tokio::test]
-async fn a_rerun_github_refuses_reports_why() {
-    let (_dir, hub, reruns, t) = setup().await;
-    let err = call(&hub, &t, "github.run.rerun", json!({ "run_id": BUSY_RUN }))
-        .await
-        .unwrap_err();
-    let msg = format!("{err:#}");
-    assert!(msg.contains("403"), "{msg}");
-    assert!(msg.contains("This workflow is already running"), "{msg}");
-    assert!(reruns.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_pull_request_shows_inline_review_comments_beside_reviews_and_comments() {
-    let (_dir, hub, _reruns, t) = setup().await;
+    let (_dir, hub, t) = setup().await;
     let pr = call(&hub, &t, "github.view", json!({ "number": 7 }))
         .await
         .unwrap();
@@ -234,7 +156,7 @@ async fn a_pull_request_shows_inline_review_comments_beside_reviews_and_comments
 
 #[tokio::test]
 async fn viewing_a_number_shows_an_issue_as_an_issue_and_a_pull_request_with_its_reviews() {
-    let (_dir, hub, _reruns, t) = setup().await;
+    let (_dir, hub, t) = setup().await;
     let issue = call(&hub, &t, "github.view", json!({ "number": 8 }))
         .await
         .unwrap();

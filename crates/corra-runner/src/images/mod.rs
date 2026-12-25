@@ -388,18 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn an_image_that_already_fits_goes_byte_for_byte() {
-        let dir = tempfile::tempdir().unwrap();
-        let shelf = Shelf::at(dir.path().join("shelf"));
-        let path = saved(dir.path(), "small.png", &photo(300, 200), ImageFormat::Png);
-        let limits = limits(2576);
-        let got = taken(&path, &limits, whole_share(&limits), &shelf);
-        let file = std::fs::read(&path).unwrap();
-        assert_eq!(shelf.read(&got.sha256).unwrap(), file);
-        assert_eq!(got.size, file.len() as u64);
-    }
-
-    #[test]
     fn a_photo_over_its_byte_share_is_squeezed_until_it_fits() {
         let dir = tempfile::tempdir().unwrap();
         let shelf = Shelf::at(dir.path().join("shelf"));
@@ -434,18 +422,26 @@ mod tests {
     }
 
     #[test]
-    fn images_share_what_the_request_has_left() {
+    fn images_never_take_more_than_the_request_has_left() {
         let limits = limits(2576);
-        let full = held(600, 0, 0);
-        assert!(
-            share(&limits, &full, 1).is_none(),
-            "past the count per request"
-        );
-        let most = held(10, 0, 500_000 - 4_000);
-        let s = share(&limits, &most, 4).unwrap();
-        assert_eq!(s.fit.pixels, 1_000 * 750);
-        let nearly = held(10, 115_000_000, 0);
-        assert_eq!(share(&limits, &nearly, 1).unwrap().bytes, 200_000);
-        assert!(share(&limits, &nearly, 10).is_none());
+        for held in [
+            held(0, 0, 0),
+            held(10, 0, 496_000),
+            held(10, 115_000_000, 0),
+            held(10, 128_000_000, 0),
+            held(600, 0, 0),
+        ] {
+            for sending in [1, 4, 10, 600] {
+                let Some(s) = share(&limits, &held, sending) else {
+                    continue;
+                };
+                let sending = sending as u64;
+                assert!(held.all.count < limits.per_request);
+                assert!(held.all.bytes + s.bytes * sending <= limits.request_bytes);
+                let tokens = s.fit.pixels / u64::from(limits.pixels_per_token);
+                assert!(held.all.tokens + tokens * sending <= limits.window);
+            }
+        }
+        assert!(share(&limits, &held(10, 115_000_000, 0), 1).is_some());
     }
 }

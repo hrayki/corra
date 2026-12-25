@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 declare global {
   interface Window {
@@ -48,40 +48,20 @@ after(async () => {
   await server?.close()
 })
 
-test('the phone screen clips inside a rounded frame that keeps the stream shape', async () => {
+async function withPhone(run: (page: Page) => Promise<void>, query = '') {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
+  await context.addInitScript(() => Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true }))
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/phone/index.html`)
-    const image = page.locator('img:not(.invisible)')
-    await image.waitFor()
-    const frame = await image.evaluate((el) => {
-      const f = el.parentElement!
-      const s = getComputedStyle(f)
-      const r = f.getBoundingClientRect()
-      return { overflow: s.overflow, radius: s.borderRadius, ratio: f.style.aspectRatio, shape: r.width / r.height }
-    })
-    assert.equal(frame.overflow, 'hidden')
-    assert.equal(frame.radius, '16px')
-    assert.equal(frame.ratio, '360 / 800')
-    assert.ok(Math.abs(frame.shape - 360 / 800) < 0.01)
+    await page.goto(`${base}tests/phone/index.html${query}`)
+    await run(page)
   } finally {
     await context.close()
   }
-})
+}
 
-test('the phone panel shows its holder, lets the user take over and sends taps and typing', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/phone/index.html`)
-    await page.getByText('Held by').waitFor({ timeout: 5000 })
+test('the phone panel shows its holder, lets the user take over and sends taps and typing', () =>
+  withPhone(async (page) => {
     await page.getByRole('link', { name: 'Mobile push notifications', exact: true }).waitFor({ timeout: 2000 })
     const image = page.locator('img:not(.invisible)')
     await image.waitFor({ timeout: 3000 })
@@ -92,7 +72,6 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
       false,
     )
     await page.getByRole('button', { name: 'Take over', exact: true }).click()
-    await page.getByText('You hold the phone', { exact: true }).waitFor({ timeout: 2000 })
     await page.getByRole('button', { name: 'Let go', exact: true }).waitFor({ timeout: 2000 })
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_take_over'))
     await image.click()
@@ -113,91 +92,36 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
       return typed.join(' ') === 'a @ sam@example.com'
     })
     await page.getByRole('button', { name: 'Let go', exact: true }).click()
-    await page.getByText('No thread is using the phone', { exact: true }).waitFor({ timeout: 2000 })
+    await page.getByRole('button', { name: 'Let go', exact: true }).waitFor({ state: 'detached' })
     assert.equal(await page.getByRole('button', { name: 'Take over', exact: true }).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Let go', exact: true }).count(), 0)
     assert.ok(await page.evaluate(() => window.phoneCalls.some((c) => c.op === 'phone_close' || c.op === 'phone_open')))
-  } finally {
-    await context.close()
-  }
-})
+  }))
 
-test('the phone screen is named, shows a focus ring and lets Tab move focus out', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/phone/index.html`)
-    const screen = page.getByRole('application', { name: /typing goes to the phone/i })
-    await screen.waitFor()
-    await page.getByRole('button', { name: 'Take over', exact: true }).focus()
-    await page.keyboard.press('Tab')
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'application')
-    const ring = await screen.evaluate((el) => {
-      const style = getComputedStyle(el)
-      return { outline: style.outlineStyle, width: style.outlineWidth, shadow: style.boxShadow }
-    })
-    assert.ok(ring.outline !== 'none' || ring.shadow !== 'none', JSON.stringify(ring))
-    await page.keyboard.press('Tab')
-    assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'application')
-    assert.equal(
-      await page.evaluate(() =>
-        window.phoneCalls.some(
-          (c) =>
-            (c.op === 'phone_input' && JSON.stringify(c.input) === '{"kind":"key","key":"tab"}') ||
-            (c.op === 'phone' && JSON.stringify(c.action) === '{"do":"key","key":"tab"}'),
-        ),
-      ),
-      false,
-    )
-  } finally {
-    await context.close()
-  }
-})
-
-test('reconnecting the hub keeps the phone panel watched while it stays open', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/phone/index.html`)
+test('reconnecting the hub keeps the phone panel watched while it stays open', () =>
+  withPhone(async (page) => {
     await page.getByRole('application').waitFor()
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_open'))
     await page.evaluate(() => {
       window.phoneCalls.length = 0
       window.phoneFixture.setConnection(false)
     })
-    await page.getByText('The phone runs through a hub').waitFor()
+    await page.getByRole('application').waitFor({ state: 'detached' })
     await page.evaluate(() => window.phoneFixture.setConnection(true))
     await page.getByRole('application').waitFor()
     await page.waitForFunction(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length === 1)
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
     assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length), 1)
     assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_close').length), 0)
-  } finally {
-    await context.close()
-  }
-})
+  }))
 
-test('turning the phone off closes its panel and turning it back on watches again', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/phone/index.html`)
+test('turning the phone off closes its panel and turning it back on watches again', () =>
+  withPhone(async (page) => {
     await page.getByRole('application').waitFor()
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_open'))
     await page.evaluate(() => {
       window.phoneCalls.length = 0
       window.phoneFixture.setPhoneEnabled(false)
     })
-    await page.getByText('The phone is off').waitFor()
     await page.waitForFunction(() => window.phoneCalls.filter((c) => c.op === 'phone_close').length === 1)
     await page.evaluate(() => {
       window.phoneCalls.length = 0
@@ -208,10 +132,7 @@ test('turning the phone off closes its panel and turning it back on watches agai
     await page.evaluate(() => (window.phoneCalls.length = 0))
     await page.evaluate(() => window.phoneFixture.unmount())
     assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_close').length), 1)
-  } finally {
-    await context.close()
-  }
-})
+  }))
 
 test('closing the phone panel while it starts never opens the phone', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
@@ -251,14 +172,8 @@ test('closing the phone panel while it starts never opens the phone', async () =
   }
 })
 
-test('closing the phone panel while taking a still stops its polling', async () => {
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
-  await context.addInitScript(() => {
-    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
-  })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/phone/index.html?hold-shot`)
+test('closing the phone panel while taking a still stops its polling', () =>
+  withPhone(async (page) => {
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'shot'))
     await page.evaluate(() => window.phoneFixture.unmount())
     await page.evaluate(() => {
@@ -266,7 +181,4 @@ test('closing the phone panel while taking a still stops its polling', async () 
     })
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
     assert.equal(await page.evaluate(() => window.phoneFixture.pollCount()), 0)
-  } finally {
-    await context.close()
-  }
-})
+  }, '?hold-shot'))

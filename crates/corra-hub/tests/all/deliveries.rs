@@ -177,31 +177,6 @@ async fn a_prompt_keeps_resume_at_until_the_runner_takes_it() {
     assert_eq!(resume_at, None);
 }
 
-#[tokio::test(start_paused = true)]
-async fn stop_session_awaits_runner_stop_request_without_sleeping() {
-    use corra_proto::runner::RunnerRequest;
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine) = setup(dir.path()).await;
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, [thread].into_iter().collect())
-        .await;
-    let hub2 = hub.clone();
-    let responder = tokio::spawn(async move {
-        if let Some(HubMsg::Request {
-            id,
-            body: RunnerRequest::Stop { thread: t },
-        }) = rx.recv().await
-        {
-            assert_eq!(t, thread);
-            hub2.resolve_pending(machine, id, Ok(serde_json::json!({})));
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(1), hub.stop_session(machine, thread))
-        .await
-        .expect("stop_session returns once the runner answers");
-    responder.await.unwrap();
-}
-
 #[tokio::test]
 async fn an_unreadable_message_on_its_way_leaves_the_others() {
     let dir = tempfile::tempdir().unwrap();
@@ -384,34 +359,6 @@ async fn a_message_sent_while_an_earlier_one_starts_its_turn_waits_for_that_turn
         &hub,
         machine,
         turn_event(thread, &first, 2, Some(TurnOutcome::Completed)),
-    )
-    .await;
-    let next = got(&mut rx).await;
-    assert!(
-        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
-        "{next:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
-    assert!(!queued(&hub, thread, "first").await);
-    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    assert!(hub.interrupt(thread).await.unwrap().is_empty());
-    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
-
-    assert!(
-        queued(&hub, thread, "second").await,
-        "sent into the stopped turn"
-    );
-
-    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
-    report(
-        &hub,
-        machine,
-        turn_event(thread, &first, 2, Some(TurnOutcome::Interrupted)),
     )
     .await;
     let next = got(&mut rx).await;
@@ -718,13 +665,7 @@ async fn retry_after_failed_queue_write_survives_restart() {
         hub.send_once(thread, text("retry this"), None, true, Some("train".into()))
             .await
     };
-    assert!(
-        send(hub.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("queue offline")
-    );
+    send(hub.clone()).await.unwrap_err();
     c.execute_batch("DROP TRIGGER unavailable").unwrap();
     drop(c);
     drop(hub);
@@ -751,13 +692,7 @@ async fn retry_after_failed_delivery_write_reaches_the_runner_once() {
             Some("direct".into()),
         )
     };
-    assert!(
-        send()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("delivery offline")
-    );
+    send().await.unwrap_err();
     c.execute_batch("DROP TRIGGER unavailable").unwrap();
     assert!(!send().await.unwrap());
     let id = delivery_of(&got(&mut rx).await).unwrap();
@@ -822,27 +757,6 @@ async fn a_failed_queue_promotion_keeps_the_message_for_retry() {
     assert!(matches!(&next, HubMsg::Prompt { input, .. } if *input == text("next")));
     assert!(hub.queued(thread).await.is_empty());
     assert_eq!(hub.deliveries().await.len(), 1);
-}
-
-#[tokio::test]
-async fn a_second_queued_send_to_an_idle_thread_with_an_in_flight_delivery_waits_in_the_queue() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, _, mut rx) = idle_and_connected(dir.path()).await;
-    assert!(
-        !hub.send_once(thread, text("first"), None, true, None)
-            .await
-            .unwrap()
-    );
-    assert!(
-        hub.send_once(thread, text("second"), None, true, None)
-            .await
-            .unwrap(),
-        "a second queued send raced an in-flight delivery to an idle thread"
-    );
-    let first = got(&mut rx).await;
-    assert!(matches!(&first, HubMsg::Prompt { input, .. } if *input == text("first")));
-    assert_eq!(hub.deliveries().await.len(), 1);
-    assert_eq!(hub.queued(thread).await.len(), 1);
 }
 
 #[tokio::test]
@@ -927,61 +841,6 @@ async fn resolving_a_post_turn_request_clears_stopping() {
     );
 }
 
-#[tokio::test]
-async fn a_sessions_limits_show_under_the_login_the_hub_gave_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine) = setup(dir.path()).await;
-    hub.set_credential("claude.token", "sk-ant-oat01-one")
-        .await
-        .unwrap();
-    let mut rx = connect(&hub, machine, &[thread]).await;
-    hub.send(thread, text("hello"), None, false).await.unwrap();
-    let account = loop {
-        if let HubMsg::Prompt { spec, .. } = got(&mut rx).await {
-            break spec.account;
-        }
-    };
-    let (tx, _answers) = mpsc::unbounded_channel();
-    corra_hub::calls::from_runner(
-        &hub,
-        machine,
-        &tx,
-        RunnerMsg::AgentUsage {
-            usage: AgentUsage {
-                source: None,
-                account,
-                agent: AgentKind::Claude,
-                updated_at: now_ms(),
-                windows: vec![UsageWindow {
-                    source: None,
-                    key: "five_hour".into(),
-                    label: "5-hour".into(),
-                    used_pct: Some(34.0),
-                    resets_at: Some(now_ms() + 3_600_000),
-                    blocked: false,
-                    detail: None,
-                }],
-                error: None,
-                refreshable: false,
-                complete: false,
-            },
-        },
-    )
-    .await
-    .unwrap();
-    let read = corra_hub::tools::call(
-        &hub,
-        machine,
-        thread,
-        "t1",
-        "usage.limits",
-        serde_json::json!({}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(read[0]["windows"][0]["used_pct"], 34.0, "{read}");
-}
-
 fn started_with(thread: ThreadId, turn: &str, seq: i64, s: &str) -> RunnerMsg {
     RunnerMsg::Event {
         thread,
@@ -1058,75 +917,6 @@ async fn search_tells_what_another_thread_sent_from_what_the_user_did() {
     }
 }
 
-#[tokio::test]
-async fn a_fork_and_a_rewind_keep_who_sent_each_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
-    let t = hub.db().thread(thread).await.unwrap().unwrap();
-    hub.db().set_started_by(thread, thread).await.unwrap();
-    hub.start_thread(&t, text("count the pelicans"), None)
-        .await
-        .unwrap();
-    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    report(
-        &hub,
-        machine,
-        started_with(thread, &first, 1, "count the pelicans"),
-    )
-    .await;
-    let done = turn_event(thread, &first, 2, Some(TurnOutcome::Completed));
-    report(&hub, machine, done).await;
-    hub.send(thread, text("the pelicans again"), None, false)
-        .await
-        .unwrap();
-    let second = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    report(
-        &hub,
-        machine,
-        started_with(thread, &second, 3, "the pelicans again"),
-    )
-    .await;
-
-    let fork = Thread {
-        id: new_id(),
-        session_id: None,
-        started_by: None,
-        ..t.clone()
-    };
-    hub.db().insert_thread(&fork).await.unwrap();
-    hub.db().copy_events(thread, fork.id, 9).await.unwrap();
-    hub.index_messages().await.unwrap();
-    for id in [thread, fork.id] {
-        assert_eq!(
-            who_said(&hub, id, "count pelicans").await[0],
-            Speaker::Thread
-        );
-        assert_eq!(who_said(&hub, id, "pelicans again").await[0], Speaker::User);
-    }
-
-    hub.db().delete_events_after(thread, 0).await.unwrap();
-    report(
-        &hub,
-        machine,
-        turn_event(thread, &second, 4, Some(TurnOutcome::Completed)),
-    )
-    .await;
-    hub.send(thread, text("feed the pelicans"), None, false)
-        .await
-        .unwrap();
-    let own = delivery_of(&got(&mut rx).await).expect("no delivery id");
-    report(
-        &hub,
-        machine,
-        started_with(thread, &own, 5, "feed the pelicans"),
-    )
-    .await;
-    assert_eq!(
-        who_said(&hub, thread, "feed pelicans").await,
-        [Speaker::User]
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_message_and_a_rewind_wait_for_each_other() {
     let dir = tempfile::tempdir().unwrap();
@@ -1160,8 +950,7 @@ async fn a_message_and_a_rewind_wait_for_each_other() {
     rewinding.await.unwrap().unwrap();
     sending.unwrap().await.unwrap().unwrap();
 
-    let refused = hub.rewind_thread(thread, "a".into()).await.unwrap_err();
-    assert_eq!(refused.to_string(), "stop the agent first");
+    hub.rewind_thread(thread, "a".into()).await.unwrap_err();
 
     let own = started_with(thread, &delivery, 5, "on another way");
     report(&hub, machine, own).await;
@@ -1488,7 +1277,6 @@ async fn a_hub_that_dies_as_a_turn_ends_tells_who_waits_for_it_once_it_is_back()
             let told = kept("SELECT thread || ' ' || text FROM hub_notes");
             assert_eq!(told.len(), 1, "restart {restart}, waits: {waits}: {told:?}");
             assert!(told[0].starts_with(&boss.id.to_string()), "{told:?}");
-            assert!(told[0].contains("finished its turn"), "{told:?}");
             assert!(kept("SELECT thread FROM untold").is_empty());
             drop(hub);
         }

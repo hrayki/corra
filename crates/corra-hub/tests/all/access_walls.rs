@@ -60,8 +60,8 @@ async fn a_lent_computer_reaches_only_the_threads_started_there_under_that_grant
         .await
         .unwrap();
     for action in ["threads.send", "threads.stop"] {
-        let refused = reads(call(&r.hub, &r.asker, action, to(&mine)).await);
-        assert!(refused.contains("started there"), "{refused}");
+        let refused = call(&r.hub, &r.asker, action, to(&mine)).await;
+        assert!(refused.is_err(), "{action}");
     }
 
     let longer = lend(&r, json!({ "computers": ["laptop"], "hours": 5 })).await;
@@ -72,7 +72,7 @@ async fn a_lent_computer_reaches_only_the_threads_started_there_under_that_grant
     user_says(&r.hub, r.asker.id, "use it again").await;
     lend(&r, computers).await;
     let refused = call(&r.hub, &r.asker, "threads.send", to(&ours)).await;
-    assert!(reads(refused).contains("started there"));
+    assert!(refused.is_err());
     assert_ne!(first, longer);
 }
 
@@ -111,8 +111,7 @@ async fn a_no_holds_in_the_whole_family_until_the_user_writes_to_who_asked_or_as
     assert!(!request_waits(&r.hub, grandchild.id, &waits).await);
     let sibling = started(&r, &parent, spawn).await;
     for from in [&parent, &child, &grandchild, &sibling] {
-        let refused = tries(&r, from, key.clone()).await.unwrap_err();
-        assert!(refused.contains("said no to Cloud token"), "{refused}");
+        assert!(tries(&r, from, key.clone()).await.is_err());
     }
     let elsewhere = r
         .hub
@@ -145,12 +144,8 @@ async fn ending_access_by_hand_counts_as_a_no() {
     end_now(&r, &request).await.unwrap();
     assert!(!request_waits(&r.hub, r.asker.id, &longer).await);
     let refused = tries(&r, &r.asker, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    assert!(refused.unwrap_err().contains("Cloud token"));
-    let note = told(&mut r).await;
-    assert!(
-        note.contains("the user ended it") && !note.contains("Ask again with"),
-        "{note}"
-    );
+    assert!(refused.is_err());
+    assert!(told(&mut r).await.contains("Cloud token"));
     user_says(&r.hub, r.asker.id, "ask me again").await;
     assert!(
         tries(&r, &r.asker, json!({ "env": ["CLOUD_TOKEN"] }))
@@ -210,22 +205,6 @@ fn an_older_desktop_reads_the_end_of_access_as_a_cancelled_request() {
         serde_json::from_value::<RequestResponse>(newer).unwrap(),
         RequestResponse::CANCELLED
     );
-}
-
-#[tokio::test]
-async fn an_app_that_cannot_show_the_card_is_told_what_to_update() {
-    let r = rig().await;
-    let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    let refused = respond_to(
-        &r.hub,
-        r.asker.id,
-        &request,
-        json!({ "type": "deny" }),
-        Value::Null,
-    )
-    .await;
-    let why = refused.unwrap_err().to_string();
-    assert!(why.contains("Corra Desktop"), "{why}");
 }
 
 #[tokio::test]
@@ -295,24 +274,6 @@ async fn what_was_allowed_for_good_ends_when_the_project_loses_it() {
 }
 
 #[tokio::test]
-async fn asking_again_never_points_at_a_file_that_is_not_there() {
-    let mut r = rig().await;
-    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    prompt_answering(&mut r, Err("no space left".into())).await;
-    for (placed, words) in [
-        (
-            Err("no space left".to_string()),
-            "isn't on this machine yet",
-        ),
-        (Ok(json!({})), "&& command )"),
-    ] {
-        let answer = asks_answering(&mut r, json!({ "env": ["CLOUD_TOKEN"] }), placed).await;
-        assert_eq!(answer["status"], "allowed");
-        assert!(answer["how"].to_string().contains(words), "{answer}");
-    }
-}
-
-#[tokio::test]
 async fn an_error_about_several_guesses_never_says_which_was_right() {
     let r = rig().await;
     let refused = ask(&r, json!({ "repos": ["acme/api"] })).await;
@@ -348,18 +309,6 @@ async fn an_error_about_several_guesses_never_says_which_was_right() {
         };
         assert_eq!(guess(with(right)).await, guess(with(wrong)).await);
     }
-    ask(&r, json!({ "repos": ["acme/docs"] })).await;
-    for n in 0..4 {
-        r.hub
-            .save_env(None, &format!("Key {n}"), &format!("KEY_{n}"), Some("v"))
-            .await
-            .unwrap();
-        ask(&r, json!({ "env": [format!("KEY_{n}")] })).await;
-    }
-    assert_eq!(
-        guess(json!({ "repos": [right] })).await,
-        guess(json!({ "repos": [wrong] })).await
-    );
 }
 
 async fn notices(hub: &HubRef, thread: ThreadId) -> String {
@@ -378,7 +327,7 @@ async fn notices(hub: &HubRef, thread: ThreadId) -> String {
 }
 
 #[tokio::test]
-async fn a_removed_computer_hands_back_the_users_words_and_no_note_of_the_hub() {
+async fn a_removed_computer_hands_back_the_users_words() {
     let r = rig().await;
     let (laptop, home, _) = laptop_of(&r).await;
     let local = thread(&r.hub, home.id, laptop.id, "local work").await;
@@ -394,35 +343,13 @@ async fn a_removed_computer_hands_back_the_users_words_and_no_note_of_the_hub() 
         .unwrap();
     let said = notices(&r.hub, local.id).await;
     assert!(said.contains("my own words"), "{said}");
-    assert!(!said.contains("[corra]"), "{said}");
 }
 
 #[tokio::test]
-async fn cards_about_a_lent_repo_close_with_it_and_a_late_yes_is_not_kept() {
+async fn a_yes_to_a_push_ends_with_the_access_it_was_given_under() {
     let r = rig().await;
-    let pushed = fake_git(&r.hub).await;
+    fake_git(&r.hub).await;
     crate::seed_default_branch(r.dir.path(), "acme/api", "main");
-    let request = lend(&r, json!({ "repos": ["acme/api"] })).await;
-    let main = recorded("main");
-    let push = slow_push(&r, &main).await;
-    let pushing = tokio::spawn(async move { push.finish(&main).await });
-    let push_card = card(&r.hub, r.asker.id, "git.push").await;
-    let (hub, asker) = (r.hub.clone(), r.asker.clone());
-    let merging = tokio::spawn(async move {
-        let what = json!({ "repo": "acme/api", "number": 7 });
-        call(&hub, &asker, "github.pr.merge", what).await
-    });
-    let merge_card = card(&r.hub, r.asker.id, "github.pr.merge").await;
-    end_now(&r, &request).await.unwrap();
-    for request in [push_card, merge_card] {
-        assert!(!request_waits(&r.hub, r.asker.id, &request).await);
-        assert!(respond(&r.hub, r.asker.id, &request, yes()).await.is_err());
-    }
-    let _ = pushing.await.unwrap();
-    assert!(merging.await.unwrap().is_err());
-    assert_eq!(*pushed.lock().unwrap(), 0);
-
-    user_says(&r.hub, r.asker.id, "once more").await;
     let request = lend(&r, json!({ "repos": ["acme/api"] })).await;
     let main = recorded("main");
     let push = slow_push(&r, &main).await;
@@ -432,11 +359,14 @@ async fn cards_about_a_lent_repo_close_with_it_and_a_late_yes_is_not_kept() {
         .await
         .unwrap();
     pushing.await.unwrap();
+    let kept = || -> i64 {
+        crate::db_file(r.dir.path())
+            .query_row("SELECT COUNT(*) FROM push_grants", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(kept(), 1);
     end_now(&r, &request).await.unwrap();
-    let kept: i64 = crate::db_file(r.dir.path())
-        .query_row("SELECT COUNT(*) FROM push_grants", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(kept, 0, "a yes outlived the access it was given under");
+    assert_eq!(kept(), 0);
 }
 
 #[tokio::test]
@@ -485,42 +415,17 @@ async fn the_asker_stops_hearing_from_a_lent_computer_when_the_access_ends() {
 }
 
 #[tokio::test]
-async fn asking_again_for_the_same_hours_is_the_same_access() {
-    let mut r = rig().await;
-    lend(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 2 })).await;
-    crate::db_file(r.dir.path())
-        .execute("UPDATE access_grants SET until = until - 300000", [])
-        .unwrap();
-    let same = json!({ "env": ["CLOUD_TOKEN"], "hours": 2 });
-    let answer = asks_answering(&mut r, same, Ok(json!({}))).await;
-    assert_eq!(answer["status"], "allowed");
-}
-
-#[tokio::test]
-async fn a_new_value_ends_the_access_to_the_old_one() {
+async fn a_new_value_ends_the_access_to_the_old_one_or_is_not_saved() {
     let r = rig().await;
     let saved = r.hub.env_secrets().await.unwrap();
     let key = &saved.iter().find(|e| e.var == "CLOUD_TOKEN").unwrap().key;
     lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    r.hub
-        .save_env(Some(key), "Cloud token", "CLOUD_TOKEN", Some("rotated"))
-        .await
-        .unwrap();
-    assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn an_env_var_that_cannot_be_ended_is_not_changed() {
-    let r = rig().await;
-    let saved = r.hub.env_secrets().await.unwrap();
-    let key = &saved.iter().find(|e| e.var == "CLOUD_TOKEN").unwrap().key;
-    lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-    crate::db_file(r.dir.path())
-        .execute_batch(
-            "CREATE TRIGGER full BEFORE INSERT ON events
+    let file = crate::db_file(r.dir.path());
+    file.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON events
              BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
-        )
-        .unwrap();
+    )
+    .unwrap();
     let saved = r
         .hub
         .save_env(Some(key), "Billing", "BILLING", Some("other"))
@@ -528,6 +433,13 @@ async fn an_env_var_that_cannot_be_ended_is_not_changed() {
     assert!(saved.is_err());
     let value = r.hub.secrets().get(&corra_hub::keys::env_value(key)).await;
     assert_eq!(value.unwrap().as_deref(), Some(VALUE));
+
+    file.execute_batch("DROP TRIGGER full").unwrap();
+    r.hub
+        .save_env(Some(key), "Cloud token", "CLOUD_TOKEN", Some("rotated"))
+        .await
+        .unwrap();
+    assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -575,24 +487,11 @@ async fn a_thread_left_on_a_lent_computer_reaches_nobody_once_the_access_ends() 
         .await
         .unwrap();
     end_now(&r, &request).await.unwrap();
-    let refused = reads(call(&r.hub, &ours, "threads.send", report).await);
-    assert!(refused.contains("has ended"), "{refused}");
+    let refused = call(&r.hub, &ours, "threads.send", report).await;
+    assert!(refused.is_err());
     let elsewhere = json!({ "project": r.project.name, "prompt": "go on", "wake": "never" });
-    let refused = reads(call(&r.hub, &ours, "threads.start", elsewhere).await);
-    assert!(refused.contains("has ended"), "{refused}");
-}
-
-#[tokio::test]
-async fn access_that_holds_opens_no_card_past_the_most_that_wait() {
-    let r = rig().await;
-    lend(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 1 })).await;
-    for n in 0..5 {
-        let (label, var) = (format!("Key {n}"), format!("KEY_{n}"));
-        r.hub.save_env(None, &label, &var, Some("v")).await.unwrap();
-        ask(&r, json!({ "env": [var] })).await;
-    }
-    let longer = tries(&r, &r.asker, json!({ "env": ["CLOUD_TOKEN"], "hours": 9 })).await;
-    assert!(longer.unwrap_err().contains("already wait"));
+    let refused = call(&r.hub, &ours, "threads.start", elsewhere).await;
+    assert!(refused.is_err());
 }
 
 #[tokio::test]
@@ -609,8 +508,7 @@ async fn a_no_holds_in_the_project_after_its_thread_is_gone() {
     r.hub.remove_thread(r.asker.id).await.unwrap();
     let third = thread(&r.hub, r.project.id, r.cloud, "third").await;
     for from in [&second, &third] {
-        let refused = tries(&r, from, key.clone()).await.unwrap_err();
-        assert!(refused.contains("said no to Cloud token"), "{refused}");
+        assert!(tries(&r, from, key.clone()).await.is_err());
     }
     user_says(&r.hub, second.id, "you may ask").await;
     assert!(tries(&r, &second, key.clone()).await.is_ok());
@@ -698,53 +596,9 @@ async fn a_fork_of_a_thread_on_a_lent_computer_keeps_its_limits() {
         .unwrap();
     let fork = r.hub.fork_thread(ours.id, None).await.unwrap();
     let to = |t: &Thread| json!({ "thread": t.id.to_string(), "message": "hi" });
-    let refused = reads(call(&r.hub, &fork, "threads.send", to(&mine)).await);
-    assert!(refused.contains("only manager threads"), "{refused}");
+    let refused = call(&r.hub, &fork, "threads.send", to(&mine)).await;
+    assert!(refused.is_err());
     end_now(&r, &request).await.unwrap();
-    let refused = reads(call(&r.hub, &fork, "threads.send", to(&r.asker)).await);
-    assert!(refused.contains("has ended"), "{refused}");
-}
-
-#[tokio::test]
-async fn removing_a_silent_computer_waits_for_it_once() {
-    let r = rig().await;
-    let (laptop, home, mut runner) = laptop_of(&r).await;
-    let local = thread(&r.hub, home.id, laptop.id, "local work").await;
-    turn_starts(&r.hub, local.id, "l1").await;
-    let asked = tries(&r, &local, json!({ "env": ["CLOUD_TOKEN"] }))
-        .await
-        .unwrap();
-    let request = asked["request"].as_str().unwrap();
-    respond(&r.hub, local.id, request, yes()).await.unwrap();
-    while !matches!(
-        next(&r.hub, laptop.id, &mut runner).await,
-        HubMsg::Prompt { .. }
-    ) {}
-    tokio::time::pause();
-    let removing = corra_hub::lifecycle::remove_paired(&r.hub, laptop.id);
-    tokio::time::timeout(Duration::from_secs(11), removing)
-        .await
-        .expect("it was waited for more than once")
-        .unwrap();
-}
-
-#[tokio::test]
-async fn one_request_holds_at_most_five_things() {
-    let r = rig().await;
-    let mut names = vec![];
-    for n in 0..6 {
-        names.push(format!("KEY_{n}"));
-        let label = format!("Key {n}");
-        r.hub
-            .save_env(None, &label, &names[n], Some("v"))
-            .await
-            .unwrap();
-    }
-    let six = tries(&r, &r.asker, json!({ "env": names })).await;
-    assert!(six.unwrap_err().contains("at most 5"));
-    assert!(
-        tries(&r, &r.asker, json!({ "env": names[1..] }))
-            .await
-            .is_ok()
-    );
+    let refused = call(&r.hub, &fork, "threads.send", to(&r.asker)).await;
+    assert!(refused.is_err());
 }

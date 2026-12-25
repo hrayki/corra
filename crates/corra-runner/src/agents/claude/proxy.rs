@@ -200,17 +200,23 @@ mod tests {
         let crate::agents::AgentOut::Usage(u) = &msg else {
             panic!("unexpected AgentOut: {msg:?}")
         };
-        assert_eq!(u.agent, AgentKind::Claude);
-        assert_eq!(u.windows.len(), 3);
-        assert_eq!(u.windows[0].key, "five_hour");
-        assert_eq!(u.windows[0].used_pct, Some(34.0));
-        assert_eq!(u.windows[0].resets_at, Some(1_796_000_000_000));
-        assert!(!u.windows[0].blocked);
-        assert_eq!(u.windows[1].key, "seven_day");
-        assert_eq!(u.windows[1].used_pct, Some(77.0));
-        assert_eq!(u.windows[1].resets_at, Some(1_796_400_000_000));
-        assert_eq!(u.windows[2].key, "seven_day_sonnet");
-        assert_eq!(u.windows[2].label, "Weekly (Sonnet)");
-        assert_eq!(u.windows[2].used_pct, Some(45.0));
+        let windows: Vec<_> = u
+            .windows
+            .iter()
+            .map(|w| (w.key.as_str(), w.used_pct, w.resets_at, w.blocked))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("five_hour", Some(34.0), Some(1_796_000_000_000), false),
+                ("seven_day", Some(77.0), Some(1_796_400_000_000), false),
+                (
+                    "seven_day_sonnet",
+                    Some(45.0),
+                    Some(1_796_400_000_000),
+                    false
+                ),
+            ]
+        );
     }
 }

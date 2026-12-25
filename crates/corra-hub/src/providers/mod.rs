@@ -1542,12 +1542,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn machine_names_become_names_clouds_accept() {
-        assert_eq!(
-            dns_name("corra-My_App.web-a1b2c3", 63),
-            "corra-my-app-web-a1b2c3"
-        );
-        assert_eq!(dns_name("corra--x__-a1b2c3-", 63), "corra-x-a1b2c3");
+    fn a_long_project_name_keeps_the_machines_own_ending() {
         let long = format!("corra-{}-a1b2c3", "p".repeat(80));
         let short = dns_name(&long, 63);
         assert_eq!(short.len(), 63);

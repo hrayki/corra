@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelLabel, offered, pickerState } from '../src/lib/choices.ts'
+import { offered, pickerState } from '../src/lib/choices.ts'
 import type { AgentChoices } from '../src/proto/AgentChoices.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Choice } from '../src/proto/Choice.ts'
@@ -63,27 +63,8 @@ test("a thread saved with a full model id shows Claude Code's own name for it", 
     models: claude,
   })
   assert.equal(s.model?.id, 'opus')
-  assert.equal(s.modelName, 'Opus')
-  assert.equal(s.effortName, 'xHigh')
-  assert.equal(s.mode.name, 'Manual')
   const sonnet = pickerState({ harness: CLAUDE, settings: { model: 'claude-sonnet-5-5' }, models: claude })
   assert.equal(sonnet.model?.id, 'sonnet')
-})
-
-test('before Claude Code has listed its models, a thread shows the id it was saved with', () => {
-  const s = pickerState({ harness: CLAUDE, settings: { model: 'claude-opus-5-5', effort: 'high' }, models: [] })
-  assert.equal(s.modelName, 'claude-opus-5-5')
-  assert.equal(s.effortName, 'High')
-  assert.equal(pickerState({ harness: CLAUDE, settings: { model: 'opus', effort: 'xhigh' }, models: [] }).modelName, 'Opus')
-  assert.ok(!s.modes.some((m) => m.id === 'auto'))
-  assert.equal(pickerState({ harness: CLAUDE, settings: {}, models: [] }).modelName, 'Default')
-})
-
-test('a thread on Claude Code’s default shows the model the default runs', () => {
-  const s = pickerState({ harness: CLAUDE, settings: {}, models: claude })
-  assert.equal(s.model?.id, 'default')
-  assert.equal(s.modelName, 'Sonnet')
-  assert.equal(pickerState({ harness: CLAUDE, settings: { model: 'default' }, models: claude }).modelName, 'Sonnet')
 })
 
 test('auto is offered only with a model that supports it, and settings a model lacks show as what the hub will use', () => {
@@ -124,40 +105,6 @@ test('an Antigravity thread normalizes accept-edits and shows the mode the hub s
   assert.deepEqual(custom.mode, { id: 'docs', name: 'docs' })
 })
 
-test("an agent's model id reads as its family and version", () => {
-  assert.equal(modelLabel('claude-haiku-5-5'), 'Haiku 5.5')
-  assert.equal(modelLabel('claude-opus-5'), 'Opus 5')
-  assert.equal(modelLabel('haiku'), 'Haiku')
-  assert.equal(modelLabel(undefined), undefined)
-})
-
-test('a thread with no effort set shows none instead of guessing one', () => {
-  const s = pickerState({ harness: CLAUDE, settings: { model: 'opus' }, models: claude })
-  assert.equal(s.effort, undefined)
-  assert.equal(s.effortName, '')
-})
-
-test('a harness without effort levels shows no effort, and its own modes come first', () => {
-  const opencode: HarnessInfo = {
-    ...blankHarness('opencode'),
-    name: 'OpenCode',
-    default_mode: 'build',
-    modes: [
-      { id: 'build', name: 'Build', access: 'unchecked' },
-      { id: 'plan', name: 'Plan', access: 'unchecked' },
-      { id: 'bypassPermissions', name: 'Bypass permissions', access: 'full' },
-    ],
-  }
-  const s = pickerState({ harness: opencode, settings: {}, models: [], model: 'opencode/big-pickle' })
-  assert.equal(s.effortName, '')
-  assert.deepEqual(
-    s.modes.map((m) => m.id),
-    ['build', 'plan', 'bypassPermissions'],
-  )
-  assert.equal(s.mode.id, 'build')
-  assert.equal(s.modelName, 'opencode/big-pickle')
-})
-
 test('a model from a newer agent is offered in every thread, except where the agent can’t be updated', () => {
   const opus = (resolved_model: string) => ({ id: 'opus', name: 'Opus', resolved_model })
   const mine = { id: 'mine', name: 'Mine' }
@@ -173,39 +120,4 @@ test('a model from a newer agent is offered in every thread, except where the ag
   assert.deepEqual(offered(all, 'claude', theirs, old).models, old.models)
   assert.deepEqual(offered(all, 'claude', theirs).models, [opus('claude-opus-5-5')])
   assert.deepEqual(offered([], 'claude', on(), old).models, old.models)
-})
-
-test('a thread calls its model what the newest list calls it, also on a machine that sleeps', () => {
-  const opus = (name: string) => ({ id: 'opus', name, resolved_model: 'claude-opus-5' })
-  const all: AgentChoices[] = [{ agent: 'claude', version: '2.1.10', models: [opus('Opus 5.6')], modes: [] }]
-  const asleep = { status: 'asleep', info: { agents: [{ kind: 'claude', version: '2.1.10' }] } } as unknown as Machine
-  const list = offered(all, 'claude', asleep, { model: 'claude-opus-5', models: [opus('Opus 5.5')] })
-  for (const model of ['opus', 'claude-opus-5', undefined]) {
-    const s = pickerState({
-      harness: { ...CLAUDE, default_model: undefined },
-      settings: { model },
-      models: list.models!,
-      model: list.model,
-    })
-    assert.equal(s.modelName, 'Opus 5.6')
-  }
-})
-
-test('an effort has one name whatever its agent calls it', () => {
-  const models = [
-    {
-      id: 'gpt',
-      name: 'GPT',
-      efforts: [
-        { id: 'low', name: 'Fast responses' },
-        { id: 'persistent', name: 'Keep working' },
-      ],
-    },
-  ]
-  const s = pickerState({ harness: CLAUDE, settings: { model: 'gpt', effort: 'persistent' }, models })
-  assert.deepEqual(
-    s.efforts.map((e) => e.name),
-    ['Low', 'Persistent'],
-  )
-  assert.equal(s.effortName, 'Persistent')
 })

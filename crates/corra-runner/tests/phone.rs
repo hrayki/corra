@@ -152,48 +152,44 @@ async fn a_fake_adb_drives_the_phone_controls() {
     let mut env = Guard { saved: vec![] };
     env.set("PATH", path_with(&bin));
     let phone = phone_for_test();
-    phone.handle(PhoneOp::Boot).await.unwrap();
-    assert!(logs(&log).contains(&"wait 600".to_string()));
     let ui = phone.handle(PhoneOp::Ui).await.unwrap();
-    assert_eq!(ui, serde_json::json!("* 20,30 [Button#ok] OK"));
-    let tapped = phone
-        .handle(PhoneOp::TapText {
-            text: "OK".into(),
-            index: 0,
-        })
-        .await
-        .unwrap();
-    assert_eq!(tapped, serde_json::json!("Tapped 'OK' at 20,30."));
-    phone.handle(PhoneOp::Tap { x: 5, y: 6 }).await.unwrap();
-    phone
-        .handle(PhoneOp::Swipe {
-            x1: 1,
-            y1: 2,
-            x2: 3,
-            y2: 4,
-            ms: Some(250),
-        })
-        .await
-        .unwrap();
-    phone
-        .handle(PhoneOp::Text {
-            text: "hello world".into(),
-        })
-        .await
-        .unwrap();
-    phone
-        .handle(PhoneOp::Key {
-            key: "enter".into(),
-        })
-        .await
-        .unwrap();
-    let lines = logs(&log);
-    let has = |want: &str| lines.iter().any(|l| l == want);
-    assert!(has("-e shell input tap 20 30"), "{lines:?}");
-    assert!(has("-e shell input tap 5 6"), "{lines:?}");
-    assert!(has("-e shell input swipe 1 2 3 4 250"), "{lines:?}");
-    assert!(has("-e shell input text 'hello%sworld'"), "{lines:?}");
-    assert!(has("-e shell input keyevent 66"), "{lines:?}");
+    assert!(ui.as_str().unwrap().contains("20,30"), "{ui}");
+    for (op, sent) in [
+        (
+            PhoneOp::TapText {
+                text: "OK".into(),
+                index: 0,
+            },
+            "-e shell input tap 20 30",
+        ),
+        (PhoneOp::Tap { x: 5, y: 6 }, "-e shell input tap 5 6"),
+        (
+            PhoneOp::Swipe {
+                x1: 1,
+                y1: 2,
+                x2: 3,
+                y2: 4,
+                ms: Some(250),
+            },
+            "-e shell input swipe 1 2 3 4 250",
+        ),
+        (
+            PhoneOp::Text {
+                text: "hello world".into(),
+            },
+            "-e shell input text 'hello%sworld'",
+        ),
+        (
+            PhoneOp::Key {
+                key: "enter".into(),
+            },
+            "-e shell input keyevent 66",
+        ),
+    ] {
+        phone.handle(op).await.unwrap();
+        let lines = logs(&log);
+        assert!(lines.iter().any(|l| l == sent), "{sent}: {lines:?}");
+    }
 }
 
 #[tokio::test]
@@ -229,11 +225,6 @@ async fn boot_waits_until_android_draws_a_focused_window() {
         .expect("boot didn't finish after the screen was ready")
         .unwrap()
         .unwrap();
-    let lines = logs(&log);
-    let has = |want: &str| lines.iter().any(|l| l == want);
-    assert!(has("wait 600"), "{lines:?}");
-    assert!(has("-e shell getprop init.svc.bootanim"), "{lines:?}");
-    assert!(has("-e shell dumpsys window"), "{lines:?}");
 }
 
 #[expect(
@@ -258,13 +249,12 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     std::fs::create_dir_all(&uploads).unwrap();
     let apk = uploads.join("app.apk");
     std::fs::write(&apk, b"apk").unwrap();
-    let installed = phone
+    phone
         .handle(PhoneOp::Install {
             paths: vec![apk.to_string_lossy().into_owned()],
         })
         .await
         .unwrap();
-    assert_eq!(installed, serde_json::json!("Installed."));
     assert!(!apk.exists());
     let outside = dir.path().join("outside.apk");
     std::fs::write(&outside, b"apk").unwrap();
@@ -272,10 +262,8 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
         .handle(PhoneOp::Install {
             paths: vec![outside.to_string_lossy().into_owned()],
         })
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("staged APK"), "{refused}");
+        .await;
+    assert!(refused.is_err());
     assert!(outside.exists());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

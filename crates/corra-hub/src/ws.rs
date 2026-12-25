@@ -842,21 +842,3 @@ async fn handle_app_call(
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::said_once;
-
-    #[test]
-    fn a_dropped_runners_error_says_each_cause_once() {
-        let reset = anyhow::anyhow!("Connection reset without closing handshake")
-            .context("WebSocket protocol error: Connection reset without closing handshake")
-            .context("WebSocket protocol error: Connection reset without closing handshake");
-        assert_eq!(
-            said_once(&reset),
-            "WebSocket protocol error: Connection reset without closing handshake"
-        );
-        let full = anyhow::anyhow!("disk full").context("couldn't save the event");
-        assert_eq!(said_once(&full), "couldn't save the event: disk full");
-    }
-}

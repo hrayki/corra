@@ -123,10 +123,6 @@ test("a runner download that doesn't match the signed checksums is refused and t
       fs.writeFileSync(ctx.bin, oldRunnerScript(), { mode: 0o755 });
       const res = await check(ctx);
       assert.equal(res.kind, "failed");
-      assert.match(
-        res.kind === "failed" ? res.error : "",
-        /^Couldn't install corra-runner 2026\.12\.16-062501-9ba628a: SHA-256 mismatch for corra-runner$/,
-      );
       assert.equal(fs.readFileSync(ctx.bin, "utf8"), oldRunnerScript());
       assert.deepEqual(fs.readdirSync(path.dirname(ctx.bin)), ["corra-runner"]);
     },

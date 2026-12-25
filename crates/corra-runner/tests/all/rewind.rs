@@ -70,30 +70,22 @@ async fn offline_turn(app: &mut LocalApp, thread: ThreadId) {
     }
 }
 
-#[tokio::test]
-async fn an_offline_send_after_a_full_hub_rewind_starts_without_the_old_session() {
+async fn args_after_a_rewind(anchor: Option<&str>) -> Vec<Vec<String>> {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
     env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     write_arg_logging_claude(&mut env, home.path());
     let rig = rig().await;
-    let mut own = thread_row(rig.project, Some(rig.laptop), "full rewind");
+    let mut own = thread_row(rig.project, Some(rig.laptop), "rewound");
     own.session_id = Some("old-session".into());
     rig.hub.db().insert_thread(&own).await.unwrap();
     for text in ["one", "two", "three"] {
-        rig.hub
-            .append(
-                own.id,
-                None,
-                1,
-                Event::Notice {
-                    level: NoticeLevel::Info,
-                    text: text.into(),
-                },
-            )
-            .await
-            .unwrap();
+        let event = Event::Notice {
+            level: NoticeLevel::Info,
+            text: text.into(),
+        };
+        rig.hub.append(own.id, None, 1, event).await.unwrap();
     }
     let data_dir = home.path().join("data");
     let sock = home.path().join("local.sock");
@@ -116,93 +108,57 @@ async fn an_offline_send_after_a_full_hub_rewind_starts_without_the_old_session(
     assert!(reply.is_ok(), "{reply:?}");
     app.wait_for(|m| reaches_hub(m) == Some(true)).await;
     rig.hub.db().delete_events_after(own.id, 2).await.unwrap();
-    rig.hub
-        .db()
-        .modify_thread(own.id, |t| t.session_id.take().is_some())
-        .await
-        .unwrap();
+    if let Some(anchor) = anchor {
+        rig.hub.set_resume_at(own.id, anchor).await.unwrap();
+    } else {
+        rig.hub
+            .db()
+            .modify_thread(own.id, |t| t.session_id.take().is_some())
+            .await
+            .unwrap();
+    }
     wait_until("copy sees the rewind", || {
-        (copy.thread(own.id).ok().flatten()?.session_id.is_none()).then_some(())
+        let thread = copy.thread(own.id).ok().flatten()?;
+        let seen = if anchor.is_some() {
+            thread.last_seq == 2
+        } else {
+            thread.session_id.is_none()
+        };
+        seen.then_some(())
     })
     .await;
     rig.gate.set(false);
     app.wait_for(|m| reaches_hub(m) == Some(false)).await;
     let _ = subscribe_copy(&mut app, own.id).await;
     offline_turn(&mut app, own.id).await;
-    let logged = claude_args(home.path());
-    assert!(
-        logged
-            .iter()
-            .all(|args| !args.iter().any(|a| a == "--resume" || a == "old-session")),
-        "the old session was resumed after the full rewind: {logged:?}"
-    );
+    let args = claude_args(home.path());
     abort_runner(runner).await;
+    args
+}
+
+#[tokio::test]
+async fn an_offline_send_after_a_full_hub_rewind_starts_without_the_old_session() {
+    let ran = args_after_a_rewind(None).await;
+    assert!(!ran.is_empty());
+    assert!(
+        ran.iter()
+            .flatten()
+            .all(|a| a != "--resume" && a != "old-session"),
+        "the old session was resumed after the full rewind: {ran:?}"
+    );
 }
 
 #[tokio::test]
 async fn an_offline_send_after_a_partial_hub_rewind_uses_the_resume_anchor() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    write_arg_logging_claude(&mut env, home.path());
-    let rig = rig().await;
-    let mut own = thread_row(rig.project, Some(rig.laptop), "partial rewind");
-    own.session_id = Some("session-one".into());
-    rig.hub.db().insert_thread(&own).await.unwrap();
-    for text in ["one", "two", "three", "four"] {
-        rig.hub
-            .append(
-                own.id,
-                None,
-                1,
-                Event::Notice {
-                    level: NoticeLevel::Info,
-                    text: text.into(),
-                },
-            )
-            .await
-            .unwrap();
-    }
-    let data_dir = home.path().join("data");
-    let sock = home.path().join("local.sock");
-    let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
-    let copy = open_copy(&data_dir);
-    wait_until("copy has the thread", || {
-        let events = copy.events(own.id).ok()?;
-        (events.len() == 4).then_some(())
-    })
-    .await;
-    set_own_state(&data_dir, own.id, ThreadStatus::Idle, Some("session-one"));
-    let mut app = LocalApp::connect(&sock).await;
-    let _ = app.next().await;
-    let (reply, _) = app
-        .call(AppCall::UseHub {
-            token: rig.app_token.clone(),
-            catches_up: false,
-        })
-        .await;
-    assert!(reply.is_ok(), "{reply:?}");
-    app.wait_for(|m| reaches_hub(m) == Some(true)).await;
-    rig.hub.db().delete_events_after(own.id, 2).await.unwrap();
-    rig.hub.set_resume_at(own.id, "msg-anchor").await.unwrap();
-    wait_until("copy sees the rewind", || {
-        (copy.thread(own.id).ok().flatten()?.last_seq == 2).then_some(())
-    })
-    .await;
-    rig.gate.set(false);
-    app.wait_for(|m| reaches_hub(m) == Some(false)).await;
-    let _ = subscribe_copy(&mut app, own.id).await;
-    offline_turn(&mut app, own.id).await;
-    let logged = claude_args(home.path());
-    let resumed = logged
+    let ran = args_after_a_rewind(Some("msg-anchor")).await;
+    let resumed = ran
         .iter()
         .find(|args| args.iter().any(|a| a == "--resume"))
         .expect("the thread resumed its session");
-    let at = resumed.iter().position(|a| a == "--resume-session-at");
     assert!(
-        at.is_some_and(|i| resumed.get(i + 1).map(String::as_str) == Some("msg-anchor")),
+        resumed
+            .windows(2)
+            .any(|w| w == ["--resume-session-at", "msg-anchor"]),
         "the resume anchor was ignored: {resumed:?}"
     );
-    abort_runner(runner).await;
 }

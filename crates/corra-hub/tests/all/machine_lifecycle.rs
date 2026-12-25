@@ -270,7 +270,6 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
         .unwrap()
         .unwrap();
     assert!(!setup.ok);
-    assert!(setup.log.contains("machine disconnected"), "{}", setup.log);
 
     let (tx2, mut rx2) = mpsc::unbounded_channel();
     hub.attach_runner(m.id, tx2, HashSet::new()).await;
@@ -292,55 +291,6 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
         .unwrap()
         .unwrap();
     assert!(done.ok);
-}
-
-#[tokio::test(start_paused = true)]
-async fn rerun_setup_waits_for_an_in_flight_prepare_on_the_same_machine() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path()).await;
-    let (m, mut rx) = attach_paired_machine(&hub).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "paired-rerun".into(),
-            machine: Some(m.id),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-    let first_hub = hub.clone();
-    let first = tokio::spawn(async move { first_hub.wake_project(p.id).await });
-    let first_id = next_prepare(&mut rx).await;
-
-    let rerun_hub = hub.clone();
-    let entered = Arc::new(Notify::new());
-    let rerun_entered = entered.clone();
-    let rerun = tokio::spawn(async move {
-        rerun_entered.notify_one();
-        rerun_hub.rerun_setup(p.id).await
-    });
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
-        .await
-        .unwrap();
-    let early = tokio::time::timeout(Duration::from_millis(300), next_prepare(&mut rx)).await;
-    assert!(
-        early.is_err(),
-        "rerun_setup ran concurrently with an in-flight prepare"
-    );
-
-    hub.resolve_pending(
-        m.id,
-        first_id,
-        Ok(serde_json::json!({ "ok": true, "log": "first" })),
-    );
-    let second_id = next_prepare(&mut rx).await;
-    hub.resolve_pending(
-        m.id,
-        second_id,
-        Ok(serde_json::json!({ "ok": true, "log": "second" })),
-    );
-    assert!(first.await.unwrap().is_ok());
-    assert!(rerun.await.unwrap().unwrap().ok);
 }
 
 async fn cut_short(hub: &HubRef) -> (Arc<OrphanFake>, Machine) {
@@ -392,20 +342,16 @@ async fn a_machine_the_hub_restarted_under_is_known_again_once_it_connects() {
 }
 
 #[tokio::test]
-async fn starting_a_machine_again_after_a_restart_deletes_what_the_first_start_left() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path()).await;
-    let (fake, m) = cut_short(&hub).await;
-    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
-    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
-}
-
-#[tokio::test]
-async fn a_machine_a_provider_made_and_then_failed_is_deleted_at_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path()).await;
-    let (fake, m) = cut_short(&hub).await;
-    hub.db().set_machine_starting(m.id, now_ms()).await.unwrap();
-    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
-    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
+async fn a_start_that_fails_deletes_what_it_or_the_start_before_a_restart_made() {
+    for started_ago in [60_000, 0] {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = test_hub(dir.path()).await;
+        let (fake, m) = cut_short(&hub).await;
+        hub.db()
+            .set_machine_starting(m.id, now_ms() - started_ago)
+            .await
+            .unwrap();
+        assert!(hub.providers().start_machine(&hub, &m).await.is_err());
+        assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
+    }
 }

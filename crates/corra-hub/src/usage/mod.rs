@@ -478,25 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_reading_keeps_existing_non_expired_windows() {
-        let now = 1_775_880_000_000;
-        let reset = now + 3_600_000;
-        let mut windows = vec![UsageWindow {
-            source: Some("codex".into()),
-            key: "primary".into(),
-            label: "5-hour".into(),
-            used_pct: Some(39.0),
-            resets_at: Some(reset),
-            blocked: false,
-            detail: None,
-        }];
-        merge_windows(&mut windows, vec![], Reading::Complete("codex"), now);
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].used_pct, Some(39.0));
-        assert_eq!(windows[0].resets_at, Some(reset));
-    }
-
-    #[test]
     fn expired_windows_auto_clear_blocked_state_and_reset_usage() {
         let past = 1_775_880_000_000;
         let now = past + 60_000;

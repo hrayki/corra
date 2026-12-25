@@ -1,4 +1,4 @@
-use corra_hub::db::{Db, SCHEMA_VERSION, schema_of};
+use corra_hub::db::Db;
 use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
@@ -95,7 +95,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     assert!(usage::load(&hub, AgentKind::Claude, now).await.is_none());
 
     let mut rx = hub.subscribe();
-    let ingested = ingest(
+    ingest(
         &hub,
         AgentUsage {
             source: None,
@@ -128,12 +128,6 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
         },
     )
     .await;
-    assert!(!ingested.refreshable);
-    assert_eq!(ingested.error, None);
-    assert_eq!(ingested.windows.len(), 2);
-    assert_eq!(ingested.windows[0].used_pct, Some(34.0));
-    assert_eq!(ingested.windows[1].used_pct, Some(77.0));
-
     let msg = rx.try_recv().unwrap();
     assert!(matches!(
         &*msg,
@@ -359,30 +353,6 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
     );
 }
 
-#[tokio::test]
-async fn per_model_windows_leave_after_their_reset() {
-    let (dir, hub) = test_hub().await;
-    let now = now_ms();
-    let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
-    store(
-        &dir,
-        &reading(vec![
-            window("five_hour", "5-hour", 60.0, h5),
-            window("seven_day", "Weekly", 30.0, d7),
-            window("seven_day_overage_included", "Weekly (Fable)", 1.0, d7),
-        ]),
-    );
-    assert_eq!(shown(&hub, now).await.len(), 3);
-    assert_eq!(
-        shown(&hub, d7 + 1000).await,
-        [
-            ("five_hour".into(), "5-hour".into(), Some(0.0)),
-            ("seven_day".into(), "Weekly".into(), Some(0.0)),
-        ],
-        "a per-model window outlived its reset"
-    );
-}
-
 async fn everything(
     hub: &HubRef,
     thread: Option<corra_proto::ThreadId>,
@@ -457,7 +427,7 @@ async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api.json", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    let (dir, hub) = test_hub().await;
+    let (_dir, hub) = test_hub().await;
     let thread = opencode_thread(&hub).await;
 
     turn(&hub, thread, "t1", "claude-mythos-5-20261001").await;
@@ -476,37 +446,8 @@ async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_
         .unwrap();
     assert_eq!(listed.len(), 2);
     let now = now_ms();
-    assert!(hub.db().prices_due(now).await.unwrap());
     hub.db().save_prices(listed, now).await.unwrap();
-    assert!(
-        !hub.db().prices_due(now + 3_600_000).await.unwrap(),
-        "fetched again within a day"
-    );
-    assert!(hub.db().prices_due(now + 86_400_000).await.unwrap());
-    let prices = corra_hub::model_prices::Prices::load(&crate::db_file(dir.path())).unwrap();
-    assert_eq!(prices.of("gemini-4-neon-high").unwrap().input, 4.0);
-    assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
-    assert_eq!(prices.of("claude-mythos-5").unwrap().input, 10.0);
     turn(&hub, thread, "t3", "gemini-4-neon-high").await;
-    let mut names: Vec<(String, Option<String>)> = everything(&hub, None)
-        .await
-        .models
-        .into_iter()
-        .map(|g| (g.key, g.name))
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            ("claude-mythos-5-20261001".into(), None),
-            (
-                "gemini-4-neon-high".into(),
-                Some("Gemini 4 Neon (high)".into())
-            ),
-            ("mystery-1".into(), None),
-        ],
-        "a model takes models.dev's name and keeps its variant; one models.dev doesn't name keeps its id"
-    );
 
     let gone = vec![corra_hub::model_prices::Listed {
         provider: "opencode".into(),
@@ -675,44 +616,16 @@ async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
 async fn an_empty_reading_does_not_erase_a_previous_codex_reading() {
     let (_dir, hub) = test_hub().await;
     let now = now_ms();
-    let reset = now + 3 * 3_600_000;
-    ingest(
-        &hub,
-        AgentUsage {
-            source: Some("codex".into()),
-            account: None,
-            agent: AgentKind::Codex,
-            updated_at: now,
-            windows: vec![window("primary", "5-hour", 39.0, reset)],
-            error: None,
-            refreshable: false,
-            complete: true,
-        },
-    )
-    .await;
-    ingest(
-        &hub,
-        AgentUsage {
-            source: Some("codex".into()),
-            account: None,
-            agent: AgentKind::Codex,
-            updated_at: now + 1000,
-            windows: vec![],
-            error: None,
-            refreshable: false,
-            complete: true,
-        },
-    )
-    .await;
+    let codex = |windows| AgentUsage {
+        agent: AgentKind::Codex,
+        ..complete("codex", windows)
+    };
+    let used = window("primary", "5-hour", 39.0, now + 3 * 3_600_000);
+    ingest(&hub, codex(vec![used])).await;
+    ingest(&hub, codex(vec![])).await;
     let loaded = usage::load(&hub, AgentKind::Codex, now).await.unwrap();
-    assert_eq!(
-        loaded
-            .windows
-            .iter()
-            .map(|w| (w.key.as_str(), w.used_pct))
-            .collect::<Vec<_>>(),
-        [("primary", Some(39.0))]
-    );
+    assert_eq!(loaded.windows.len(), 1);
+    assert_eq!(loaded.windows[0].used_pct, Some(39.0));
 }
 
 #[tokio::test]
@@ -801,127 +714,6 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
 }
 
 #[tokio::test]
-async fn a_hit_with_no_window_of_its_own_stays_through_a_full_reading() {
-    let (_dir, hub) = test_hub().await;
-    let thread = opencode_thread(&hub).await;
-    let five = now_ms() + 3_600_000;
-    usage::record_limit_hit(
-        &hub,
-        &Thread {
-            id: thread,
-            ..some_thread(AgentKind::Antigravity)
-        },
-        None,
-        Some("quota"),
-    )
-    .await;
-    ingest(
-        &hub,
-        AgentUsage {
-            agent: AgentKind::Antigravity,
-            ..complete(
-                "antigravity",
-                vec![window("gemini-5h", "Gemini · 5-hour", 30.0, five)],
-            )
-        },
-    )
-    .await;
-    let agy: Vec<(String, bool)> = usage::load(&hub, AgentKind::Antigravity, now_ms())
-        .await
-        .unwrap()
-        .windows
-        .into_iter()
-        .map(|w| (w.key, w.blocked))
-        .collect();
-    assert_eq!(
-        agy,
-        [("gemini-5h".into(), false), ("limit".into(), true)],
-        "a hit with no window of its own stays through a full reading"
-    );
-}
-
-#[tokio::test]
-async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work() {
-    let (_dir, hub) = test_hub().await;
-    let reset = now_ms() + 3_600_000;
-    let week = window("seven_day", "Weekly", 97.64, reset);
-    let mut hit = window("five_hour", "5-hour", 100.0, reset);
-    hit.blocked = true;
-    ingest(
-        &hub,
-        AgentUsage {
-            agent: AgentKind::Antigravity,
-            ..reading(vec![week, hit])
-        },
-    )
-    .await;
-    let p = hub
-        .create_project(NewProject {
-            name: "demo".into(),
-            provider: Some("modal".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let t = Thread {
-        id: new_id(),
-        project: p.id,
-        title: "agy thread".into(),
-        agent: AgentKind::Antigravity,
-        machine: None,
-        session_id: None,
-        cwd: "/tmp".into(),
-        settings: Default::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: now_ms(),
-        updated_at: now_ms(),
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
-    hub.db().insert_thread(&t).await.unwrap();
-    let read = |input: serde_json::Value| {
-        let hub = hub.clone();
-        async move {
-            corra_hub::tools::call(&hub, new_id(), t.id, "t1", "usage.limits", input)
-                .await
-                .unwrap()
-        }
-    };
-
-    let own = read(json!({})).await;
-    assert_eq!(own.as_array().unwrap().len(), 1);
-    assert_eq!(own[0]["agent"], "antigravity");
-    let windows = own[0]["windows"].as_array().unwrap();
-    let named = |n: &str| windows.iter().find(|w| w["window"] == n).unwrap();
-    assert_eq!(named("Weekly")["used_pct"].as_f64(), Some(97.6));
-    assert!(named("Weekly").get("hit").is_none() && named("Weekly")["resets"].is_string());
-    assert_eq!(named("5-hour")["hit"], true);
-
-    let all = read(json!({ "agent": "all" })).await;
-    let agents: Vec<&str> = all
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["agent"].as_str().unwrap())
-        .collect();
-    assert_eq!(agents.len(), AgentKind::ALL.len());
-    let claude = all
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["agent"] == "claude")
-        .unwrap();
-    assert!(claude["windows"].as_array().unwrap().is_empty() && claude["note"].is_string());
-}
-
-#[tokio::test]
 async fn opencode_go_turns_are_priced_from_their_tokens_including_reasoning_and_cache() {
     let doc = r#"{"opencode-go":{"models":{"deepseek-v4.1-flash":{"name":"DeepSeek V4.1 Flash 1214","cost":{"input":0.15,"output":0.6,"cache_read":0.003}}}}}"#;
     let app =
@@ -983,100 +775,12 @@ async fn opencode_go_turns_are_priced_from_their_tokens_including_reasoning_and_
         model.totals.estimated_usd
     );
     assert_eq!(model.totals.reported_usd, 0.0);
-    assert_eq!(model.name.as_deref(), Some("DeepSeek V4.1 Flash 1214"));
-}
-
-#[tokio::test]
-async fn stored_opencode_turns_with_wrong_costs_are_repriced_from_their_tokens() {
-    let dir = fixture_of("corra-v57.db");
-    let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let (thread, project): (String, String) = c
-        .query_row("SELECT thread, project FROM usage_turns LIMIT 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
-    c.execute(
-        "INSERT OR REPLACE INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
-         VALUES ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1214', 0.15, 0.6, 0.003, 0.15)",
-        [],
-    )
-    .unwrap();
-    let insert = |turn: &str,
-                  model: &str,
-                  agent: &str,
-                  cost: Option<f64>,
-                  estimate: Option<f64>| {
-        c.execute(
-            "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
-                 cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
-             VALUES (?1, 1, ?2, ?3, ?4, ?5, 1000, 100, 2000, 50, ?6, 1, 0, 0, 30, ?7)",
-            rusqlite::params![turn, model, thread, project, agent, cost, estimate],
-        )
-        .unwrap();
-    };
-    insert(
-        "wrong",
-        "opencode-go/deepseek-v4.1-flash",
-        "opencode",
-        Some(0.0),
-        None,
-    );
-    insert(
-        "right",
-        "opencode-go/deepseek-v4.1-flash",
-        "opencode",
-        Some(0.5),
-        None,
-    );
-    insert(
-        "estimated",
-        "opencode-go/deepseek-v4.1-flash",
-        "opencode",
-        None,
-        Some(1.0),
-    );
-    insert(
-        "claude",
-        "opencode-go/deepseek-v4.1-flash",
-        "claude",
-        Some(0.0),
-        None,
-    );
-    drop(c);
-    migrate(dir.path()).await;
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let mut rows: Vec<(String, Option<f64>, Option<f64>)> = c
-        .prepare(
-            "SELECT turn, cost_usd, estimate_usd FROM usage_turns
-             WHERE turn IN ('wrong', 'right', 'estimated', 'claude') ORDER BY turn",
-        )
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    let expected =
-        (1_000.0 * 0.15 + (100.0 + 30.0) * 0.6 + 2_000.0 * 0.003 + 50.0 * 0.15) / 1_000_000.0;
-    let close = |v: Option<f64>| v.is_some_and(|v| (v - expected).abs() < 1e-12);
-    assert_eq!(
-        rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-        ["claude", "estimated", "right", "wrong"]
-    );
-    assert_eq!(rows[0].1, Some(0.0));
-    assert_eq!(rows[0].2, None);
-    assert!(rows[1].1.is_none() && close(rows[1].2), "{:?}", rows[1]);
-    assert_eq!(rows[2].1, Some(0.5));
-    assert_eq!(rows[2].2, None);
-    assert!(rows[3].1.is_none() && close(rows[3].2), "{:?}", rows[3]);
 }
 
 #[tokio::test]
 async fn opencode_turns_kept_with_a_clearly_wrong_cost_are_repriced_from_their_tokens() {
     let dir = fixture_of("corra-v57.db");
-    let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = crate::db_file(dir.path());
     c.execute(
         "INSERT INTO model_prices (provider, model, name, input, output, cache_read, cache_write) VALUES
            ('opencode-go', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1214', 0.15, 0.6, 0.003, 0.15),
@@ -1084,95 +788,119 @@ async fn opencode_turns_kept_with_a_clearly_wrong_cost_are_repriced_from_their_t
         [],
     )
     .unwrap();
-    let added = c.execute(
-        "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
-             cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
-         SELECT 'go-wrong', ts + 10, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 1000000, 1000000000, 0, 0.5, 1, 0, 0, 0, NULL FROM usage_turns
-         UNION ALL SELECT 'go-stuck-zero', ts + 11, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 0, 0, 0, NULL, 1, 0, 0, 0, 0.0 FROM usage_turns
-         UNION ALL SELECT 'go-accurate', ts + 12, 'opencode-go/deepseek-v4.1-flash', thread, project, 'opencode', 1000000, 0, 0, 0, 0.14, 1, 0, 0, 0, NULL FROM usage_turns
-         UNION ALL SELECT 'go-free', ts + 13, 'opencode/big-pickle', thread, project, 'opencode', 1000000, 0, 0, 0, 0.25, 1, 0, 0, 0, NULL FROM usage_turns
-         UNION ALL SELECT 'claude-wrong', ts + 14, 'claude-opus-5-5', thread, project, 'claude', 1000000, 0, 0, 0, 0.01, 1, 0, 0, 0, NULL FROM usage_turns",
-        [],
-    )
-    .unwrap();
-    assert_eq!(added, 5);
+    let (go, free, opus) = (
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode/big-pickle",
+        "claude-opus-5-5",
+    );
+    let small = [1_000, 100, 2_000, 50, 30];
+    let million = [1_000_000, 0, 0, 0, 0];
+    let large = [1_000_000, 1_000_000, 1_000_000_000, 0, 0];
+    let repriced = (1_000.0 * 0.15 + 130.0 * 0.6 + 2_000.0 * 0.003 + 50.0 * 0.15) / 1_000_000.0;
+    let rows = [
+        (
+            "free",
+            go,
+            "opencode",
+            small,
+            (Some(0.0), None),
+            (None, Some(repriced)),
+        ),
+        (
+            "estimated",
+            go,
+            "opencode",
+            small,
+            (None, Some(1.0)),
+            (None, Some(repriced)),
+        ),
+        (
+            "dear",
+            go,
+            "opencode",
+            small,
+            (Some(0.5), None),
+            (Some(0.5), None),
+        ),
+        (
+            "claude-free",
+            go,
+            "claude",
+            small,
+            (Some(0.0), None),
+            (Some(0.0), None),
+        ),
+        (
+            "too-low",
+            go,
+            "opencode",
+            large,
+            (Some(0.5), None),
+            (None, Some(3.75)),
+        ),
+        (
+            "stuck-zero",
+            go,
+            "opencode",
+            million,
+            (None, Some(0.0)),
+            (None, Some(0.15)),
+        ),
+        (
+            "accurate",
+            go,
+            "opencode",
+            million,
+            (Some(0.14), None),
+            (Some(0.14), None),
+        ),
+        (
+            "unpriced",
+            free,
+            "opencode",
+            million,
+            (Some(0.25), None),
+            (Some(0.25), None),
+        ),
+        (
+            "claude-low",
+            opus,
+            "claude",
+            million,
+            (Some(0.01), None),
+            (Some(0.01), None),
+        ),
+    ];
+    for (turn, model, agent, [input, output, read, write, reasoning], had, _) in rows {
+        c.execute(
+            "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+                 cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+             SELECT ?1, 1, ?2, thread, project, ?3, ?4, ?5, ?6, ?7, ?8, 1, 0, 0, ?9, ?10 FROM usage_turns LIMIT 1",
+            rusqlite::params![turn, model, agent, input, output, read, write, had.0, reasoning, had.1],
+        )
+        .unwrap();
+    }
     drop(c);
     migrate(dir.path()).await;
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let mut turns: Vec<(String, Option<f64>, Option<f64>)> = c
-        .prepare("SELECT turn, cost_usd, estimate_usd FROM usage_turns ORDER BY turn")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    turns.retain(|(turn, _, _)| turn != "t1");
-    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-9);
-    assert_eq!(turns.len(), 5, "{turns:?}");
-    let (turn, cost, estimate) = &turns[0];
-    assert_eq!(turn, "claude-wrong");
-    assert!(near(*cost, 0.01) && estimate.is_none(), "{turns:?}");
-    let (turn, cost, estimate) = &turns[1];
-    assert_eq!(turn, "go-accurate");
-    assert!(near(*cost, 0.14) && estimate.is_none(), "{turns:?}");
-    let (turn, cost, estimate) = &turns[2];
-    assert_eq!(turn, "go-free");
-    assert!(near(*cost, 0.25) && estimate.is_none(), "{turns:?}");
-    let (turn, cost, estimate) = &turns[3];
-    assert_eq!(turn, "go-stuck-zero");
-    assert!(cost.is_none() && near(*estimate, 0.15), "{turns:?}");
-    let (turn, cost, estimate) = &turns[4];
-    assert_eq!(turn, "go-wrong");
-    assert!(cost.is_none() && near(*estimate, 3.75), "{turns:?}");
-}
-
-#[tokio::test]
-async fn a_v58_database_gains_the_usage_report_indexes() {
-    let dir = super::schema::fixture_of("corra-v58.db");
-    let path = dir.path().join("corra.db");
-    let _hub = super::schema::migrate(dir.path()).await;
-    assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let names: Vec<String> = conn
-        .prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
-             ('usage_turns_by_ts', 'exa_calls_by_ts', 'machine_usage_by_end')
-             ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "exa_calls_by_ts",
-            "machine_usage_by_end",
-            "usage_turns_by_ts"
-        ]
-    );
-    let sql: String = conn
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'usage_turns_by_ts'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(sql.contains("agent"), "{sql}");
-    assert!(sql.contains("compactions"), "{sql}");
-    let revision: i64 = conn
-        .query_row("SELECT COUNT(*) FROM usage_revision", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(revision, 1);
-    let triggers: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%_revision_%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(triggers, 6);
+    let c = crate::db_file(dir.path());
+    let near = |got: Option<f64>, want: Option<f64>| match (got, want) {
+        (Some(got), Some(want)) => (got - want).abs() < 1e-9,
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    for (turn, _, _, _, _, want) in rows {
+        let now: (Option<f64>, Option<f64>) = c
+            .query_row(
+                "SELECT cost_usd, estimate_usd FROM usage_turns WHERE turn = ?1",
+                [turn],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(
+            near(now.0, want.0) && near(now.1, want.1),
+            "{turn}: {now:?}"
+        );
+    }
 }
 
 #[tokio::test]

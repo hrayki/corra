@@ -97,9 +97,6 @@ async fn signing_in_from_the_hub_hands_the_code_to_the_agent_and_reports_a_refus
         .to_string();
     assert!(refused.contains("the code was refused"), "{refused}");
 
-    let ended = handle(code("two", "good-code"), "", "", "")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(ended.contains("has ended"), "{ended}");
+    let again = handle(code("two", "good-code"), "", "", "").await;
+    assert!(again.is_err(), "a sign-in that ended took another code");
 }

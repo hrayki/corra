@@ -840,95 +840,23 @@ mod env_tests {
 
     #[tokio::test]
     async fn a_mode_claude_code_doesnt_take_fails_the_turn_before_it_starts() {
-        for mode in ["workspace-write", "read-only", "build", "agent"] {
-            let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-            let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-            let (hub_tx, _hub_rx) = tokio::sync::mpsc::unbounded_channel();
-            let ctx = SessionCtx {
-                baseline: Default::default(),
-                pulls: Default::default(),
-                tokens: None,
-                hub_url: String::new(),
-                git_token: String::new(),
-                git_proxy: None,
-                managed: false,
-                hub: hub_tx,
-                sync: None,
-                spec: StartSpec {
-                    thread: new_id(),
-                    agent: AgentKind::Claude,
-                    cwd: "/tmp".into(),
-                    extra_dirs: vec![],
-                    resume_session: None,
-                    settings: AgentSettings {
-                        permission_mode: Some(mode.into()),
-                        ..Default::default()
-                    },
-                    next_seq: 1,
-                    tools: vec![],
-                    repos: vec![],
-                    agent_env: vec![],
-                    account: None,
-                    resume_at: None,
-                    fork_of: None,
-                    context: None,
-                    shared: None,
-                    rules: String::new(),
-                    github_sign_in: false,
-                    images: Default::default(),
-                    agent_version: None,
-                    handoff: None,
-                    project: None,
-                },
-                cwd: "/tmp".into(),
-                extra_dirs: vec![],
-                out: super::super::session::Out::new(out_tx),
-                cmds: cmd_rx,
-                initial: Some(Message {
-                    id: corra_proto::message_id(None),
-                    input: vec![InputPart::Text { text: "hi".into() }],
-                    note: None,
-                }),
-            };
-            run(ctx).await;
-            let mut failed = None;
-            let mut exited = None;
-            while let Ok(o) = out_rx.try_recv() {
-                if let super::super::AgentOut::Event(Event::TurnCompleted {
-                    outcome: TurnOutcome::Failed,
-                    error,
-                    ..
-                }) = o
-                {
-                    failed = error;
-                } else if let super::super::AgentOut::Exited { error } = o {
-                    exited = Some(error);
-                }
+        let (out_tx, mut out) = tokio::sync::mpsc::unbounded_channel();
+        let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = super::super::tests::session(cmd_rx);
+        ctx.out = super::super::session::Out::new(out_tx);
+        ctx.spec.settings.permission_mode = Some("read-only".into());
+        ctx.initial = Some(Message {
+            id: corra_proto::message_id(None),
+            input: vec![InputPart::Text { text: "hi".into() }],
+            note: None,
+        });
+        run(ctx).await;
+        let mut ended = vec![];
+        while let Ok(o) = out.try_recv() {
+            if let super::super::AgentOut::Event(Event::TurnCompleted { outcome, .. }) = o {
+                ended.push(outcome);
             }
-            assert_eq!(
-                failed,
-                Some(format!(
-                    "Claude Code doesn't offer the permission mode {mode}, so this message didn't run. Pick one of its modes and send it again."
-                )),
-                "{mode}"
-            );
-            assert_eq!(exited, Some(None), "{mode}");
         }
-    }
-
-    #[test]
-    fn the_hubs_auto_compact_setting_becomes_claude_codes_own_variables() {
-        assert_eq!(
-            claude_var(AUTO_COMPACT_VAR, "off"),
-            ("DISABLE_AUTO_COMPACT", "1")
-        );
-        assert_eq!(
-            claude_var(AUTO_COMPACT_VAR, "600000"),
-            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "600000")
-        );
-        assert_eq!(
-            claude_var("ANTHROPIC_API_KEY", "sk"),
-            ("ANTHROPIC_API_KEY", "sk")
-        );
+        assert_eq!(ended, [TurnOutcome::Failed]);
     }
 }

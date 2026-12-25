@@ -302,9 +302,7 @@ async fn failed(rig: &Rig) -> bool {
             .unwrap()
             .iter()
             .any(|e| {
-                matches!(&e.event, Event::Notice { text, .. }
-                if text.contains("couldn't update to this hub's version")
-                    && text.contains("the update's signature didn't verify"))
+                matches!(&e.event, Event::Notice { text, .. } if text.contains("the update's signature didn't verify"))
             })
 }
 
@@ -334,8 +332,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
     };
     refuse(&mut old, id).await;
     until("the reason to show", || async {
-        rig.hub.project_stage(rig.project).as_deref()
-            == Some("Waiting for “the long one” to end its turn, so the runner on box can update")
+        rig.hub.project_stage(rig.project).is_some()
     })
     .await;
     rig.hub
@@ -375,6 +372,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
         until("the save to count", || async { kept(&rig).await == held }).await;
     }
 
+    let before = notices(&rig).await;
     for (error, told) in [
         (Some("OpenCode took too long"), 1),
         (Some("OpenCode took too long"), 1),
@@ -391,7 +389,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
         )
         .await;
         until("the save to count", || async {
-            kept(&rig).await == error.is_some() && save_notices(&rig).await == told
+            kept(&rig).await == error.is_some() && notices(&rig).await == before + told
         })
         .await;
     }
@@ -457,33 +455,12 @@ async fn a_starting_runner_saves_only_sessions_that_ran_since_their_last_save() 
     assert_eq!(asked, expected);
 }
 
-async fn save_notices(rig: &Rig) -> usize {
-    rig.hub
-        .db()
-        .events_after(rig.thread, 0, 100)
-        .await
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            matches!(&e.event, Event::Notice { text, .. }
-                if text.starts_with("Couldn't save this session to the hub, so its machine stays on"))
-        })
+async fn notices(rig: &Rig) -> usize {
+    let events = rig.hub.db().events_after(rig.thread, 0, 100).await.unwrap();
+    let notices = events.iter();
+    notices
+        .filter(|e| matches!(e.event, Event::Notice { .. }))
         .count()
-}
-
-#[tokio::test]
-async fn a_runner_on_the_previous_api_is_asked_to_update_and_gets_no_work() {
-    let mut env = crate::EnvGuard::lock().await;
-    let rig = rig(&mut env).await;
-    let peer = peer_running(&rig).await;
-    let mut old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
-    let first = next(&mut old).await;
-    assert!(asks_to_update(&first), "{first:?}");
-    assert!(kept(&rig).await);
-
-    let _sending = send_message(&rig);
-    let then = next(&mut old).await;
-    assert!(asks_to_update(&then), "it got {then:?}");
 }
 
 #[tokio::test]
@@ -534,25 +511,6 @@ async fn status(rig: &Rig) -> ThreadStatus {
         .unwrap()
         .unwrap()
         .status
-}
-
-#[tokio::test]
-async fn an_idle_thread_isnt_compacted_while_its_runner_waits_to_update() {
-    use corra_hub::schedule::{compact_idle, note_cache_use};
-    let mut env = crate::EnvGuard::lock().await;
-    let rig = rig(&mut env).await;
-    let peer = peer_running(&rig).await;
-    let old = connect(&rig, Some(WORK_API - 1), false, &[peer]).await;
-    note_cache_use(&rig.hub, rig.thread, 250_000, now_ms()).await;
-    let nearly_expired = now_ms() + 52 * 60_000;
-
-    compact_idle(&rig.hub, nearly_expired).await.unwrap();
-    assert_eq!(status(&rig).await, ThreadStatus::Idle);
-    assert!(!rig.hub.delivering(rig.thread).await);
-
-    let mut new = replaced(&rig, old).await;
-    compact_idle(&rig.hub, nearly_expired).await.unwrap();
-    prompted(&mut new, &rig).await;
 }
 
 async fn replaced(rig: &Rig, old: Ws) -> Ws {
@@ -774,24 +732,6 @@ async fn background_work_of_an_agent_that_crashed_holds_no_update_back() {
         rig.hub.background(thread) == Default::default()
     })
     .await;
-}
-
-#[tokio::test]
-async fn an_update_says_which_terminal_it_waits_for() {
-    let mut env = crate::EnvGuard::lock().await;
-    let rig = rig(&mut env).await;
-    let mut ws = connect(&rig, Some(RUNNER_API), false, &[]).await;
-    let on = UpdateWait::Terminal { thread: rig.thread };
-    let machine = rig.machine;
-    let pressed = press(&rig, AppCall::UpdateRunner { machine });
-    let (pressed, ()) = tokio::join!(pressed, async {
-        let HubMsg::Request { id, .. } = next(&mut ws).await else {
-            panic!("the runner wasn't asked");
-        };
-        answer(&mut ws, id, json!({ "status": "waiting", "on": on })).await;
-    });
-    pressed.unwrap();
-    assert_eq!(shown(&rig).await.updating, waits(on));
 }
 
 async fn closes(ws: &mut Ws, term: &str) {

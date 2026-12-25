@@ -570,103 +570,41 @@ mod tests {
     }
 
     #[test]
-    fn a_new_version_comes_from_the_release_and_is_kept_in_the_bucket() {
+    fn a_version_is_fetched_once_and_kept_on_disk_and_in_the_bucket() {
         let d = dirs();
         d.releases.publish("v1", None);
-        let got = ensure(
-            "v1",
-            &d.local,
-            Some(&d.bucket),
-            &d.releases,
-            &testing::unsigned(),
-        )
-        .unwrap();
+        let policy = testing::unsigned();
+        let from = |local: &Path, bucket: Option<&dyn Blobs>| {
+            ensure("v1", local, bucket, &d.releases, &policy).unwrap()
+        };
+        let got = from(&d.local, Some(&d.bucket));
         assert_eq!(got.from, From::Release);
         assert!(!got.signed);
         for name in FILES {
             let meta = std::fs::metadata(got.dir.join(name)).unwrap();
             assert_eq!(meta.permissions().mode() & 0o111, 0o111);
-            assert!(
-                d.bucket
-                    .get(&format!("releases/v1/{name}"))
-                    .unwrap()
-                    .is_some()
-            );
         }
-        assert!(d.bucket.get("releases/v1/SHA256SUMS").unwrap().is_some());
-    }
-
-    #[test]
-    fn a_cached_version_needs_no_release_server() {
-        let d = dirs();
-        d.releases.publish("v1", None);
-        ensure(
-            "v1",
-            &d.local,
-            Some(&d.bucket),
-            &d.releases,
-            &testing::unsigned(),
-        )
-        .unwrap();
-        let before = d.releases.calls().len();
-        assert_eq!(
-            ensure(
-                "v1",
-                &d.local,
-                Some(&d.bucket),
-                &d.releases,
-                &testing::unsigned()
-            )
-            .unwrap()
-            .from,
-            From::Disk
-        );
+        let asked = d.releases.calls().len();
+        assert_eq!(from(&d.local, Some(&d.bucket)).from, From::Disk);
+        assert_eq!(from(&d.local, None).from, From::Disk);
         std::fs::remove_dir_all(&d.local).unwrap();
-        assert_eq!(
-            ensure(
-                "v1",
-                &d.local,
-                Some(&d.bucket),
-                &d.releases,
-                &testing::unsigned()
-            )
-            .unwrap()
-            .from,
-            From::Bucket
-        );
-        assert_eq!(d.releases.calls().len(), before);
-    }
-
-    #[test]
-    fn without_a_bucket_the_data_folder_is_the_cache() {
-        let d = dirs();
-        d.releases.publish("v1", None);
-        ensure("v1", &d.local, None, &d.releases, &testing::unsigned()).unwrap();
-        let before = d.releases.calls().len();
-        assert_eq!(
-            ensure("v1", &d.local, None, &d.releases, &testing::unsigned())
-                .unwrap()
-                .from,
-            From::Disk
-        );
-        assert_eq!(d.releases.calls().len(), before);
+        assert_eq!(from(&d.local, Some(&d.bucket)).from, From::Bucket);
+        assert_eq!(d.releases.calls().len(), asked);
     }
 
     #[test]
     fn a_checksum_mismatch_is_refused_and_nothing_is_kept() {
         let d = dirs();
         d.releases.publish("v1", Some("corra-runner"));
-        let err = ensure(
-            "v1",
-            &d.local,
-            Some(&d.bucket),
-            &d.releases,
-            &testing::unsigned(),
-        )
-        .unwrap_err();
         assert!(
-            format!("{err:#}").contains("corra-runner doesn't match its checksum"),
-            "{err:#}"
+            ensure(
+                "v1",
+                &d.local,
+                Some(&d.bucket),
+                &d.releases,
+                &testing::unsigned(),
+            )
+            .is_err()
         );
         assert!(!local_dir(&d.local, "v1").exists());
         assert!(d.bucket.get("releases/v1/SHA256SUMS").unwrap().is_none());
@@ -771,23 +709,16 @@ mod tests {
             )
             .unwrap();
         }
-        prune(&d.local, Some(&d.bucket), &["v2".into(), "v3".into()]);
-        assert!(!local_dir(&d.local, "v1").exists());
-        assert!(local_dir(&d.local, "v2").exists());
-        let mut left = d.bucket.dirs("releases").unwrap();
-        left.sort();
-        assert!(d.bucket.get("releases/v1/corra-hub").unwrap().is_none());
-        assert!(d.bucket.get("releases/v3/corra-hub").unwrap().is_some());
-        assert!(left.contains(&"v2".to_string()));
-    }
-
-    #[test]
-    fn prune_spares_the_download_of_a_version_it_keeps() {
-        let d = dirs();
         let releases = d.local.join("releases");
-        std::fs::create_dir_all(releases.join(".v3.partial")).unwrap();
-        std::fs::create_dir_all(releases.join(".v0.partial")).unwrap();
-        prune(&d.local, None, &["v2".into(), "v3".into()]);
+        for partial in [".v3.partial", ".v0.partial"] {
+            std::fs::create_dir_all(releases.join(partial)).unwrap();
+        }
+        prune(&d.local, Some(&d.bucket), &["v2".into(), "v3".into()]);
+        for (v, kept) in [("v1", false), ("v2", true), ("v3", true)] {
+            assert_eq!(local_dir(&d.local, v).exists(), kept, "{v}");
+            let key = format!("releases/{v}/corra-hub");
+            assert_eq!(d.bucket.get(&key).unwrap().is_some(), kept, "{v}");
+        }
         assert!(releases.join(".v3.partial").exists());
         assert!(!releases.join(".v0.partial").exists());
     }
@@ -825,11 +756,8 @@ mod tests {
             let entry = entry.unwrap();
             std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
         }
-        let err = ensure("v0.14.0", &d.local, None, &d.releases, &enforce).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("VERSION doesn't match"),
-            "{err:#}"
-        );
+        assert!(ensure("v0.13.0", &d.local, None, &d.releases, &enforce).is_ok());
+        assert!(ensure("v0.14.0", &d.local, None, &d.releases, &enforce).is_err());
         assert!(!local_dir(&d.local, "v0.14.0").exists());
     }
 

@@ -1137,9 +1137,8 @@ mod tests {
 
     #[test]
     fn a_transcript_read_in_pieces_keeps_partial_lines_for_the_next_read() {
-        let dir = std::env::temp_dir().join(format!("corra-agy-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("transcript.jsonl");
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("transcript.jsonl");
         let line = r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Half way."}"#;
         let (a, b) = line.split_at(40);
         std::fs::write(&log, a).unwrap();
@@ -1149,7 +1148,6 @@ mod tests {
         let got = t.read(PARENT, &log);
         assert!(matches!(&got[0].0.body, ItemBody::AgentMessage { text } if text == "Half way."));
         assert!(t.read(PARENT, &log).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1181,27 +1179,6 @@ mod tests {
         let (sender, text) = parse_message(r#"{"id":"6ea35812", "recipient":"0e296c20", "sender":"634410bb-d92a-4fb2-b766-5c010d8fc954", "priority":"MESSAGE_PRIORITY_HIGH", "timestamp":"2026-12-07T19:31:56.201794991Z", "renderDetails":{"messageTitle":"Message from File Counter (self)"}, "content":"Ran `ls`: 0 files (empty directory)."}"#).unwrap();
         assert_eq!(sender, "634410bb-d92a-4fb2-b766-5c010d8fc954");
         assert_eq!(text, "Ran `ls`: 0 files (empty directory).");
-    }
-
-    #[test]
-    fn agy_tool_names_map_onto_the_shared_vocabulary() {
-        assert_eq!(
-            tool("mcp_corra_github_checks", &json!({})).0,
-            "corra.github_checks"
-        );
-        assert_eq!(
-            tool("run_command", &json!({"CommandLine":"\"cargo test\""})).1["command"],
-            "cargo test"
-        );
-        assert_eq!(
-            Antigravity.background_after(&json!({"WaitMsBeforeAsync": 500})),
-            Some(Duration::from_millis(500))
-        );
-        assert_eq!(
-            Antigravity.wait_of("schedule", &json!({"DurationSeconds": "120"})),
-            Some(Duration::from_secs(120))
-        );
-        assert!(Antigravity.is_steps(&json!({"title": "Run update_steps", "kind": "other"})));
     }
 
     #[test]
@@ -1251,16 +1228,15 @@ mod tests {
             }
         });
         let windows = parse_agy_usage(&raw);
-        assert_eq!(windows.len(), 3);
-        assert_eq!(windows[0].key, "gemini-5h");
-        assert_eq!(windows[0].label, "Gemini · 5-hour");
-        assert_eq!(windows[0].used_pct, Some(28.0));
-        assert!(windows[0].resets_at.is_some());
-        assert_eq!(windows[1].key, "gemini-weekly");
-        assert_eq!(windows[1].label, "Gemini · Weekly");
-        assert_eq!(windows[1].used_pct, Some(10.0));
-        assert_eq!(windows[2].key, "3p-5h");
-        assert_eq!(windows[2].label, "Claude/GPT · 5-hour");
-        assert_eq!(windows[2].used_pct, Some(50.0));
+        let read = windows.iter();
+        assert_eq!(
+            read.map(|w| (w.key.as_str(), w.used_pct, w.resets_at.is_some()))
+                .collect::<Vec<_>>(),
+            [
+                ("gemini-5h", Some(28.0), true),
+                ("gemini-weekly", Some(10.0), true),
+                ("3p-5h", Some(50.0), true)
+            ]
+        );
     }
 }

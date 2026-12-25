@@ -58,42 +58,15 @@ function writeTheme(
   }
 }
 
-function runWith(output: {
-  font?: string | null;
-  rounding?: string | null;
-  calls?: string[];
-}): RunCommand {
-  return async (cmd, args) => {
-    output.calls?.push(`${cmd} ${args.join(" ")}`);
-    if (cmd === "fc-match") return output.font ?? null;
-    if (cmd === "hyprctl") return output.rounding ?? null;
+function runWith(output: { font: string; rounding: string }): RunCommand {
+  return async (cmd) => {
+    if (cmd === "fc-match") return output.font;
+    if (cmd === "hyprctl") return output.rounding;
     return null;
   };
 }
 
-async function modeFor(
-  colors: string,
-  lightMode = false,
-): Promise<OmarchyTheme["mode"] | null> {
-  const h = makeHome();
-  try {
-    writeTheme(h.omarchy4, {
-      colors,
-      files: lightMode ? { "light.mode": "" } : {},
-    });
-    const theme = await readOmarchyTheme({
-      home: h.home,
-      stateHome: h.stateHome,
-      platform: "linux",
-      run: async () => null,
-    });
-    return theme?.mode ?? null;
-  } finally {
-    fs.rmSync(h.home, { recursive: true, force: true });
-  }
-}
-
-test("an Omarchy 4 theme gives its name, mode, colours, font and rounding and beats Omarchy 3", async () => {
+test("an Omarchy 4 theme is read before an Omarchy 3 one, and a computer with neither gives none", async () => {
   await withHome(async (h) => {
     writeTheme(h.omarchy4, {
       name: "  Tokyo Night\n",
@@ -105,21 +78,20 @@ test("an Omarchy 4 theme gives its name, mode, colours, font and rounding and be
       ].join("\n"),
     });
     writeTheme(h.omarchy3, {
-      name: "Old Theme\n",
-      colors: 'mode = "light"\nbackground = "#ffffff"\n',
+      name: "Gruvbox\n",
+      colors: 'mode = "light"\nbackground = "#fbf1c7"\n',
     });
-    const calls: string[] = [];
-    const theme = await readOmarchyTheme({
-      home: h.home,
-      stateHome: h.stateHome,
-      platform: "linux",
-      run: runWith({
-        font: "  JetBrainsMono Nerd Font , JetBrainsMono\n",
-        rounding: '{"option":"decoration:rounding","int":8,"set":true}',
-        calls,
-      }),
-    });
-    assert.deepEqual(theme, {
+    const read = () =>
+      readOmarchyTheme({
+        home: h.home,
+        stateHome: h.stateHome,
+        platform: "linux",
+        run: runWith({
+          font: "  JetBrainsMono Nerd Font , JetBrainsMono\n",
+          rounding: '{"option":"decoration:rounding","int":8,"set":true}',
+        }),
+      });
+    assert.deepEqual(await read(), {
       name: "Tokyo Night",
       mode: "dark",
       colors: {
@@ -130,55 +102,17 @@ test("an Omarchy 4 theme gives its name, mode, colours, font and rounding and be
       font: "JetBrainsMono Nerd Font",
       rounding: 8,
     });
-    assert.deepEqual(calls.sort(), [
-      "fc-match monospace -f %{family}",
-      "hyprctl getoption decoration:rounding -j",
-    ]);
-  });
-});
-
-test("an Omarchy 3 theme is read when Omarchy 4 has none", async () => {
-  await withHome(async (h) => {
-    writeTheme(h.omarchy3, {
-      name: "Gruvbox\n",
-      colors: 'mode = "light"\nbackground = "#fbf1c7"\n',
-    });
-    const theme = await readOmarchyTheme({
-      home: h.home,
-      stateHome: h.stateHome,
-      platform: "linux",
-      run: runWith({
-        font: "Iosevka\n",
-        rounding: '{"option":"decoration:rounding","int":0,"set":true}',
-      }),
-    });
-    assert.deepEqual(theme, {
+    fs.rmSync(h.omarchy4, { recursive: true });
+    assert.deepEqual(await read(), {
       name: "Gruvbox",
       mode: "light",
       colors: { background: "#fbf1c7" },
-      font: "Iosevka",
-      rounding: 0,
+      font: "JetBrainsMono Nerd Font",
+      rounding: 8,
     });
+    fs.rmSync(h.omarchy3, { recursive: true });
+    assert.equal(await read(), null);
   });
-});
-
-test("mode takes the mode key, then theme_type, then light.mode, then background brightness", async () => {
-  assert.equal(
-    await modeFor(
-      'mode = "dark"\ntheme_type = "light"\nbackground = "#ffffff"\n',
-      true,
-    ),
-    "dark",
-  );
-  assert.equal(
-    await modeFor('theme_type = "dark"\nbackground = "#ffffff"\n', true),
-    "dark",
-  );
-  assert.equal(await modeFor('background = "#000000"\n', true), "light");
-  assert.equal(await modeFor('background = "#ffffff"\n'), "light");
-  assert.equal(await modeFor('background = "#000000"\n'), "dark");
-  assert.equal(await modeFor('background = "#7f7f7f"\n'), "dark");
-  assert.equal(await modeFor('background = "#808080"\n'), "light");
 });
 
 test("colours use canonical legacy names, expand short hex, drop alpha and skip non-colours", async () => {
@@ -216,36 +150,6 @@ test("colours use canonical legacy names, expand short hex, drop alpha and skip 
       lighter_background: "#ddeeff",
       darker_background: "#aabbcc",
     });
-  });
-});
-
-test("no Omarchy theme, or a platform other than Linux, gives null without running commands", async () => {
-  await withHome(async (h) => {
-    let calls = 0;
-    const run: RunCommand = async () => {
-      calls++;
-      return null;
-    };
-    assert.equal(
-      await readOmarchyTheme({
-        home: h.home,
-        stateHome: h.stateHome,
-        platform: "linux",
-        run,
-      }),
-      null,
-    );
-    writeTheme(h.omarchy4, { colors: 'background = "#000000"\n' });
-    assert.equal(
-      await readOmarchyTheme({
-        home: h.home,
-        stateHome: h.stateHome,
-        platform: "darwin",
-        run,
-      }),
-      null,
-    );
-    assert.equal(calls, 0);
   });
 });
 

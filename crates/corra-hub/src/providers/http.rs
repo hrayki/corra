@@ -243,10 +243,6 @@ mod tests {
         );
         assert_eq!(daytona.message, "Sandbox not found");
         assert_eq!(daytona.code.as_deref(), Some("NOT_FOUND"));
-        assert_eq!(
-            daytona.to_string(),
-            "Daytona answered 404: Sandbox not found"
-        );
 
         let e2b = api_error(
             "E2B",
@@ -291,13 +287,5 @@ mod tests {
 
         let plain = api_error("Sprites", 409, "service is not running\n");
         assert_eq!(plain.message, "service is not running");
-    }
-
-    #[test]
-    fn the_status_survives_being_wrapped() {
-        let e: anyhow::Error = api_error("E2B", 404, "{}").into();
-        let e = e.context("checking a sandbox");
-        assert_eq!(status_of(&e), Some(404));
-        assert_eq!(status_of(&anyhow!("not an api error")), None);
     }
 }

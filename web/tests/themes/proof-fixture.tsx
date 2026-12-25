@@ -4,14 +4,13 @@ import { Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
-import { RenameDialog, ToastHost } from '../../src/ui/Overlays'
+import { ToastHost } from '../../src/ui/Overlays'
 import { CommandPalette } from '../../src/ui/CommandPalette'
 import { ContextMenuHost, Menu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
-import { openRename, setPaletteOpen } from '../../src/lib/dialogs'
+import { setPaletteOpen } from '../../src/lib/dialogs'
 import { setPanel } from '../../src/lib/panel'
-import { pushToast } from '../../src/lib/toast'
 import { theme, themeReady } from '../../src/lib/theme'
 import Scene from '../../src/ui/Scene'
 import type { Project } from '../../src/proto/Project'
@@ -24,10 +23,8 @@ const threadB = 'aa000000-0000-4000-8000-000000000002'
 declare global {
   interface Window {
     proofFixture: {
-      openRename(): void
       openPalette(): void
       openPanel(): void
-      toast(): void
     }
   }
 }
@@ -148,10 +145,8 @@ setState({
 const pane = new URLSearchParams(location.search).get('pane')
 
 window.proofFixture = {
-  openRename: () => openRename(threadAValue),
   openPalette: () => setPaletteOpen(true),
   openPanel: () => setPanel({ kind: 'threads' }),
-  toast: () => pushToast('Saved'),
 }
 if (pane === 'panel') window.proofFixture.openPanel()
 
@@ -173,7 +168,6 @@ function Fixture() {
           </Menu>
         </div>
       </Show>
-      <RenameDialog />
       <ToastHost />
       <CommandPalette />
       <ContextMenuHost />

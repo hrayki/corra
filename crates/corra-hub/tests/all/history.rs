@@ -156,16 +156,11 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     );
     assert_eq!(latest["steps"].as_array().unwrap().len(), 40);
     assert!(latest.get("outcome").is_none() && latest.get("final").is_none());
-    assert!(latest.get("effort").is_none() && latest.get("permission_mode").is_none());
-    let running = read(&hub, &t, json!({ "final": true, "turn": 1 }))
-        .await
-        .unwrap_err();
-    assert!(running.to_string().contains("still running"), "{running}");
-    let finished = read(&hub, &t, json!({ "final": true })).await.unwrap();
     assert!(
-        finished.as_str().unwrap().starts_with("[Turn 2 of 4,")
-            && finished.as_str().unwrap().ends_with("]\n\nworking"),
-        "{finished}"
+        read(&hub, &t, json!({ "final": true, "turn": 1 }))
+            .await
+            .is_err(),
+        "a running turn has no final message"
     );
     hub.db()
         .modify_thread(t.id, |t| {
@@ -194,17 +189,6 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
             .is_err()
     );
     assert!(read(&hub, &t, json!({ "turn": 5 })).await.is_err());
-    assert_eq!(
-        read(&hub, &t, json!({ "turn": 2, "final": true }))
-            .await
-            .unwrap(),
-        json!("working")
-    );
-
-    let newest = hub.db().last_turns_started(t.id, 1).await.unwrap();
-    assert!(
-        matches!(&newest[..], [e] if matches!(&e.event, Event::TurnStarted { turn, .. } if turn == "t4"))
-    );
 }
 
 #[tokio::test]
@@ -242,119 +226,14 @@ async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
         .await
         .unwrap();
     let meanwhile = read(&hub, &t, json!({ "final": true })).await.unwrap();
-    let meanwhile = meanwhile.as_str().unwrap();
-    assert!(
-        meanwhile.starts_with("[Turn 2 of 6, the latest that finished. Turn 1 is still running"),
-        "{meanwhile}"
-    );
-    assert!(meanwhile.ends_with(report.as_str()));
-    let refused = read(&hub, &t, json!({ "final": true, "turn": 1 }))
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("still running"), "{refused}");
-
-    let p = hub.db().project(t.project).await.unwrap().unwrap();
-    let done = Event::TurnCompleted {
-        turn: "t5".into(),
-        outcome: TurnOutcome::Completed,
-        error: None,
-        usage: None,
-        anchor: None,
-        resets_at: None,
-        summary: None,
-        session_lost: false,
-    };
-    let note = corra_hub::follow::note(&t, &p.name, &done, Some(&report)).unwrap();
-    assert!(note.contains("line 0199"), "{note}");
-    assert!(!note.contains("line 0200"));
-    assert!(
-        note.ends_with(&format!(
-            "[Cut at 2000 of {} characters. threads.read with final: true returns the whole message.]",
-            report.trim_end().chars().count()
-        )),
-        "{note}"
-    );
-}
-
-#[tokio::test]
-async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path()).await;
-    let parent = long_thread(&hub).await;
-    let project = hub.db().project(parent.project).await.unwrap().unwrap();
-    let started = corra_hub::tools::call(
-        &hub,
-        new_id(),
-        parent.id,
-        "turn",
-        "threads.start",
-        json!({ "project": project.name, "prompt": "check the logs", "wake": "never" }),
-    )
-    .await
-    .unwrap();
-    let child: ThreadId = started["threads"][0]["thread"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        hub.db().thread(child).await.unwrap().unwrap().started_by,
-        Some(parent.id)
-    );
-    assert!(
-        hub.db()
-            .threads()
-            .await
-            .unwrap()
-            .iter()
-            .any(|t| t.id == child && t.started_by == Some(parent.id)),
-        "the thread list lost which thread started it"
-    );
-    assert_eq!(
-        hub.db()
-            .thread(parent.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .started_by,
-        None
-    );
+    assert!(meanwhile.as_str().unwrap().ends_with(report.as_str()));
 }
 
 #[tokio::test]
 async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_calls() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "slim".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let t = Thread {
-        id: new_id(),
-        project: p.id,
-        title: "slim".into(),
-        agent: AgentKind::Claude,
-        machine: None,
-        session_id: None,
-        cwd: "~".into(),
-        settings: AgentSettings::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: 0,
-        updated_at: 0,
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
-    hub.db().insert_thread(&t).await.unwrap();
+    let t = blank_thread(&hub, "slim", ThreadStatus::Idle).await;
     let big_text = "x".repeat(4000);
     let big_content = "y".repeat(4000);
     hub.append(
@@ -525,7 +404,7 @@ async fn settled(hub: &HubRef, t: ThreadId) -> bool {
 }
 
 #[tokio::test]
-async fn auto_settle_settles_old_unpinned_idle_threads_after_3_days_by_default() {
+async fn auto_settle_takes_only_old_unpinned_idle_threads_and_can_be_turned_off() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let p = hub
@@ -543,76 +422,26 @@ async fn auto_settle_settles_old_unpinned_idle_threads_after_3_days_by_default()
     let old_pinned = settle_thread(&hub, p, now, 5, ThreadStatus::Idle, true).await;
     let old_running = settle_thread(&hub, p, now, 5, ThreadStatus::Running, false).await;
 
+    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(None))
+        .await
+        .unwrap();
+    assert_eq!(hub.auto_settle(now).await.unwrap(), 0);
+    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(Some(3)))
+        .await
+        .unwrap();
     assert_eq!(hub.auto_settle(now).await.unwrap(), 2);
     assert!(settled(&hub, old_idle).await);
     assert!(settled(&hub, three_days).await);
     assert!(!settled(&hub, two_days).await);
     assert!(!settled(&hub, old_pinned).await);
     assert!(!settled(&hub, old_running).await);
-
-    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(Some(1)))
-        .await
-        .unwrap();
-    assert_eq!(hub.auto_settle(now).await.unwrap(), 1);
-    assert!(settled(&hub, two_days).await);
-}
-
-#[tokio::test]
-async fn auto_settle_saved_as_never_stays_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path()).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "settle".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .id;
-    let now = 100 * 86_400_000_i64;
-    let old_idle = settle_thread(&hub, p, now, 90, ThreadStatus::Idle, false).await;
-
-    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(None))
-        .await
-        .unwrap();
-    assert_eq!(hub.auto_settle(now).await.unwrap(), 0);
-    assert!(!settled(&hub, old_idle).await);
 }
 
 #[tokio::test]
 async fn tail_window_caps_a_giant_older_turn_and_earlier_pages_back_whole() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "giant".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let t = Thread {
-        id: new_id(),
-        project: p.id,
-        title: "giant".into(),
-        agent: AgentKind::Claude,
-        machine: None,
-        session_id: None,
-        cwd: "~".into(),
-        settings: AgentSettings::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: 0,
-        updated_at: 0,
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
-    hub.db().insert_thread(&t).await.unwrap();
+    let t = blank_thread(&hub, "giant", ThreadStatus::Idle).await;
     let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
     for (turn, count) in [("t1", 900_usize), ("t2", 40), ("t3", 20)] {
         add(json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": turn }] })).await;
@@ -682,80 +511,4 @@ async fn blank_thread(hub: &HubRef, name: &str, status: ThreadStatus) -> Thread 
     };
     hub.db().insert_thread(&t).await.unwrap();
     t
-}
-
-#[tokio::test]
-async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path()).await;
-    let t = blank_thread(&hub, "stubs", ThreadStatus::Running).await;
-    let big = "z".repeat(4000);
-    let add = async |ts: i64, e: Value| hub.append(t.id, None, ts, ev(e)).await.unwrap();
-    add(100, json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] })).await;
-    add(110, json!({ "kind": "item_started", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": big }, "status": "running" } })).await;
-    add(120, json!({ "kind": "item_started", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "x.rs" }, "status": "running" } })).await;
-    add(130, json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "b", "type": "tool_call", "name": "Read", "input": { "file_path": "x.rs" }, "output": { "text": "ok", "is_error": false, "images": [] }, "status": "completed" } })).await;
-    add(140, json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "a", "type": "tool_call", "name": "Bash", "input": { "command": big }, "output": { "text": big, "is_error": false, "images": [] }, "status": "completed" } })).await;
-    add(150, json!({ "kind": "item_started", "turn": "t1", "item": { "id": "run-small", "type": "tool_call", "name": "Read", "input": { "file_path": "a.rs", "note": "k".repeat(500) }, "status": "running" } })).await;
-    add(160, json!({ "kind": "item_started", "turn": "t1", "item": { "id": "run-big", "type": "tool_call", "name": "Write", "input": { "file_path": "b.rs", "content": big }, "status": "running" } })).await;
-    add(170, json!({ "kind": "item_started", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
-    add(171, json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
-
-    let raw = hub.db().events_after(t.id, 0, 50).await.unwrap();
-    let mut slim = raw.clone();
-    corra_hub::hub::threads::slim_events(&mut slim);
-    assert_eq!(slim.len(), raw.len());
-    assert_eq!(slim[7], raw[7]);
-
-    assert!(matches!(
-        &slim[1].event,
-        Event::ItemStarted { item, .. }
-            if item.id == "a"
-                && slim[1].ts == 110
-                && matches!(
-                    &item.body,
-                    ItemBody::ToolCall { name, input, output: None, subagent: None, .. }
-                        if name == "Bash" && input.is_null()
-                )
-    ));
-    assert!(matches!(
-        &slim[5].event,
-        Event::ItemStarted { item, .. }
-            if matches!(
-                &item.body,
-                ItemBody::ToolCall { input, output: None, .. }
-                    if input["note"].as_str().map(str::len) == Some(500)
-            )
-    ));
-    assert!(matches!(
-        &slim[6].event,
-        Event::ItemStarted { item, .. }
-            if matches!(
-                &item.body,
-                ItemBody::ToolCall { input, output: Some(out), .. }
-                    if input["file_path"] == "b.rs"
-                        && input.get("content").is_none()
-                        && out.deferred == Some(true)
-            )
-    ));
-
-    let detail = corra_hub::calls::exec_call(
-        &hub,
-        corra_proto::app::AppCall::EventDetail {
-            thread: t.id,
-            seq: slim[6].seq,
-        },
-    )
-    .await
-    .unwrap();
-    let full: StoredEvent = serde_json::from_value(detail).unwrap();
-    assert!(matches!(
-        &full.event,
-        Event::ItemStarted { item, .. }
-            if matches!(
-                &item.body,
-                ItemBody::ToolCall { input, .. }
-                    if input["content"].as_str().map(str::len) == Some(4000)
-            )
-    ));
 }

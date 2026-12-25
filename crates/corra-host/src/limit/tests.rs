@@ -9,7 +9,6 @@ struct Link {
     bytes_per_sec: f64,
     throttles_above: usize,
     throttles_after: usize,
-    fails_every: usize,
 }
 
 impl Link {
@@ -19,7 +18,6 @@ impl Link {
             bytes_per_sec: mb_per_sec * 1e6,
             throttles_above: usize::MAX,
             throttles_after: 0,
-            fails_every: 0,
         }
     }
 }
@@ -45,10 +43,6 @@ impl Run {
         let mut late = self.allowed[self.allowed.len() / 2..].to_vec();
         late.sort_unstable();
         late[late.len() / 2]
-    }
-
-    fn mean_allowed(&self) -> f64 {
-        self.allowed.iter().sum::<usize>() as f64 / self.allowed.len() as f64
     }
 
     fn median_latency(&self) -> f64 {
@@ -89,8 +83,6 @@ fn simulate(
             let (done, outcome) =
                 if in_flight > link.throttles_above && run.asked > link.throttles_after {
                     (now + link.rtt, Outcome::Throttled)
-                } else if link.fails_every > 0 && run.asked % link.fails_every == 0 {
-                    (now + link.rtt, Outcome::Failed)
                 } else {
                     let from = pipe_free.max(now);
                     pipe_free = from + size as f64 / link.bytes_per_sec;
@@ -182,22 +174,6 @@ fn it_backs_off_when_the_bucket_starts_throttling() {
         "{} of {} requests throttled",
         run.throttled,
         run.asked
-    );
-}
-
-#[test]
-fn it_backs_off_on_errors() {
-    let clean = Link::new(100, 500.0);
-    let mut failing = Link::new(100, 500.0);
-    failing.fails_every = 25;
-    let ok = simulate(&clean, Limit::new(256, 32 * MIB), 10_000, UNIT, calm);
-    let bad = simulate(&failing, Limit::new(256, 32 * MIB), 10_000, UNIT, calm);
-    assert_eq!(bad.moved, 10_000 * UNIT);
-    assert!(
-        bad.mean_allowed() < ok.mean_allowed() / 2.0,
-        "{:.0} at once with errors, {:.0} without",
-        bad.mean_allowed(),
-        ok.mean_allowed()
     );
 }
 

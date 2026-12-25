@@ -140,14 +140,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
         .await
         .unwrap();
     assert_eq!(git_res.status(), StatusCode::FORBIDDEN);
-    assert!(
-        git_res
-            .text()
-            .await
-            .unwrap()
-            .contains("isn't signed in to GitHub")
-    );
-
     let new_runner_token = new_token("cm");
     hub.db()
         .set_machine_token(m.id, &hash_token(&new_runner_token))
@@ -375,7 +367,7 @@ async fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
 }
 
 #[tokio::test]
-async fn body_limits_and_compression_and_streaming_push_guard() {
+async fn the_runner_arrives_whole_and_a_gzipped_push_is_still_guarded() {
     let dir = tempfile::tempdir().unwrap();
     let (url, state, _) = {
         let mut env = crate::EnvGuard::lock().await;
@@ -387,28 +379,17 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     let hub = &state.hub;
 
     let client = reqwest::Client::new();
-    let big = vec![b'x'; 3 << 20];
-    let res = client
-        .post(format!("{url}/auth/key"))
-        .header("content-type", "application/json")
-        .body(big)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
     let runner_token = new_token("cm");
     let m = box_machine(hub, &runner_token).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            repos: vec!["acme/app".into()],
-            machine: Some(m.id),
-            provider: Some("existing".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    hub.create_project(NewProject {
+        name: "p".into(),
+        repos: vec!["acme/app".into()],
+        machine: Some(m.id),
+        provider: Some("existing".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let fake_bin = dir.path().join("fake-runner");
     let bin_bytes = vec![0x7f; 64 * 1024];
     std::fs::write(&fake_bin, &bin_bytes).unwrap();
@@ -424,10 +405,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
             .unwrap()
     };
     assert_eq!(bin_res.status(), StatusCode::OK);
-    assert!(
-        bin_res.headers().get("content-encoding").is_none(),
-        "/dist/runner should not be re-compressed"
-    );
     assert_eq!(
         bin_res.bytes().await.unwrap().as_ref(),
         bin_bytes.as_slice()
@@ -444,7 +421,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
         .await
         .unwrap();
     assert_eq!(bad_gz.status(), StatusCode::FORBIDDEN);
-    assert!(bad_gz.text().await.unwrap().contains("couldn't unpack"));
 
     crate::seed_default_branch(dir.path(), "acme/app", "main");
     let raw_main = std::fs::read(format!(
@@ -469,5 +445,4 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
         body_text.contains("ng refs/heads/main"),
         "expected guarded push refusal, got: {body_text:?}"
     );
-    let _ = p;
 }

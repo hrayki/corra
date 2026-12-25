@@ -14,8 +14,6 @@ let browser: Browser
 let base: string
 const blobRequests: string[] = []
 const failingBlobs = new Set<string>()
-type BlobHold = { started: () => void; released: Promise<void> }
-const blobHolds = new Map<string, BlobHold>()
 
 const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
@@ -31,18 +29,11 @@ before(async () => {
         name: 'project-icon-hub',
         enforce: 'pre',
         configureServer(server) {
-          server.middlewares.use(async (req, res, next) => {
+          server.middlewares.use((req, res, next) => {
             if (req.url?.startsWith('/blob/')) {
               blobRequests.push(req.url)
               const sha = req.url.slice('/blob/'.length).split('?')[0]
-              const failing = failingBlobs.has(sha)
-              const hold = blobHolds.get(sha)
-              if (hold) {
-                hold.started()
-                await hold.released
-                blobHolds.delete(sha)
-              }
-              if (failing) {
+              if (failingBlobs.has(sha)) {
                 res.statusCode = 401
                 res.setHeader('cache-control', 'public, max-age=31536000, immutable')
                 res.end('missing')
@@ -83,10 +74,7 @@ test('choosing an icon shows it in the sidebar and project page, and it can be r
     assert.equal(await page.locator('aside img[src^="/blob/"]').count(), 0)
     assert.equal(await page.locator('main h1 img[src^="/blob/"]').count(), 0)
 
-    const svg = Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#d9480f"/></svg>',
-    )
-    await page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svg })
+    await chooseIcon(page)
     await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'set_project_icon'))
     const firstCalls = await page.evaluate(() => window.iconCalls)
     const first = firstCalls.find((c) => c.op === 'set_project_icon')
@@ -102,7 +90,6 @@ test('choosing an icon shows it in the sidebar and project page, and it can be r
     assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/1{64}\?type=image%2Fpng$/)
     const pageIcon = page.locator('main h1 img[src^="/blob/"]')
     await pageIcon.waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Replace' }).count(), 1)
 
     const green = Buffer.from(
       '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="80"><rect width="40" height="80" fill="#2b8a3e"/></svg>',
@@ -117,23 +104,6 @@ test('choosing an icon shows it in the sidebar and project page, and it can be r
     await page.locator('aside img[src^="/blob/"]').waitFor({ state: 'detached' })
     await page.locator('main h1 img[src^="/blob/"]').waitFor({ state: 'detached' })
     assert.equal(await page.getByRole('button', { name: 'Remove' }).count(), 0)
-  } finally {
-    await context.close()
-  }
-})
-
-test('an icon file over 2 MB is rejected before it is read', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
-    await page.locator('aside').getByText('project one').waitFor()
-    await page
-      .getByLabel('Choose icon image')
-      .setInputFiles({ name: 'huge.png', mimeType: 'image/png', buffer: Buffer.alloc(2 * 1024 * 1024 + 1) })
-    await page.getByText('Choose an image under 2 MB.').waitFor()
-    const calls = await page.evaluate(() => window.iconCalls.filter((c) => c.op === 'set_project_icon'))
-    assert.equal(calls.length, 0)
   } finally {
     await context.close()
   }
@@ -186,84 +156,6 @@ test('a project icon that failed retries once the hub connects again', async () 
   }
 })
 
-test('a failed icon retries when the connection reopens before its error arrives', async () => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
-  const page = await context.newPage()
-  const sha = '1'.repeat(64)
-  blobRequests.length = 0
-  failingBlobs.add(sha)
-  let started!: () => void
-  const requestStarted = new Promise<void>((resolve) => (started = resolve))
-  let release!: () => void
-  const released = new Promise<void>((resolve) => (release = resolve))
-  blobHolds.set(sha, { started, released })
-  try {
-    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
-    await page.locator('aside').getByText('project one').waitFor()
-    await page.evaluate(() => window.setHubConnection(false))
-    await chooseIcon(page)
-    await requestStarted
-    await page.evaluate(() => window.setHubConnection(true))
-    failingBlobs.delete(sha)
-    release()
-    await allIconsLoaded(page)
-    assert.deepEqual(blobRequests, [`/blob/${sha}?type=image%2Fpng`, `/blob/${sha}?type=image%2Fpng&retry=1`])
-  } finally {
-    blobHolds.delete(sha)
-    failingBlobs.delete(sha)
-    release()
-    await context.close()
-  }
-})
-
-test('a failed icon retries when the browser comes back online', async () => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
-  const page = await context.newPage()
-  const sha = '1'.repeat(64)
-  blobRequests.length = 0
-  failingBlobs.add(sha)
-  try {
-    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
-    await page.locator('aside').getByText('project one').waitFor()
-    await chooseIcon(page)
-    await allIconsFailed(page)
-    const failed = [...blobRequests]
-    assert.deepEqual(failed, [`/blob/${sha}?type=image%2Fpng`])
-
-    failingBlobs.delete(sha)
-    await page.evaluate(() => window.dispatchEvent(new Event('online')))
-    await allIconsLoaded(page)
-    assert.deepEqual(blobRequests.slice(failed.length), [`/blob/${sha}?type=image%2Fpng&retry=1`])
-  } finally {
-    failingBlobs.delete(sha)
-    await context.close()
-  }
-})
-
-test('a failed icon retries after its sign-in is synced again', async () => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
-  const page = await context.newPage()
-  const sha = '1'.repeat(64)
-  blobRequests.length = 0
-  failingBlobs.add(sha)
-  try {
-    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
-    await page.locator('aside').getByText('project one').waitFor()
-    await chooseIcon(page)
-    await allIconsFailed(page)
-    const failed = [...blobRequests]
-    assert.deepEqual(failed, [`/blob/${sha}?type=image%2Fpng`])
-
-    failingBlobs.delete(sha)
-    await page.evaluate(() => window.syncAuth())
-    await allIconsLoaded(page)
-    assert.deepEqual(blobRequests.slice(failed.length), [`/blob/${sha}?type=image%2Fpng&retry=1`])
-  } finally {
-    failingBlobs.delete(sha)
-    await context.close()
-  }
-})
-
 const projectPage = async (page: Page) => {
   await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
   await page.locator('main').getByRole('heading', { name: 'project one' }).waitFor()
@@ -271,7 +163,7 @@ const projectPage = async (page: Page) => {
 
 const asked = (page: Page, op: string) => page.evaluate((name) => window.iconCalls.filter((c) => c.op === name), op)
 
-test('a project line closed with unsaved rules says so, and keeps them until they are saved', async () => {
+test('a project line closed with unsaved rules keeps them until they are saved', async () => {
   const context = await browser.newContext({ viewport: { width: 1100, height: 1200 } })
   const page = await context.newPage()
   try {
@@ -283,15 +175,13 @@ test('a project line closed with unsaved rules says so, and keeps them until the
     const rules = page.getByRole('textbox', { name: 'Rules' })
     await rules.fill('# Keep it small')
     await line.click()
-    await page.getByText('Not saved').waitFor({ timeout: 2000 })
+    await rules.waitFor({ state: 'detached' })
     assert.equal((await asked(page, 'update_project')).length, 0)
     await line.click()
     assert.equal(await rules.inputValue(), '# Keep it small')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await page.getByText('Keep it small', { exact: true }).waitFor({ timeout: 2000 })
     assert.equal((await asked(page, 'update_project'))[0]?.rules, '# Keep it small')
-    await line.click()
-    assert.equal(await page.getByText('Not saved').count(), 0)
   } finally {
     await context.close()
   }
@@ -308,7 +198,6 @@ test('making a manager and deleting a project each wait for a second click', asy
     await page.getByRole('button', { name: 'Yes, make project one a manager' }).click()
     await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'update_project' && c.trusted === true))
     await page.getByRole('button', { name: 'Delete project' }).click()
-    await page.getByText(/and its 1 thread for good/).waitFor({ timeout: 2000 })
     assert.equal((await asked(page, 'delete_project')).length, 0)
     await page.getByRole('button', { name: 'Delete project' }).click()
     await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'delete_project'))

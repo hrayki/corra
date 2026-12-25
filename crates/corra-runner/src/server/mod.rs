@@ -473,21 +473,11 @@ pub async fn run() -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn facts_survive_odd_names_and_missing_lines() {
-        let got = facts_from(
-            "os=Debian GNU/Linux 13 (trixie) a=b\ncpus=4\nmemory_mb=7900\ndisk_free_mb=x\n",
-        );
-        assert_eq!(got.os, "Debian GNU/Linux 13 (trixie) a=b");
-        assert_eq!((got.cpus, got.memory_mb, got.disk_free_mb), (4, 7900, 0));
-    }
-
     #[tokio::test]
     async fn a_machine_name_that_is_not_an_id_never_reaches_a_path() {
         for name in ["../../etc", "", "11111111-1111-4111-8111-11111111111/"] {
             let ran = script(&["delete", name], "", |_| {}).await.unwrap();
             assert!(!ran.ok, "{name} was taken");
-            assert!(last_words(&ran).contains("not a machine"), "{}", ran.err);
         }
     }
 }

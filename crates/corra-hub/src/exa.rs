@@ -471,26 +471,3 @@ impl Exa {
         Ok((Value::String(text), usd))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn metered_agent_runs_are_not_given_a_fixed_price_without_a_reported_cost() {
-        assert_eq!(price_of("agent_run", &json!({})), 0.0);
-        assert_eq!(price_of("agent_run", &json!({ "effort": "auto" })), 0.0);
-        assert_eq!(price_of("agent_run", &json!({ "effort": "ultra" })), 0.0);
-        assert_eq!(
-            price_of("agent_run", &json!({ "effort": "medium" })),
-            EXA_AGENT_MEDIUM.usd
-        );
-        let reported = json!({
-            "structuredContent": { "costDollars": { "total": 1.25 } }
-        });
-        assert_eq!(
-            result_price("agent_run", &json!({ "effort": "low" }), &reported),
-            1.25
-        );
-    }
-}

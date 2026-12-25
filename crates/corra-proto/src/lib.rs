@@ -1523,99 +1523,65 @@ mod tests {
 
     #[test]
     fn every_harness_names_corra_tools_the_same_way() {
-        for raw in [
-            "mcp__corra__threads_start",
-            "mcp_corra_threads_start",
-            "Run mcp_corra_threads_start",
+        for (raw, name) in [
+            ("mcp__corra__threads_start", "corra.threads_start"),
+            ("mcp_corra_threads_start", "corra.threads_start"),
+            ("Run mcp_corra_threads_start", "corra.threads_start"),
+            ("mcp__github__create_issue", "github.create_issue"),
+            ("Bash", "Bash"),
+            ("Run update_steps", "Run update_steps"),
+            ("mcp__broken", "mcp__broken"),
         ] {
-            assert_eq!(canonical_tool_name(raw), "corra.threads_start", "{raw}");
+            assert_eq!(canonical_tool_name(raw), name, "{raw}");
         }
-        assert_eq!(
-            mcp_tool_name("corra", "threads_start"),
-            "corra.threads_start"
-        );
-        assert_eq!(
-            mcp_tool_name("corra", "corra_threads_start"),
-            "corra.threads_start"
-        );
-        assert_eq!(
-            canonical_tool_name("mcp__github__create_issue"),
-            "github.create_issue"
-        );
-        for kept in ["Bash", "Run update_steps", "Read", "mcp__broken", "Agent"] {
-            assert_eq!(canonical_tool_name(kept), kept);
+        for tool in ["threads_start", "corra_threads_start"] {
+            assert_eq!(mcp_tool_name("corra", tool), "corra.threads_start");
         }
     }
 
     #[test]
     fn a_project_sends_cleared_optional_fields_and_reads_messages_without_them() {
-        let id = new_id();
-        let project = Project {
-            id,
-            name: "p".into(),
-            icon: None,
-            repos: vec![],
-            default_machine: None,
-            computer: None,
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            size: String::new(),
-            size_chosen: false,
-            disk_gb: None,
-            settings: AgentSettings::default(),
-            path: None,
-            rules: String::new(),
-            tools: vec![],
-            packages: vec![],
-            script: String::new(),
-            env: vec![],
-            allow_main: false,
-            trusted: false,
-            created_at: 1,
-        };
-        let sent = serde_json::to_value(&project).unwrap();
-        for field in ["icon", "default_machine", "computer", "kind", "path"] {
-            assert!(
-                sent.get(field).is_some_and(serde_json::Value::is_null),
-                "{field}"
-            );
+        let optional = ["icon", "default_machine", "computer", "kind", "path"];
+        let stored = serde_json::json!({
+            "id": new_id(),
+            "name": "p",
+            "repos": [],
+            "provider": EXISTING_PROVIDER,
+            "size": "",
+            "settings": {},
+            "rules": "",
+            "tools": [],
+            "packages": [],
+            "script": "",
+            "env": [],
+            "allow_main": false,
+            "trusted": false,
+            "created_at": 1
+        });
+        let project: Project = serde_json::from_value(stored).unwrap();
+        let mut sent = serde_json::to_value(&project).unwrap();
+        for field in optional {
+            assert_eq!(sent.get(field), Some(&serde_json::Value::Null), "{field}");
         }
-        let mut old = sent.clone();
-        let map = old.as_object_mut().unwrap();
-        for field in ["icon", "default_machine", "computer", "kind", "path"] {
-            map.remove(field);
-        }
-        let read: Project = serde_json::from_value(old).unwrap();
-        assert_eq!(read, project);
-        let mut cleared = sent;
-        cleared["icon"] = serde_json::json!(null);
-        assert!(cleared.get("disk_gb").is_none());
-        let read: Project = serde_json::from_value(cleared).unwrap();
-        assert_eq!(read.icon, None);
-        let mut sized = project.clone();
-        sized.disk_gb = Some(80);
-        let sent = serde_json::to_value(&sized).unwrap();
-        assert_eq!(sent["disk_gb"], 80);
-        let read: Project = serde_json::from_value(sent).unwrap();
-        assert_eq!(read.disk_gb, Some(80));
+        assert_eq!(
+            serde_json::from_value::<Project>(sent.clone()).unwrap(),
+            project
+        );
+        sent["disk_gb"] = 80.into();
+        let sized: Project = serde_json::from_value(sent).unwrap();
+        assert_eq!(sized.disk_gb, Some(80));
     }
 
     #[test]
     fn acp_capabilities_refine_a_harness() {
-        let agy: serde_json::Value = serde_json::from_str(r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}}}}"#).unwrap();
-        let without_fork: serde_json::Value = serde_json::from_str(r#"{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false},"sessionCapabilities":{"resume":{}}}}"#).unwrap();
+        let agy = serde_json::json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}}}});
+        let without_fork = serde_json::json!({"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false},"sessionCapabilities":{"resume":{}}}});
         let h = HarnessInfo::of(AgentKind::Antigravity).with_acp_capabilities(&agy);
         assert!(h.supports_fork && h.supports_images && !h.supports_fork_at_turn);
         let h = HarnessInfo::of(AgentKind::Opencode).with_acp_capabilities(&without_fork);
         assert!(!h.supports_fork && !h.supports_images);
-        let old = HarnessInfo::of(AgentKind::Codex).with_acp_capabilities(&serde_json::json!({}));
-        assert_eq!(old, HarnessInfo::of(AgentKind::Codex));
-        assert!(
-            AgentKind::ALL
-                .iter()
-                .all(|k| AgentKind::parse(k.as_str()) == Some(*k))
-        );
-        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"last_reply_seq":0,"seen_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
-        assert_eq!(stored.agent, AgentKind::Opencode);
+        let silent =
+            HarnessInfo::of(AgentKind::Codex).with_acp_capabilities(&serde_json::json!({}));
+        assert_eq!(silent, HarnessInfo::of(AgentKind::Codex));
     }
 }

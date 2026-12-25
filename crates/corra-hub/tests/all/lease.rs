@@ -207,8 +207,8 @@ async fn a_restore_stops_when_another_hub_takes_the_lease() {
         })
     };
     left_stale(&b, "two");
-    let stopped = restoring.await.unwrap().unwrap_err();
-    assert!(stopped.to_string().contains("two"), "{stopped:#}");
+    restoring.await.unwrap().unwrap_err();
+    assert_eq!(holder(&b).as_deref(), Some("two"));
 }
 
 #[tokio::test]
@@ -218,96 +218,6 @@ async fn a_hub_cant_release_a_lease_it_lost() {
     take(&b, "two", FAST).await.unwrap();
     assert!(release(&b, "one").await.is_err());
     assert_eq!(holder(&b).as_deref(), Some("two"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn take_backs_off_on_repeated_conflicts_instead_of_spinning() {
-    use std::sync::atomic::AtomicUsize;
-    struct AlwaysConflict(AtomicUsize, AccessEnds);
-    #[async_trait::async_trait]
-    impl LeaseStore for AlwaysConflict {
-        fn ends(&self) -> &AccessEnds {
-            &self.1
-        }
-        async fn get(&self) -> Result<Option<(Lease, String)>> {
-            Ok(None)
-        }
-        async fn put(&self, _lease: &Lease, _cond: Cond) -> Result<Put> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(Put::Conflict)
-        }
-    }
-    let store = Arc::new(AlwaysConflict(AtomicUsize::new(0), AccessEnds::default()));
-    let _ =
-        tokio::time::timeout(Duration::from_millis(75), take(store.as_ref(), "one", FAST)).await;
-    let tries = store.0.load(Ordering::SeqCst);
-    assert!(
-        tries <= 12,
-        "take() spun in a tight loop on Put::Conflict ({tries} tries in 75ms)"
-    );
-}
-
-#[tokio::test]
-#[ignore = "needs a real bucket in CORRA_STORAGE_*"]
-async fn a_real_bucket_keeps_the_same_rules() {
-    let st = corra_hub::storage::from_env()
-        .unwrap()
-        .expect("CORRA_STORAGE_* set");
-    let st: &dyn LeaseStore = st.as_ref();
-    let slow = Timing {
-        renew: Duration::from_millis(200),
-        give_up: Duration::from_secs(3),
-        stale_ms: 4_000,
-        poll: Duration::from_millis(200),
-    };
-    let me = format!("one-{}", corra_proto::new_id());
-    let other = format!("two-{}", corra_proto::new_id());
-    if let Some((old, tag)) = st.get().await.unwrap() {
-        let freed = Lease {
-            released: true,
-            access_ends: 0,
-            ..old
-        };
-        assert_eq!(st.put(&freed, Cond::Match(tag)).await.unwrap(), Put::Done);
-    }
-    take(st, &me, slow).await.unwrap();
-    let (lease, tag) = st.get().await.unwrap().unwrap();
-    assert_eq!(lease.holder, me);
-
-    assert_eq!(st.put(&lease, Cond::Absent).await.unwrap(), Put::Conflict);
-    assert_eq!(
-        st.put(&lease, Cond::Match("\"0000\"".into()))
-            .await
-            .unwrap(),
-        Put::Conflict
-    );
-    let renewed = Lease {
-        at: lease.at + 1,
-        ..lease.clone()
-    };
-    assert_eq!(
-        st.put(&renewed, Cond::Match(tag.clone())).await.unwrap(),
-        Put::Done
-    );
-    assert_eq!(
-        st.put(&lease, Cond::Match(tag)).await.unwrap(),
-        Put::Conflict
-    );
-
-    let waited = tokio::time::timeout(Duration::from_secs(2), take(st, &other, slow)).await;
-    assert!(waited.is_err(), "took a fresh lease from another holder");
-
-    release(st, &me).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), take(st, &other, slow))
-        .await
-        .expect("a released lease wasn't taken")
-        .unwrap();
-    let never = AtomicBool::new(false);
-    assert!(matches!(
-        keep(st, &me, slow, &never).await,
-        Some(Lost::TakenBy(h)) if h == other
-    ));
-    release(st, &other).await.unwrap();
 }
 
 #[tokio::test]

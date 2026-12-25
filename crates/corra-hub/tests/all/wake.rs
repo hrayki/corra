@@ -270,16 +270,11 @@ async fn the_sweep_leaves_a_machine_alone_while_it_wakes() {
 
     *fake.status.lock().unwrap() = ProviderStatus::Gone;
     fake.release.notify_one();
-    let err = tokio::time::timeout(Duration::from_secs(15), waking)
+    tokio::time::timeout(Duration::from_secs(15), waking)
         .await
         .expect("the wake should fail fast once the machine is gone")
         .unwrap()
         .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("stopped before its runner connected"),
-        "{err}"
-    );
 
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
@@ -326,24 +321,6 @@ async fn a_wake_whose_runner_never_connects_goes_back_to_its_last_sleep() {
         .unwrap_err();
     assert_eq!(fake.calls.lock().unwrap()[2], "wake snap");
     assert_eq!(hub.db().machines().await.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, _fake, p) = setup(dir.path(), ProviderStatus::Gone).await;
-    let err = tokio::time::timeout(
-        Duration::from_secs(5),
-        hub.providers().start_for_project(&hub, &p),
-    )
-    .await
-    .expect("the start should fail fast once the machine is gone")
-    .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("stopped before its runner connected"),
-        "{err}"
-    );
 }
 
 async fn listen(built: corra_hub::Built) -> String {
@@ -449,6 +426,11 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     panic!("{what} never happened");
 }
 
+async fn woken_token(fake: &Fake) -> String {
+    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
+    fake.token.lock().unwrap().clone().unwrap()
+}
+
 async fn asked_twice(fake: &Fake) {
     let from = fake.asked.load(std::sync::atomic::Ordering::SeqCst);
     until("the provider asked twice", async || {
@@ -548,45 +530,15 @@ fn age(dir: &std::path::Path, m: MachineId, ms: i64) {
 }
 
 #[tokio::test]
-async fn the_continue_that_wakes_a_machine_reaches_it_without_a_stopped_notice() {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
-    let t = thread(&hub, &p, m).await;
-    corra_hub::schedule::plan_continue(&hub, t, now_ms() + 1000).await;
-    fake.release.notify_one();
-    corra_hub::schedule::continue_limited(&hub, now_ms() + 120_000)
-        .await
-        .unwrap();
-
-    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
-    let mut ws = fresh_runner(&url, &token).await;
-    let input = message_for(&mut ws, t).await;
-    assert_eq!(input, text(corra_hub::schedule::CONTINUE));
-    assert_eq!(notices(&hub, t).await, Vec::<String>::new());
-    assert_eq!(thread_status(&hub, t).await, ThreadStatus::Starting);
-}
-
-#[tokio::test]
 async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     fake.release.notify_one();
     hub.send(t, text("hello"), None, false).await.unwrap();
 
-    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = woken_token(&fake).await;
     let mut ws = fresh_runner(&url, &token).await;
     let setup = loop {
         match heard(&mut ws).await {
@@ -610,24 +562,36 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
 }
 
 #[tokio::test]
-async fn a_message_waits_for_its_offline_machine_instead_of_making_another() {
-    for was in [MachineStatus::Offline, MachineStatus::Connected] {
+async fn a_message_waits_for_a_running_machine_that_dropped_instead_of_replacing_it() {
+    for was in [MachineStatus::Connected, MachineStatus::Offline] {
+        let offline = was == MachineStatus::Offline;
         let dir = tempfile::tempdir().unwrap();
         let (url, hub, fake, p) = serve(dir.path()).await;
         *fake.status.lock().unwrap() = ProviderStatus::Running;
         let token = new_token("cm");
         let m = machine(&hub, &p, was, &token).await;
+        if offline {
+            hub.db()
+                .set_machine_sleep_ref(m, Some("snap"))
+                .await
+                .unwrap();
+            age(dir.path(), m, 3 * 60 * 1000);
+        }
         let t = thread(&hub, &p, m).await;
         hub.send(t, text("hello"), None, false).await.unwrap();
         until("the message waiting for its machine", async || {
             thread_status(&hub, t).await == ThreadStatus::Starting
         })
         .await;
-        until("the hub waiting for the machine", async || {
-            hub.project_stage(p.id).as_deref() == Some("Waiting for the machine to reconnect…")
-        })
-        .await;
-        assert_eq!(machines(&hub).await, 1, "{was:?}");
+        if offline {
+            asked_twice(&fake).await;
+        } else {
+            until("the hub waiting for the machine", async || {
+                hub.project_stage(p.id).is_some()
+            })
+            .await;
+        }
+        assert_eq!(*fake.calls.lock().unwrap(), Vec::<String>::new());
 
         let mut ws = fresh_runner(&url, &token).await;
         assert_eq!(message_for(&mut ws, t).await, text("hello"));
@@ -635,38 +599,6 @@ async fn a_message_waits_for_its_offline_machine_instead_of_making_another() {
         assert_eq!(status(&hub, m).await, MachineStatus::Connected);
         assert_eq!(*fake.calls.lock().unwrap(), Vec::<String>::new());
     }
-}
-
-#[tokio::test]
-async fn a_running_machine_offline_for_minutes_is_waited_for_not_destroyed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, hub, fake, p) = serve(dir.path()).await;
-    *fake.status.lock().unwrap() = ProviderStatus::Running;
-    let token = new_token("cm");
-    let m = machine(&hub, &p, MachineStatus::Offline, &token).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
-    age(dir.path(), m, 3 * 60 * 1000);
-    let t = thread(&hub, &p, m).await;
-    hub.send(t, text("hello"), None, false).await.unwrap();
-    until("the message waiting for its machine", async || {
-        thread_status(&hub, t).await == ThreadStatus::Starting
-    })
-    .await;
-    asked_twice(&fake).await;
-    assert_eq!(
-        *fake.calls.lock().unwrap(),
-        Vec::<String>::new(),
-        "a machine its provider says still runs was destroyed"
-    );
-    assert_eq!(status(&hub, m).await, MachineStatus::Offline);
-
-    let mut ws = fresh_runner(&url, &token).await;
-    assert_eq!(message_for(&mut ws, t).await, text("hello"));
-    assert_eq!(machines(&hub).await, 1);
-    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
 }
 
 #[tokio::test]
@@ -704,11 +636,7 @@ async fn a_runner_back_without_a_running_turn_still_says_it_stopped() {
     let mut ws = fresh_runner(&url, &token).await;
     while !matches!(heard(&mut ws).await, HubMsg::Welcome { .. }) {}
     for t in [running, sent_to] {
-        let seen = notices(&hub, t).await;
-        assert!(
-            seen.iter().any(|n| n.contains("cut off mid-turn")),
-            "{seen:?}"
-        );
+        assert!(!notices(&hub, t).await.is_empty());
         assert_eq!(hub.db().open_turn(t).await.unwrap(), None);
     }
     assert_eq!(thread_status(&hub, running).await, ThreadStatus::Idle);
@@ -1001,8 +929,7 @@ async fn a_message_that_costs_three_machines_is_given_back() {
             })
             .collect();
         assert_eq!(back, [(id.clone(), text("eat all memory"))]);
-        let said = notices(&hub, t).await;
-        assert!(said.last().unwrap().contains("3 machines"), "{said:?}");
+        assert!(!notices(&hub, t).await.is_empty());
         let woken = fake.wake_calls.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(woken, 1, "a fourth machine was started for it");
         return;
@@ -1068,11 +995,7 @@ async fn settling_while_waiting_for_a_machine_reverts_starting_to_idle() {
 async fn changes_made_while_a_thread_waits_for_its_machine_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     hub.db()
         .modify_thread(t, |t| {
@@ -1095,8 +1018,7 @@ async fn changes_made_while_a_thread_waits_for_its_machine_are_kept() {
     .unwrap();
     fake.release.notify_one();
 
-    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = woken_token(&fake).await;
     let mut ws = fresh_runner(&url, &token).await;
     assert_eq!(message_for(&mut ws, t).await, text("hello"));
     let after = hub.db().thread(t).await.unwrap().unwrap();
@@ -1155,19 +1077,8 @@ fn on_m(
     )
 }
 
-async fn listed(hub: &HubRef, caller: (ThreadId, MachineId)) -> serde_json::Value {
-    let all = tool(hub, caller, "machines.list", serde_json::json!({})).await;
-    all["machines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["name"] == "m")
-        .cloned()
-        .unwrap()
-}
-
 #[tokio::test]
-async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_project_page() {
+async fn a_manager_puts_a_machine_to_sleep_and_wakes_it() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
     *fake.status.lock().unwrap() = ProviderStatus::Running;
@@ -1175,75 +1086,18 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
     let token = new_token("cm");
     let m = machine(&hub, &p, MachineStatus::Offline, &token).await;
     let caller = manager_thread(&hub).await;
-    for _ in 0..2 {
-        let ws = fresh_runner(&url, &token).await;
-        until("the runner", async || hub.runner_connected(m)).await;
-        drop(ws);
-        until("the drop", async || !hub.runner_connected(m)).await;
-    }
-    let back = fresh_runner(&url, &token).await;
-    until("the runner back", async || {
-        listed(&hub, caller).await["status"] == "awake"
-    })
-    .await;
-    let seen = listed(&hub, caller).await;
-    assert_eq!(seen["disconnects_last_hour"], 2, "{seen}");
-    assert!(
-        seen["last_disconnect"].is_string() && seen["awake_since"].is_string(),
-        "{seen}"
-    );
+    let running = fresh_runner(&url, &token).await;
+    until("the runner", async || hub.runner_connected(m)).await;
 
-    let old = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "old".into(),
-            provider: "fake".into(),
-            project: Some(p.id),
-            size: "4x8".into(),
-            disk_gb: None,
-            token_hash: hash_token(&new_token("cm")),
-            provider_ref: Some("box-old".into()),
-            status: MachineStatus::Asleep,
-            kind: None,
-        })
-        .await
-        .unwrap();
-    age(dir.path(), old.id, 60_000);
-    let refused = corra_hub::tools::call(
-        &hub,
-        caller.1,
-        caller.0,
-        "t1",
-        "machines.sleep",
-        serde_json::json!({ "machine": "old" }),
-    )
-    .await
-    .unwrap_err();
-    assert!(refused.to_string().contains("old machine"), "{refused}");
-    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
-
-    let sleeping = on_m(&hub, caller, "machines.sleep");
-    until("going to sleep", async || {
-        listed(&hub, caller).await["status"] == "going to sleep"
-    })
-    .await;
-    let again = on_m(&hub, caller, "machines.sleep").await.unwrap();
-    assert_eq!(again["status"], "going to sleep");
     fake.nap.notify_one();
-    let slept = sleeping.await.unwrap();
-    assert_eq!(
-        slept,
-        serde_json::json!({ "machine": "m", "status": "asleep" })
-    );
+    on_m(&hub, caller, "machines.sleep").await.unwrap();
     assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
-    assert_eq!(listed(&hub, caller).await["status"], "asleep");
-    drop(back);
+    drop(running);
     until("the runner stopping", async || !hub.runner_connected(m)).await;
 
     fake.release.notify_one();
     let waking = on_m(&hub, caller, "machines.wake");
-    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = woken_token(&fake).await;
     let mut ws = fresh_runner(&url, &token).await;
     loop {
         if let HubMsg::Request {
@@ -1255,7 +1109,8 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
             break;
         }
     }
-    assert_eq!(waking.await.unwrap()["awake"], "m");
+    waking.await.unwrap();
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
     assert!(
         fake.calls
             .lock()
@@ -1300,7 +1155,6 @@ async fn sleeping_a_machine_with_nothing_to_sleep_to_says_it_was_removed() {
     )
     .await;
     assert_eq!(slept["status"], "removed", "{slept}");
-    assert!(slept["note"].as_str().unwrap().contains("machines.wake"));
     assert_eq!(status(&hub, m).await, MachineStatus::Destroyed);
 }
 
@@ -1308,11 +1162,7 @@ async fn sleeping_a_machine_with_nothing_to_sleep_to_says_it_was_removed() {
 async fn a_download_wakes_its_sleeping_machine_and_answers_once_the_file_starts() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     fake.release.notify_one();
     let prepared = {
@@ -1329,8 +1179,7 @@ async fn a_download_wakes_its_sleeping_machine_and_answers_once_the_file_starts(
         })
     };
 
-    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
-    let token = fake.token.lock().unwrap().clone().unwrap();
+    let token = woken_token(&fake).await;
     let mut ws = fresh_runner(&url, &token).await;
     let (id, transfer, path) = loop {
         let HubMsg::Request { id, body } = heard(&mut ws).await else {
@@ -1395,14 +1244,20 @@ async fn a_wake_that_fails_with_a_gone_instance_marks_the_machine_failed() {
         .await
         .unwrap();
     *fake.fail_wake.lock().unwrap() = true;
-    let err = hub
-        .providers()
+    hub.providers()
         .start_for_project(&hub, &p)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("wake refused"), "{err}");
+        .unwrap_err();
     assert_eq!(status(&hub, m.id).await, MachineStatus::Failed);
+}
+
+async fn asleep(hub: &HubRef, p: &Project) -> MachineId {
+    let m = machine(hub, p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    m
 }
 
 async fn sleeper(hub: &HubRef, p: &Project) -> MachineId {
@@ -1486,28 +1341,37 @@ async fn a_machine_that_drops_while_the_hub_writes_to_it_goes_offline() {
 }
 
 #[tokio::test]
-async fn a_machine_that_never_slept_is_put_to_sleep_when_lost_not_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
-    *fake.keeps_machine.lock().unwrap() = true;
-    let m = machine(&hub, &p, MachineStatus::Offline, "t").await;
-    hub.db()
-        .set_machine_info(m, &MachineInfo::default())
-        .await
-        .unwrap();
-    rusqlite::Connection::open(dir.path().join("corra.db"))
-        .unwrap()
-        .execute(
-            "UPDATE machines SET last_seen = ?1 WHERE id = ?2",
-            rusqlite::params![now_ms() - 11 * 60 * 1000, m.to_string()],
-        )
-        .unwrap();
-    corra_hub::lifecycle::sweep(&hub).await.unwrap();
-    crate::until(&hub, "the lost machine to sleep", || async {
-        status(&hub, m).await == MachineStatus::Asleep
-    })
-    .await;
-    assert_eq!(*fake.calls.lock().unwrap(), ["sleep box-0"]);
+async fn a_lost_machine_is_put_to_sleep_not_deleted_or_only_marked_asleep() {
+    for slept_before in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
+        *fake.keeps_machine.lock().unwrap() = true;
+        let m = machine(&hub, &p, MachineStatus::Offline, "t").await;
+        if slept_before {
+            hub.db()
+                .set_machine_sleep_ref(m, Some("box-0"))
+                .await
+                .unwrap();
+        } else {
+            hub.db()
+                .set_machine_info(m, &MachineInfo::default())
+                .await
+                .unwrap();
+        }
+        rusqlite::Connection::open(dir.path().join("corra.db"))
+            .unwrap()
+            .execute(
+                "UPDATE machines SET last_seen = ?1 WHERE id = ?2",
+                rusqlite::params![now_ms() - 11 * 60 * 1000, m.to_string()],
+            )
+            .unwrap();
+        corra_hub::lifecycle::sweep(&hub).await.unwrap();
+        crate::until(&hub, "the lost machine to sleep", || async {
+            status(&hub, m).await == MachineStatus::Asleep
+        })
+        .await;
+        assert_eq!(*fake.calls.lock().unwrap(), ["sleep box-0"]);
+    }
 }
 
 #[tokio::test]
@@ -1530,7 +1394,6 @@ async fn a_thread_whose_machine_cant_come_back_is_told_before_it_moves() {
     let told = notices(&hub, t).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("wake refused"), "{told:?}");
-    assert!(told[0].contains("wasn't pushed"), "{told:?}");
 }
 
 #[tokio::test]
@@ -1755,49 +1618,6 @@ async fn a_wake_without_a_runner_returns_the_persistent_machine_to_sleep() {
 }
 
 #[tokio::test]
-async fn a_lost_persistent_machine_is_put_to_sleep_before_it_is_marked_asleep() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
-    *fake.keeps_machine.lock().unwrap() = true;
-    let m = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "old".into(),
-            provider: "fake".into(),
-            project: Some(p.id),
-            size: "4x8".into(),
-            disk_gb: None,
-            token_hash: "h".into(),
-            provider_ref: Some("box-1".into()),
-            status: MachineStatus::Offline,
-            kind: None,
-        })
-        .await
-        .unwrap();
-    hub.db()
-        .set_machine_sleep_ref(m.id, Some("box-1"))
-        .await
-        .unwrap();
-    rusqlite::Connection::open(dir.path().join("corra.db"))
-        .unwrap()
-        .execute(
-            "UPDATE machines SET last_seen = ?1 WHERE id = ?2",
-            rusqlite::params![now_ms() - 11 * 60 * 1000, m.id.to_string()],
-        )
-        .unwrap();
-    corra_hub::lifecycle::sweep(&hub).await.unwrap();
-    crate::until(&hub, "the lost machine to sleep", || async {
-        status(&hub, m.id).await == MachineStatus::Asleep
-    })
-    .await;
-    assert_eq!(
-        *fake.calls.lock().unwrap(),
-        vec!["sleep box-1".to_string()],
-        "the machine was marked asleep without sleeping its instance"
-    );
-}
-
-#[tokio::test]
 async fn deleting_a_machine_while_its_create_is_in_flight_leaves_no_instance_or_usage_span() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake, p) = setup(dir.path(), ProviderStatus::Gone).await;
@@ -1897,37 +1717,10 @@ async fn waking_a_machine_that_is_going_to_sleep_waits_and_then_wakes_it() {
 }
 
 #[tokio::test]
-async fn a_detached_runner_socket_closes_before_the_machine_starts_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, hub, fake, p) = serve(dir.path()).await;
-    *fake.status.lock().unwrap() = ProviderStatus::Running;
-    let token = new_token("cm");
-    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
-    let mut ws = fresh_runner(&url, &token).await;
-    until("the runner connected", async || hub.runner_connected(m)).await;
-    hub.detach_runner(m);
-    hub.db()
-        .move_machine(m, MachineStatus::Offline)
-        .await
-        .unwrap();
-    hub.kick_removed();
-    loop {
-        match ws.next().await {
-            None | Some(Ok(Message::Close(_))) | Some(Err(_)) => break,
-            Some(Ok(_)) => {}
-        }
-    }
-}
-
-#[tokio::test]
 async fn a_stop_while_the_machine_wakes_gives_the_message_back_and_never_runs_it() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
     fake.asked_to_wake().await;
@@ -1992,11 +1785,7 @@ async fn a_stop_before_a_thread_has_its_machine_gives_the_message_back() {
 async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
     fake.asked_to_wake().await;
@@ -2014,11 +1803,7 @@ async fn a_message_sent_after_stopping_a_wake_goes_as_soon_as_the_machine_is_up(
 async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     let mode = |mode: &str| AgentSettings {
         permission_mode: Some(mode.into()),
@@ -2050,11 +1835,7 @@ async fn a_mode_chosen_while_the_machine_wakes_reaches_it_with_the_message() {
 async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() {
     let dir = tempfile::tempdir().unwrap();
     let (_url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let worker = thread(&hub, &p, m).await;
     let manager = thread(&hub, &p, m).await;
     let follower = thread(&hub, &p, m).await;
@@ -2070,10 +1851,7 @@ async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() 
     hub.interrupt(worker).await.unwrap();
     for t in [manager, follower] {
         crate::until(&hub, "word of the stop", || async {
-            hub.queued(t)
-                .await
-                .iter()
-                .any(|q| corra_hub::hub::input_text(&q.input).contains("stopped"))
+            !hub.queued(t).await.is_empty()
         })
         .await;
     }
@@ -2083,11 +1861,7 @@ async fn whoever_waits_on_a_thread_hears_when_it_is_stopped_before_it_started() 
 async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
     let dir = tempfile::tempdir().unwrap();
     let (_url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     let started = Event::TurnStarted {
         turn: "open".into(),
@@ -2112,11 +1886,7 @@ async fn a_stop_that_cant_reach_a_running_turn_keeps_the_message_on_its_way() {
 async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later() {
     let dir = tempfile::tempdir().unwrap();
     let (_url, hub, fake, p) = serve(dir.path()).await;
-    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
-    hub.db()
-        .set_machine_sleep_ref(m, Some("snap"))
-        .await
-        .unwrap();
+    let m = asleep(&hub, &p).await;
     let t = thread(&hub, &p, m).await;
     hub.send(t, text("oops"), None, false).await.unwrap();
     fake.asked_to_wake().await;

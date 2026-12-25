@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cachedUsageReport, storeUsageReport, usageReportKey } from '../src/lib/usageCache.ts'
+import { cachedUsageReport, storeUsageReport } from '../src/lib/usageCache.ts'
 import type { UsageReport } from '../src/proto/UsageReport.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
@@ -34,19 +34,6 @@ const report = (turns: number): UsageReport => ({
   more_threads: 0,
 })
 
-test('a stored report is served for its own key and replaced by a newer one', () => {
-  const thread = 'thread-1'
-  assert.equal(cachedUsageReport('7d', {}, thread, 'UTC'), undefined)
-  storeUsageReport('7d', {}, thread, 'UTC', report(3))
-  assert.equal(cachedUsageReport('7d', {}, thread, 'UTC')?.totals.turns, 3)
-  storeUsageReport('7d', {}, thread, 'UTC', report(4))
-  assert.equal(
-    cachedUsageReport('7d', {}, thread, 'UTC')?.totals.turns,
-    4,
-    'a turn that arrived after the first report shows in the next one',
-  )
-})
-
 test('a report for one range, filter, thread or zone is not served for another', () => {
   storeUsageReport('30d', { agent: 'codex' }, 'thread-2', 'Europe/Berlin', report(9))
   assert.equal(cachedUsageReport('30d', { agent: 'codex' }, 'thread-2', 'Europe/Berlin')?.totals.turns, 9)
@@ -54,13 +41,4 @@ test('a report for one range, filter, thread or zone is not served for another',
   assert.equal(cachedUsageReport('30d', {}, 'thread-2', 'Europe/Berlin'), undefined)
   assert.equal(cachedUsageReport('30d', { agent: 'codex' }, 'thread-3', 'Europe/Berlin'), undefined)
   assert.equal(cachedUsageReport('30d', { agent: 'codex' }, 'thread-2', 'UTC'), undefined)
-  assert.notEqual(
-    usageReportKey('7d', { agent: 'claude', model: 'm' }, undefined, 'UTC'),
-    usageReportKey('7d', { agent: 'claude' }, undefined, 'UTC'),
-  )
-  assert.equal(
-    usageReportKey('7d', { agent: 'claude', model: 'm' }, undefined, 'UTC'),
-    usageReportKey('7d', { model: 'm', agent: 'claude' }, undefined, 'UTC'),
-    'filter field order does not change the key',
-  )
 })

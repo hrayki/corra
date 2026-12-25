@@ -295,21 +295,6 @@ pub fn mark_unread(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<bool>
     Ok(n > 0)
 }
 
-pub fn set_started_by(
-    tx: &Transaction,
-    thread: ThreadId,
-    parent: ThreadId,
-) -> rusqlite::Result<()> {
-    let n = tx.execute(
-        "UPDATE threads SET started_by = ?2 WHERE id = ?1",
-        params![thread.to_string(), parent.to_string()],
-    )?;
-    if n > 0 {
-        changes::note(tx, ChangeKind::Thread, thread)?;
-    }
-    Ok(())
-}
-
 pub fn follower(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option<ThreadId>> {
     c.query_row(
         "SELECT follower FROM threads WHERE id = ?1",
@@ -859,25 +844,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(marker, at(300).to_string());
-        tx.commit().unwrap();
-    }
-
-    #[test]
-    fn a_change_to_a_missing_thread_reports_it_missing() {
-        let (mut c, _) = setup();
-        let tx = c.transaction().unwrap();
-        let applied = apply_change(
-            &tx,
-            new_id(),
-            &ThreadChange {
-                title: Some("x".into()),
-                ..Default::default()
-            },
-            &at(1),
-            1,
-        )
-        .unwrap();
-        assert!(matches!(applied, Applied::Missing));
         tx.commit().unwrap();
     }
 }

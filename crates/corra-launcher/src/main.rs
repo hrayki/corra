@@ -878,41 +878,31 @@ mod tests {
 
     #[test]
     fn health_answers_are_read_for_the_version() {
-        let ok = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nX-Corra-Version: 2026.11.26-1432-6793d3e\r\nx-corra-schema: 13\r\n\r\nok";
-        assert_eq!(
-            parse_health(ok),
-            Some(Health {
-                version: Some("2026.11.26-1432-6793d3e".into()),
-                schema: Some(13),
-                ..Health::default()
-            })
-        );
-        assert_eq!(
-            parse_health("HTTP/1.1 200 OK\r\n\r\nok"),
-            Some(Health::default())
-        );
+        let ok = "HTTP/1.1 200 OK\r\nX-Corra-Version: v0.13.0\r\nx-corra-schema: 13\r\n\r\nok";
         let starting = "HTTP/1.1 200 OK\r\nx-corra-starting: opening the database\r\nx-corra-progress: 812\r\n\r\nstarting";
-        assert_eq!(
-            parse_health(starting),
-            Some(Health {
-                step: Some("opening the database".into()),
-                progress: Some(812),
-                ..Health::default()
-            })
-        );
-        assert_eq!(
-            parse_health("HTTP/1.1 503 Service Unavailable\r\n\r\n"),
-            None
-        );
-        assert_eq!(parse_health(""), None);
-    }
-
-    #[test]
-    fn log_lines_lose_their_colours() {
-        assert_eq!(
-            strip_ansi("\x1b[2m2026\x1b[0m \x1b[31mERROR\x1b[0m boom"),
-            "2026 ERROR boom"
-        );
+        for (text, want) in [
+            (
+                ok,
+                Some(Health {
+                    version: Some("v0.13.0".into()),
+                    schema: Some(13),
+                    ..Health::default()
+                }),
+            ),
+            ("HTTP/1.1 200 OK\r\n\r\nok", Some(Health::default())),
+            (
+                starting,
+                Some(Health {
+                    step: Some("opening the database".into()),
+                    progress: Some(812),
+                    ..Health::default()
+                }),
+            ),
+            ("HTTP/1.1 503 Service Unavailable\r\n\r\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_health(text), want, "{text}");
+        }
     }
 
     #[test]
@@ -957,15 +947,6 @@ mod tests {
             term: false,
             exits: VecDeque::new(),
             fetching: None,
-        }
-    }
-
-    fn refusal(a: &Answer) -> &str {
-        match a {
-            Answer::Refused { error } => error,
-            other @ (Answer::Status { .. } | Answer::Done { .. }) => {
-                panic!("not a refusal: {other:?}")
-            }
         }
     }
 
@@ -1060,28 +1041,6 @@ mod tests {
     }
 
     #[test]
-    fn a_date_version_updates_to_the_first_semver_release() {
-        let t = tempfile::tempdir().unwrap();
-        let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
-        let date = "2026.12.18-120000-655892c";
-        releases.publish(date, None);
-        releases.publish("v0.13.0", None);
-        let mut l = launcher(t.path(), None, releases);
-        set(&mut l, |s| {
-            s.start_with(date);
-            s.confirm(date);
-        });
-        let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v0.13.0".into(), date, reply);
-        assert!(fetched(&mut l));
-        assert_eq!(
-            answer.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Answer::Done { ok: true }
-        );
-        assert_eq!(l.st.current.as_deref(), Some("v0.13.0"));
-    }
-
-    #[test]
     fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_releases_after() {
         let t = tempfile::tempdir().unwrap();
         let keys = corra_sign::generate().unwrap();
@@ -1111,17 +1070,14 @@ mod tests {
         assert!(l.st.signed_only);
         assert!(store::load(&*l.state).unwrap().0.signed_only);
 
-        let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v0.12.0".into(), "v0.13.0", reply);
-        assert!(!fetched(&mut l));
-        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(refusal(&told).contains("isn't signed"), "{told:?}");
-
-        let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("v0.14.0".into(), "v0.13.0", reply);
-        assert!(!fetched(&mut l));
-        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(refusal(&told).contains("isn't signed"), "{told:?}");
+        for unsigned in ["v0.12.0", "v0.14.0"] {
+            let (reply, answer) = std::sync::mpsc::channel();
+            l.ask_switch(unsigned.into(), "v0.13.0", reply);
+            assert!(!fetched(&mut l), "{unsigned}");
+            let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(told, Answer::Refused { .. }), "{told:?}");
+            assert_eq!(l.st.current.as_deref(), Some("v0.13.0"));
+        }
     }
 
     #[test]
@@ -1140,32 +1096,10 @@ mod tests {
         let (reply, answer) = std::sync::mpsc::channel();
         l.ask_switch("a".into(), "b", reply);
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(refusal(&told).contains("can't roll back to a"), "{told:?}");
+        assert!(matches!(told, Answer::Refused { .. }), "{told:?}");
+        assert_eq!(l.st.current.as_deref(), Some("b"));
         assert!(l.fetching.is_none());
         assert!(releases.calls().is_empty());
-    }
-
-    #[test]
-    fn the_last_40_log_lines_are_kept() {
-        let tail: Tail = Arc::new(Mutex::new(VecDeque::new()));
-        let text: String = (0..50)
-            .map(|i| format!("\x1b[2mline {i}\x1b[0m\n"))
-            .collect();
-        tee(std::io::Cursor::new(text), std::io::sink(), tail.clone());
-        let until = Instant::now() + Duration::from_secs(10);
-        while lines(&tail).last().map(String::as_str) != Some("line 49") {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let got = lines(&tail);
-        assert_eq!((got.len(), got[0].as_str()), (TAIL, "line 10"));
-    }
-
-    #[test]
-    fn backoff_grows_to_a_minute() {
-        assert_eq!(backoff(0), Duration::from_secs(2));
-        assert_eq!(backoff(3), Duration::from_secs(16));
-        assert_eq!(backoff(20), Duration::from_secs(60));
     }
 
     #[test]

@@ -38,6 +38,7 @@ RULES = {
     "existing-literal": 'use corra_proto::EXISTING_PROVIDER instead of an "existing" literal, and put provider-kind checks in crates/corra-hub/src/providers/ (a Provider method) rather than comparing names here',
     "corra-dir-literal": "call the function that already builds this ~/.corra path, or add it to the crate's src/paths.rs, the one place .corra path literals belong",
     "test-sleep": "a real wait in a test (a sleep, a polling tick, a short timeout to see that nothing comes, or a helper that does one) is slow or flaky: wait on the event itself (a channel, Notify, a promise its handler resolves), or stop the clock with #[tokio::test(start_paused = true)] or node:test's mock.timers",
+    "own-words": "a test that compares a sentence Corra wrote breaks when someone rewords it, and never finds a bug: check what happened (the outcome, a status, a stored row, that one notice came) and leave the words out",
     "test-elapsed": "wall-clock bounds in a test flake on a loaded runner: assert on the order of events, or use tokio::time::pause() to control time",
     "cfg-test-hook": "#[cfg(test)] on a production item forks the code tests run: keep test helpers inside a #[cfg(test)] mod, and pass in what tests need (a parameter, a trait, a constructor argument)",
     "dependency-split": "declare the dependency once in [workspace.dependencies] in Cargo.toml and use `name = { workspace = true }` in each crate",
@@ -330,6 +331,30 @@ def is_call(tokens, i):
     )
 
 
+COMPARES = {"assert", "assert_eq", "assert_ne", "matches", "contains", "starts_with", "ends_with"}
+WORDS = re.compile(r"[A-Za-z][a-z']+")
+
+
+def is_sentence(text):
+    if re.match(r"\s*(SELECT|INSERT|UPDATE|DELETE|WITH|PRAGMA)\b", text) or re.search(r"\w[:=]\w|'\w+';", text):
+        return False
+    return len(WORDS.findall(text)) >= 3 and text.count(" ") >= 2
+
+
+def compared_strings(tokens):
+    seen = set()
+    for i, t in enumerate(tokens[:-2]):
+        if t.kind != "ident" or t.text not in COMPARES:
+            continue
+        opens = i + 2 if tokens[i + 1].text == "!" else i + 1
+        if tokens[opens].text != "(":
+            continue
+        for u in call_args(tokens, opens - 1):
+            if u.kind == "str" and id(u) not in seen:
+                seen.add(id(u))
+                yield u
+
+
 def functions(tokens):
     for i, t in enumerate(tokens[:-1]):
         if t.text == "fn" and tokens[i + 1].kind == "ident":
@@ -456,9 +481,16 @@ def scan_rust(files):
         return p in test_files or any(a <= line <= b for a, b in test_ranges.get(p, []))
 
     found = defaultdict(lambda: defaultdict(list))
+    ours = "\n".join(
+        t.value for p, tokens in lexed.items() for t in tokens if t.kind == "str" and t.value and not in_test_code(p, t.line)
+    )
     tested = {p: tokens for p, tokens in lexed.items() if p in test_files or p in test_ranges}
     for p, line in rust_waits(tested, in_test_code):
         found["test-sleep"][rel(p)].append(line)
+    for p, tokens in tested.items():
+        for t in compared_strings(tokens):
+            if in_test_code(p, t.line) and is_sentence(t.value) and t.value.strip() in ours:
+                found["own-words"][rel(p)].append(t.line)
     for p, tokens in lexed.items():
         r = rel(p)
 
@@ -859,6 +891,7 @@ def strongly_connected(edges):
 
 
 def scan_ts_tests(mode, found):
+    ours = "\n".join(p.read_text() for p in (ROOT / mode / "src").rglob("*") if p.suffix in (".ts", ".tsx"))
     for p in sorted((ROOT / mode / "tests").rglob("*")):
         if p.suffix not in (".ts", ".tsx"):
             continue
@@ -866,6 +899,14 @@ def scan_ts_tests(mode, found):
         for i, t in enumerate(tokens[:-1]):
             if t.text in ("setTimeout", "setInterval", "waitForTimeout") and t.kind == "ident" and tokens[i + 1].text == "(":
                 found["test-sleep"][rel(p)].append(t.line)
+            if t.text == "assert" and t.kind == "ident" and tokens[i + 1].text == "." and i + 3 < len(tokens):
+                args = call_args(tokens, i + 2)
+                for n, u in enumerate(args):
+                    if [a.text for a in args[max(0, n - 2) : n]] == ["name", ":"] or (n > 1 and args[n - 2].text.startswith("getBy")):
+                        continue
+                    text = u.text.strip("'\"`") if u.kind in ("str", "tmpl") else re.sub(r"^/\^?|\$?/\w*$", "", u.text)
+                    if u.kind in ("str", "tmpl", "regex") and is_sentence(text) and text.replace("\\", "") in ours:
+                        found["own-words"][rel(p)].append(u.line)
 
 
 def scan_ts(mode, found):

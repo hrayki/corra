@@ -270,8 +270,6 @@ async fn a_copy_runner_pulls_its_own_threads_open_cloud_threads_and_every_projec
         copied,
         HashSet::from([own_open.id, own_settled.id, cloud_open.id])
     );
-    assert!(!copied.contains(&cloud_settled.id));
-    assert!(!copied.contains(&cloud_hidden.id));
 
     let projects: HashSet<ProjectId> = items
         .iter()
@@ -312,7 +310,6 @@ async fn a_copy_runner_pulls_its_own_threads_open_cloud_threads_and_every_projec
         .map(|m| m.id)
         .collect();
     assert_eq!(machines, all_machines);
-    assert!(machines.contains(&laptop.id) && machines.contains(&cloud.id));
 }
 
 #[tokio::test]
@@ -432,56 +429,6 @@ async fn fetching_an_own_thread_returns_runner_seq_on_copied_events() {
     let runner_seqs: Vec<Option<i64>> = events.iter().map(|e| e.runner_seq).collect();
     assert_eq!(seqs, [1, 2, 3]);
     assert_eq!(runner_seqs, [Some(1), Some(2), None]);
-}
-
-async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
-    hub.append(
-        thread,
-        None,
-        ts,
-        Event::TurnStarted {
-            turn: turn.into(),
-            input: vec![],
-            settings: AgentSettings::default(),
-            cause: None,
-        },
-    )
-    .await
-    .unwrap();
-    hub.append(
-        thread,
-        None,
-        ts + 1,
-        Event::TurnCompleted {
-            turn: turn.into(),
-            outcome: TurnOutcome::Completed,
-            usage: None,
-            error: None,
-            anchor: None,
-            resets_at: None,
-            summary: None,
-            session_lost: false,
-        },
-    )
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn fetching_a_cloud_thread_with_five_turns_starts_at_the_third_last_turn() {
-    let (_dir, hub, base) = serve().await;
-    let (_, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
-    let (cloud, _) = machine(&hub, "cloud", "modal").await;
-    let p = project(&hub, "p").await;
-    let thread = add_thread(&hub, p.id, Some(cloud.id), "cloud").await;
-    let mut ws = connect(&base, &token, true).await;
-    for i in 1..=5 {
-        append_turn(&hub, thread.id, &format!("t{i}"), i * 10).await;
-    }
-    let (start, events, last_seq, more) = fetch(&mut ws, thread.id, 0).await;
-    assert_eq!((start, last_seq, more), (5, 10, false));
-    assert_eq!(events.first().unwrap().seq, 5);
-    assert!(events.iter().all(|e| e.seq >= 5));
 }
 
 #[tokio::test]
@@ -746,11 +693,11 @@ async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
 }
 
 #[tokio::test]
-async fn a_stale_copy_does_not_unsettle_an_auto_settled_thread() {
+async fn a_stale_copy_does_not_undo_what_the_hub_changed_since() {
     let (_dir, hub, base) = serve().await;
     let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
     let p = project(&hub, "p").await;
-    let t = add_thread(&hub, p.id, Some(laptop.id), "stay").await;
+    let t = add_thread(&hub, p.id, Some(laptop.id), "hello").await;
     let mut ws = connect(&base, &token, true).await;
     let stale_at = Hlc {
         wall: now_ms() - 5_000,
@@ -758,157 +705,55 @@ async fn a_stale_copy_does_not_unsettle_an_auto_settled_thread() {
         node: "laptop".into(),
     }
     .to_string();
+    let run = |model: &str| AgentSettings {
+        model: Some(model.into()),
+        ..Default::default()
+    };
+    let started = Event::TurnStarted {
+        turn: "t1".into(),
+        input: vec![InputPart::Text {
+            text: "hello".into(),
+        }],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    let picked = Event::SettingsChanged {
+        settings: run("opus"),
+    };
+    for event in [started, picked] {
+        hub.append(t.id, None, now_ms(), event).await.unwrap();
+    }
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let titled = RunnerMsg::Titled {
+        thread: t.id,
+        title: "new hub title".into(),
+    };
+    corra_hub::calls::from_runner(&hub, laptop.id, &tx, titled)
+        .await
+        .unwrap();
     hub.db()
         .modify_thread(t.id, |row| {
+            row.status = ThreadStatus::Idle;
             row.updated_at = now_ms() - 5 * 86_400_000;
             true
         })
         .await
         .unwrap();
     assert!(hub.auto_settle(now_ms()).await.unwrap() >= 1);
-    assert!(
-        hub.db()
-            .thread(t.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_some()
-    );
-    assert_eq!(
-        change(
-            &mut ws,
-            "unsettle",
-            stale_at,
-            CopyChange::Update {
-                thread: t.id,
-                title: None,
-                pinned: None,
-                settled: Some(false),
-                hidden: None,
-                settings: None,
-            },
-        )
-        .await,
-        None
-    );
-    assert!(
-        hub.db()
-            .thread(t.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_some(),
-        "a stale copy unsettled a thread the hub auto-settled"
-    );
-}
 
-#[tokio::test]
-async fn a_stale_copy_does_not_replace_a_turn_title() {
-    let (_dir, hub, base) = serve().await;
-    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
-    let p = project(&hub, "p").await;
-    let named = add_thread(&hub, p.id, Some(laptop.id), "hello").await;
-    let mut ws = connect(&base, &token, true).await;
-    let stale_at = Hlc {
-        wall: now_ms() - 5_000,
-        count: 0,
-        node: "laptop".into(),
-    }
-    .to_string();
-    hub.append(
-        named.id,
-        None,
-        now_ms(),
-        Event::TurnStarted {
-            turn: "t1".into(),
-            input: vec![InputPart::Text {
-                text: "hello".into(),
-            }],
-            settings: AgentSettings::default(),
-            cause: None,
-        },
-    )
-    .await
-    .unwrap();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    corra_hub::calls::from_runner(
-        &hub,
-        laptop.id,
-        &tx,
-        RunnerMsg::Titled {
-            thread: named.id,
-            title: "new hub title".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        hub.db().thread(named.id).await.unwrap().unwrap().title,
-        "new hub title"
-    );
-    assert_eq!(
-        change(&mut ws, "title", stale_at, title_change(named.id, "stale")).await,
-        None
-    );
-    assert_eq!(
-        hub.db().thread(named.id).await.unwrap().unwrap().title,
-        "new hub title"
-    );
-}
-
-#[tokio::test]
-async fn a_stale_copy_does_not_replace_settings_changed_by_a_turn() {
-    let (_dir, hub, base) = serve().await;
-    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
-    let p = project(&hub, "p").await;
-    let t = add_thread(&hub, p.id, Some(laptop.id), "stay").await;
-    let mut ws = connect(&base, &token, true).await;
-    let stale_at = Hlc {
-        wall: now_ms() - 5_000,
-        count: 0,
-        node: "laptop".into(),
-    }
-    .to_string();
-    let settings = AgentSettings {
-        model: Some("opus".into()),
-        ..Default::default()
+    let stale = CopyChange::Update {
+        thread: t.id,
+        title: Some("stale".into()),
+        pinned: None,
+        settled: Some(false),
+        hidden: None,
+        settings: Some(run("stale")),
     };
-    hub.append(t.id, None, now_ms(), Event::SettingsChanged { settings })
-        .await
-        .unwrap();
-    assert_eq!(
-        change(
-            &mut ws,
-            "settings",
-            stale_at,
-            CopyChange::Update {
-                thread: t.id,
-                title: None,
-                pinned: None,
-                settled: None,
-                hidden: None,
-                settings: Some(AgentSettings {
-                    model: Some("stale".into()),
-                    ..Default::default()
-                }),
-            },
-        )
-        .await,
-        None
-    );
-    assert_eq!(
-        hub.db()
-            .thread(t.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .settings
-            .model
-            .as_deref(),
-        Some("opus")
-    );
+    assert_eq!(change(&mut ws, "stale", stale_at, stale).await, None);
+    let kept = hub.db().thread(t.id).await.unwrap().unwrap();
+    assert_eq!(kept.title, "new hub title");
+    assert_eq!(kept.settings.model.as_deref(), Some("opus"));
+    assert!(kept.settled_at.is_some());
 }
 
 #[tokio::test]

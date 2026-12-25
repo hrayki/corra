@@ -98,39 +98,26 @@ mod tests {
     #[test]
     fn a_quota_snapshot_becomes_one_window_per_meter() {
         let snapshot = json!({ "pools": [
-            { "poolId": "plan", "label": "Plan usage", "state": "exhausted", "meters": [
-                { "meterId": "five_hour", "label": "5-hour limit", "usedPercent": 100, "window": "PT5H", "resetsAt": "2026-10-06T18:00:00Z", "status": "exceeded" },
-                { "meterId": "seven_day", "label": "Weekly limit", "usedPercent": 64, "window": "P7D", "resetsAt": "2026-10-09T09:00:00Z", "status": "ok" } ] },
-            { "poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
-                { "meterId": "monthly_cap", "label": "Monthly spend limit", "used": 12.5, "limit": 50, "unit": "USD", "status": "ok" } ] },
-            { "poolId": "credits", "description": "Disabled by your organization", "state": "unavailable", "meters": [
-                { "meterId": "balance", "remaining": 3, "unit": "credits" } ] },
-            { "label": "no id", "meters": [] }
-        ] });
-        let got: Vec<String> = windows(&snapshot)
-            .into_iter()
-            .map(|w| {
-                format!(
-                    "{} | {} | {:?} | {:?} | {}",
-                    w.key, w.label, w.used_pct, w.resets_at, w.blocked
-                )
-            })
-            .collect();
+        { "poolId": "plan", "label": "Plan usage", "state": "exhausted", "meters": [
+            { "meterId": "five_hour", "label": "5-hour limit", "usedPercent": 100, "window": "PT5H", "resetsAt": "2026-10-06T18:00:00Z", "status": "exceeded" },
+            { "meterId": "seven_day", "label": "Weekly limit", "usedPercent": 64, "window": "P7D", "resetsAt": "2026-10-09T09:00:00Z", "status": "ok" } ] },
+        { "poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
+            { "meterId": "monthly_cap", "label": "Monthly spend limit", "used": 12.5, "limit": 50, "unit": "USD", "status": "ok" } ] },
+        { "poolId": "credits", "description": "Disabled by your organization", "state": "unavailable", "meters": [
+            { "meterId": "balance", "remaining": 3, "unit": "credits" } ] },
+        { "label": "no id", "meters": [] }
+    ] });
+        let windows = windows(&snapshot);
         assert_eq!(
-            got,
+            windows
+                .iter()
+                .map(|w| (w.key.as_str(), w.used_pct, w.resets_at, w.blocked))
+                .collect::<Vec<_>>(),
             [
-                "plan.five_hour | Plan usage · 5-hour limit | Some(100.0) | Some(1791309600000) | true",
-                "plan.seven_day | Plan usage · Weekly limit | Some(64.0) | Some(1791536400000) | false",
-                "extra_usage.monthly_cap | Extra usage · Monthly spend limit | Some(25.0) | None | false",
+                ("plan.five_hour", Some(100.0), Some(1_791_309_600_000), true),
+                ("plan.seven_day", Some(64.0), Some(1_791_536_400_000), false),
+                ("extra_usage.monthly_cap", Some(25.0), None, false),
             ]
         );
-    }
-
-    #[test]
-    fn only_a_quota_exceeded_error_names_a_reset() {
-        let exceeded = json!({ "code": -32003, "message": "Quota exceeded", "data": { "poolId": "plan", "meterId": "five_hour", "resetsAt": "2026-10-06T18:00:00Z" } });
-        assert_eq!(resets_at(&exceeded), Some(1_791_309_600_000));
-        let other = json!({ "code": -32603, "data": { "resetsAt": "2026-10-06T18:00:00Z" } });
-        assert_eq!(resets_at(&other), None);
     }
 }

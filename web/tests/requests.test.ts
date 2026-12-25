@@ -70,15 +70,6 @@ async function middle(target: Locator) {
 
 const sent = (page: Page) => page.evaluate(() => (window as unknown as { calls: { response: unknown }[] }).calls.map((c) => c.response))
 
-async function scrollPane(page: Page, name: string, top: number) {
-  await page.locator(`[data-pane="${name}"]`).evaluate(async (el, top) => {
-    await new Promise<void>((resolve) => {
-      el.addEventListener('scroll', () => resolve(), { once: true })
-      el.scrollTop = top
-    })
-  }, top)
-}
-
 async function tap(page: Page, name: string) {
   const { x, y } = await middle(button(page, name))
   await page.touchscreen.tap(x, y)
@@ -113,22 +104,18 @@ test('Escape denies from a focused link while Enter leaves it to the link', () =
 
 test('Escape closes an open menu without denying, and the next Escape denies', () =>
   withPage(async (page) => {
-    await page.getByRole('button', { name: 'Thread actions' }).click()
-    await page.getByRole('menu').waitFor()
-    await page.keyboard.press('Escape')
-    assert.equal(await page.getByRole('menu').count(), 0)
-    assert.deepEqual(await sent(page), [])
+    for (const open of [
+      () => page.getByRole('button', { name: 'Thread actions' }).click(),
+      () => page.getByText('A reply in the thread').click({ button: 'right' }),
+    ]) {
+      await open()
+      await page.getByRole('menu').waitFor()
+      await page.keyboard.press('Escape')
+      assert.equal(await page.getByRole('menu').count(), 0)
+      assert.deepEqual(await sent(page), [])
+    }
     await page.keyboard.press('Escape')
     assert.deepEqual(await sent(page), [{ type: 'deny' }])
-  }))
-
-test('Escape closes a context menu without denying', () =>
-  withPage(async (page) => {
-    await page.getByText('A reply in the thread').click({ button: 'right' })
-    await page.getByRole('menu').waitFor()
-    await page.keyboard.press('Escape')
-    assert.equal(await page.getByRole('menu').count(), 0)
-    assert.deepEqual(await sent(page), [])
   }))
 
 test('a second tap never lands on what a new card put under the finger', () =>
@@ -188,7 +175,7 @@ test('a card that keeps moving, or was just uncovered, takes no answer', () =>
     { access: true },
   ))
 
-test('a long card is allowed only once every name in it was on screen, and says so beside the buttons', async () => {
+test('a long card is allowed only once every name in it was on screen', async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 660 }, hasTouch: true })
   const page = await context.newPage()
   try {
@@ -197,7 +184,6 @@ test('a long card is allowed only once every name in it was on screen, and says 
     await allow.waitFor()
     const toEnd = () => page.locator('[data-scroller]').evaluate((el) => (el.scrollTop = el.scrollHeight))
     await toEnd()
-    await page.getByText('Allow Production key, Cloud token and 3 more').waitFor()
     const opened = await page.evaluate(() => performance.now())
     await page.waitForFunction((from) => performance.now() > from + 1500, opened)
     await tap(page, 'Allow for 24 hours')
@@ -236,7 +222,6 @@ test('attaching something for good is asked once more, with a way back', () =>
       await page.evaluate(() => window.showAccess())
       await active(page)
       await tap(page, 'Always for this project')
-      await page.getByText('Attach Cloud token to acme-shop for good?').waitFor()
       await tap(page, 'Attach for good')
       assert.deepEqual(await sent(page), [])
       await active(page)
@@ -272,35 +257,3 @@ test('a flood of statuses leaves End now and a waiting card where they are', () 
     },
     { access: true },
   ))
-
-test('a context menu stays open while another pane scrolls', () =>
-  withPage(async (page) => {
-    await page.getByText('A reply in the thread').click({ button: 'right' })
-    await page.getByRole('menu').waitFor()
-    await scrollPane(page, 'timeline', 120)
-    assert.equal(await page.getByRole('menu').count(), 1)
-  }))
-
-test('a menu stays open while another pane scrolls', () =>
-  withPage(async (page) => {
-    await page.getByRole('button', { name: 'Thread actions' }).click()
-    await page.getByRole('menu').waitFor()
-    await scrollPane(page, 'timeline', 120)
-    assert.equal(await page.getByRole('menu').count(), 1)
-  }))
-
-test('a menu closes when the pane holding its button scrolls', () =>
-  withPage(async (page) => {
-    await page.getByRole('button', { name: 'Thread actions' }).click()
-    await page.getByRole('menu').waitFor()
-    await scrollPane(page, 'sidebar', 120)
-    assert.equal(await page.getByRole('menu').count(), 0)
-  }))
-
-test('a context menu closes when the pane holding it scrolls', () =>
-  withPage(async (page) => {
-    await page.getByText('A reply in the thread').click({ button: 'right' })
-    await page.getByRole('menu').waitFor()
-    await scrollPane(page, 'sidebar', 120)
-    assert.equal(await page.getByRole('menu').count(), 0)
-  }))

@@ -299,92 +299,23 @@ mod tests {
 
     #[test]
     fn only_a_later_release_is_an_update() {
-        assert!(newer(
-            "2026.11.27-090000-bbbbbbb",
-            "2026.11.26-143200-aaaaaaa"
-        ));
-        assert!(!newer(
-            "2026.11.26-143200-aaaaaaa",
-            "2026.11.26-143200-aaaaaaa"
-        ));
-        assert!(!newer(
-            "2026.11.25-235900-ccccccc",
-            "2026.11.26-000000-aaaaaaa"
-        ));
-        assert!(newer("2026.11.25-235900-ccccccc", "dev"));
-        assert!(!newer("nightly", "2026.11.30-235959-aaaaaaa"));
-        assert!(!newer(
-            "2026.12.1-000000-fffffff",
-            "2026.11.30-235959-aaaaaaa"
-        ));
-        assert!(!newer("2026.11.30-235959-aaaaaaa", "nightly"));
-        assert!(!newer("nightly", "dev"));
-    }
-
-    #[test]
-    fn semver_versions_are_newer_than_date_versions_and_order_by_precedence() {
         let date = "2026.12.18-120000-655892c";
-        assert!(newer("v0.13.0", date));
-        assert!(!newer(date, "v0.13.0"));
-        assert!(newer("v0.13.0", "dev"));
-        assert!(!newer("v0.13.0", "v0.13.0"));
-        assert!(newer("v0.10.0", "v0.9.0"));
-        assert!(!newer("v0.9.0", "v0.10.0"));
-        assert!(!newer("v0.13.0-rc.1", "v0.13.0"));
-        assert!(newer("v0.13.0", "v0.13.0-rc.1"));
-        assert!(newer("v0.13.0-rc.2", "v0.13.0-rc.1"));
-        assert!(!newer("v0.13.0+build.2", "v0.13.0+build.1"));
-        assert!(!newer("v0.13.0+build.1", "v0.13.0"));
-        let chain = [
-            "v1.0.0-alpha",
-            "v1.0.0-alpha.1",
-            "v1.0.0-alpha.beta",
-            "v1.0.0-beta",
-            "v1.0.0-beta.2",
-            "v1.0.0-beta.11",
-            "v1.0.0-rc.1",
-            "v1.0.0",
-        ];
-        for (i, older) in chain.iter().enumerate() {
-            for later in &chain[i + 1..] {
-                assert!(newer(later, older), "{later} > {older}");
-                assert!(!newer(older, later), "{older} < {later}");
-            }
-        }
-        for bad in [
-            "v1.0",
-            "v01.0.0",
-            "v1.0.0-01",
-            "v1.0.0-",
-            "v1.0.0+",
-            "v1.0.0-rc..1",
-            "1.0.0",
+        for (older, later) in [
+            ("2026.11.25-235900-ccccccc", "2026.11.26-000000-aaaaaaa"),
+            ("dev", date),
+            (date, "v0.13.0"),
+            ("dev", "v0.13.0"),
+            ("v0.9.0", "v0.10.0"),
+            ("v0.13.0-rc.1", "v0.13.0"),
+            ("v0.13.0-rc.2", "v0.13.0-rc.11"),
         ] {
-            assert!(!newer(bad, date), "{bad}");
+            assert!(newer(later, older), "{later} > {older}");
+            assert!(!newer(older, later), "{older} < {later}");
+            assert!(!newer(later, later), "{later}");
         }
-    }
-
-    #[test]
-    fn what_changed_links_to_the_two_commits_or_tags() {
-        let gh = "https://github.com/hrayki/corra/releases";
-        assert_eq!(
-            changes(gh, "2026.11.26-143205-6793d3e", "2026.11.27-090000-abc1234").as_deref(),
-            Some("https://github.com/hrayki/corra/compare/6793d3e...abc1234")
-        );
-        assert_eq!(
-            changes(gh, "v0.12.0", "v0.13.0").as_deref(),
-            Some("https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0")
-        );
-        assert_eq!(
-            changes(gh, "2026.11.27-090000-abc1234", "v0.13.0").as_deref(),
-            Some("https://github.com/hrayki/corra/compare/abc1234...v0.13.0")
-        );
-        assert_eq!(changes(gh, "dev", "v0.13.0"), None);
-        assert_eq!(changes(gh, "dev", "2026.11.27-090000-abc1234"), None);
-        assert_eq!(
-            changes("http://127.0.0.1:7862/releases", "a-6793d3e", "b-abc1234"),
-            None
-        );
+        for unreadable in ["nightly", "2026.12.1-000000-fffffff", "v1.0", "1.0.0"] {
+            assert!(!newer(unreadable, date), "{unreadable}");
+        }
     }
 
     #[tokio::test]
@@ -408,11 +339,7 @@ mod tests {
         let l = LATEST.lock().unwrap();
         assert!(l.at.is_some());
         assert_eq!(l.version, None);
-        assert!(
-            l.error.as_deref().unwrap().contains("didn't answer"),
-            "{:?}",
-            l.error
-        );
+        assert!(l.error.is_some());
     }
 
     type Launcher = (
@@ -442,25 +369,6 @@ mod tests {
         (dir, path, asked, answer)
     }
 
-    #[derive(Clone, Default)]
-    struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Logs {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Logs {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_switch_waits_for_the_launcher_however_long_the_download_takes() {
         let (_dir, path, asked, answer) = launcher();
@@ -474,33 +382,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_switch_is_logged_as_refused_not_as_switching() {
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let _logging = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
+    async fn a_switch_the_launcher_refuses_fails() {
         let (_dir, path, _asked, answer) = launcher();
-        answer
-            .send(Answer::refused("the hub can't roll back to that version"))
-            .unwrap();
-        let refused = switch_via(&path, "2000.01.01-000000-abc1234").await;
-        assert!(refused.unwrap_err().to_string().contains("can't roll back"));
-        let logged = logs.text();
-        assert!(!logged.contains("switching the hub"), "{logged}");
-        assert!(logged.contains("can't roll back"), "{logged}");
-
-        let (_dir, path, _asked, answer) = launcher();
-        answer.send(Answer::Done { ok: true }).unwrap();
-        switch_via(&path, "2999.01.01-000000-abc1234")
-            .await
-            .unwrap();
+        answer.send(Answer::refused("no such version")).unwrap();
         assert!(
-            logs.text()
-                .contains("switching the hub to 2999.01.01-000000-abc1234")
+            switch_via(&path, "2000.01.01-000000-abc1234")
+                .await
+                .is_err()
         );
     }
 

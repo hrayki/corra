@@ -900,18 +900,17 @@ mod tests {
         super::super::harness(kind)
     }
 
+    async fn updated(kind: AgentKind, places: &Places) -> Result<String> {
+        let client = client();
+        let release = by(kind).latest(&client, places).await?;
+        by(kind).update(&client, places, &release).await
+    }
+
     fn found_at(bins: &[(AgentKind, &Path)]) -> Found {
         Found::new(
             bins.iter().map(|(k, p)| (*k, p.to_path_buf())).collect(),
             HashSet::new(),
         )
-    }
-
-    fn version(v: &str) -> Release {
-        Release {
-            version: v.into(),
-            download: None,
-        }
     }
 
     async fn serve(files: Files) -> String {
@@ -1109,40 +1108,22 @@ mod tests {
 
     #[test]
     fn versions_are_read_from_what_each_agent_prints() {
-        assert_eq!(
-            parse_version("2.1.332 (Claude Code)").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(parse_version("1.5.18\n").as_deref(), Some("1.5.18"));
-        assert_eq!(
-            parse_version("antigravity version v1.6.0-rc.1").as_deref(),
-            Some("1.6.0-rc.1")
-        );
-        assert_eq!(parse_version("codex-cli 2.13.0").as_deref(), Some("2.13.0"));
-        assert_eq!(parse_version("opencode v2.4.5\n").as_deref(), Some("2.4.5"));
-        assert_eq!(parse_version("../../2.1.0"), None);
-        assert_eq!(parse_version("Claude Code"), None);
-        assert_eq!(parse_version(""), None);
-        assert_eq!(
-            shown_version("weird build\n").as_deref(),
-            Some("weird build")
-        );
-        assert!(newer("2.1.332", "2.1.330"));
+        for (said, want) in [
+            ("2.1.332 (Claude Code)", Some("2.1.332")),
+            ("1.5.18\n", Some("1.5.18")),
+            ("antigravity version v1.6.0-rc.1", Some("1.6.0-rc.1")),
+            ("codex-cli 2.13.0", Some("2.13.0")),
+            ("opencode v2.4.5\n", Some("2.4.5")),
+            ("../../2.1.0", None),
+            ("Claude Code", None),
+        ] {
+            assert_eq!(parse_version(said).as_deref(), want, "{said}");
+        }
         assert!(newer("2.10.0", "2.9.9"));
         assert!(!newer("2.1.330", "2.1.330"));
         assert!(!newer("2.1.330", "2.1.332"));
         assert!(newer("2.1.330", "weird build"));
         assert!(!newer("garbage", "2.1.330"));
-    }
-
-    #[test]
-    fn a_check_is_due_every_hour_and_after_the_clock_went_back() {
-        let hour = EVERY_MS;
-        let now = 1_000 * hour;
-        assert!(due(0, now));
-        assert!(due(now - hour, now));
-        assert!(!due(now - hour + 60_000, now));
-        assert!(due(now + hour, now));
     }
 
     #[tokio::test]
@@ -1305,36 +1286,20 @@ mod tests {
         let old = p.claude_versions().join("2.1.1");
         put(&old, &script("2.1.1 (Claude Code)", true));
         point(&p.claude_launcher(), &old).unwrap();
-        let client = client();
 
         let good = script("2.1.2 (Claude Code)", true);
         let tampered = script("6.6.6 (Claude Code)", true);
         release_claude(&files, "2.1.2", tampered, &good);
-        assert!(
-            by(AgentKind::Claude)
-                .update(&client, &p, &version("2.1.2"))
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Claude, &p).await.is_err());
 
         let broken = script("Segmentation fault", false);
         release_claude(&files, "2.1.2", broken.clone(), &broken);
-        assert!(
-            by(AgentKind::Claude)
-                .update(&client, &p, &version("2.1.2"))
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Claude, &p).await.is_err());
 
         let mut endless = good.clone();
         endless.extend_from_slice(b"\n# more");
         release_claude(&files, "2.1.2", endless, &good);
-        assert!(
-            by(AgentKind::Claude)
-                .update(&client, &p, &version("2.1.2"))
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Claude, &p).await.is_err());
 
         assert_eq!(std::fs::read_link(p.claude_launcher()).unwrap(), old);
         assert_eq!(
@@ -1345,13 +1310,7 @@ mod tests {
         assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
 
         release_claude(&files, "2.1.2", good.clone(), &good);
-        assert_eq!(
-            by(AgentKind::Claude)
-                .update(&client, &p, &version("2.1.2"))
-                .await
-                .unwrap(),
-            "2.1.2"
-        );
+        assert_eq!(updated(AgentKind::Claude, &p).await.unwrap(), "2.1.2");
         assert_eq!(
             installed_version(&p.claude_launcher(), RUN_WAIT).as_deref(),
             Some("2.1.2")
@@ -1405,7 +1364,6 @@ mod tests {
         let base = serve(files.clone()).await;
         let p = places(home.path(), &base, false);
         put(&p.agy_bin(), &script("1.5.18", true));
-        let client = client();
 
         release_agy(
             &files,
@@ -1414,16 +1372,7 @@ mod tests {
             &script("6.6.66", true),
             &script("1.5.20", true),
         );
-        let rel = by(AgentKind::Antigravity)
-            .latest(&client, &p)
-            .await
-            .unwrap();
-        assert!(
-            by(AgentKind::Antigravity)
-                .update(&client, &p, &rel)
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Antigravity, &p).await.is_err());
         release_agy(
             &files,
             &base,
@@ -1431,16 +1380,7 @@ mod tests {
             &script("nope", false),
             &script("nope", false),
         );
-        let rel = by(AgentKind::Antigravity)
-            .latest(&client, &p)
-            .await
-            .unwrap();
-        assert!(
-            by(AgentKind::Antigravity)
-                .update(&client, &p, &rel)
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Antigravity, &p).await.is_err());
         assert_eq!(
             installed_version(&p.agy_bin(), RUN_WAIT).as_deref(),
             Some("1.5.18")
@@ -1454,17 +1394,7 @@ mod tests {
             &script("1.5.20", true),
             &script("1.5.20", true),
         );
-        let rel = by(AgentKind::Antigravity)
-            .latest(&client, &p)
-            .await
-            .unwrap();
-        assert_eq!(
-            by(AgentKind::Antigravity)
-                .update(&client, &p, &rel)
-                .await
-                .unwrap(),
-            "1.5.20"
-        );
+        assert_eq!(updated(AgentKind::Antigravity, &p).await.unwrap(), "1.5.20");
         assert_eq!(
             installed_version(&p.agy_bin(), RUN_WAIT).as_deref(),
             Some("1.5.20")
@@ -1478,7 +1408,6 @@ mod tests {
         let base = serve(files.clone()).await;
         let p = places(home.path(), &base, false);
         put(&p.opencode_bin(), &script("opencode v2.4.4", true));
-        let client = client();
 
         release_opencode(
             &files,
@@ -1487,14 +1416,7 @@ mod tests {
             &script("opencode v6.6.6", true),
             &script("opencode v2.4.5", true),
         );
-        let rel = by(AgentKind::Opencode).latest(&client, &p).await.unwrap();
-        assert_eq!(rel.version, "2.4.5");
-        assert!(
-            by(AgentKind::Opencode)
-                .update(&client, &p, &rel)
-                .await
-                .is_err()
-        );
+        assert!(updated(AgentKind::Opencode, &p).await.is_err());
         assert_eq!(
             installed_version(&p.opencode_bin(), RUN_WAIT).as_deref(),
             Some("2.4.4")
@@ -1503,14 +1425,7 @@ mod tests {
 
         let good = script("opencode v2.4.5", true);
         release_opencode(&files, &base, "2.4.5", &good, &good);
-        let rel = by(AgentKind::Opencode).latest(&client, &p).await.unwrap();
-        assert_eq!(
-            by(AgentKind::Opencode)
-                .update(&client, &p, &rel)
-                .await
-                .unwrap(),
-            "2.4.5"
-        );
+        assert_eq!(updated(AgentKind::Opencode, &p).await.unwrap(), "2.4.5");
         assert_eq!(
             installed_version(&p.opencode_bin(), RUN_WAIT).as_deref(),
             Some("2.4.5")
@@ -1525,7 +1440,7 @@ mod tests {
             "/npm/@opencode%2fcli/latest".into(),
             br#"{"version":"../../etc"}"#.to_vec(),
         );
-        assert!(by(AgentKind::Opencode).latest(&client, &p).await.is_err());
+        assert!(updated(AgentKind::Opencode, &p).await.is_err());
     }
 
     #[tokio::test]

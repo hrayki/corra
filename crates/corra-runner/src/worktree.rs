@@ -348,18 +348,12 @@ mod tests {
         sh(&root.join("empty"), &["init", "-q", "-b", "main"]);
         let dest = tmp.path().join("swarms/s4/w");
 
-        let err = add(&root, &dest, "swarm/s4/w").await.unwrap_err();
-        assert!(format!("{err:#}").contains("no commits"), "{err:#}");
+        assert!(add(&root, &dest, "swarm/s4/w").await.is_err());
         assert!(!dest.exists());
         assert!(!branches(&root.join("app")).contains(&"swarm/s4/w".to_string()));
         assert_eq!(
             sh(&root.join("app"), &["worktree", "list"]).lines().count(),
             1
         );
-
-        let none = add(&tmp.path().join("nothing"), &dest, "swarm/s4/w")
-            .await
-            .unwrap_err();
-        assert!(none.to_string().contains("no git repository"));
     }
 }

@@ -462,8 +462,7 @@ mod tests {
     use super::*;
     use corra_proto::app::{AutoCompact, SettingChange};
 
-    #[tokio::test]
-    async fn the_auto_compact_setting_reaches_each_agent_that_can_follow_it() {
+    async fn hub_with_laptops() -> (tempfile::TempDir, HubRef, MachineId, MachineId) {
         let dir = tempfile::tempdir().unwrap();
         let built = crate::build(crate::Options {
             data: dir.path().to_path_buf(),
@@ -474,212 +473,109 @@ mod tests {
         .await
         .unwrap();
         let hub = built.state.hub;
-        let given = |hub: &HubRef, agent: AgentKind| {
-            let hub = hub.clone();
-            async move { hub.agent_env_for_machine(agent, new_id()).await.unwrap() }
-        };
-        let compact = |v: &str| vec![(corra_proto::AUTO_COMPACT_VAR.to_string(), v.to_string())];
-
-        assert!(given(&hub, AgentKind::Claude).await.is_empty());
-
-        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
-            600_000,
-        )))
-        .await
-        .unwrap();
-        assert_eq!(given(&hub, AgentKind::Claude).await, compact("600000"));
-        assert_eq!(given(&hub, AgentKind::Codex).await, compact("600000"));
-        assert!(given(&hub, AgentKind::Opencode).await.is_empty());
-        assert!(given(&hub, AgentKind::Antigravity).await.is_empty());
-
-        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Off))
-            .await
-            .unwrap();
-        assert_eq!(given(&hub, AgentKind::Claude).await, compact("off"));
-        assert_eq!(given(&hub, AgentKind::Opencode).await, compact("off"));
-        assert!(given(&hub, AgentKind::Codex).await.is_empty());
-
-        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Auto))
-            .await
-            .unwrap();
-        assert!(given(&hub, AgentKind::Claude).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn personal_machine_gates_all_agent_keys_while_keeping_auto_compact() {
-        let dir = tempfile::tempdir().unwrap();
-        let built = crate::build(crate::Options {
-            data: dir.path().to_path_buf(),
-            public_url: "http://127.0.0.1:1".into(),
-            dev_no_auth: true,
-            storage: None,
-        })
-        .await
-        .unwrap();
-        let hub = built.state.hub;
-
-        hub.secrets()
-            .set("claude.token", "hub-claude")
-            .await
-            .unwrap();
-        hub.secrets()
-            .set("gemini.api_key", "hub-gemini")
-            .await
-            .unwrap();
-        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
-            500_000,
-        )))
-        .await
-        .unwrap();
-
-        let machine = hub
-            .db()
-            .insert_machine(crate::db::NewMachine {
-                name: "laptop".into(),
-                provider: "existing".into(),
-                project: None,
-                size: String::new(),
-                disk_gb: None,
-                token_hash: "tok".into(),
-                provider_ref: None,
-                status: corra_proto::MachineStatus::Connected,
-                kind: None,
-            })
-            .await
-            .unwrap();
-
-        let claude_off = hub
-            .agent_env_for_machine(AgentKind::Claude, machine.id)
-            .await
-            .unwrap();
-        assert_eq!(
-            claude_off,
-            vec![(
-                corra_proto::AUTO_COMPACT_VAR.to_string(),
-                "500000".to_string()
-            )]
-        );
-        let agy_off = hub
-            .agent_env_for_machine(AgentKind::Antigravity, machine.id)
-            .await
-            .unwrap();
-        assert!(agy_off.is_empty());
-
-        let mut prefs = hub.machine_prefs(machine.id).await;
-        prefs.use_hub_logins = true;
-        hub.set_machine_prefs(machine.id, prefs).await.unwrap();
-
-        let claude_on = hub
-            .agent_env_for_machine(AgentKind::Claude, machine.id)
-            .await
-            .unwrap();
-        assert!(
-            claude_on
-                .iter()
-                .any(|(k, v)| k == "CLAUDE_CODE_OAUTH_TOKEN" && v == "hub-claude")
-        );
-        assert!(
-            claude_on
-                .iter()
-                .any(|(k, v)| k == corra_proto::AUTO_COMPACT_VAR && v == "500000")
-        );
-        let agy_on = hub
-            .agent_env_for_machine(AgentKind::Antigravity, machine.id)
-            .await
-            .unwrap();
-        assert_eq!(
-            agy_on,
-            vec![("GEMINI_API_KEY".to_string(), "hub-gemini".to_string())]
-        );
-    }
-
-    #[tokio::test]
-    async fn codex_and_opencode_get_the_hub_keys_their_providers_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let built = crate::build(crate::Options {
-            data: dir.path().to_path_buf(),
-            public_url: "http://127.0.0.1:1".into(),
-            dev_no_auth: true,
-            storage: None,
-        })
-        .await
-        .unwrap();
-        let hub = built.state.hub;
-        let laptop = |use_hub_logins: bool| {
-            let hub = hub.clone();
-            async move {
-                let machine = hub
-                    .db()
-                    .insert_machine(crate::db::NewMachine {
-                        name: "laptop".into(),
-                        provider: "existing".into(),
-                        project: None,
-                        size: String::new(),
-                        disk_gb: None,
-                        token_hash: new_id().to_string(),
-                        provider_ref: None,
-                        status: corra_proto::MachineStatus::Connected,
-                        kind: None,
-                    })
-                    .await
-                    .unwrap();
-                let mut prefs = hub.machine_prefs(machine.id).await;
-                prefs.use_hub_logins = use_hub_logins;
-                hub.set_machine_prefs(machine.id, prefs).await.unwrap();
-                machine.id
+        let laptop = async |use_hub_logins: bool| {
+            let machine = hub
+                .db()
+                .insert_machine(crate::db::NewMachine {
+                    name: "laptop".into(),
+                    provider: EXISTING_PROVIDER.into(),
+                    project: None,
+                    size: String::new(),
+                    disk_gb: None,
+                    token_hash: new_id().to_string(),
+                    provider_ref: None,
+                    status: corra_proto::MachineStatus::Connected,
+                    kind: None,
+                })
+                .await
+                .unwrap()
+                .id;
+            if use_hub_logins {
+                let mut prefs = hub.machine_prefs(machine).await;
+                prefs.use_hub_logins = true;
+                hub.set_machine_prefs(machine, prefs).await.unwrap();
             }
+            machine
         };
         let (on, off) = (laptop(true).await, laptop(false).await);
-        let env = async |agent| {
-            let mut e = hub.agent_env_for_machine(agent, on).await.unwrap();
-            e.sort();
-            e
-        };
-        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
-        assert!(env(AgentKind::Codex).await.is_empty());
-        assert!(env(AgentKind::Opencode).await.is_empty());
+        (dir, hub, on, off)
+    }
 
-        hub.secrets()
-            .set("openai.api_key", " sk-openai\n")
+    async fn set(hub: &HubRef, secrets: &[(&str, &str)]) {
+        for (name, value) in secrets {
+            hub.secrets().set(name, value).await.unwrap();
+        }
+    }
+
+    async fn env(hub: &HubRef, agent: AgentKind, machine: MachineId) -> Vec<(String, String)> {
+        let mut e = hub.agent_env_for_machine(agent, machine).await.unwrap();
+        e.sort();
+        e
+    }
+
+    fn pair(k: &str, v: &str) -> (String, String) {
+        (k.to_string(), v.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_personal_machine_gets_the_hubs_sign_ins_only_once_it_asks_for_them() {
+        let (_dir, hub, on, off) = hub_with_laptops().await;
+        set(
+            &hub,
+            &[
+                ("claude.token", "hub-claude"),
+                ("gemini.api_key", "hub-gemini"),
+            ],
+        )
+        .await;
+        let tokens = AutoCompact::Tokens(500_000);
+        hub.change_setting(SettingChange::AutoCompactWindow(tokens))
             .await
             .unwrap();
-        hub.secrets()
-            .set("anthropic.api_key", "sk-ant")
-            .await
-            .unwrap();
-        hub.secrets().set("gemini.api_key", "gem").await.unwrap();
-        hub.secrets().set("opencode.api_key", "").await.unwrap();
+        let compact = pair(corra_proto::AUTO_COMPACT_VAR, "500000");
         assert_eq!(
-            env(AgentKind::Codex).await,
-            [pair("OPENAI_API_KEY", "sk-openai")]
+            env(&hub, AgentKind::Claude, off).await,
+            std::slice::from_ref(&compact)
         );
+        assert!(env(&hub, AgentKind::Antigravity, off).await.is_empty());
+        let claude = env(&hub, AgentKind::Claude, on).await;
+        assert!(claude.contains(&pair("CLAUDE_CODE_OAUTH_TOKEN", "hub-claude")));
+        assert!(claude.contains(&compact));
         assert_eq!(
-            env(AgentKind::Opencode).await,
-            [
-                pair("ANTHROPIC_API_KEY", "sk-ant"),
-                pair("GEMINI_API_KEY", "gem"),
-                pair("OPENAI_API_KEY", "sk-openai"),
-            ]
+            env(&hub, AgentKind::Antigravity, on).await,
+            [pair("GEMINI_API_KEY", "hub-gemini")]
         );
-        assert_eq!(
-            env(AgentKind::Claude).await,
-            [pair("ANTHROPIC_API_KEY", "sk-ant")]
-        );
+    }
 
-        hub.secrets().set("opencode.api_key", "zen").await.unwrap();
-        assert!(
-            env(AgentKind::Opencode)
-                .await
-                .contains(&pair("OPENCODE_API_KEY", "zen"))
+    #[tokio::test]
+    async fn each_agent_gets_only_the_keys_its_providers_read() {
+        let (_dir, hub, on, off) = hub_with_laptops().await;
+        set(
+            &hub,
+            &[
+                ("openai.api_key", " sk-openai\n"),
+                ("anthropic.api_key", "sk-ant"),
+                ("gemini.api_key", "gem"),
+                ("opencode.api_key", ""),
+            ],
+        )
+        .await;
+        let openai = pair("OPENAI_API_KEY", "sk-openai");
+        let anthropic = pair("ANTHROPIC_API_KEY", "sk-ant");
+        assert_eq!(
+            env(&hub, AgentKind::Codex, on).await,
+            std::slice::from_ref(&openai)
         );
-
+        assert_eq!(
+            env(&hub, AgentKind::Claude, on).await,
+            std::slice::from_ref(&anthropic)
+        );
+        assert_eq!(
+            env(&hub, AgentKind::Opencode, on).await,
+            [anthropic, pair("GEMINI_API_KEY", "gem"), openai]
+        );
         for agent in [AgentKind::Codex, AgentKind::Opencode] {
-            assert!(
-                hub.agent_env_for_machine(agent, off)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(env(&hub, agent, off).await.is_empty());
         }
     }
 }

@@ -92,26 +92,18 @@ async fn a_turn_counts_every_request_and_its_subagents_and_context_is_only_the_l
 }
 
 #[tokio::test]
-async fn a_usage_limit_carries_when_the_full_window_resets() {
+async fn a_usage_limit_says_when_it_resets_and_a_partial_reading_isnt_taken_for_a_whole_one() {
     let mut rig = start("limited", key(), |_| {}, say("go"));
     rig.until(turn_completed).await;
     let (events, _, _) = rig.finish().await;
-    let done = turns(&events);
-    assert_eq!(done[0].1, Some(1_800_000_000_000));
-}
-
-#[tokio::test]
-async fn a_rolling_limit_update_never_replaces_a_whole_reading() {
-    let mut rig = start("limited", key(), |_| {}, say("go"));
-    rig.until(turn_completed).await;
-    let (events, _, _) = rig.finish().await;
-    let readings: Vec<(bool, Vec<(String, bool)>)> = events
+    assert_eq!(turns(&events)[0].1, Some(1_800_000_000_000));
+    let readings: Vec<(bool, Vec<(&str, bool)>)> = events
         .iter()
         .filter_map(|o| {
             let AgentOut::Usage(u) = o else {
                 return None;
             };
-            let windows = u.windows.iter().map(|w| (w.key.clone(), w.blocked));
+            let windows = u.windows.iter().map(|w| (w.key.as_str(), w.blocked));
             Some((u.complete, windows.collect()))
         })
         .collect();
@@ -120,12 +112,9 @@ async fn a_rolling_limit_update_never_replaces_a_whole_reading() {
         [
             (
                 true,
-                vec![
-                    ("codex.primary".to_string(), false),
-                    ("codex.secondary".to_string(), false)
-                ]
+                vec![("codex.primary", false), ("codex.secondary", false)]
             ),
-            (false, vec![("codex.primary".to_string(), true)]),
+            (false, vec![("codex.primary", true)]),
         ]
     );
 }

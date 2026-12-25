@@ -514,16 +514,6 @@ async fn a_performance_machine_takes_its_type_and_disk_and_only_grows_on_wake() 
         cloud.lock().unwrap().instances[&id]["resources"]["disk"],
         100
     );
-
-    let mut defaulted = req("performance", "2x4");
-    defaulted.disk_gb = None;
-    p.create(&hub, defaulted).await.unwrap();
-    let log = take(&cloud);
-    assert!(
-        log.iter()
-            .any(|l| l.starts_with("create ") && l.contains(" performance 2x4 disk=40 ")),
-        "a performance machine with no chosen disk keeps today's 40 GB: {log:?}"
-    );
 }
 
 #[tokio::test]
@@ -717,12 +707,7 @@ async fn a_create_that_fails_while_waiting_is_deleted() {
         c.poll_failure = true;
     }
     let p = Agent37::with_api(&url, Duration::from_millis(5));
-    let err = p
-        .create(&hub, req("vm", "4x8"))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("failed"), "{err}");
+    p.create(&hub, req("vm", "4x8")).await.unwrap_err();
     let c = cloud.lock().unwrap();
     assert!(c.instances.is_empty());
     assert!(

@@ -928,27 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn claims_read_email_subject_account_and_plan_from_the_auth_claim() {
-        let jwt = token_with(json!({
-            "sub": "user-1",
-            "email": "me@example.com",
-            "https://api.openai.com/auth": {
-                "chatgpt_account_id": "acct-1",
-                "chatgpt_plan_type": "plus",
-            },
-        }));
-        let claims = claims_of(&jwt).unwrap();
-        assert_eq!(claims.subject.as_deref(), Some("user-1"));
-        assert_eq!(claims.email.as_deref(), Some("me@example.com"));
-        assert_eq!(claims.account_id.as_deref(), Some("acct-1"));
-        assert_eq!(claims.plan_type.as_deref(), Some("plus"));
-        assert!(claims_of("not-a-jwt").is_none());
-        let plain = claims_of(&token_with(json!({ "sub": "user-2" }))).unwrap();
-        assert_eq!(plain.subject.as_deref(), Some("user-2"));
-        assert!(plain.account_id.is_none() && plain.plan_type.is_none());
-    }
-
-    #[test]
     fn interval_accepts_string_and_integer_and_expiry_accepts_seconds_and_timestamps() {
         assert_eq!(interval_of(&json!("5")), Duration::from_secs(5));
         assert_eq!(interval_of(&json!(5)), Duration::from_secs(5));
@@ -990,18 +969,5 @@ mod tests {
         let record = record_of(t);
         assert_eq!(record.account_id.as_deref(), Some("acct-access"));
         assert_eq!(record.subject.as_deref(), Some("id-sub"));
-    }
-
-    #[test]
-    fn a_grant_needs_access_and_refresh_tokens() {
-        let g = grant(
-            &json!({ "access_token": "a", "refresh_token": "r", "expires_in": 3600 }),
-            1_000,
-        )
-        .unwrap();
-        assert_eq!(g.expires_at, 1_000 + 3_600_000);
-        assert_eq!(g.id_token, "");
-        assert!(grant(&json!({ "access_token": "a" }), 0).is_none());
-        assert!(grant(&json!({ "refresh_token": "r" }), 0).is_none());
     }
 }

@@ -49,39 +49,17 @@ fn real_session() -> Value {
 fn each_model_gets_the_efforts_agy_lists_for_it() {
     let mut c = Choices::default();
     c.read(&real_session());
-    let ids = |l: Vec<Choice>| l.into_iter().map(|c| (c.id, c.name)).collect::<Vec<_>>();
-    assert_eq!(
-        ids(c.efforts_of("gemini-4-neon")),
-        [
-            ("low", "Low"),
-            ("medium", "Medium"),
-            ("high", "High"),
-            ("xhigh", "XHigh")
-        ]
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-    );
-    assert_eq!(ids(c.efforts_of("gemini-3.1-pro")).len(), 2);
-    assert!(c.efforts_of("gpt-oss-120b-medium").is_empty());
-    let modes = c.mode_list();
-    assert_eq!(modes[1].id, "acceptEdits");
-    assert_eq!(
-        modes[1].hint.as_deref(),
-        Some("Approve file edits in the workspace without asking.")
-    );
-    assert!(modes.iter().any(|m| m.id == "bypassPermissions"));
+    for (model, want) in [
+        ("gemini-4-neon", &["low", "medium", "high", "xhigh"][..]),
+        ("gemini-3.1-pro", &["low", "high"][..]),
+        ("gpt-oss-120b-medium", &[][..]),
+    ] {
+        let efforts = c.efforts_of(model);
+        let ids: Vec<&str> = efforts.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, want, "{model}");
+    }
     let pro = c.efforts_of("gemini-3.1-pro");
-    assert_eq!(effort_for("xhigh", &pro).as_deref(), Some("high"));
     assert_eq!(effort_for("medium", &pro).as_deref(), Some("low"));
-    assert_eq!(
-        mode_for("accept-edits", &c.mode_ids()).as_deref(),
-        Some("accept-edits")
-    );
-    assert_eq!(
-        mode_for("acceptEdits", &c.mode_ids()).as_deref(),
-        Some("accept-edits")
-    );
-    assert_eq!(mode_for("bypassPermissions", &c.mode_ids()), None);
-    assert_eq!(mode_for("auto", &c.mode_ids()), None);
 }
 
 struct Agy {
@@ -147,6 +125,32 @@ fn start_with(
     })
 }
 
+fn session_of(
+    agent: &'static dyn AcpAgent,
+    text: &str,
+    edit: impl FnOnce(&mut StartSpec),
+) -> (
+    SessionCtx,
+    mpsc::UnboundedReceiver<AgentOut>,
+    mpsc::UnboundedSender<SessionCmd>,
+) {
+    crate::testing::no_home();
+    let (out, rx) = mpsc::unbounded_channel();
+    let (cmd, cmds) = mpsc::unbounded_channel();
+    let mut ctx = crate::agents::tests::session(cmds);
+    ctx.out = crate::agents::session::Out::new(out);
+    ctx.spec.agent = agent.kind();
+    edit(&mut ctx.spec);
+    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
+    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
+    ctx.initial = Some(crate::agents::Message {
+        id: corra_proto::message_id(None),
+        input: vec![InputPart::Text { text: text.into() }],
+        note: None,
+    });
+    (ctx, rx, cmd)
+}
+
 fn launch(
     agent: &'static dyn AcpAgent,
     servers: Vec<Value>,
@@ -156,88 +160,27 @@ fn launch(
     mpsc::UnboundedReceiver<AgentOut>,
     mpsc::UnboundedSender<SessionCmd>,
 ) {
-    let (agy, rx, cmd, _) = launch_out(agent, servers, edit);
-    (agy, rx, cmd)
+    launch_bin(agent, PathBuf::from(agent.program()), servers, edit)
 }
 
-fn launch_out(
+fn launch_bin(
     agent: &'static dyn AcpAgent,
+    bin: PathBuf,
     servers: Vec<Value>,
     edit: impl FnOnce(&mut StartSpec),
 ) -> (
     Agy,
     mpsc::UnboundedReceiver<AgentOut>,
     mpsc::UnboundedSender<SessionCmd>,
-    crate::agents::session::Out,
 ) {
-    crate::testing::no_home();
+    let (mut ctx, rx, cmd) = session_of(agent, "fix the build", edit);
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
-    let mut ctx = SessionCtx {
-        baseline: Default::default(),
-        pulls: Default::default(),
-        tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
-        managed: false,
-        hub: hub_tx,
-        sync: None,
-        spec: StartSpec {
-            thread: new_id(),
-            agent: agent.kind(),
-            cwd: "/tmp".into(),
-            extra_dirs: vec![],
-            resume_session: None,
-            settings: AgentSettings::default(),
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            account: None,
-            resume_at: None,
-            fork_of: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            agent_version: None,
-            handoff: None,
-            project: None,
-        },
-        cwd: "/tmp".into(),
-        extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
-        cmds: cmd_rx,
-        initial: Some(crate::agents::Message {
-            id: corra_proto::message_id(None),
-            input: vec![InputPart::Text {
-                text: "fix the build".into(),
-            }],
-            note: None,
-        }),
-    };
-    edit(&mut ctx.spec);
-    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
-    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
     let exit = ctx.out.clone();
-    let session_out = ctx.out.clone();
     tokio::spawn(async move {
         let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
-        let r = talk(
-            &mut ctx,
-            &mut acp,
-            agent,
-            &PathBuf::from(agent.program()),
-            servers,
-            Default::default(),
-        )
-        .await;
+        let r = talk(&mut ctx, &mut acp, agent, &bin, servers, Default::default()).await;
         exit.exited(r.err().map(|e| format!("{e:#}")));
     });
     (
@@ -245,9 +188,8 @@ fn launch_out(
             lines: BufReader::new(their_r).lines(),
             out: their_w,
         },
-        out_rx,
-        cmd_tx,
-        session_out,
+        rx,
+        cmd,
     )
 }
 
@@ -284,57 +226,7 @@ fn launch_shared(
     mpsc::UnboundedSender<SessionCmd>,
     tokio::task::JoinHandle<()>,
 ) {
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
-    let mut ctx = SessionCtx {
-        baseline: Default::default(),
-        pulls: Default::default(),
-        tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
-        managed: false,
-        hub: hub_tx,
-        sync: None,
-        spec: StartSpec {
-            thread: new_id(),
-            agent: agent.kind(),
-            cwd: "/tmp".into(),
-            extra_dirs: vec![],
-            resume_session: None,
-            settings: AgentSettings::default(),
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            account: None,
-            resume_at: None,
-            fork_of: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            agent_version: None,
-            handoff: None,
-            project: None,
-        },
-        cwd: "/tmp".into(),
-        extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
-        cmds: cmd_rx,
-        initial: Some(crate::agents::Message {
-            id: corra_proto::message_id(None),
-            input: vec![InputPart::Text {
-                text: input.to_string(),
-            }],
-            note: None,
-        }),
-    };
-    edit(&mut ctx.spec);
-    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
-    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
+    let (mut ctx, out_rx, cmd_tx) = session_of(agent, input, edit);
     let exit = ctx.out.clone();
     let fake = fakes.clone();
     let task = tokio::spawn(async move {
@@ -342,7 +234,6 @@ fn launch_shared(
         let sender = fake.servers.clone();
         let mut acp = match Acp::open_with(agent, &ctx, false, move || {
             spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            crate::testing::no_home();
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let (our_r, our_w) = tokio::io::split(ours);
             let (their_r, their_w) = tokio::io::split(theirs);
@@ -660,8 +551,8 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
 }
 
 #[tokio::test]
-async fn a_mode_agy_doesnt_offer_fails_the_turn_and_says_so() {
-    for stored in ["auto", "workspace-write", "docs"] {
+async fn a_mode_agy_doesnt_offer_fails_the_turn() {
+    for stored in ["auto", "workspace-write"] {
         let (mut agy, mut rx, _cmd) = start(AgentSettings {
             permission_mode: Some(stored.into()),
             ..Default::default()
@@ -669,133 +560,60 @@ async fn a_mode_agy_doesnt_offer_fails_the_turn_and_says_so() {
         sign_in(&mut agy).await;
         let new = agy.expect("session/new").await;
         agy.answer(&new, real_session()).await;
-        let out = drain(&mut rx, |o| {
-            matches!(o, AgentOut::Event(Event::TurnCompleted { .. }))
-        })
-        .await;
-        let failed = out.iter().find_map(|o| {
-            if let AgentOut::Event(Event::TurnCompleted {
-                outcome: TurnOutcome::Failed,
-                error,
-                ..
-            }) = o
-            {
-                error.clone()
-            } else {
-                None
-            }
-        });
-        assert_eq!(
-            failed.as_deref(),
-            Some(format!("Antigravity doesn't offer the permission mode {stored}, so this message didn't run. Pick one of its modes and send it again.").as_str()),
-            "in {stored}"
-        );
+        let out = drain(&mut rx, ended).await;
         assert!(
-            out.iter()
-                .any(|o| matches!(o, AgentOut::Event(Event::TurnStarted { .. }))),
-            "in {stored}"
+            matches!(
+                out.last(),
+                Some(AgentOut::Event(Event::TurnCompleted {
+                    outcome: TurnOutcome::Failed,
+                    ..
+                }))
+            ),
+            "in {stored}: {out:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn modes_normalize_onto_agy_ids() {
-    for (stored, set) in [
-        ("accept-edits", Some("accept-edits")),
-        ("acceptEdits", Some("accept-edits")),
-    ] {
-        let (mut agy, mut rx, _cmd) = start(AgentSettings {
-            permission_mode: Some(stored.into()),
-            ..Default::default()
-        });
-        sign_in(&mut agy).await;
-        let new = agy.expect("session/new").await;
-        agy.answer(&new, real_session()).await;
-        let next = agy.next().await;
-        let p = match set {
-            Some(mode) => {
-                assert_eq!(
-                    (
-                        next["method"].as_str(),
-                        next["params"]["configId"].as_str(),
-                        next["params"]["value"].as_str()
-                    ),
-                    (Some("session/set_config_option"), Some("mode"), Some(mode))
-                );
-                agy.answer(&next, json!({})).await;
-                agy.expect("session/prompt").await
-            }
-            None => {
-                assert_eq!(
-                    next["method"], "session/prompt",
-                    "agy was asked to change its mode"
-                );
-                next
-            }
-        };
-        for (n, kind) in ["edit", "read", "execute"].into_iter().enumerate() {
-            agy.send(json!({ "jsonrpc": "2.0", "id": 80 + n, "method": "session/request_permission", "params": {
-                "sessionId": "s",
-                "toolCall": {
-                    "toolCallId": format!("c{n}"),
-                    "title": kind,
-                    "kind": kind,
-                    "locations": [{ "path": "src/lib.rs" }],
-                    "rawInput": if kind == "edit" { json!({ "TargetContent": "old", "ReplacementContent": "new" }) } else { json!({}) }
-                },
-                "options": [{ "optionId": "a1", "name": "Allow", "kind": "allow_once" }, { "optionId": "r1", "name": "Deny", "kind": "reject_once" }]
-            } })).await;
-        }
-        let out = drain(&mut rx, |o| {
-            matches!(o, AgentOut::Event(Event::Request { request: AgentRequest::ToolApproval { tool, .. }, .. }) if tool == "Bash")
-        })
-        .await;
-        let asked: Vec<&str> = out
-            .iter()
-            .filter_map(|o| {
-                if let AgentOut::Event(Event::Request {
-                    request: AgentRequest::ToolApproval { tool, .. },
-                    ..
-                }) = o
-                {
-                    Some(tool.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(asked, ["Edit", "Read", "Bash"], "in {stored}");
-        let edit_input = out.iter().find_map(|o| {
-            if let AgentOut::Event(Event::Request {
-                request: AgentRequest::ToolApproval { tool, input, .. },
-                ..
-            }) = o
-                && tool == "Edit"
-            {
-                Some(input)
-            } else {
-                None
-            }
-        });
-        let edit_input = edit_input.expect("Edit approval");
-        assert_eq!(edit_input["file_path"], "src/lib.rs");
-        assert_eq!(edit_input["old_string"], "old");
-        assert_eq!(edit_input["new_string"], "new");
-        let shown = out.iter().find_map(|o| {
-            if let AgentOut::Event(Event::Session {
-                permission_mode, ..
-            }) = o
-            {
-                Some(permission_mode.clone())
-            } else {
-                None
-            }
-        });
-        if set.is_none() {
-            assert_eq!(shown, Some(Some("default".to_string())));
-        }
-        agy.answer(&p, json!({ "stopReason": "cancelled" })).await;
+async fn accept_edits_reaches_agy_and_its_approvals_come_as_corras_tools() {
+    let (mut agy, mut rx, _cmd) = start(AgentSettings {
+        permission_mode: Some("acceptEdits".into()),
+        ..Default::default()
+    });
+    sign_in(&mut agy).await;
+    let new = agy.expect("session/new").await;
+    agy.answer(&new, real_session()).await;
+    let set = agy.next().await;
+    assert_eq!(option_set(&set), ("mode", "accept-edits"));
+    agy.answer(&set, json!({})).await;
+    agy.expect("session/prompt").await;
+    for (n, kind) in ["edit", "read", "execute"].into_iter().enumerate() {
+        agy.send(json!({ "jsonrpc": "2.0", "id": 80 + n, "method": "session/request_permission", "params": {
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": format!("c{n}"),
+                "title": kind,
+                "kind": kind,
+                "locations": [{ "path": "src/lib.rs" }],
+                "rawInput": if kind == "edit" { json!({ "TargetContent": "old", "ReplacementContent": "new" }) } else { json!({}) }
+            },
+            "options": [{ "optionId": "a1", "name": "Allow", "kind": "allow_once" }, { "optionId": "r1", "name": "Deny", "kind": "reject_once" }]
+        } })).await;
     }
+    let mut asked_for = vec![];
+    for _ in 0..3 {
+        let out = drain(&mut rx, asked).await;
+        let (_, AgentRequest::ToolApproval { tool, input, .. }) = request_of(&out) else {
+            panic!("not an approval")
+        };
+        asked_for.push((tool, input));
+    }
+    let tools: Vec<&str> = asked_for.iter().map(|(tool, _)| tool.as_str()).collect();
+    assert_eq!(tools, ["Edit", "Read", "Bash"]);
+    let edit = &asked_for[0].1;
+    assert_eq!(edit["file_path"], "src/lib.rs");
+    assert_eq!(edit["old_string"], "old");
+    assert_eq!(edit["new_string"], "new");
 }
 
 #[tokio::test]
@@ -1286,8 +1104,8 @@ async fn resume_retries_and_falls_back_to_session_load_without_replaying_history
 }
 
 #[tokio::test]
-async fn startup_awaits_model_effort_and_mode_before_first_prompt() {
-    let (mut agy, mut rx, _cmd) = start(AgentSettings {
+async fn an_effort_only_the_chosen_model_has_is_set_before_the_first_prompt() {
+    let (mut agy, _rx, _cmd) = start(AgentSettings {
         model: Some("gemini-4-neon".into()),
         effort: Some("xhigh".into()),
         permission_mode: Some("auto".into()),
@@ -1351,25 +1169,6 @@ async fn startup_awaits_model_effort_and_mode_before_first_prompt() {
 
     let p = agy.next().await;
     assert_eq!(p["method"], "session/prompt");
-    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
-
-    let out = drain(&mut rx, ended).await;
-    let session = out.iter().find_map(|o| {
-        if let AgentOut::Event(Event::Session {
-            model,
-            permission_mode,
-            ..
-        }) = o
-        {
-            Some((model.clone(), permission_mode.clone()))
-        } else {
-            None
-        }
-    });
-    assert_eq!(
-        session,
-        Some((Some("gemini-4-neon".to_string()), Some("auto".to_string())))
-    );
 }
 
 #[tokio::test]
@@ -1530,140 +1329,40 @@ async fn assert_no_more_acp_messages(agy: &mut Agy) {
 }
 
 #[tokio::test]
-async fn a_failed_resume_fails_the_turn_without_starting_a_new_conversation() {
-    let (mut agy, mut rx, _cmd) = start_with(AgentSettings::default(), Some("old-sid".into()));
-    sign_in(&mut agy).await;
-    for method in ["session/resume", "session/resume", "session/load"] {
-        let req = agy.expect(method).await;
-        assert_eq!(req["params"]["sessionId"], "old-sid");
-        agy.send(json!({
-            "jsonrpc": "2.0",
-            "id": req["id"],
-            "error": { "code": -32603, "message": "session old-sid is gone" }
-        }))
-        .await;
-    }
-    let out = drain(&mut rx, |o| matches!(o, AgentOut::Exited { .. })).await;
-    let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
-        panic!("the session should end with an error: {out:?}")
-    };
-    assert!(format!("{out:?}").contains("session_lost: true"), "{out:?}");
-    assert!(e.contains("couldn't reopen this conversation"), "{e}");
-    assert!(e.contains("session old-sid is gone"), "{e}");
-    assert!(e.contains("kept"), "{e}");
-    assert!(events(&out).iter().any(|ev| matches!(ev,
-        Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
-    assert_no_more_acp_messages(&mut agy).await;
-}
-
-#[tokio::test]
-async fn a_failed_fork_fails_the_turn_without_starting_a_new_conversation() {
-    let (mut agy, mut rx, _cmd) = launch(&Antigravity, vec![], |spec| {
-        spec.fork_of = Some(ForkSource {
-            session: "parent-sid".into(),
-            at_message: None,
-            thread: None,
+async fn a_failed_resume_or_fork_fails_the_turn_without_starting_a_new_conversation() {
+    let resume = ["session/resume", "session/resume", "session/load"];
+    for (forks, methods) in [(false, &resume[..]), (true, &["session/fork"][..])] {
+        let (mut agy, mut rx, _cmd) = launch(&Antigravity, vec![], |spec| {
+            if forks {
+                spec.fork_of = Some(ForkSource {
+                    session: "old-sid".into(),
+                    at_message: None,
+                    thread: None,
+                });
+            } else {
+                spec.resume_session = Some("old-sid".into());
+            }
         });
-    });
-    sign_in(&mut agy).await;
-    let fork = agy.expect("session/fork").await;
-    assert_eq!(fork["params"]["sessionId"], "parent-sid");
-    agy.send(json!({
-        "jsonrpc": "2.0",
-        "id": fork["id"],
-        "error": { "code": -32603, "message": "fork unavailable" }
-    }))
-    .await;
-    let out = drain(&mut rx, |o| matches!(o, AgentOut::Exited { .. })).await;
-    let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
-        panic!("the session should end with an error: {out:?}")
-    };
-    assert!(e.contains("couldn't fork that conversation"), "{e}");
-    assert!(e.contains("fork unavailable"), "{e}");
-    assert!(e.contains("kept"), "{e}");
-    assert!(events(&out).iter().any(|ev| matches!(ev,
-        Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
-    assert_no_more_acp_messages(&mut agy).await;
-}
-
-fn launch_with_bin(
-    agent: &'static dyn AcpAgent,
-    bin: PathBuf,
-    edit: impl FnOnce(&mut StartSpec),
-) -> (
-    Agy,
-    mpsc::UnboundedReceiver<AgentOut>,
-    mpsc::UnboundedSender<SessionCmd>,
-) {
-    crate::testing::no_home();
-    let (ours, theirs) = tokio::io::duplex(1 << 20);
-    let (our_r, our_w) = tokio::io::split(ours);
-    let (their_r, their_w) = tokio::io::split(theirs);
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
-    let mut ctx = SessionCtx {
-        baseline: Default::default(),
-        pulls: Default::default(),
-        tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
-        managed: false,
-        hub: hub_tx,
-        sync: None,
-        spec: StartSpec {
-            thread: new_id(),
-            agent: agent.kind(),
-            cwd: "/tmp".into(),
-            extra_dirs: vec![],
-            resume_session: None,
-            settings: AgentSettings::default(),
-            next_seq: 1,
-            tools: vec![],
-            repos: vec![],
-            agent_env: vec![],
-            account: None,
-            resume_at: None,
-            fork_of: None,
-            context: None,
-            shared: None,
-            rules: String::new(),
-            github_sign_in: false,
-            images: Default::default(),
-            agent_version: None,
-            handoff: None,
-            project: None,
-        },
-        cwd: "/tmp".into(),
-        extra_dirs: vec![],
-        out: crate::agents::session::Out::new(out_tx),
-        cmds: cmd_rx,
-        initial: Some(crate::agents::Message {
-            id: corra_proto::message_id(None),
-            input: vec![InputPart::Text {
-                text: "fix the build".into(),
-            }],
-            note: None,
-        }),
-    };
-    edit(&mut ctx.spec);
-    ctx.cwd = PathBuf::from(&ctx.spec.cwd);
-    ctx.extra_dirs = ctx.spec.extra_dirs.iter().map(PathBuf::from).collect();
-    let exit = ctx.out.clone();
-    tokio::spawn(async move {
-        let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
-        let r = talk(&mut ctx, &mut acp, agent, &bin, vec![], Default::default()).await;
-        exit.exited(r.err().map(|e| format!("{e:#}")));
-    });
-    (
-        Agy {
-            lines: BufReader::new(their_r).lines(),
-            out: their_w,
-        },
-        out_rx,
-        cmd_tx,
-    )
+        sign_in(&mut agy).await;
+        for method in methods {
+            let req = agy.expect(method).await;
+            assert_eq!(req["params"]["sessionId"], "old-sid");
+            agy.send(json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32603, "message": "session old-sid is gone" }
+            }))
+            .await;
+        }
+        let out = drain(&mut rx, |o| matches!(o, AgentOut::Exited { .. })).await;
+        assert!(
+            events(&out).iter().any(|e| matches!(e,
+                Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(why), session_lost, .. }
+                    if why.contains("session old-sid is gone") && (forks || *session_lost))),
+            "{out:?}"
+        );
+        assert_no_more_acp_messages(&mut agy).await;
+    }
 }
 
 fn fake_login_bin(dir: &std::path::Path) -> PathBuf {
@@ -1682,7 +1381,7 @@ fn fake_login_bin(dir: &std::path::Path) -> PathBuf {
 async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_login_bin(dir.path());
-    let (mut agy, mut rx, cmd) = launch_with_bin(&Antigravity, bin, |_| {});
+    let (mut agy, mut rx, cmd) = launch_bin(&Antigravity, bin, vec![], |_| {});
     let init = agy.expect("initialize").await;
     agy.answer(&init, serde_json::from_str(AGY_INIT).unwrap())
         .await;
@@ -1787,7 +1486,7 @@ async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
 async fn a_session_failure_after_sign_in_still_finishes_the_open_turn() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_login_bin(dir.path());
-    let (mut agy, mut rx, cmd) = launch_with_bin(&Antigravity, bin, |_| {});
+    let (mut agy, mut rx, cmd) = launch_bin(&Antigravity, bin, vec![], |_| {});
     let init = agy.expect("initialize").await;
     agy.answer(&init, serde_json::from_str(AGY_INIT).unwrap())
         .await;

@@ -154,6 +154,10 @@ with `scripts/ci-tools`, so a version bump there needs the new release's sha256 
 
 Under nextest, a test that runs past 10 seconds fails (`.config/nextest.toml`).
 
+Write a test for a failure that would hurt: lost or misdelivered messages, access that goes too far, old data that no
+longer opens, a machine left running, an agent's or provider's real output misread. A test that repeats a constant, a
+label or a table, or that another test would fail beside, goes. Compare text only when it comes from outside.
+
 Stop the clock (`start_paused = true`) only when everything the test waits for stays inside the process. With a real
 socket or child process, the clock runs ahead of data still on its way. To show that a message never came over a socket,
 use `heard_once_quiet` in `crates/corra-hub/tests/all.rs`. Runner unit tests that start an agent or a runner call
@@ -191,6 +195,7 @@ sides together.
 | Provider-kind checks live in `crates/corra-hub/src/providers/` | `scripts/guard` (existing-literal) |
 | Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart | `scripts/guard` (agent-check) |
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
+| Tests check what happened, never the words Corra says it in | `scripts/guard` (own-words) |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
 | No doc attributes, so no doc test that never runs | `scripts/guard` (doc-attribute) |
 | Every commit on `next` and `main` passes the tests once, and a release only from one that did | `scripts/ci-plan`, `.github/workflows/release.yml` |

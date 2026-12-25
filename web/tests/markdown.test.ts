@@ -34,27 +34,26 @@ after(async () => {
 const render = (src: string, opts?: { thread?: string; base?: string }) =>
   page.evaluate(([s, o]) => window.renderMarkdown(s, o).trim(), [src, opts] as const)
 
-for (const [src, html] of [
-  ['<script>alert(1)</script>hi', 'hi'],
-  ['[x](JaVaScRiPt:alert(1))', '<p><a>x</a></p>'],
-  ['<a href="data:text/html,<script>alert(1)</script>">x</a>', '<p><a>x</a></p>'],
-  ['<img src=x onerror="alert(1)">', '<a href="x">x</a>'],
-  ['<svg><g onload="alert(1)"></g></svg>', '<p></p>'],
-  ['<iframe src="https://example.com"></iframe>', ''],
-  ['<div style="position:fixed;inset:0">Sign in again</div>', '<div>Sign in again</div>'],
-  ['<p style="color:red">x</p>', '<p>x</p>'],
-  ['[notes](file:///home/me/notes.txt)', '<p><a href="file:///home/me/notes.txt">notes</a></p>'],
-  ['[mail](mailto:me@example.com)', '<p><a href="mailto:me@example.com">mail</a></p>'],
-  ['[rel](./docs/a.md)', '<p><a href="./docs/a.md">rel</a></p>'],
-  ['![a cat](https://example.com/cat.png "Cat")', '<p><a href="https://example.com/cat.png" title="Cat">a cat</a></p>'],
-  ['![](https://example.com/cat.png)', '<p><a href="https://example.com/cat.png">https://example.com/cat.png</a></p>'],
-  ['![x](javascript:alert(1))', '<p><a>x</a></p>'],
-  ['![dot](data:image/gif;base64,R0lGODlhAQABAAAAACw=)', '<p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="dot"></p>'],
-] as const) {
-  test(`markdown ${JSON.stringify(src)} renders as ${JSON.stringify(html)}`, async () => {
-    assert.equal(await render(src), html)
-  })
-}
+test('what an agent writes renders without scripts, remote pictures or page-covering styles', async () => {
+  for (const [src, html] of [
+    ['<script>alert(1)</script>hi', 'hi'],
+    ['[x](JaVaScRiPt:alert(1))', '<p><a>x</a></p>'],
+    ['<a href="data:text/html,<script>alert(1)</script>">x</a>', '<p><a>x</a></p>'],
+    ['<img src=x onerror="alert(1)">', '<a href="x">x</a>'],
+    ['<svg><g onload="alert(1)"></g></svg>', '<p></p>'],
+    ['<iframe src="https://example.com"></iframe>', ''],
+    ['<div style="position:fixed;inset:0">Sign in again</div>', '<div>Sign in again</div>'],
+    ['<p style="color:red">x</p>', '<p>x</p>'],
+    ['[notes](file:///home/me/notes.txt)', '<p><a href="file:///home/me/notes.txt">notes</a></p>'],
+    ['[mail](mailto:me@example.com)', '<p><a href="mailto:me@example.com">mail</a></p>'],
+    ['[rel](./docs/a.md)', '<p><a href="./docs/a.md">rel</a></p>'],
+    ['![a cat](https://example.com/cat.png "Cat")', '<p><a href="https://example.com/cat.png" title="Cat">a cat</a></p>'],
+    ['![](https://example.com/cat.png)', '<p><a href="https://example.com/cat.png">https://example.com/cat.png</a></p>'],
+    ['![x](javascript:alert(1))', '<p><a>x</a></p>'],
+    ['![dot](data:image/gif;base64,R0lGODlhAQABAAAAACw=)', '<p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="dot"></p>'],
+  ] as const)
+    assert.equal(await render(src), html, src)
+})
 
 test('an image beside the thread loads through the hub, and its text cannot break out of the tag', async () => {
   const opts = { thread: 't1', base: '/home/me/r' }

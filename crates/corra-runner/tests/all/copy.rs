@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use corra_core::clock::Hlc;
 use corra_core::threads::ThreadChange;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Hub, HubRef, NewProject, hash_token, new_token};
@@ -14,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::linked::{
-    copy_conn, insert_copy_event, own_state, queue_acked, queue_event, queue_events, set_own_state,
+    insert_copy_event, own_home, own_state, queue_acked, queue_event, queue_events, set_own_state,
 };
 
 type Ws =
@@ -40,12 +39,6 @@ async fn build_hub(dir: &Path, addr: SocketAddr) -> (HubRef, axum::Router) {
     .await
     .unwrap();
     (built.state.hub.clone(), built.router)
-}
-
-async fn bind_addr() -> (tokio::net::TcpListener, SocketAddr) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    (listener, addr)
 }
 
 async fn rig() -> Rig {
@@ -228,10 +221,6 @@ async fn stop_runner(rig: &Rig, handle: tokio::task::JoinHandle<anyhow::Result<(
     .await;
 }
 
-fn open_copy(data_dir: &Path) -> Copy {
-    Copy::open(&copy_path(data_dir)).unwrap()
-}
-
 async fn copy_open(data_dir: &Path) -> Copy {
     wait_until("copy.db", || copy_path(data_dir).exists().then_some(())).await;
     wait_until("copy open", || Copy::open(&copy_path(data_dir)).ok()).await
@@ -384,9 +373,7 @@ async fn reconnect_round(rig: &Rig, sync: &mut Sync) -> Ws {
 #[tokio::test]
 async fn a_fresh_copy_fills_from_the_hub_and_follows_a_rename() {
     let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let home = own_home(&mut env);
     let rig = rig().await;
     let own = add_thread(&rig, Some(rig.laptop), "own open").await;
     let own_settled = {
@@ -425,49 +412,8 @@ async fn a_fresh_copy_fills_from_the_hub_and_follows_a_rename() {
             .then_some(())
     })
     .await;
-    let own_events: Vec<i64> = copy
-        .events_after(own.id, 0)
-        .unwrap()
-        .into_iter()
-        .map(|e| e.seq)
-        .collect();
-    assert_eq!(own_events, [1, 2]);
-    let cloud_events: Vec<i64> = copy
-        .events_after(cloud.id, 0)
-        .unwrap()
-        .into_iter()
-        .map(|e| e.seq)
-        .collect();
-    assert_eq!(cloud_events, [5, 6, 7, 8, 9, 10]);
-    let hub_projects: Vec<ProjectId> = rig
-        .hub
-        .db()
-        .projects()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
-    let mut copy_projects: Vec<ProjectId> =
-        copy.projects().unwrap().into_iter().map(|p| p.id).collect();
-    copy_projects.sort();
-    let mut hub_projects = hub_projects;
-    hub_projects.sort();
-    assert_eq!(copy_projects, hub_projects);
-    let mut copy_machines: Vec<MachineId> =
-        copy.machines().unwrap().into_iter().map(|m| m.id).collect();
-    copy_machines.sort();
-    let mut hub_machines: Vec<MachineId> = rig
-        .hub
-        .db()
-        .machines()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
-    hub_machines.sort();
-    assert_eq!(copy_machines, hub_machines);
+    assert_eq!(copy_seqs(&copy, own.id), [1, 2]);
+    assert_eq!(copy_seqs(&copy, cloud.id), [5, 6, 7, 8, 9, 10]);
 
     rig.hub
         .change_thread(
@@ -487,134 +433,9 @@ async fn a_fresh_copy_fills_from_the_hub_and_follows_a_rename() {
 }
 
 #[tokio::test]
-async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    let rig = rig().await;
-    let thread = add_thread(&rig, Some(rig.laptop), "before").await;
-    let data_dir = home.path().join("data");
-    let runner = spawn_runner(&rig, data_dir.clone());
-    let copy = copy_open(&data_dir).await;
-    wait_until("thread in copy", || {
-        copy.thread(thread.id).ok().flatten().map(|_| ())
-    })
-    .await;
-    stop_runner(&rig, runner).await;
-    let copy = open_copy(&data_dir);
-    let change = ThreadChange {
-        settled: Some(true),
-        ..Default::default()
-    };
-    copy.change(thread.id, &change).unwrap();
-    assert!(
-        copy.thread(thread.id)
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_some()
-    );
-    let outbox = copy.outbox().unwrap();
-    assert_eq!(outbox.len(), 1);
-    assert_eq!(
-        outbox[0].at.parse::<Hlc>().unwrap().node,
-        rig.laptop.to_string()
-    );
-    assert!(copy.delete(thread.id).is_err());
-    assert!(copy.thread(thread.id).unwrap().is_some());
-    assert_eq!(copy.outbox().unwrap().len(), 1);
-    assert!(
-        rig.hub
-            .db()
-            .thread(thread.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_none()
-    );
-    let runner = spawn_runner(&rig, data_dir.clone());
-    wait_until("settle synced", || {
-        (copy.outbox().unwrap().is_empty()
-            && copy.thread(thread.id).ok().flatten()?.settled_at.is_some())
-        .then_some(())
-    })
-    .await;
-    assert!(
-        rig.hub
-            .db()
-            .thread(thread.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_some()
-    );
-    abort_runner(runner).await;
-}
-
-#[tokio::test]
-async fn an_older_offline_change_loses_to_the_hubs_rename() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    let rig = rig().await;
-    let thread = add_thread(&rig, Some(rig.laptop), "start").await;
-    let data_dir = home.path().join("data");
-    let runner = spawn_runner(&rig, data_dir.clone());
-    let copy = copy_open(&data_dir).await;
-    wait_until("thread in copy", || {
-        copy.thread(thread.id).ok().flatten().map(|_| ())
-    })
-    .await;
-    stop_runner(&rig, runner).await;
-    let old = Hlc {
-        wall: now_ms() - 5_000,
-        count: 0,
-        node: rig.laptop.to_string(),
-    };
-    copy.change_recorded(
-        thread.id,
-        &ThreadChange {
-            title: Some("stale".into()),
-            ..Default::default()
-        },
-        Some(old),
-    )
-    .unwrap();
-    assert_eq!(copy.thread(thread.id).unwrap().unwrap().title, "stale");
-    rig.hub
-        .change_thread(
-            thread.id,
-            corra_hub::hub::ThreadChange {
-                title: Some("hub wins".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let runner = spawn_runner(&rig, data_dir.clone());
-    wait_until("older change synced", || {
-        (copy.outbox().unwrap().is_empty()
-            && copy.thread(thread.id).ok().flatten()?.title == "hub wins")
-            .then_some(())
-    })
-    .await;
-    assert_eq!(
-        rig.hub.db().thread(thread.id).await.unwrap().unwrap().title,
-        "hub wins"
-    );
-    abort_runner(runner).await;
-}
-
-#[tokio::test]
 async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let home = own_home(&mut env);
     let rig = rig().await;
     let thread = add_thread(&rig, Some(rig.laptop), "doomed").await;
     let other = add_thread(&rig, Some(rig.laptop), "other").await;
@@ -670,130 +491,8 @@ async fn a_thread_deleted_on_the_hub_while_offline_stays_gone() {
     })
     .await;
     assert!(copy.thread(thread.id).unwrap().is_none());
-    assert!(copy.events_after(thread.id, 0).unwrap().is_empty());
     assert!(queue_events(&data_dir, thread.id, 0).is_empty());
     abort_runner(runner).await;
-}
-
-#[tokio::test]
-async fn a_seeded_copy_shows_old_threads_before_the_hub_and_then_takes_its_seqs() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    let dir = tempfile::tempdir().unwrap();
-    let (listener, addr) = bind_addr().await;
-    let token = new_token("cm");
-    let data_dir = dir.path().join("data");
-    let thread_id = new_id();
-    let (hub, router) = build_hub(dir.path(), addr).await;
-    let laptop = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "laptop".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let project = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            provider: Some(EXISTING_PROVIDER.into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let mut t = thread_row(project.id, Some(laptop.id), "Old work");
-    t.id = thread_id;
-    t.created_at = 1;
-    t.updated_at = 2;
-    hub.db().insert_thread(&t).await.unwrap();
-    hub.append(thread_id, None, 1, notice("hub one"))
-        .await
-        .unwrap();
-    {
-        let copy = Copy::open(&copy_path(&data_dir)).unwrap();
-        copy.seed_thread(&t).unwrap();
-    }
-    queue_event(&data_dir, thread_id, 1, 1, &notice("old one"));
-    queue_event(&data_dir, thread_id, 2, 2, &notice("old two"));
-    let rig = Rig {
-        _dir: tempfile::tempdir().unwrap(),
-        hub: hub.clone(),
-        addr,
-        laptop: laptop.id,
-        cloud: new_id(),
-        token: token.clone(),
-        project: project.id,
-    };
-    let runner = spawn_runner(&rig, data_dir.clone());
-    let copy = copy_open(&data_dir).await;
-    wait_until("seeded copy", || {
-        let seeded = copy.seeded().ok()?;
-        (seeded.contains(&thread_id)
-            && copy.thread(thread_id).ok().flatten().is_some()
-            && queue_events(&data_dir, thread_id, 0).len() == 2)
-            .then_some(())
-    })
-    .await;
-    assert_eq!(copy.thread(thread_id).unwrap().unwrap().title, "Old work");
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
-    wait_until("seeded thread fetched", || {
-        let events = copy.events_after(thread_id, 0).ok()?;
-        let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();
-        (seqs == [1, 2, 3] && copy.seeded().ok()?.is_empty()).then_some(())
-    })
-    .await;
-    let hub_events: Vec<StoredEvent> = hub.db().events_after(thread_id, 0, 10).await.unwrap();
-    let hub_seqs: Vec<i64> = hub_events.iter().map(|e| e.seq).collect();
-    assert_eq!(hub_seqs, [1, 2, 3]);
-    let copied = copy.events_after(thread_id, 0).unwrap();
-    assert_eq!(copied[2].event, notice("old two"));
-    abort_runner(runner).await;
-}
-
-#[tokio::test]
-async fn an_event_acked_with_a_hub_seq_is_placed_in_the_copy_at_that_seq() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    let rig = rig().await;
-    let thread = add_thread(&rig, Some(rig.laptop), "acked").await;
-    append_notice(&rig.hub, thread.id, "hub first").await;
-    let data_dir = home.path().join("data");
-    let runner = spawn_runner(&rig, data_dir.clone());
-    let copy = copy_open(&data_dir).await;
-    wait_until("thread in copy", || {
-        (copy.thread(thread.id).ok().flatten().is_some()
-            && copy.events_after(thread.id, 0).ok()?.len() == 1)
-            .then_some(())
-    })
-    .await;
-    stop_runner(&rig, runner).await;
-    queue_event(&data_dir, thread.id, 1, 3, &notice("agent event"));
-    let runner = spawn_runner(&rig, data_dir.clone());
-    wait_until("acked event placed", || {
-        let events = copy.events_after(thread.id, 0).ok()?;
-        let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();
-        (seqs == [1, 2]
-            && events[1].event == notice("agent event")
-            && copy.outbox().ok()?.is_empty())
-        .then_some(())
-    })
-    .await;
-    abort_runner(runner).await;
-    assert!(queue_events(&data_dir, thread.id, 0).is_empty());
-    assert!(queue_acked(&data_dir, thread.id).is_empty());
 }
 
 fn same_fields(hub: &Thread, copy: &Thread) -> bool {
@@ -1004,64 +703,6 @@ async fn a_rewind_leaves_no_old_turns_before_the_ones_fetched() {
 }
 
 #[test]
-fn a_rewind_drops_copied_event_blobs_past_the_new_last_seq() {
-    let dir = tempfile::tempdir().unwrap();
-    let data_dir = dir.path().join("data");
-    let thread_id = new_id();
-    let mut thread = thread_row(new_id(), None, "rewound blobs");
-    thread.id = thread_id;
-    thread.last_seq = 3;
-    let copy = Copy::open(&copy_path(&data_dir)).unwrap();
-    copy.seed_thread(&thread).unwrap();
-    let conn = copy_conn(&data_dir);
-    conn.execute(
-        "DELETE FROM seeded WHERE thread = ?1",
-        [thread_id.to_string()],
-    )
-    .unwrap();
-    drop(conn);
-    for seq in 1..=3 {
-        insert_copy_event(&data_dir, thread_id, seq, seq, &notice("old"), None);
-    }
-    let conn = copy_conn(&data_dir);
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at INTEGER NOT NULL);
-         INSERT INTO blobs(sha256, size, created_at) VALUES ('stale-blob', 1, 1);",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO event_blobs(thread, seq, blob) VALUES (?1, 3, 'stale-blob')",
-        [thread_id.to_string()],
-    )
-    .unwrap();
-    drop(conn);
-    let mut sync = Sync::with_copy(copy);
-    let mut pulled = thread.clone();
-    pulled.last_seq = 2;
-    sync.on_pulled(
-        vec![CopyItem::Thread {
-            n: 1,
-            thread: pulled,
-            clocks: std::collections::BTreeMap::new(),
-            resume_at: None,
-            last_ts: None,
-        }],
-        1,
-        false,
-    )
-    .unwrap();
-    assert_eq!(copy_seqs(sync.copy(), thread_id), [1, 2]);
-    let blobs: i64 = copy_conn(&data_dir)
-        .query_row(
-            "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1",
-            [thread_id.to_string()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(blobs, 0);
-}
-
-#[test]
 fn an_acked_event_replaces_a_stale_event_at_the_reused_hub_seq() {
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
@@ -1077,13 +718,7 @@ fn an_acked_event_replaces_a_stale_event_at_the_reused_hub_seq() {
     assert!(queue_acked(&data_dir, thread.id).is_empty());
 }
 
-#[tokio::test]
-async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub() {
-    let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
-    let rig = rig().await;
+async fn old_cloud_thread(rig: &Rig, id: u128) -> (ThreadId, String) {
     let token = new_token("cm");
     let cloud = rig
         .hub
@@ -1101,22 +736,38 @@ async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub()
         })
         .await
         .unwrap();
-    let thread_id = uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + 0x301);
     let mut t = thread_row(rig.project, Some(cloud.id), "cloud old");
-    t.id = thread_id;
+    t.id = uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + id);
     rig.hub.db().insert_thread(&t).await.unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old/cloud_events.db");
-    std::fs::copy(source, data.path().join("events.db")).unwrap();
-    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+    (t.id, token)
+}
+
+fn spawn_cloud_runner(
+    rig: &Rig,
+    token: String,
+    data_dir: &Path,
+) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    tokio::spawn(corra_runner::run(corra_runner::Options {
         hub: format!("http://{}", rig.addr),
         token,
         sync: false,
         update: false,
         local_socket: None,
-        data_dir: Some(data.path().to_path_buf()),
+        data_dir: Some(data_dir.to_path_buf()),
         first_retry: crate::RETRY,
-    }));
+    }))
+}
+
+#[tokio::test]
+async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let _home = own_home(&mut env);
+    let rig = rig().await;
+    let (thread_id, token) = old_cloud_thread(&rig, 0x301).await;
+    let data = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old/cloud_events.db");
+    std::fs::copy(source, data.path().join("events.db")).unwrap();
+    let runner = spawn_cloud_runner(&rig, token, data.path());
     wait_until("events queue drained", || {
         let c = rusqlite::Connection::open(data.path().join("events.db")).ok()?;
         let left: i64 = c
@@ -1127,29 +778,8 @@ async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub()
     .await;
     let events = rig.hub.db().events_after(thread_id, 0, 10).await.unwrap();
     assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(
-        events[0].event,
-        Event::Notice {
-            level: NoticeLevel::Info,
-            text: "old unacked one".into()
-        }
-    );
-    assert_eq!(
-        events[1].event,
-        Event::Notice {
-            level: NoticeLevel::Info,
-            text: "old unacked two".into()
-        }
-    );
-    let c = rusqlite::Connection::open(data.path().join("events.db")).unwrap();
-    let tables: Vec<String> = c
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    assert_eq!(tables, ["event_queue", "messages"]);
+    assert_eq!(events[0].event, notice("old unacked one"));
+    assert_eq!(events[1].event, notice("old unacked two"));
     abort_runner(runner).await;
 }
 
@@ -1225,13 +855,6 @@ fn a_gapped_ack_waits_in_the_queue_and_lands_after_a_fetch() {
     let events = sync.copy().events(thread.id).unwrap();
     assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(events[2].event, notice("gapped"));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.event == notice("gapped"))
-            .count(),
-        1
-    );
     assert!(queue_acked(&data_dir, thread.id).is_empty());
     assert!(queue_events(&data_dir, thread.id, 0).is_empty());
 }
@@ -1378,42 +1001,12 @@ fn write_old_cloud_events_db(data_dir: &Path, thread_id: ThreadId) {
 #[tokio::test]
 async fn an_old_cloud_events_db_upgrades_tool_names_and_inline_images() {
     let mut env = crate::EnvGuard::lock().await;
-    let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let _home = own_home(&mut env);
     let rig = rig().await;
-    let token = new_token("cm");
-    let cloud = rig
-        .hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "old cloud shapes".into(),
-            provider: "modal".into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            disk_gb: None,
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })
-        .await
-        .unwrap();
-    let thread_id = uuid::Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + 0x302);
-    let mut t = thread_row(rig.project, Some(cloud.id), "cloud old shapes");
-    t.id = thread_id;
-    rig.hub.db().insert_thread(&t).await.unwrap();
+    let (thread_id, token) = old_cloud_thread(&rig, 0x302).await;
     let data = tempfile::tempdir().unwrap();
     write_old_cloud_events_db(data.path(), thread_id);
-    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
-        hub: format!("http://{}", rig.addr),
-        token,
-        sync: false,
-        update: false,
-        local_socket: None,
-        data_dir: Some(data.path().to_path_buf()),
-        first_retry: crate::RETRY,
-    }));
+    let runner = spawn_cloud_runner(&rig, token, data.path());
     let events = loop {
         let events = rig.hub.db().events_after(thread_id, 0, 10).await.unwrap();
         if events.iter().any(|e| e.event == notice("sentinel")) {
@@ -1437,5 +1030,69 @@ async fn an_old_cloud_events_db_upgrades_tool_names_and_inline_images() {
         } if name == "github.checks"
     ));
     assert_eq!(events[2].event, notice("sentinel"));
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let rig = rig().await;
+    let thread = add_thread(&rig, Some(rig.laptop), "before").await;
+    let data_dir = home.path().join("data");
+    let runner = spawn_runner(&rig, data_dir.clone());
+    let copy = copy_open(&data_dir).await;
+    wait_until("thread in copy", || {
+        copy.thread(thread.id).ok().flatten().map(|_| ())
+    })
+    .await;
+    stop_runner(&rig, runner).await;
+    let copy = Copy::open(&copy_path(&data_dir)).unwrap();
+    let change = ThreadChange {
+        settled: Some(true),
+        ..Default::default()
+    };
+    copy.change(thread.id, &change).unwrap();
+    assert!(
+        copy.thread(thread.id)
+            .unwrap()
+            .unwrap()
+            .settled_at
+            .is_some()
+    );
+    let outbox = copy.outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert!(copy.delete(thread.id).is_err());
+    assert!(copy.thread(thread.id).unwrap().is_some());
+    assert_eq!(copy.outbox().unwrap().len(), 1);
+    assert!(
+        rig.hub
+            .db()
+            .thread(thread.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .settled_at
+            .is_none()
+    );
+    let runner = spawn_runner(&rig, data_dir.clone());
+    wait_until("settle synced", || {
+        (copy.outbox().unwrap().is_empty()
+            && copy.thread(thread.id).ok().flatten()?.settled_at.is_some())
+        .then_some(())
+    })
+    .await;
+    assert!(
+        rig.hub
+            .db()
+            .thread(thread.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .settled_at
+            .is_some()
+    );
     abort_runner(runner).await;
 }

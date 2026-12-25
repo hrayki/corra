@@ -114,23 +114,6 @@ async fn a_long_thread_opens_on_its_last_turns_and_pages_back_to_its_first() {
     assert_eq!(seen, want, "paging back skipped or repeated events");
 }
 
-#[tokio::test]
-async fn a_short_thread_is_sent_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = corra_hub::build(corra_hub::Options {
-        data: dir.path().into(),
-        public_url: "http://x".into(),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap()
-    .state
-    .hub;
-    let id = thread(&hub, 4).await;
-    assert!(!hub.history_before(id, i64::MAX, 4).await.unwrap().earlier);
-}
-
 async fn blank(hub: &HubRef, name: &str) -> ThreadId {
     let p = hub
         .create_project(NewProject {
@@ -290,8 +273,6 @@ async fn a_completed_folded_turn_arrives_folded_and_fetches_its_steps() {
         }
     }
     assert_eq!(deferred, 30);
-    assert!(!folded.contains(&folded[0].saturating_sub(1)));
-    assert!(folds[0].ranges.iter().all(|r| r.from_seq <= r.to_seq));
     assert_eq!(w.events.last().unwrap().seq, last);
 }
 

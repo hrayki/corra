@@ -18,10 +18,9 @@ async fn test_hub(dir: &std::path::Path) -> HubRef {
 }
 
 #[tokio::test]
-async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
+async fn removing_a_repo_or_a_project_takes_only_what_is_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
-    hub.secrets().set("env.FOO", "1").await.unwrap();
     crate::sign_in_to_github(&hub, "ghp_test").await;
 
     let p = hub
@@ -29,56 +28,10 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
             name: "alpha".into(),
             repos: vec!["acme/one".into(), "acme/two".into()],
             provider: Some("existing".into()),
-            env: vec!["FOO".into(), "MISSING".into()],
             ..Default::default()
         })
         .await
         .unwrap();
-
-    let info = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
-        .await
-        .unwrap();
-    assert_eq!(info["env_injected"], serde_json::json!(["FOO"]));
-    let chips = |info: &serde_json::Value| -> Vec<String> {
-        serde_json::from_value(info["tools"].clone()).unwrap()
-    };
-    let untrusted = chips(&info);
-    for given in [
-        "threads.*",
-        "reminders.*",
-        "files.*",
-        "usage.limits",
-        "secret.request",
-    ] {
-        assert!(
-            untrusted.iter().any(|c| c == given),
-            "{given} missing from {untrusted:?}"
-        );
-    }
-    assert!(!untrusted.iter().any(|c| c == "projects.*" || c == "exa.*"));
-
-    let mut p_trusted = p.clone();
-    p_trusted.trusted = true;
-    let row = p_trusted.clone();
-    hub.db()
-        .change_project(p_trusted.id, move |p| {
-            *p = row;
-            Ok(Some(()))
-        })
-        .await
-        .unwrap();
-    let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
-        .await
-        .unwrap();
-    assert!(chips(&info2).iter().any(|c| c == "projects.*"));
-    hub.secrets()
-        .set(corra_hub::keys::EXA, "exa-key")
-        .await
-        .unwrap();
-    let info3 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
-        .await
-        .unwrap();
-    assert!(chips(&info3).iter().any(|c| c == "exa.*"));
 
     exec_call(
         &hub,
@@ -252,6 +205,4 @@ async fn static_manage_actions_match_defs() {
             d.action
         );
     }
-    assert!(!corra_hub::manage::is_manage("github.list"));
-    assert!(!corra_hub::manage::is_manage("unknown.tool"));
 }

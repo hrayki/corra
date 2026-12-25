@@ -15,16 +15,10 @@ declare global {
     threadFixture: {
       open(id: string): void
       addTurn(id: string, n: number): void
-      lengthenAsk(id: string, n: number): void
-      unloadBefore(id: string, turn: string): void
       sendPending(id: string, text: string): void
-      step(id: string, status: 'running' | 'completed'): void
-      answerEarly(id: string, text: string): void
       startPending(id: string): void
       steerPending(id: string): void
       confirmPending(id: string, text: string): void
-      askApproval(id: string): void
-      answerApproval(id: string): void
       askAccess(id: string, where: 'in the turn' | 'at the end'): void
       write(id: string): void
       wrote: number
@@ -60,38 +54,7 @@ function turnEvents(id: string, n: number): StoredEvent[] {
   ]
 }
 
-const wide = `Text above.
-
-| Where | What it reads | Height it expects | What breaks when they disagree |
-| --- | --- | --- | --- |
-| the list of rows | the thread's live status and whether you have seen its last reply | 36 px when quiet, 56 px otherwise | rows overlap, or gaps open between them |
-
-\`\`\`ts
-${'const a = 1; '.repeat(40)}
-\`\`\`
-
-- a list
-
-  \`\`\`ts
-  ${'const b = 2; '.repeat(40)}
-  \`\`\`
-
-| a | b |
-| --- | --- |
-| 1 | 2 |
-
-> | Theme | Light | Dark |
-> | --- | --- | --- |
-> | Harbor | a long line about the picture behind the light theme and its museum | a long line about the picture behind the dark theme and its museum |
-
-Text below.`
-
 const events: Record<string, StoredEvent[]> = {
-  w: Array.from({ length: 9 }, (_, i) =>
-    turnEvents('w', i + 1).map((e) =>
-      i === 4 && e.kind === 'item_completed' && e.item.type === 'agent_message' ? { ...e, item: { ...e.item, text: wide } } : e,
-    ),
-  ).flat(),
   a: Array.from({ length: 12 }, (_, i) => turnEvents('a', i + 1)).flat(),
   b: Array.from({ length: 8 }, (_, i) => turnEvents('b', i + 1)).flat(),
 }
@@ -145,7 +108,7 @@ setState({
   hubLoaded: true,
   conn: 'none',
   projects: { p: project },
-  threads: { a: makeThread('a'), b: makeThread('b'), w: makeThread('w') },
+  threads: { a: makeThread('a'), b: makeThread('b') },
   views: {},
   earlier: {},
 })
@@ -166,31 +129,10 @@ window.threadFixture = {
     events[id].push(...turnEvents(id, n))
     publish(id)
   },
-  lengthenAsk(id, n) {
-    const started = events[id].find((e) => e.kind === 'turn_started' && e.turn === `${id}-t${n}`)
-    if (started?.kind !== 'turn_started') return
-    started.input = [{ type: 'text', text: `Ask ${id} ${n}\n\n${'A longer question. '.repeat(60)}` }]
-    publish(id)
-  },
-  unloadBefore(id, turn) {
-    const at = events[id].findIndex((e) => e.kind === 'turn_started' && e.turn === turn)
-    if (at < 0) return
-    events[id] = events[id].slice(at)
-    publish(id)
-  },
   sendPending(id, text) {
     const pid = ++pendingSerial
     const p = { id: pid, parts: [{ type: 'text' as const, text }], queued: false, client: `sent-${pid}`, at: Date.now() }
     setState('pending', id, (l) => [...(l ?? []), p])
-  },
-  step(id, status) {
-    const turn = state.views[id].turns.at(-1)!.id
-    const item = { id: 'step-1', type: 'tool_call' as const, name: 'Bash', input: { command: 'make' }, status }
-    take(id, { ...next(), kind: status === 'running' ? 'item_started' : 'item_completed', turn, item })
-  },
-  answerEarly(id, text) {
-    const turn = state.pending[id][0].client
-    setState(produce((s) => applyDelta(s.views[id], turn, 'early', undefined, { type: 'text', text })))
   },
   startPending(id) {
     const { client, parts } = state.pending[id][0]
@@ -209,22 +151,6 @@ window.threadFixture = {
       { ...next(), kind: 'item_completed', turn, item: { id: `${turn}-m`, type: 'agent_message', text: `Reply to ${text}` } },
       { ...next(), kind: 'turn_completed', turn, outcome: 'completed' },
     )
-  },
-  askApproval(id) {
-    const turn = `asked-${id}`
-    events[id].push(
-      { ...next(), kind: 'turn_started', turn, input: [{ type: 'text', text: 'Clean up' }], settings: {} },
-      { ...next(), kind: 'item_started', turn, item: { id: 'agent-1', ...agent } },
-      { ...next(), kind: 'item_started', turn, item: { id: 'child-1', parent: 'agent-1', ...child } },
-      {
-        ...next(),
-        kind: 'request',
-        id: 'ask-1',
-        turn,
-        request: { type: 'tool_approval', tool: 'Bash', input: child.input, tool_call: 'child-1' },
-      },
-    )
-    publish(id)
   },
   askAccess(id, where) {
     const turn = `writing-${id}`
@@ -247,14 +173,7 @@ window.threadFixture = {
     )
     requestAnimationFrame(() => this.write(id))
   },
-  answerApproval(id) {
-    events[id].push({ ...next(), kind: 'request_resolved', id: 'ask-1', response: { type: 'allow', always: false } })
-    publish(id)
-  },
 }
-
-const child = { type: 'tool_call' as const, name: 'Bash', input: { command: 'rm -r build' }, status: 'running' as const }
-const agent = { ...child, name: 'Agent', input: {}, subagent: { description: 'Clean the build', prompt: '', background: true } }
 
 function Fixture() {
   const show = (id: string) => {
@@ -262,7 +181,7 @@ function Fixture() {
     setOpen(id)
   }
   return (
-    <div class="flex h-[640px] flex-col" style={{ width: open() === 'w' ? '100vw' : '760px' }}>
+    <div class="flex h-[640px] flex-col" style={{ width: '760px' }}>
       <div class="flex shrink-0 gap-2 p-1">
         <button onClick={() => show('a')}>Open a</button>
         <button onClick={() => show('b')}>Open b</button>

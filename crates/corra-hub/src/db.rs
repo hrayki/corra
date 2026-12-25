@@ -1412,11 +1412,6 @@ impl Db {
         }
     }
 
-    pub async fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
-        self.write(move |c| corra_core::threads::set_started_by(c, thread, parent))
-            .await
-    }
-
     pub async fn follower(&self, thread: ThreadId) -> Result<Option<ThreadId>> {
         self.read(move |c| corra_core::threads::follower(c, thread))
             .await

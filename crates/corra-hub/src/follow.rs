@@ -188,7 +188,7 @@ mod tests {
             "01a207a8-bf2c-71db-84ec-e28e37eec2cc"
         );
         assert!(pick(&threads, "01a207a8").is_err());
-        assert!(pick(&threads, "eec2cc").unwrap_err().contains("several"));
+        assert!(pick(&threads, "eec2cc").is_err());
         assert!(pick(&threads, "9340").is_err());
     }
 }

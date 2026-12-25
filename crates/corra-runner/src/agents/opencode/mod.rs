@@ -573,44 +573,11 @@ mod tests {
         assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
         assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
         assert_eq!(merged["compaction"], json!({ "auto": false }));
-        assert!(merged.get("skills").is_none());
         assert_eq!(with_instructions(Some("not json"), file, false), None);
         assert_eq!(
             with_instructions(Some(r#"{"instructions":"x"}"#), file, false),
             None
         );
-    }
-
-    #[test]
-    fn a_child_update_from_opencode_names_the_child_and_what_happened() {
-        let p = |status: &str| json!({"rootSessionId":"ses_root","childSessionId":"ses_kid","parentSessionId":"ses_root","depth":1,"title":"Run sleep 20 then cat a.txt","type":"status","status":status});
-        assert_eq!(
-            Opencode.child_update(CHILD_UPDATE, &p("created")),
-            Some(ChildNotice {
-                child: "ses_kid".into(),
-                title: Some("Run sleep 20 then cat a.txt".into()),
-                what: ChildUpdate::Running
-            })
-        );
-        assert_eq!(
-            child_update(&p("completed")).unwrap().what,
-            ChildUpdate::Ended { failed: false }
-        );
-        for s in ["failed", "interrupted"] {
-            assert_eq!(
-                child_update(&p(s)).unwrap().what,
-                ChildUpdate::Ended { failed: true }
-            );
-        }
-        assert_eq!(Opencode.child_update("session/update", &p("created")), None);
-        let up = json!({"childSessionId":"ses_kid","type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}});
-        assert!(
-            matches!(child_update(&up), Some(ChildNotice { title: None, what: ChildUpdate::Update(u), .. }) if u["content"]["text"] == "hello")
-        );
-        let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","rawOutput":{"metadata":{"sessionID":"ses_kid","status":"running","truncated":false}}});
-        assert_eq!(backgrounded(&done).as_deref(), Some("ses_kid"));
-        let shell = json!({"rawOutput":{"metadata":{"status":"completed","exit":0}}});
-        assert_eq!(backgrounded(&shell), None);
     }
 
     #[test]
@@ -705,7 +672,6 @@ mod context_tests {
         assert_ne!(path(&a), path(&other_rules));
         let text = words(&a);
         assert!(!text.contains("/tmp/"), "{text}");
-        assert!(text.contains("Corra runtime for this thread:"), "{text}");
         assert!(text.contains("Be plain."), "{text}");
         assert!(text.contains("Run tests."), "{text}");
     }

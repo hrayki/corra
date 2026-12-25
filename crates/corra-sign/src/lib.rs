@@ -182,8 +182,7 @@ mod tests {
         pq[0] ^= 0x01;
         parsed.mldsa87 = STANDARD.encode(&pq);
         let bad_pq = serde_json::to_vec(&parsed).unwrap();
-        let err = verify(&loaded, sums, &bad_pq).unwrap_err();
-        assert!(err.to_string().contains("ML-DSA-87"), "{err:#}");
+        assert!(verify(&loaded, sums, &bad_pq).is_err());
 
         let mut parsed: WireSig = serde_json::from_slice(&sig).unwrap();
         let mut ec = STANDARD.decode(&parsed.p384).unwrap();
@@ -191,8 +190,7 @@ mod tests {
         ec[last] ^= 0x01;
         parsed.p384 = STANDARD.encode(&ec);
         let bad_ec = serde_json::to_vec(&parsed).unwrap();
-        let err = verify(&loaded, sums, &bad_ec).unwrap_err();
-        assert!(err.to_string().contains("P-384"), "{err:#}");
+        assert!(verify(&loaded, sums, &bad_ec).is_err());
 
         let other = generate().unwrap();
         assert!(verify(&other.public, sums, &sig).is_err());

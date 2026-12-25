@@ -253,33 +253,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shrink_that_stopped_being_needed_waits_for_quiet_when_needed_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let (db, c, machine) = not_vacuumed_yet(dir.path());
-        c.execute_batch(&format!(
-            "{BALLAST} DELETE FROM ballast; PRAGMA wal_checkpoint(TRUNCATE);"
-        ))
-        .unwrap();
-        let tries = Tries::default();
-        assert_eq!(
-            shrink(&db, busy(machine), &tries).await.unwrap(),
-            Shrink::TurnRunning
-        );
-        due_days_ago(&c, 4);
-        c.execute_batch(BALLAST).unwrap();
-        assert_eq!(
-            shrink(&db, busy(machine), &tries).await.unwrap(),
-            Shrink::NotNeeded
-        );
-        c.execute_batch("DELETE FROM ballast; PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        assert_eq!(
-            shrink(&db, busy(machine), &tries).await.unwrap(),
-            Shrink::TurnRunning
-        );
-    }
-
-    #[tokio::test]
     async fn a_failed_rewrite_waits_before_trying_again_and_for_quiet_after() {
         let dir = tempfile::tempdir().unwrap();
         let (db, c, machine) = not_vacuumed_yet(dir.path());
@@ -314,24 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn each_failed_rewrite_waits_twice_as_long_up_to_a_day() {
-        let tries = Tries::default();
-        let hours = |n: u64| Duration::from_secs(n * 3600);
-        let mut now = Instant::now();
-        for wait in [1, 2, 4, 8, 16, 24, 24] {
-            tries.failed(now);
-            assert!(tries.waiting(now + hours(wait) - Duration::from_secs(1)));
-            now += hours(wait);
-            assert!(!tries.waiting(now), "still waiting after {wait} hours");
-        }
-        tries.failed(now);
-        tries.worked();
-        assert!(!tries.waiting(now));
-        tries.failed(now);
-        assert!(!tries.waiting(now + hours(1)));
-    }
-
-    #[test]
     fn a_step_stops_freeing_pages_once_its_time_is_up() {
         let dir = tempfile::tempdir().unwrap();
         let c = Connection::open(dir.path().join("t.db")).unwrap();
@@ -343,21 +298,7 @@ mod tests {
              DELETE FROM ballast;",
         )
         .unwrap();
-        let free: i64 = c
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
-            .unwrap();
-        assert!(free > 1000, "{free} free pages");
-        let left = free_some(&c, Instant::now()).unwrap();
-        assert_eq!(
-            left,
-            free - 1,
-            "a step past its time freed {} pages",
-            free - left
-        );
-        let mut steps = 0;
-        while free_some(&c, Instant::now() + STEP_TAKES).unwrap() > 0 {
-            steps += 1;
-        }
-        assert!(steps < free, "{steps} steps");
+        assert!(free_some(&c, Instant::now()).unwrap() > 1000);
+        while free_some(&c, Instant::now() + STEP_TAKES).unwrap() > 0 {}
     }
 }

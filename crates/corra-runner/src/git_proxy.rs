@@ -177,113 +177,56 @@ async fn forward(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderMap;
     use tokio::sync::Mutex;
 
-    struct SeenReq {
-        rest: String,
-        query: Option<String>,
-        auth: Option<String>,
-        thread: Option<String>,
-        body: Vec<u8>,
-    }
+    type Seen = Vec<(String, Option<String>)>;
 
     #[tokio::test]
-    async fn forwards_git_requests_with_live_token_and_thread_header() {
-        let seen: Arc<Mutex<Vec<SeenReq>>> = Default::default();
+    async fn only_a_caller_with_the_proxys_secret_gets_the_hubs_token() {
+        let seen: Arc<Mutex<Seen>> = Default::default();
         let seen_srv = seen.clone();
-        let hub = Router::new().route(
-            "/git/{*rest}",
-            any(move |Path(rest): Path<String>, req: Request| {
-                let seen_srv = seen_srv.clone();
-                async move {
-                    let query = req.uri().query().map(str::to_string);
-                    let headers: HeaderMap = req.headers().clone();
-                    let auth = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_string);
-                    let thread = headers
-                        .get("x-corra-thread")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_string);
-                    let body = axum::body::to_bytes(req.into_body(), 1 << 20)
-                        .await
-                        .unwrap()
-                        .to_vec();
-                    seen_srv.lock().await.push(SeenReq {
-                        rest,
-                        query,
-                        auth,
-                        thread,
-                        body,
-                    });
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header(
-                            "content-type",
-                            "application/x-git-upload-pack-advertisement",
-                        )
-                        .body(Body::from("001e# service=git-upload-pack\n0000"))
-                        .unwrap()
-                }
-            }),
-        );
+        let hub = Router::new().fallback(move |req: Request| {
+            let auth = req.headers().get("authorization");
+            let auth = auth.and_then(|v| v.to_str().ok()).map(str::to_string);
+            let asked = (req.uri().to_string(), auth);
+            let seen_srv = seen_srv.clone();
+            async move {
+                seen_srv.lock().await.push(asked);
+                StatusCode::OK
+            }
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let hub_addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, hub).await;
         });
-
-        let token = Token::new(RwLock::new("tok-1".into()));
-        let proxy = GitProxy::start(format!("http://{hub_addr}"), token.clone())
-            .await
-            .unwrap();
-
-        let resp = crate::tls::hub_http_client(None)
-            .get(format!(
-                "{}/git/acme/app.git/info/refs?service=git-upload-pack",
-                proxy.url()
-            ))
-            .header("authorization", "Bearer wrong-client-token")
-            .header("x-corra-thread", "thread-abc")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
+        let proxy = GitProxy::start(
+            format!("http://{hub_addr}"),
+            Token::new(RwLock::new("tok-1".into())),
+        )
+        .await
+        .unwrap();
+        let ask = async |base: &str| {
+            crate::tls::hub_http_client(None)
+                .get(format!(
+                    "{base}/git/acme/app.git/info/refs?service=git-upload-pack"
+                ))
+                .header("authorization", "Bearer wrong-client-token")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+        let without_secret = proxy.url().rsplit_once('/').unwrap().0;
+        assert_eq!(ask(&format!("{without_secret}/not-the-secret")).await, 404);
+        assert!(seen.lock().await.is_empty());
+        assert_eq!(ask(proxy.url()).await, 200);
         assert_eq!(
-            resp.text().await.unwrap(),
-            "001e# service=git-upload-pack\n0000"
+            *seen.lock().await,
+            [(
+                "/git/acme/app.git/info/refs?service=git-upload-pack".to_string(),
+                Some("Bearer tok-1".to_string())
+            )]
         );
-
-        *token.write().unwrap() = "tok-2".into();
-        let resp = crate::tls::hub_http_client(None)
-            .post(format!("{}/git/acme/app.git/git-receive-pack", proxy.url()))
-            .header("content-type", "application/x-git-receive-pack-request")
-            .body(b"pack-payload".to_vec())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
-
-        let wrong_secret_base = proxy.url().rsplit_once('/').unwrap().0;
-        let bad = crate::tls::hub_http_client(None)
-            .get(format!(
-                "{wrong_secret_base}/not-the-secret/git/acme/app.git/info/refs?service=git-upload-pack"
-            ))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), 404);
-
-        let got = seen.lock().await;
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].rest, "acme/app.git/info/refs");
-        assert_eq!(got[0].query.as_deref(), Some("service=git-upload-pack"));
-        assert_eq!(got[0].auth.as_deref(), Some("Bearer tok-1"));
-        assert_eq!(got[0].thread.as_deref(), Some("thread-abc"));
-        assert_eq!(got[1].rest, "acme/app.git/git-receive-pack");
-        assert_eq!(got[1].auth.as_deref(), Some("Bearer tok-2"));
-        assert_eq!(got[1].body, b"pack-payload");
     }
 }

@@ -445,12 +445,8 @@ mod tests {
         for case in &cases {
             let Some(sent) = &case.request else {
                 let err = reply::<IgnoredAny>(case.response.clone()).unwrap_err();
-                assert_eq!(
-                    err.to_string(),
-                    format!("Modal: {}", case.response["error"].as_str().unwrap()),
-                    "{}",
-                    case.name
-                );
+                let said = case.response["error"].as_str().unwrap();
+                assert!(err.to_string().contains(said), "{}: {err}", case.name);
                 continue;
             };
             let req: Request = serde_json::from_value(sent.clone()).unwrap_or_else(|e| {

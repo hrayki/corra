@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use corra_hub::hub::{NewProject, Outbound};
+use corra_hub::hub::{HubRef, NewProject, Outbound};
 use corra_proto::app::HubToApp;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
@@ -9,8 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn messages_sent_one_after_another_queue_in_that_order() {
+async fn serve() -> (tempfile::TempDir, HubRef, String) {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
@@ -23,7 +22,7 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
     let hub = built.state.hub.clone();
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let url = format!("ws://{}/app", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -32,6 +31,12 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
         .await
         .unwrap()
     });
+    (dir, hub, url)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_sent_one_after_another_queue_in_that_order() {
+    let (_dir, hub, url) = serve().await;
     let project = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -64,9 +69,7 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/app"))
-        .await
-        .unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let sent: Vec<String> = (0..40).map(|n| format!("message {n}")).collect();
     for (id, text) in sent.iter().enumerate() {
         let call = json!({
@@ -114,27 +117,7 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_someone_types_in_a_terminal_arrives_in_the_order_they_typed_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: "http://127.0.0.1:1".into(),
-        dev_no_auth: true,
-        storage: None,
-    })
-    .await
-    .unwrap();
-    let hub = built.state.hub.clone();
-    let app = corra_hub::finish(built.router);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap()
-    });
+    let (_dir, hub, url) = serve().await;
     let (project, machine, mut runner) = super::titles::setup(&hub).await;
     let new = corra_hub::hub::NewThread {
         machine: Some(machine),
@@ -142,7 +125,6 @@ async fn what_someone_types_in_a_terminal_arrives_in_the_order_they_typed_it() {
     };
     let thread = hub.create_thread(new, vec![]).await.unwrap().id;
 
-    let url = format!("ws://{addr}/app");
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let typed: Vec<String> = (0..300).map(|i| i.to_string()).collect();
     for (id, data) in typed.iter().enumerate() {

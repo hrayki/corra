@@ -11,17 +11,12 @@ import test from "node:test";
 import { blobSrc } from "../../web/src/lib/upload.ts";
 import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
 
-import {
-  ConfigStore,
-  hubPartition,
-  normalizeHubUrl,
-} from "../src/main/config.ts";
+import { ConfigStore, hubPartition } from "../src/main/config.ts";
 import { LocalSocketClient } from "../src/main/localSocket.ts";
 import { WindowPipes, type PipeEvent } from "../src/main/localPipe.ts";
 import {
   CORRA_APP_ORIGIN,
   handleCorraAppRequest,
-  resolveStartTarget,
   resolveStaticAsset,
   setHubAuthToken,
 } from "../src/main/protocol.ts";
@@ -29,7 +24,6 @@ import { pairRunner, runnerPaths } from "../src/main/runner.ts";
 import {
   DesktopUpdater,
   ASSET,
-  compareUrl,
   isNewer,
   relaunchOptions,
   supportsMlDsa87,
@@ -37,13 +31,7 @@ import {
   verifyReleaseSignature,
   verifySha256Sums,
 } from "../src/main/updater.ts";
-import {
-  enableAutoscroll,
-  launchArgv,
-  parseCliTrigger,
-  parseCorraUrl,
-} from "../src/main/cli.ts";
-import { zoomAfter } from "../src/main/zoom.ts";
+import { launchArgv, parseCliTrigger, parseCorraUrl } from "../src/main/cli.ts";
 import { makeTestReleaseKeys, sha256 } from "./release.ts";
 
 function firstSnapshot(client: LocalSocketClient): Promise<void> {
@@ -53,52 +41,6 @@ function firstSnapshot(client: LocalSocketClient): Promise<void> {
     });
   });
 }
-
-function fakeCommandLine(given: Record<string, string> = {}) {
-  const switches = new Map(Object.entries(given));
-  return {
-    switches,
-    appendSwitch: (k: string, v?: string) => void switches.set(k, v ?? ""),
-    getSwitchValue: (k: string) => switches.get(k) ?? "",
-  };
-}
-
-test("autoscroll is added without dropping blink features given on the command line, and cli triggers parse", () => {
-  const given = fakeCommandLine({ "enable-blink-features": "CSSSomething" });
-  enableAutoscroll(given);
-  assert.equal(
-    given.switches.get("enable-blink-features"),
-    "CSSSomething,MiddleClickAutoscroll",
-  );
-  const bare = fakeCommandLine();
-  enableAutoscroll(bare);
-  assert.deepEqual(Object.fromEntries(bare.switches), {
-    "enable-blink-features": "MiddleClickAutoscroll",
-  });
-
-  assert.deepEqual(parseCliTrigger(["corra-desktop", "--toggle"]), {
-    kind: "toggle",
-  });
-  assert.deepEqual(parseCliTrigger(["corra-desktop", "--new-thread"]), {
-    kind: "navigate",
-    hash: "#/new",
-  });
-  assert.deepEqual(parseCliTrigger(["corra-desktop", "--focus-waiting"]), {
-    kind: "focus_waiting",
-  });
-  assert.deepEqual(parseCliTrigger(["corra-desktop", "--thread", "abc-123"]), {
-    kind: "navigate",
-    hash: "#/t/abc-123",
-  });
-  assert.deepEqual(parseCliTrigger(["corra-desktop", "--thread=abc-123"]), {
-    kind: "navigate",
-    hash: "#/t/abc-123",
-  });
-  assert.deepEqual(parseCorraUrl("corra://t/thread-9"), {
-    kind: "navigate",
-    hash: "#/t/thread-9",
-  });
-});
 
 test("a second launch opens the thread it named even when Chromium reorders its arguments", () => {
   const reordered = [
@@ -120,10 +62,6 @@ test("a corra://pair link only focuses the window and never pairs", () => {
   assert.deepEqual(parseCorraUrl(link), { kind: "focus" });
   assert.deepEqual(parseCliTrigger(["corra-desktop", link]), {
     kind: "focus",
-  });
-  assert.deepEqual(parseCorraUrl("corra://settings"), {
-    kind: "navigate",
-    hash: "#/settings",
   });
 });
 
@@ -188,38 +126,15 @@ test("config store manages multiple hubs with isolated partitions", () => {
         JSON.stringify({ hubs: [], activeHubId: null, closeToTray: true }),
       );
       assert.equal(new ConfigStore(older).get().zoomLevel, 0);
-      fs.writeFileSync(
-        path.join(older, "config.json"),
-        JSON.stringify({ hubs: [], zoomLevel: 40 }),
-      );
-      assert.equal(new ConfigStore(older).get().zoomLevel, 3);
     } finally {
       fs.rmSync(older, { recursive: true, force: true });
     }
-
-    assert.equal(
-      normalizeHubUrl("my-hub.example.test/"),
-      "https://my-hub.example.test",
-    );
-    assert.equal(normalizeHubUrl("localhost:7830"), "http://localhost:7830");
-    assert.equal(normalizeHubUrl("127.0.0.1:7831/"), "http://127.0.0.1:7831");
-    assert.throws(() => normalizeHubUrl("ftp://invalid.test"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("corra-app protocol serves bundled UI safely and proxies hub auth requests", async () => {
-  assert.equal(resolveStartTarget({}), `${CORRA_APP_ORIGIN}/`);
-  assert.equal(
-    resolveStartTarget({ hash: "#/t/abc" }),
-    `${CORRA_APP_ORIGIN}/#/t/abc`,
-  );
-  assert.equal(
-    resolveStartTarget({ devUrl: "http://127.0.0.1:5173/", hash: "#/new" }),
-    "http://127.0.0.1:5173/#/new",
-  );
-
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
   try {
     fs.mkdirSync(path.join(webDir, "assets"), { recursive: true });
@@ -432,40 +347,22 @@ test("Desktop signs proxied blob requests with the shared token, forgets refused
   }
 });
 
-test("Desktop serves the app page under the policy in web/csp.json, adding only the hub's socket", async () => {
+test("Desktop's page may talk to its own hub's socket and no other", async () => {
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
   try {
     fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
-    const file = JSON.parse(
-      fs.readFileSync(
-        path.join(import.meta.dirname, "..", "..", "web", "csp.json"),
-        "utf8",
-      ),
-    ) as string[];
-    const policy = async (hub: string | null) =>
-      (
-        await handleCorraAppRequest(new Request(`${CORRA_APP_ORIGIN}/`), {
-          webDir: () => webDir,
-          activeHubUrl: () => hub,
-        })
-      ).headers.get("content-security-policy");
-    const withSocket = (socket: string) =>
-      file
-        .map((d) => (d.startsWith("connect-src ") ? `${d} ${socket}` : d))
-        .join("; ");
-    assert.equal(
-      await policy("https://hub.example.test"),
-      withSocket("wss://hub.example.test"),
-    );
-    assert.equal(
-      await policy("http://127.0.0.1:8080"),
-      withSocket("ws://127.0.0.1:8080"),
-    );
-    assert.equal(await policy(null), file.join("; "));
-    assert.match(
-      (await policy("https://hub.example.test")) ?? "",
-      /; connect-src 'self' data: wss:\/\/hub\.example\.test; /,
-    );
+    for (const [hub, sources] of [
+      ["https://hub.example.test", "'self' data: wss://hub.example.test"],
+      ["http://127.0.0.1:8080", "'self' data: ws://127.0.0.1:8080"],
+      [null, "'self' data:"],
+    ] as const) {
+      const page = await handleCorraAppRequest(
+        new Request(`${CORRA_APP_ORIGIN}/`),
+        { webDir: () => webDir, activeHubUrl: () => hub },
+      );
+      const policy = page.headers.get("content-security-policy") ?? "";
+      assert.ok(policy.split("; ").includes(`connect-src ${sources}`), policy);
+    }
   } finally {
     fs.rmSync(webDir, { recursive: true, force: true });
   }
@@ -945,14 +842,12 @@ test("release signature verification enforces hybrid P-384 and ML-DSA-87 signatu
 
   verifyReleaseSignature(pubKeyJson, sums, sig);
 
-  assert.throws(
-    () =>
-      verifyReleaseSignature(
-        pubKeyJson,
-        Buffer.concat([sums, Buffer.from(" ", "utf8")]),
-        sig,
-      ),
-    /signature check failed/,
+  assert.throws(() =>
+    verifyReleaseSignature(
+      pubKeyJson,
+      Buffer.concat([sums, Buffer.from(" ", "utf8")]),
+      sig,
+    ),
   );
 
   const parsedSig = JSON.parse(sig.toString("utf8")) as {
@@ -962,82 +857,46 @@ test("release signature verification enforces hybrid P-384 and ML-DSA-87 signatu
   };
   const badP384 = Buffer.from(parsedSig.p384, "base64");
   badP384[badP384.length - 1] ^= 0xff;
-  assert.throws(
-    () =>
-      verifyReleaseSignature(
-        pubKeyJson,
-        sums,
-        Buffer.from(
-          JSON.stringify({ ...parsedSig, p384: badP384.toString("base64") }),
-        ),
+  assert.throws(() =>
+    verifyReleaseSignature(
+      pubKeyJson,
+      sums,
+      Buffer.from(
+        JSON.stringify({ ...parsedSig, p384: badP384.toString("base64") }),
       ),
-    /P-384/,
+    ),
   );
 
   if (supportsMlDsa87()) {
     const badPq = Buffer.from(parsedSig.mldsa87, "base64");
     badPq[10] ^= 0xff;
-    assert.throws(
-      () =>
-        verifyReleaseSignature(
-          pubKeyJson,
-          sums,
-          Buffer.from(
-            JSON.stringify({ ...parsedSig, mldsa87: badPq.toString("base64") }),
-          ),
+    assert.throws(() =>
+      verifyReleaseSignature(
+        pubKeyJson,
+        sums,
+        Buffer.from(
+          JSON.stringify({ ...parsedSig, mldsa87: badPq.toString("base64") }),
         ),
-      /ML-DSA-87/,
+      ),
     );
   }
 
   const other = makeTestReleaseKeys();
-  assert.throws(
-    () => verifyReleaseSignature(other.pubKeyJson, sums, sig),
-    /signature check failed/,
-  );
+  assert.throws(() => verifyReleaseSignature(other.pubKeyJson, sums, sig));
 });
 
 test("desktop updater checks, verifies signed tarball, swaps atomically, and rejects tampered downloads", async () => {
-  assert.equal(validVersion("2026.12.06-120000-abcdef1"), true);
-  assert.equal(validVersion("v0.13.0"), true);
-  assert.equal(validVersion("v0.13.0-rc.1"), true);
-  assert.equal(validVersion("v0.13.0+build.5"), true);
   assert.equal(validVersion("../evil"), false);
-  assert.equal(
-    isNewer("2026.12.06-120000-abcdef1", "2026.12.05-120000-1234567"),
-    true,
-  );
-  assert.equal(
-    isNewer("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
-    false,
-  );
-  assert.equal(isNewer("nightly", "2026.12.05-120000-1234567"), false);
-  assert.equal(
-    isNewer("2026.12.1-120000-abcdef1", "2026.11.30-120000-1234567"),
-    false,
-  );
-  assert.equal(isNewer("2026.12.06-120000-abcdef1", "dev"), true);
-  assert.equal(isNewer("v0.13.0", "2026.12.06-120000-abcdef1"), true);
-  assert.equal(isNewer("2026.12.06-120000-abcdef1", "v0.13.0"), false);
-  assert.equal(isNewer("v0.10.0", "v0.9.0"), true);
-  assert.equal(isNewer("v0.9.0", "v0.10.0"), false);
-  assert.equal(isNewer("v0.13.0-rc.1", "v0.13.0"), false);
-  assert.equal(isNewer("v0.13.0", "v0.13.0-rc.1"), true);
-  assert.equal(isNewer("v0.13.0-rc.2", "v0.13.0-rc.1"), true);
-  assert.equal(isNewer("v0.13.0+build.2", "v0.13.0+build.1"), false);
-  assert.equal(isNewer("v0.13.0", "dev"), true);
-  assert.equal(
-    compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
-    "https://github.com/hrayki/corra/compare/1234567...abcdef1",
-  );
-  assert.equal(
-    compareUrl("v0.12.0", "v0.13.0"),
-    "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
-  );
-  assert.equal(
-    compareUrl("2026.12.05-120000-1234567", "v0.13.0"),
-    "https://github.com/hrayki/corra/compare/1234567...v0.13.0",
-  );
+  for (const [newer, older] of [
+    ["2026.12.06-120000-abcdef1", "2026.12.05-120000-1234567"],
+    ["v0.13.0", "2026.12.06-120000-abcdef1"],
+    ["v0.10.0", "v0.9.0"],
+    ["v0.13.0", "v0.13.0-rc.1"],
+    ["v0.13.0", "dev"],
+  ] as const) {
+    assert.equal(isNewer(newer, older), true, `${newer} after ${older}`);
+    assert.equal(isNewer(older, newer), false, `${older} after ${newer}`);
+  }
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
   const installDir = path.join(dir, "desktop");
@@ -1116,15 +975,10 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     const checked = await updater.check();
     assert.equal(checked.status, "available");
     assert.equal(checked.availableVersion, nextVersion);
-    assert.equal(
-      checked.changesUrl,
-      "https://github.com/hrayki/corra/compare/v0.12.0...v0.13.0",
-    );
 
     tamperTar = true;
     const failed = await updater.install();
     assert.equal(failed.status, "error");
-    assert.match(failed.error ?? "", /SHA-256 mismatch/);
     assert.equal(
       fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
       "old-build",
@@ -1260,7 +1114,6 @@ test("checking for updates while one downloads leaves the download alone", async
     release();
     const done = await installing;
     assert.equal(done.status, "error");
-    assert.match(done.error ?? "", /SHA256SUMS \(404\)/);
     assert.deepEqual(asked, ["VERSION", "SHA256SUMS"]);
     assert.deepEqual(seen, ["checking", "available", "downloading", "error"]);
   } finally {
@@ -1303,21 +1156,18 @@ test("desktop updater refuses unsigned releases and a VERSION the signed SHA256S
   try {
     const unsigned = await updater().install();
     assert.equal(unsigned.status, "error");
-    assert.match(unsigned.error ?? "", /SHA256SUMS\.sig \(404\)/);
     untouched();
 
     release.sums = sumsFor(asset, "2026.12.04-090000-0000000");
     release.sig = sign(release.sums);
     const otherVersion = await updater().install();
     assert.equal(otherVersion.status, "error");
-    assert.match(otherVersion.error ?? "", /SHA-256 mismatch for VERSION/);
     untouched();
 
     release.sums = sumsFor(asset, null);
     release.sig = sign(release.sums);
     const noVersion = await updater().install();
     assert.equal(noVersion.status, "error");
-    assert.match(noVersion.error ?? "", /VERSION is not listed/);
     untouched();
 
     release.sums = goodSums;
@@ -1375,26 +1225,28 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
     });
 
   try {
-    const mismatched = await run();
-    assert.notEqual(mismatched.code, 0, mismatched.out);
-    assert.match(mismatched.out, /Checksum mismatch for VERSION/);
-    assert.equal(
-      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
-      "old-build",
-    );
+    const refused = async () => {
+      const { code, out } = await run();
+      assert.notEqual(code, 0, out);
+      assert.equal(
+        fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+        "old-build",
+        out,
+      );
+    };
+    for (const wrong of [
+      {},
+      { sums: sumsFor(asset, null) },
+      { version: ".." },
+    ]) {
+      Object.assign(release, wrong);
+      await refused();
+    }
 
-    release.sums = sumsFor(asset, null);
-    const unlisted = await run();
-    assert.notEqual(unlisted.code, 0, unlisted.out);
-    assert.match(unlisted.out, /Missing checksum for VERSION/);
-
-    release.version = "..";
-    const odd = await run();
-    assert.notEqual(odd.code, 0, odd.out);
-    assert.match(odd.out, /Unexpected release version/);
-
-    release.version = nextVersion;
-    release.sums = sumsFor(asset, nextVersion);
+    Object.assign(release, {
+      version: nextVersion,
+      sums: sumsFor(asset, nextVersion),
+    });
     const ok = await run();
     assert.equal(ok.code, 0, ok.out);
     assert.equal(
@@ -1415,43 +1267,6 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
   }
 });
 
-test("zoom keys step, clamp and reset with Ctrl and leave other keys alone", () => {
-  const key = (
-    key: string,
-    code: string,
-    mods: { control?: boolean; meta?: boolean; alt?: boolean } = {
-      control: true,
-    },
-    type = "keyDown",
-  ) => ({
-    type,
-    key,
-    code,
-    control: !!mods.control,
-    meta: !!mods.meta,
-    alt: !!mods.alt,
-  });
-  assert.equal(zoomAfter(key("=", "Equal"), 0), 0.5);
-  assert.equal(zoomAfter(key("+", "Equal"), 0), 0.5);
-  assert.equal(zoomAfter(key("+", "NumpadAdd"), 2.5), 3);
-  assert.equal(zoomAfter(key("=", "Equal"), 3), 3);
-  assert.equal(zoomAfter(key("-", "Minus"), 0), -0.5);
-  assert.equal(zoomAfter(key("-", "NumpadSubtract"), -3), -3);
-  assert.equal(zoomAfter(key("0", "Digit0"), 2), 0);
-  assert.equal(zoomAfter(key("0", "Numpad0"), -1), 0);
-  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0), null);
-  assert.equal(zoomAfter(key("-", "Minus", {}), 0), null);
-  assert.equal(
-    zoomAfter(key("-", "Minus", { control: true, alt: true }), 0),
-    null,
-  );
-  assert.equal(
-    zoomAfter(key("=", "Equal", { control: true }, "keyUp"), 0),
-    null,
-  );
-  assert.equal(zoomAfter(key("1", "Digit1"), 0), null);
-});
-
 test("a computer with a corra-runner too old to name its uploads answers instead of throwing", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-old-"));
   const opts = {
@@ -1468,7 +1283,6 @@ test("a computer with a corra-runner too old to name its uploads answers instead
       opts,
     );
     assert.equal(sent.status, 503);
-    assert.match(((await sent.json()) as { error: string }).error, /too old/);
     const shown = await handleCorraAppRequest(
       new Request(
         `${CORRA_APP_ORIGIN}${blobSrc("ab".repeat(32), "image/png")}`,

@@ -26,10 +26,6 @@ class Guard(unittest.TestCase):
         path.write_text(source)
         return path
 
-    def rust(self, source, name="crates/a/src/lib.rs"):
-        found = guard.scan_rust([self.write(name, source)])
-        return {rule: sorted(files[name]) for rule, files in found.items() if files[name]}
-
     def waits(self, source, **others):
         name = "crates/a/tests/all/one.rs"
         paths = [self.write(name, source)]
@@ -42,20 +38,7 @@ class Guard(unittest.TestCase):
         ratchets = {"comment": {"crates/a.rs": allowed}}
         guard.RATCHETS.write_text(json.dumps(ratchets))
         guard.hold(found, ratchets, failures, set(), {"rust"}, {}, tighten)
-        return "\n".join(failures), json.loads(guard.RATCHETS.read_text())
-
-    def test_every_way_to_write_a_doc_test_is_refused(self):
-        for source in (
-            '#[doc = "```\\nassert!(false);\\n```"]\npub fn a() {}',
-            '#[cfg_attr(all(), doc = "```\\nassert!(false);\\n```")]\npub fn a() {}',
-            '#![doc = include_str!("../README.md")]',
-        ):
-            self.assertEqual(self.rust(source), {"doc-attribute": [1]}, source)
-        for source in ("/// ```\npub fn a() {}", "/** ``` */\npub fn a() {}", "//! ```"):
-            self.assertEqual(self.rust(source), {"comment": [1]}, source)
-
-    def test_other_attributes_and_names_are_not_taken_for_docs(self):
-        self.assertEqual(self.rust('#[serde(rename = "doc")]\npub struct A;\npub fn b(doc: u8) -> u8 { let x = doc; x }'), {})
+        return failures, json.loads(guard.RATCHETS.read_text())
 
     def test_real_waits_are_counted_whatever_form_they_take(self):
         for source in (
@@ -66,10 +49,8 @@ class Guard(unittest.TestCase):
         ):
             self.assertEqual(self.waits(source), [1], source)
 
-    def test_a_long_timeout_that_only_stops_a_hang_is_not_a_wait(self):
+    def test_waits_under_a_stopped_clock_and_long_hang_stops_are_not_counted(self):
         self.assertEqual(self.waits("async fn t() { timeout(Duration::from_secs(5), rx.recv()).await.unwrap(); }"), [])
-
-    def test_waits_under_a_stopped_clock_are_not_counted(self):
         slept = "tokio::time::sleep(Duration::from_millis(5)).await;"
         self.assertEqual(self.waits("#[tokio::test(start_paused = true)]\nasync fn t() { " + slept + " }"), [])
         source = f"async fn t() {{\n{slept}\ntokio::time::pause();\n{slept}\ntokio::time::resume();\n{slept}\n}}"
@@ -86,6 +67,15 @@ class Guard(unittest.TestCase):
         told = "async fn quiet(wait: Duration) { timeout(wait, rx.recv()).await; }\n"
         self.assertEqual(self.waits(told + "async fn t() { quiet(Duration::from_millis(300)).await; }"), [2])
 
+    def test_a_comparison_with_our_own_sentence_is_found_and_one_with_a_vendors_is_not(self):
+        self.write("crates/a/src/lib.rs", 'fn f() { bail!("the machine was removed from Corra"); }\n')
+        self.write(
+            "crates/a/tests/all.rs",
+            'fn t() {\n    assert!(e.contains("machine was removed"));\n    assert_eq!(e, "Overloaded, try again later");\n}\n',
+        )
+        files = [self.root / "crates/a/src/lib.rs", self.root / "crates/a/tests/all.rs"]
+        self.assertEqual(guard.scan_rust(files)["own-words"], {"crates/a/tests/all.rs": [2]})
+
     def test_timers_in_typescript_tests_are_counted_and_mocked_ones_are_not(self):
         source = "mock.timers.enable({ apis: ['setTimeout'] })\nawait new Promise((r) => setTimeout(r, 20))\n"
         self.write("web/tests/a.test.ts", source)
@@ -94,13 +84,13 @@ class Guard(unittest.TestCase):
         self.assertEqual(found["test-sleep"]["web/tests/a.test.ts"], [2])
 
     def test_a_count_may_not_go_over_its_allowance(self):
-        self.assertIn("crates/a.rs has 3", self.held(3, 2)[0])
-        self.assertEqual(self.held(1, 2)[0], "")
+        self.assertEqual(len(self.held(3, 2)[0]), 1)
+        self.assertEqual(self.held(1, 2)[0], [])
 
     def test_tighten_lowers_an_allowance_and_never_raises_one(self):
-        self.assertEqual(self.held(1, 2, tighten=True), ("", {"comment": {"crates/a.rs": 1}}))
+        self.assertEqual(self.held(1, 2, tighten=True), ([], {"comment": {"crates/a.rs": 1}}))
         failures, kept = self.held(3, 2, tighten=True)
-        self.assertIn("scripts/ratchets.json is unchanged", failures)
+        self.assertTrue(failures)
         self.assertEqual(kept, {"comment": {"crates/a.rs": 2}})
 
 

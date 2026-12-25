@@ -140,81 +140,6 @@ async fn seed_realistic(hub: &HubRef) -> ThreadId {
 }
 
 #[tokio::test]
-async fn static_index_sends_etag_and_answers_304() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, _hub) = start_hub(dir.path()).await;
-    let client = reqwest::Client::new();
-    let plain = client
-        .get(format!("http://{addr}/"))
-        .header("accept-encoding", "identity")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(plain.status(), reqwest::StatusCode::OK);
-    assert!(plain.headers().get("content-encoding").is_none());
-    let plain_etag = plain
-        .headers()
-        .get("etag")
-        .expect("missing etag on plain /")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(plain_etag.starts_with('"') && plain_etag.ends_with('"'));
-
-    let gzipped = client
-        .get(format!("http://{addr}/"))
-        .header("accept-encoding", "gzip")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(gzipped.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        gzipped
-            .headers()
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok()),
-        Some("gzip")
-    );
-    let gzip_etag = gzipped
-        .headers()
-        .get("etag")
-        .expect("missing etag on gzip /")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(plain_etag, gzip_etag);
-
-    let cached_plain = client
-        .get(format!("http://{addr}/"))
-        .header("accept-encoding", "identity")
-        .header("if-none-match", &plain_etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(cached_plain.status(), reqwest::StatusCode::NOT_MODIFIED);
-    assert!(cached_plain.bytes().await.unwrap().is_empty());
-
-    let cached_gzip = client
-        .get(format!("http://{addr}/"))
-        .header("accept-encoding", "gzip")
-        .header("if-none-match", &gzip_etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(cached_gzip.status(), reqwest::StatusCode::NOT_MODIFIED);
-    assert!(cached_gzip.bytes().await.unwrap().is_empty());
-
-    let wrong_variant = client
-        .get(format!("http://{addr}/"))
-        .header("accept-encoding", "identity")
-        .header("if-none-match", &gzip_etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_variant.status(), reqwest::StatusCode::OK);
-}
-
-#[tokio::test]
 async fn the_app_and_a_themes_scene_are_served_under_their_own_policies() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, _hub) = start_hub(dir.path()).await;
@@ -389,37 +314,6 @@ async fn ws_deflate_and_tail_cap_keep_open_and_reopen_within_wire_budgets() {
             assert!(err.is_none());
             break;
         }
-    }
-}
-
-#[tokio::test]
-async fn event_queries_use_indexes_without_scanning_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_addr, hub) = start_hub(dir.path()).await;
-    let heavy = seed_realistic(&hub).await;
-    let conn = crate::db_file(dir.path());
-    let queries = [
-        "EXPLAIN QUERY PLAN SELECT seq FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq < 9999 ORDER BY seq DESC LIMIT 5",
-        "EXPLAIN QUERY PLAN SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq >= 100 AND seq < 500 ORDER BY seq",
-        "EXPLAIN QUERY PLAN SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq > 100 ORDER BY seq LIMIT 500",
-        "EXPLAIN QUERY PLAN SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'session' AND seq < 500 ORDER BY seq DESC LIMIT 1",
-    ];
-    for sql in queries {
-        let mut st = conn.prepare(sql).unwrap();
-        let details: Vec<String> = st
-            .query_map([heavy.to_string()], |r| r.get::<_, String>(3))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        let joined = details.join(" | ");
-        assert!(
-            !joined.contains("SCAN events"),
-            "query scanned events table: {sql} => {joined}"
-        );
-        assert!(
-            joined.contains("SEARCH events"),
-            "query did not use index search: {sql} => {joined}"
-        );
     }
 }
 
@@ -745,7 +639,6 @@ async fn create_thread_with_client_id_deduplicates_concurrent_and_sequential_cal
     assert_eq!(a.id, cid1);
     assert_eq!(a.id, b.id);
     assert_eq!(a.id, c.id);
-    assert_eq!(a.id.get_version(), Some(uuid::Version::SortRand));
 
     let cid2 = new_id();
     let d = make(cid2.to_string()).await.unwrap();

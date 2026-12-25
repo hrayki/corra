@@ -445,70 +445,21 @@ async fn fast_exiting_terminal_flushes_all_output_and_cleans_up_its_entry() {
     );
 }
 
-#[tokio::test]
-async fn git_sends_both_scoped_auth_header_and_thread_header_from_env() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let hub_url = format!("http://{addr}");
-
-    let captured = tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 8192];
-        let mut req = Vec::new();
-        loop {
-            let n = sock.read(&mut buf).await.unwrap();
-            if n == 0 {
-                break;
-            }
-            req.extend_from_slice(&buf[..n]);
-            if req.windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
-            }
-        }
-        let _ = sock
-            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await;
-        String::from_utf8_lossy(&req).to_string()
-    });
-
-    let repo_dir = dir.path().join("r");
-    let status = tokio::process::Command::new("git")
-        .arg("init")
-        .arg("-q")
-        .arg(&repo_dir)
-        .status()
+async fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
         .await
         .unwrap();
-    assert!(status.success());
-    let repos = vec![Repo {
-        name: "r".into(),
-        github: Some("acme/app".into()),
-    }];
-    corra_runner::git::ensure_repos(dir.path(), &hub_url, "cg_scoped_tok", &repos).await;
-
-    let tid = new_id();
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(&repo_dir)
-        .arg("ls-remote")
-        .arg(format!("{hub_url}/git/acme/app.git"));
-    corra_runner::git::thread_header_env(&mut cmd, &hub_url, tid);
-    let _ = cmd.output().await.unwrap();
-
-    let raw_req = tokio::time::timeout(Duration::from_secs(5), captured)
-        .await
-        .expect("git never connected")
-        .unwrap();
-    let lower = raw_req.to_ascii_lowercase();
     assert!(
-        lower.contains("authorization: bearer cg_scoped_tok"),
-        "missing scoped git auth header: {raw_req}"
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(
-        lower.contains(&format!("x-corra-thread: {tid}")),
-        "missing x-corra-thread header: {raw_req}"
-    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 #[tokio::test]
@@ -520,86 +471,15 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("bare.git");
     let seed = dir.path().join("seed");
-    assert!(
-        tokio::process::Command::new("git")
-            .args(["init", "--bare", "-q"])
-            .arg(&bare)
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    assert!(
-        tokio::process::Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .arg(&seed)
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    tokio::fs::write(seed.join("hello.txt"), "hi\n")
-        .await
-        .unwrap();
-    assert!(
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&seed)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "add",
-                "hello.txt",
-            ])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    assert!(
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&seed)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "-m",
-                "init",
-            ])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    assert!(
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&seed)
-            .arg("push")
-            .arg("-q")
-            .arg(&bare)
-            .arg("HEAD:refs/heads/main")
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    assert!(
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&bare)
-            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&seed).unwrap();
+    git_in(&bare, &["init", "--bare", "-q", "-b", "main"]).await;
+    git_in(&seed, &["init", "-q", "-b", "main"]).await;
+    std::fs::write(seed.join("hello.txt"), "hi\n").unwrap();
+    git_in(&seed, &["add", "hello.txt"]).await;
+    git_in(&seed, &["commit", "-q", "-m", "init"]).await;
+    let to = bare.to_str().unwrap();
+    git_in(&seed, &["push", "-q", to, "HEAD:refs/heads/main"]).await;
 
     #[derive(Debug)]
     struct SeenGit {
@@ -706,15 +586,8 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
     assert!(problems.is_empty(), "clone failed: {problems:?}");
 
     let cloned = work.join("app");
-    let origin = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(&cloned)
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .await
-        .unwrap();
     assert_eq!(
-        String::from_utf8_lossy(&origin.stdout).trim(),
+        git_in(&cloned, &["remote", "get-url", "origin"]).await,
         format!("{hub_url}/git/acme/app.git")
     );
     assert_eq!(
@@ -728,25 +601,7 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
     tokio::fs::write(cloned.join("hello.txt"), "updated\n")
         .await
         .unwrap();
-    assert!(
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&cloned)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-am",
-                "update",
-                "-q",
-            ])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
+    git_in(&cloned, &["commit", "-am", "update", "-q"]).await;
 
     let tid = new_id();
     let mut push = tokio::process::Command::new("git");
@@ -761,14 +616,7 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let refs = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(&bare)
-        .args(["rev-parse", "--verify", "refs/heads/feature"])
-        .output()
-        .await
-        .unwrap();
-    assert!(refs.status.success());
+    git_in(&bare, &["rev-parse", "--verify", "refs/heads/feature"]).await;
 
     let log = seen.lock().unwrap();
     assert!(
@@ -821,6 +669,12 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
     let file_path = folder.join("large.bin");
     tokio::fs::write(&file_path, &file_bytes).await.unwrap();
     tokio::fs::write(folder.join("nested/note.txt"), "hello zip\n")
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(folder.join(".git"))
+        .await
+        .unwrap();
+    tokio::fs::write(folder.join(".git/config"), "a token\n")
         .await
         .unwrap();
 
@@ -934,6 +788,7 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
             "import sys, zipfile\n",
             "with zipfile.ZipFile(sys.argv[1]) as z:\n",
             "    assert z.testzip() is None\n",
+            "    assert not [n for n in z.namelist() if '.git' in n]\n",
             "    assert z.read('nested/note.txt') == b'hello zip\\n'\n",
             "    assert len(z.read('large.bin')) == 5 * 1024 * 1024\n",
         ))
@@ -950,7 +805,7 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
 
 #[tokio::test]
 async fn stream_file_refuses_non_regular_files() {
-    let err = corra_runner::files::handle(
+    let sent = corra_runner::files::handle(
         RunnerRequest::StreamFile {
             transfer: "t-device".into(),
             path: "/dev/null".into(),
@@ -959,10 +814,8 @@ async fn stream_file_refuses_non_regular_files() {
         "tok",
         "tok",
     )
-    .await
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("regular file"), "{err}");
+    .await;
+    assert!(sent.is_err());
 }
 
 #[tokio::test]
@@ -1115,4 +968,71 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     );
 
     server.abort();
+}
+
+#[tokio::test]
+async fn git_sends_both_scoped_auth_header_and_thread_header_from_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hub_url = format!("http://{addr}");
+
+    let captured = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let mut req = Vec::new();
+        loop {
+            let n = sock.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            req.extend_from_slice(&buf[..n]);
+            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = sock
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        String::from_utf8_lossy(&req).to_string()
+    });
+
+    let repo_dir = dir.path().join("r");
+    let status = tokio::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&repo_dir)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let repos = vec![Repo {
+        name: "r".into(),
+        github: Some("acme/app".into()),
+    }];
+    corra_runner::git::ensure_repos_with_proxy(dir.path(), &hub_url, "cg_scoped_tok", None, &repos)
+        .await;
+
+    let tid = new_id();
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(&repo_dir)
+        .arg("ls-remote")
+        .arg(format!("{hub_url}/git/acme/app.git"));
+    corra_runner::git::apply_git_env(&mut cmd, &hub_url, None, Some(tid));
+    let _ = cmd.output().await.unwrap();
+
+    let raw_req = tokio::time::timeout(Duration::from_secs(5), captured)
+        .await
+        .expect("git never connected")
+        .unwrap();
+    let lower = raw_req.to_ascii_lowercase();
+    assert!(
+        lower.contains("authorization: bearer cg_scoped_tok"),
+        "missing scoped git auth header: {raw_req}"
+    );
+    assert!(
+        lower.contains(&format!("x-corra-thread: {tid}")),
+        "missing x-corra-thread header: {raw_req}"
+    );
 }

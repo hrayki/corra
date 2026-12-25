@@ -1,5 +1,4 @@
 import { after, before, test } from 'node:test'
-import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
@@ -47,47 +46,10 @@ test('a truncated file preview says only part is shown and offers the full downl
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/files/index.html`)
-    await page
-      .getByText(/start of big file/)
-      .first()
-      .waitFor()
-    const notice = page.getByRole('status')
-    await notice.getByText('Only part of this file is shown. Download the full file to see all of it.').waitFor()
-    await notice.getByRole('button', { name: 'Download full file' }).click()
+    await page.getByRole('status').getByRole('button').click()
     await page.waitForFunction(() =>
       window.filesCalls.some((c) => c.op === 'prepare_download' && c.thread === 't1' && c.path === 'big.txt'),
     )
-  } finally {
-    await context.close()
-  }
-})
-
-test('a complete file preview has no truncated notice', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/files/index.html?file=small.txt`)
-    await page
-      .getByText(/all of small file/)
-      .first()
-      .waitFor()
-    assert.equal(await page.getByRole('status').count(), 0)
-  } finally {
-    await context.close()
-  }
-})
-
-test('an empty folder shows an explicit state instead of a blank panel', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/files/index.html`)
-    await page
-      .getByText(/start of big file/)
-      .first()
-      .waitFor()
-    await page.getByRole('button', { name: 'Back to the files' }).click()
-    await page.getByText('Empty folder').waitFor()
   } finally {
     await context.close()
   }

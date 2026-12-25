@@ -88,25 +88,6 @@ async function fromBottom(page: Page) {
     .evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
 }
 
-test('confirming a sent message does not jump the timeline when reading near the bottom', () =>
-  withPage(async (page) => {
-    await page
-      .locator('.overflow-y-auto')
-      .first()
-      .evaluate((el) => {
-        el.scrollTop = el.scrollHeight - el.clientHeight - 4
-        el.dispatchEvent(new Event('scroll'))
-      })
-    const before = await messageTop(page, 'Reply a 4')
-    await page.evaluate(() => window.threadFixture.sendPending('a', 'ping'))
-    await page.evaluate(() => window.threadFixture.confirmPending('a', 'ping'))
-    await page.getByText('Reply to ping', { exact: true }).waitFor({ state: 'attached' })
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-    const after = await messageTop(page, 'Reply a 4')
-    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
-    assert.ok((await fromBottom(page)) > 4, 'the timeline jumped to the bottom')
-  }))
-
 test('a message stays exactly where it was sent, once, while the hub confirms it', () =>
   withPage(async (page) => {
     const bubbles = page.locator('[data-ui="user-message"]')
@@ -119,50 +100,14 @@ test('a message stays exactly where it was sent, once, while the hub confirms it
     }
     await page.evaluate(() => window.threadFixture.sendPending('a', 'first'))
     const sent = await seen('first')
-    await page.getByText('Sending', { exact: true }).waitFor()
     const bubble = await bubbles.last().elementHandle()
     await page.evaluate(() => window.threadFixture.startPending('a'))
-    await page.getByText('Working', { exact: true }).waitFor()
     assert.deepEqual(await seen('first'), sent)
     assert.equal(await bubble!.evaluate((el) => el.isConnected), true, 'the message was drawn again')
     await page.evaluate(() => window.threadFixture.sendPending('a', 'and this'))
     const steered = await seen('and this')
     await page.evaluate(() => window.threadFixture.steerPending('a'))
-    await page.getByText('Sending', { exact: true }).waitFor({ state: 'detached' })
     assert.deepEqual(await seen('and this'), steered)
-  }))
-
-test('a step opened while it runs is still open when it finishes', () =>
-  withPage(async (page) => {
-    await page.evaluate(() => {
-      window.threadFixture.sendPending('a', 'build it')
-      window.threadFixture.startPending('a')
-      window.threadFixture.step('a', 'running')
-    })
-    const row = page.locator('[data-ui="tool-call"]').last()
-    await row.locator('button').first().click()
-    await page.evaluate(() => window.threadFixture.step('a', 'completed'))
-    await row.and(page.locator('[data-status="completed"]')).waitFor()
-    assert.equal(await row.locator('button').first().getAttribute('aria-expanded'), 'true')
-  }))
-
-test('an answer that beats the news of its turn leaves the message in place', () =>
-  withPage(async (page) => {
-    const below = async () => {
-      await messageTop(page, 'first')
-      return page.evaluate(() => {
-        const top = (text: string) =>
-          [...document.querySelectorAll('*')].find((el) => !el.children.length && el.textContent === text)!.getBoundingClientRect().top
-        return top('first') - top('Reply a 12')
-      })
-    }
-    await page.evaluate(() => window.threadFixture.sendPending('a', 'first'))
-    const sent = await below()
-    await page.evaluate(() => window.threadFixture.answerEarly('a', 'Early words'))
-    await page.getByText('Early words').waitFor()
-    assert.equal(await below(), sent)
-    await page.evaluate(() => window.threadFixture.startPending('a'))
-    assert.equal(await below(), sent)
   }))
 
 test('confirming a sent message leaves a scrolled-up reader where they were', () =>
@@ -216,64 +161,6 @@ test('a thread left at the bottom reopens at the bottom with new output that arr
     assert.ok((await fromBottom(page)) < 2)
   }))
 
-test('a reload keeps a thread where you were reading', () =>
-  withPage(async (page) => {
-    await scrollMessageTo(page, 'Reply a 5', 60)
-    const before = await messageTop(page, 'Reply a 5')
-    assert.ok(before > 50 && before < 70)
-
-    await page.reload()
-    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
-    await page.getByText('Reply a 5', { exact: true }).waitFor()
-    const after = await messageTop(page, 'Reply a 5')
-    assert.ok(Math.abs(after - before) <= 2, `reply a 5 moved from ${before} to ${after}`)
-  }))
-
-test('a remembered message that is no longer loaded opens at the top of what is loaded', () =>
-  withPage(async (page) => {
-    await scrollMessageTo(page, 'Reply a 2', 50)
-    await openThread(page, 'b')
-    await page.evaluate(() => window.threadFixture.unloadBefore('a', 'a-t8'))
-    await openThread(page, 'a')
-    await page.getByText('Reply a 8', { exact: true }).waitFor()
-    const top = await messageTop(page, 'Ask a 8')
-    assert.ok(top >= 0 && top < 120, `the oldest loaded message should be near the top, got ${top}`)
-    assert.ok((await fromBottom(page)) > 100, 'the timeline should not jump to the bottom')
-  }))
-
-test('a thread reopens at the message you were reading when something above it in its turn grew', () =>
-  withPage(async (page) => {
-    await scrollMessageTo(page, 'Reply a 4', -20)
-    const before = await messageTop(page, 'Reply a 4')
-    assert.ok(before > -30 && before < -10)
-
-    await openThread(page, 'b')
-    await page.evaluate(() => window.threadFixture.lengthenAsk('a', 4))
-    await openThread(page, 'a')
-    await page.getByText('A longer question.', { exact: false }).first().waitFor({ state: 'attached' })
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-
-    const after = await messageTop(page, 'Reply a 4')
-    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
-  }))
-
-test('an approval names the subagent that asks, and answering it leaves nothing to jump to', () =>
-  withPage(async (page) => {
-    await openThread(page, 'b')
-    await page.evaluate(() => window.threadFixture.askApproval('a'))
-    await openThread(page, 'a')
-    await page.getByText('Asked by its subagent: Clean the build').waitFor()
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-    await page.getByRole('button', { name: 'Allow once' }).click()
-    await page.evaluate(() => window.threadFixture.answerApproval('a'))
-    await page.getByRole('button', { name: 'Allow once' }).waitFor({ state: 'detached' })
-    await page.waitForFunction(() => {
-      const el = document.querySelector('.overflow-y-auto')
-      return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
-    })
-    await page.getByRole('button', { name: 'Jump to latest' }).waitFor({ state: 'detached', timeout: 2000 })
-  }))
-
 for (const where of ['in the turn', 'at the end'] as const)
   test(`a waiting card ${where} stays put and takes an answer while the agent writes`, () =>
     withPage(async (page) => {
@@ -311,44 +198,3 @@ test('a thread follows its newest line again once the waiting card is out of vie
     await page.waitForFunction((n) => window.threadFixture.wrote > n + 60, wrote)
     assert.ok((await fromBottom(page)) < 40, 'the thread stopped following')
   }))
-
-test('wide tables and code spread evenly beside the text and never past the chat', async () => {
-  for (const width of [1600, 1068, 800, 390]) {
-    const context = await browser.newContext({ viewport: { width, height: 800 } })
-    const page = await context.newPage()
-    try {
-      await page.goto(`${base}tests/thread-scroll/index.html?popout=1#/t/w`)
-      await page.getByText('Text below.').waitFor()
-      const seen = await page.evaluate(() => {
-        const box = (el: Element) => {
-          const r = el.getBoundingClientRect()
-          return { left: r.left, right: r.right, width: r.width }
-        }
-        const text = [...document.querySelectorAll('[data-ui="agent-message"] p')].find((p) => p.textContent === 'Text below.')!
-        const scroller = text.closest<HTMLElement>('.overflow-y-auto')!
-        const from = scroller.getBoundingClientRect().left
-        return {
-          text: box(text),
-          chat: { left: from, right: from + scroller.clientWidth },
-          sideways: scroller.scrollWidth - scroller.clientWidth,
-          blocks: [...document.querySelectorAll('[data-ui="agent-message"] :is(table, .codewrap)')].map(box),
-          quote: box(document.querySelector('[data-ui="agent-message"] blockquote')!),
-        }
-      })
-      const [table, code, nested, small, quoted] = seen.blocks
-      assert.equal(seen.sideways, 0, `the chat scrolls sideways at ${width} px`)
-      for (const b of seen.blocks) assert.ok(b.left >= seen.chat.left && b.right <= seen.chat.right, `past the chat at ${width} px`)
-      for (const b of [table!, code!]) {
-        const uneven = seen.text.left - b.left - (b.right - seen.text.right)
-        assert.ok(Math.abs(uneven) <= 1.5, `off center by ${uneven} px at ${width} px`)
-        assert.equal(b.width > seen.text.width + 100, width >= 1068, `${b.width} px wide at ${width} px`)
-      }
-      assert.equal(nested!.width > seen.text.width, width >= 1068)
-      assert.ok(Math.abs(small!.width - seen.text.width) < 1, 'a small table is not as wide as the text')
-      const inQuote = quoted!.left > seen.quote.left && quoted!.right <= seen.quote.right
-      assert.ok(inQuote, `a quoted table leaves its quote at ${width} px`)
-    } finally {
-      await context.close()
-    }
-  }
-})

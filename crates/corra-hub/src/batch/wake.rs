@@ -98,103 +98,26 @@ mod tests {
     use super::*;
     use corra_proto::new_id;
 
-    struct Batch {
-        members: Vec<Member>,
-        batch_of: Vec<usize>,
-        woke: Vec<(usize, WakeUp)>,
-    }
-
-    impl Batch {
-        fn new(n: usize) -> Self {
-            Batch {
-                members: (0..n)
-                    .map(|_| Member {
-                        thread: new_id(),
-                        outcome: None,
-                    })
-                    .collect(),
-                batch_of: vec![0; n],
-                woke: vec![],
-            }
-        }
-
-        fn apply(&mut self, i: usize, change: Change) -> Option<Step> {
-            let mine: Vec<Member> = (0..self.members.len())
-                .filter(|&j| self.batch_of[j] == self.batch_of[i])
-                .map(|j| self.members[j].clone())
-                .collect();
-            let s = step(&mine, self.members[i].thread, change)?;
-            self.members[i].outcome = s.outcome;
-            if let Some(w) = s.wake {
-                self.woke.push((i, w));
-            }
-            if s.own_batch {
-                self.batch_of[i] = self.batch_of.iter().max().unwrap() + 1;
-            }
-            Some(s)
-        }
-    }
-
-    #[test]
-    fn a_batch_wakes_once_when_its_last_thread_ends() {
-        let mut b = Batch::new(3);
-        b.apply(0, Change::Started);
-        b.apply(2, Change::Finished(Outcome::Done));
-        b.apply(0, Change::Finished(Outcome::Stopped));
-        assert!(b.woke.is_empty());
-        b.apply(1, Change::Finished(Outcome::Done));
-        assert_eq!(b.woke, [(1, WakeUp::AllDone)]);
-        assert_eq!(b.apply(1, Change::Finished(Outcome::Done)), None);
-        assert_eq!(b.woke.len(), 1);
-    }
-
-    #[test]
-    fn an_error_wakes_early_and_the_batch_still_wakes_when_it_ends() {
-        let mut b = Batch::new(3);
-        b.apply(1, Change::Finished(Outcome::Failed));
-        assert_eq!(b.woke, [(1, WakeUp::FailedEarly)]);
-        b.apply(0, Change::Finished(Outcome::Done));
-        b.apply(2, Change::Finished(Outcome::Failed));
-        assert_eq!(b.woke, [(1, WakeUp::FailedEarly), (2, WakeUp::AllDone)]);
-    }
-
     #[test]
     fn a_thread_retried_after_an_early_error_keeps_the_batch_waiting_for_it() {
-        let mut b = Batch::new(2);
-        b.apply(0, Change::Finished(Outcome::Failed));
-        b.apply(0, Change::Started);
-        b.apply(1, Change::Finished(Outcome::Done));
-        assert_eq!(b.woke, [(0, WakeUp::FailedEarly)]);
-        b.apply(0, Change::Finished(Outcome::Done));
-        assert_eq!(b.woke, [(0, WakeUp::FailedEarly), (0, WakeUp::AllDone)]);
-    }
-
-    #[test]
-    fn a_thread_that_starts_again_after_its_batch_reported_reports_on_its_own() {
-        let mut b = Batch::new(2);
-        b.apply(0, Change::Finished(Outcome::Done));
-        b.apply(1, Change::Finished(Outcome::Done));
-        let s = b.apply(1, Change::Started).unwrap();
-        assert!(s.own_batch);
-        b.apply(1, Change::Finished(Outcome::Done));
-        assert_eq!(b.woke, [(1, WakeUp::AllDone), (1, WakeUp::Finished)]);
-    }
-
-    #[test]
-    fn a_thread_its_waiter_stopped_is_already_finished_when_its_turn_ends() {
-        let mut b = Batch::new(2);
-        b.members[0].outcome = Some(Outcome::Stopped);
-        assert_eq!(b.apply(0, Change::Finished(Outcome::Stopped)), None);
-        b.apply(1, Change::Finished(Outcome::Done));
-        assert_eq!(b.woke, [(1, WakeUp::AllDone)]);
-    }
-
-    #[test]
-    fn a_thread_outside_the_batch_changes_nothing() {
-        let b = Batch::new(2);
+        let mut members = [new_id(), new_id()].map(|thread| Member {
+            thread,
+            outcome: None,
+        });
+        let mut woke = vec![];
+        for (i, change) in [
+            (0, Change::Finished(Outcome::Failed)),
+            (0, Change::Started),
+            (1, Change::Finished(Outcome::Done)),
+            (0, Change::Finished(Outcome::Done)),
+        ] {
+            let s = step(&members, members[i].thread, change).unwrap();
+            members[i].outcome = s.outcome;
+            woke.push(s.wake);
+        }
         assert_eq!(
-            step(&b.members, new_id(), Change::Finished(Outcome::Done)),
-            None
+            woke,
+            [Some(WakeUp::FailedEarly), None, None, Some(WakeUp::AllDone)]
         );
     }
 }

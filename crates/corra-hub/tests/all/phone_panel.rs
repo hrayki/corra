@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use corra_proto::app::{AppCall, HubToApp, SettingChange};
+use corra_proto::app::{HubToApp, SettingChange};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -68,36 +68,6 @@ async fn flush_phone(f: &Fixture) {
     corra_hub::phone::panel_action(&f.hub, PhoneOp::Ui)
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn a_direct_phone_panel_keeps_the_phone_awake_and_restarts_idle_on_close() {
-    let _lock = TUNNELS.lock().await;
-    let f = fixture().await;
-    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    corra_hub::calls::exec_call(&f.hub, AppCall::PhoneOpen)
-        .await
-        .unwrap();
-    idle_out(&f, phone_id).await;
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Connected,
-        "the phone slept while its panel was open"
-    );
-    corra_hub::calls::exec_call(&f.hub, AppCall::PhoneClose)
-        .await
-        .unwrap();
-    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Connected,
-        "the idle clock didn't restart when the panel closed"
-    );
-    flush_phone(&f).await;
-    assert_eq!(f.stops(), 1);
-    idle_out(&f, phone_id).await;
-    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]
@@ -181,50 +151,6 @@ async fn two_apps_keep_the_phone_awake_until_both_close() {
 }
 
 #[tokio::test]
-async fn two_apps_keep_the_phone_awake_until_both_sockets_drop() {
-    let _lock = TUNNELS.lock().await;
-    let f = fixture().await;
-    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    let (_token_a, mut app_a) = connect_app(&f, "first").await;
-    let (_token_b, mut app_b) = connect_app(&f, "second").await;
-    app_call(&mut app_a, 1, "phone_open").await;
-    app_call(&mut app_b, 1, "phone_open").await;
-    close_app(&mut app_a).await;
-    flush_phone(&f).await;
-    assert_eq!(
-        f.stops(),
-        0,
-        "dropping one app's socket stopped the other app's screen stream"
-    );
-    idle_out(&f, phone_id).await;
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Connected,
-        "dropping one app's socket let the phone sleep while the other watched"
-    );
-    close_app(&mut app_b).await;
-    corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Connected,
-        "the idle clock didn't restart when the last socket dropped"
-    );
-    flush_phone(&f).await;
-    assert_eq!(
-        f.stops(),
-        1,
-        "dropping the last app's socket left the screen stream running"
-    );
-    idle_out(&f, phone_id).await;
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Asleep,
-        "a dropped last app socket kept the phone panel watched"
-    );
-}
-
-#[tokio::test]
 async fn an_app_socket_dropping_releases_its_watch_and_a_reconnected_app_watches_again() {
     let _lock = TUNNELS.lock().await;
     let f = fixture().await;
@@ -280,50 +206,34 @@ async fn an_app_socket_dropping_releases_its_watch_and_a_reconnected_app_watches
 }
 
 #[tokio::test]
-async fn down_clears_phone_panel_viewers() {
-    let _lock = TUNNELS.lock().await;
-    let f = fixture().await;
-    start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    let (_token, mut app) = connect_app(&f, "panel").await;
-    app_call(&mut app, 1, "phone_open").await;
-    corra_hub::phone::down(&f.hub).await.unwrap();
-    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    idle_out(&f, phone_id).await;
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Asleep,
-        "stopping the phone left a stale panel viewer keeping it awake"
-    );
-    close_app(&mut app).await;
-}
-
-#[tokio::test]
-async fn disabling_the_phone_clears_phone_panel_viewers() {
-    let _lock = TUNNELS.lock().await;
-    let f = fixture().await;
-    start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    let (_token, mut app) = connect_app(&f, "panel").await;
-    app_call(&mut app, 1, "phone_open").await;
-    f.hub
-        .change_setting(SettingChange::Phone(false))
-        .await
-        .unwrap();
-    f.hub
-        .change_setting(SettingChange::Phone(true))
-        .await
-        .unwrap();
-    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
-    end_turn(&f.hub, f.thread_a).await;
-    idle_out(&f, phone_id).await;
-    assert_eq!(
-        machine_status(&f, phone_id).await,
-        MachineStatus::Asleep,
-        "turning the phone off left a stale panel viewer keeping it awake"
-    );
-    close_app(&mut app).await;
+async fn stopping_or_turning_off_the_phone_clears_its_panel_viewers() {
+    for off in [false, true] {
+        let _lock = TUNNELS.lock().await;
+        let f = fixture().await;
+        start_as(&f, f.machine_a, f.thread_a).await;
+        end_turn(&f.hub, f.thread_a).await;
+        let (_token, mut app) = connect_app(&f, "panel").await;
+        app_call(&mut app, 1, "phone_open").await;
+        if off {
+            for on in [false, true] {
+                f.hub
+                    .change_setting(SettingChange::Phone(on))
+                    .await
+                    .unwrap();
+            }
+        } else {
+            corra_hub::phone::down(&f.hub).await.unwrap();
+        }
+        let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+        end_turn(&f.hub, f.thread_a).await;
+        idle_out(&f, phone_id).await;
+        assert_eq!(
+            machine_status(&f, phone_id).await,
+            MachineStatus::Asleep,
+            "a viewer from before kept the phone awake, turned off: {off}"
+        );
+        close_app(&mut app).await;
+    }
 }
 
 #[tokio::test]

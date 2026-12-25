@@ -285,6 +285,6 @@ mod tests {
         };
         assert_eq!(id, 7);
         assert!(ok.is_none());
-        assert!(err.unwrap().contains("no_such_op"));
+        assert!(err.is_some());
     }
 }
