@@ -208,20 +208,15 @@ fn window_of(window: &Value, key: &str, fallback_label: &str) -> Option<UsageWin
     Some(UsageWindow {
         source: None,
         key: key.into(),
-        label: label_for_window(secs, fallback_label),
+        label: UsageWindow::span_label(
+            secs.and_then(|s| u64::try_from(s / 60).ok()),
+            fallback_label,
+        ),
         used_pct: Some(used.clamp(0.0, 100.0)),
         resets_at,
         blocked: refused(window) || used >= 100.0,
         detail: None,
     })
-}
-
-pub fn label_for_window(limit_window_seconds: Option<i64>, fallback: &str) -> String {
-    match limit_window_seconds {
-        Some(secs) if secs <= 6 * 3600 => "5-hour".into(),
-        Some(secs) if secs >= 6 * 86_400 => "Weekly".into(),
-        _ => fallback.into(),
-    }
 }
 
 fn slug(name: &str) -> String {

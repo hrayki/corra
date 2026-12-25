@@ -165,7 +165,7 @@ export function windowPool(label: string): string {
   if (dot > 0) return label.slice(0, dot)
   const named = label.match(/\(([^)]+)\)$/)
   if (named) return named[1]
-  return /^(\d+-hour|daily|weekly|monthly|primary|secondary|quota|limit)$/i.test(label) ? '' : label
+  return /^(\d+-(?:hour|day)|daily|weekly|monthly|primary|secondary|quota|limit)$/i.test(label) ? '' : label
 }
 
 function windowName(w: UsageWindow, pools: number, now: number): string {

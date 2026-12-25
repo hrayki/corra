@@ -601,14 +601,10 @@ pub fn windows_of(snapshot: &Value, complete: bool) -> Option<AgentUsage> {
                 continue;
             };
             let mins = w["windowDurationMins"].as_u64();
-            let name = match mins {
-                Some(m) if m <= 360 => "5-hour",
-                Some(m) if m >= 8_640 => "Weekly",
-                Some(_) | None => label,
-            };
+            let name = UsageWindow::span_label(mins, label);
             let name = match limit_name.filter(|_| limit_id != "codex") {
                 Some(of) => format!("{of} · {name}"),
-                None => name.into(),
+                None => name,
             };
             let key = if limit_id == "codex" {
                 format!("codex.{label}")

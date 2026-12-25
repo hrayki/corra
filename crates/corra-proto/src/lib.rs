@@ -868,6 +868,24 @@ pub struct UsageWindow {
     pub source: Option<String>,
 }
 
+impl UsageWindow {
+    pub fn span_label(minutes: Option<u64>, fallback: &str) -> String {
+        const DAY: u64 = 24 * 60;
+        match minutes {
+            None | Some(0) => fallback.into(),
+            Some(m) if m <= 6 * 60 => "5-hour".into(),
+            Some(m) if m < 20 * 60 => format!("{}-hour", m.div_ceil(60)),
+            Some(m) => match (m + DAY / 2) / DAY {
+                0 | 1 => "Daily".into(),
+                days @ 2..=5 => format!("{days}-day"),
+                6..=8 => "Weekly".into(),
+                days @ 9..=27 => format!("{days}-day"),
+                _ => "Monthly".into(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
