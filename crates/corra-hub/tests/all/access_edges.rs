@@ -481,6 +481,7 @@ async fn a_note_the_agent_gave_back_unread_is_told_in_the_next_turn() {
             break (input, delivery);
         }
     };
+    crate::all_quiet().await;
     let item = format!("{id}:input");
     let read = Event::ItemCompleted {
         turn: "t1".into(),
