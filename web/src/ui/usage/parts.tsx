@@ -1,7 +1,7 @@
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
 import { call } from '../../lib/transport'
 import { duration, tokens } from '../../lib/format'
-import { cachedUsageReport, storeUsageReport } from '../../lib/usageCache'
+import { keep } from '../../lib/kept'
 import {
   allTokens,
   amountText,
@@ -23,16 +23,13 @@ import type { UsageTotals } from '../../proto/UsageTotals'
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
-export function usageReport(range: UsageRange, filter: UsageFilter = {}, thread?: string): Promise<UsageReport> {
-  const z = zone()
-  return call({ op: 'usage_stats', range, filter, thread, zone: z }).then((report) => {
-    storeUsageReport(range, filter, thread, z, report)
-    return report
-  })
-}
+export const usageOf = (range: UsageRange, filter: UsageFilter = {}, thread?: string) => ({ range, filter, thread, zone: zone() })
 
-export function cachedReport(range: UsageRange, filter: UsageFilter = {}, thread?: string): UsageReport | undefined {
-  return cachedUsageReport(range, filter, thread, zone())
+export const askUsage = (asked: ReturnType<typeof usageOf>): Promise<UsageReport> => call({ op: 'usage_stats', ...asked })
+
+export async function learnUsage(thread: string) {
+  const asked = usageOf('all', {}, thread)
+  keep('usage', asked, await askUsage(asked))
 }
 
 export function width(el: () => HTMLElement | undefined) {

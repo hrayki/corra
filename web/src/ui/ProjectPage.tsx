@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import KeyRound from '~glyph/key'
@@ -6,6 +6,7 @@ import Plus from 'lucide-solid/icons/plus'
 import X from 'lucide-solid/icons/x'
 import { setState, state, synced } from '../lib/state'
 import { putProject } from '../lib/model'
+import { createKept } from '../lib/kept'
 import { call } from '../lib/transport'
 import type { KindInfo } from '../proto/KindInfo'
 import type { Machine } from '../proto/Machine'
@@ -32,9 +33,11 @@ import { ThreadLine } from './ThreadLine'
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
-  const [runtime, { refetch: refetchRuntime }] = createResource(
-    () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
-    () => call({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
+  const runtime = createKept(
+    'project-setup',
+    () => p() && { project: props.id },
+    (a) => call({ op: 'project_setup_log', project: a.project }),
+    { again: () => [p()?.trusted, p()?.env.join(',')] },
   )
   const { run, busy, error } = useAction()
   const iconAction = useAction()
@@ -42,7 +45,7 @@ export function ProjectPage(props: { id: string }) {
 
   const send = async (fields: Fields) => {
     await call({ op: 'update_project', project: props.id, ...fields })
-    void refetchRuntime()
+    void runtime.ask()
   }
   const update = (fields: Fields) => run(() => send(fields))
   const keepProject = (project: Project) => setState(produce((s) => putProject(s, project)))
@@ -65,8 +68,8 @@ export function ProjectPage(props: { id: string }) {
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
-  const stage = () => liveStatus()?.stage ?? runtime()?.stage
-  const setupLog = () => (liveStatus()?.setups ?? runtime()?.setups)?.[0]
+  const stage = () => liveStatus()?.stage ?? runtime.value()?.stage
+  const setupLog = () => (liveStatus()?.setups ?? runtime.value()?.setups)?.[0]
 
   const deleteProject = () =>
     run(async () => {
@@ -161,7 +164,7 @@ export function ProjectPage(props: { id: string }) {
                         onRun={() => run(() => call({ op: 'rerun_setup', project: props.id }))}
                       />
                       <MainLine value={project().allow_main} onChange={(allow_main) => update({ allow_main })} />
-                      <Manager p={project()} tools={runtime()?.tools ?? []} busy={busy()} set={(trusted) => update({ trusted })} />
+                      <Manager p={project()} tools={runtime.value()?.tools ?? []} busy={busy()} set={(trusted) => update({ trusted })} />
                     </SetupLines>
                   </Card>
                   <input

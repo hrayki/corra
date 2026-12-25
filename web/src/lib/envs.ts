@@ -1,14 +1,17 @@
-import { createResource, createRoot, createSignal, untrack } from 'solid-js'
+import { createRoot, createSignal, untrack } from 'solid-js'
+import { createKept } from './kept'
 import { call } from './transport'
 import { hubConnected, state } from './state'
 import type { EnvSecret } from '../proto/EnvSecret'
 import type { Project } from '../proto/Project'
 
 const [wanted, setWanted] = createSignal(false)
-const [envSecretsRaw, res] = createRoot(() =>
-  createResource(
-    () => wanted() && hubConnected(),
+const saved = createRoot(() =>
+  createKept(
+    'env',
+    () => wanted() && {},
     () => call({ op: 'list_env' }),
+    { when: hubConnected, rows: 'key' },
   ),
 )
 
@@ -16,7 +19,7 @@ export function envSecrets(): EnvSecret[] | undefined {
   untrack(() => {
     if (!wanted()) setWanted(true)
   })
-  return envSecretsRaw.error ? undefined : envSecretsRaw.latest
+  return saved.value()
 }
 
 export const savedEnv = (key: string) => envSecrets()?.find((e) => e.key === key)
@@ -37,14 +40,14 @@ export function freeLabel(base: string) {
 }
 
 export async function saveEnv(fields: { key?: string; label: string; var: string; value?: string }) {
-  const saved = await call({ op: 'set_env', ...fields })
-  await res.refetch()
-  return saved
+  const env = await call({ op: 'set_env', ...fields })
+  await saved.ask()
+  return env
 }
 
 export async function deleteEnv(key: string) {
   await call({ op: 'delete_env', key })
-  await res.refetch()
+  await saved.ask()
 }
 
 export function attach(env: string[], key: string) {

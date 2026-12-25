@@ -1,8 +1,9 @@
-import { For, Show, createResource, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import Folder from '~glyph/folder'
 import { errorText } from '../lib/action'
 import { closes } from '../lib/nav'
+import { createKept } from '../lib/kept'
 import { folders, tildePath } from '../lib/machines'
 import type { Machine } from '../proto/Machine'
 import { TOUCH } from './Composer'
@@ -19,14 +20,15 @@ export function FolderPicker(props: {
   const before = props.folder
   const [looking, setLooking] = createSignal(before.trim())
   const machine = () => (props.machine?.status === 'connected' ? props.machine.id : undefined)
-  const [found] = createResource(
+  const found = createKept(
+    'folders',
     () => {
       const id = machine()
       return id ? { id, path: looking() } : undefined
     },
     (at) => folders(at.id, at.path),
   )
-  const list = () => (found.error ? undefined : found.latest)
+  const list = createMemo<ReturnType<typeof found.value>>((before) => found.value() ?? (found.error() ? undefined : before))
   let typed: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(typed))
   const type = (path: string) => {
@@ -83,7 +85,7 @@ export function FolderPicker(props: {
             </p>
           }
         >
-          <Show when={!found.error} fallback={<p class="px-3.5 py-2 text-[12.5px] text-bad">{errorText(found.error)}</p>}>
+          <Show when={list() || !found.error()} fallback={<p class="px-3.5 py-2 text-[12.5px] text-bad">{errorText(found.error())}</p>}>
             <Show when={list()}>
               {(at) => (
                 <>

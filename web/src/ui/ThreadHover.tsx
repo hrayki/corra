@@ -1,6 +1,6 @@
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { refreshChanges } from '../lib/changes'
+import { recallChanges, refreshChanges } from '../lib/changes'
 import { escapeCloses } from '../lib/keymap'
 import { isAwake, threadMachine } from '../lib/machines'
 import { hubConnected, state } from '../lib/state'
@@ -8,7 +8,7 @@ import { threadFacts } from '../lib/threadFacts'
 import { pushToast } from '../lib/toast'
 import { finderOf } from './Find'
 import { ThreadCard } from './ThreadCard'
-import { usageReport } from './usage/parts'
+import { learnUsage } from './usage/parts'
 
 const REST_MS = 450
 const NEXT_MS = 140
@@ -41,7 +41,7 @@ function learn(thread: string): Promise<unknown> {
   if (!hubConnected()) return Promise.resolve()
   const m = threadMachine(thread)
   return Promise.race([
-    Promise.allSettled([m && isAwake(m) ? refreshChanges(thread) : undefined, usageReport('all', {}, thread)]),
+    Promise.allSettled([m && isAwake(m) ? refreshChanges(thread) : recallChanges(thread), learnUsage(thread)]),
     new Promise((done) => window.setTimeout(done, FACTS_MS)),
   ])
 }

@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
@@ -50,6 +51,38 @@ test('a truncated file preview says only part is shown and offers the full downl
     await page.waitForFunction(() =>
       window.filesCalls.some((c) => c.op === 'prepare_download' && c.thread === 't1' && c.path === 'big.txt'),
     )
+  } finally {
+    await context.close()
+  }
+})
+
+test('files seen before show at once after a reload and while the machine sleeps, until the thread is deleted', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  const file = (name: string) => page.getByRole('button', { name, exact: true })
+  const asked = () => page.waitForFunction(() => window.filesCalls.some((c) => c.op === 'list_dir'))
+  try {
+    await page.goto(`${base}tests/files/index.html?slow`)
+    await asked()
+    await page.evaluate(() => window.answerFolder(['before.txt', 'both.txt']))
+    await file('before.txt').waitFor()
+
+    await page.reload()
+    await file('before.txt').waitFor()
+    await asked()
+    await page.evaluate(() => window.answerFolder(['after.txt', 'both.txt']))
+    await file('after.txt').waitFor()
+    assert.equal(await file('before.txt').count(), 0)
+
+    await page.evaluate(() => window.sleepMachine())
+    await page.getByText('laptop isn’t answering.').waitFor()
+    assert.equal(await file('after.txt').count(), 1)
+
+    await page.evaluate(() => window.deleteThread())
+    await page.reload()
+    await asked()
+    await page.getByText('Loading').waitFor()
+    assert.equal(await file('after.txt').count(), 0)
   } finally {
     await context.close()
   }

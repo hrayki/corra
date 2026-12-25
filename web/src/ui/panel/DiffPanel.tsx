@@ -1,12 +1,14 @@
-import { For, Show, createEffect, createResource, createSignal, on } from 'solid-js'
+import { For, Show, createEffect, createSignal, on } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
+import { errorText } from '../../lib/action'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals } from '../../lib/changes'
 import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
 import { machineAway, threadMachine } from '../../lib/machines'
-import { WakeNotice } from './WakeNotice'
+import { NOT_KEPT, WakeNotice } from './WakeNotice'
 import { FileIcon } from '../fileicon'
 
 function plainGit(stderr: string) {
@@ -77,17 +79,24 @@ function Uncommitted(props: { thread: string; focus?: string }) {
 
 function LazyFile(props: { thread: string; repo: string; base: string; f: ChangedFile; focus: boolean }) {
   const [open, setOpen] = createSignal(false)
-  const [diff] = createResource(
-    () => (open() ? { ...props.f, base: props.base, at: changesOf(props.thread)?.at } : null),
-    async (f) => {
-      const args = f.untracked
-        ? ['diff', '--no-color', '--no-index', '--', '/dev/null', f.path]
-        : ['diff', '--no-color', '--find-renames', f.base, '--', f.path]
-      const res = await call({ op: 'git', thread: props.thread, repo: props.repo, args })
-      if (res.code !== 0 && !(res.code === 1 && f.untracked)) throw new Error(plainGit(res.stderr))
+  const diff = createKept(
+    'diff',
+    () => open() && { thread: props.thread, repo: props.repo, path: props.f.path, base: props.f.untracked ? undefined : props.base },
+    async (a) => {
+      const args = a.base
+        ? ['diff', '--no-color', '--find-renames', a.base, '--', a.path]
+        : ['diff', '--no-color', '--no-index', '--', '/dev/null', a.path]
+      const res = await call({ op: 'git', thread: a.thread, repo: a.repo, args })
+      if (res.code !== 0 && !(res.code === 1 && !a.base)) throw new Error(plainGit(res.stderr))
       return parseDiff(res.stdout)[0]
     },
+    { when: () => !machineAway(props.thread), again: () => changesOf(props.thread)?.at },
   )
+  const said = () => {
+    if (diff.asking()) return 'Loading'
+    if (machineAway(props.thread)) return NOT_KEPT
+    return diff.error() ? errorText(diff.error()) : 'No difference'
+  }
   let el!: HTMLDivElement
   createEffect(
     on(
@@ -119,10 +128,8 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
         <span class="num font-mono text-bad">−{props.f.removed}</span>
       </button>
       <Show when={open()}>
-        <Show when={!diff.error} fallback={<p class="px-3 pb-2 text-[12px] text-mute">{String(diff.error?.message ?? diff.error)}</p>}>
-          <Show when={diff()} fallback={<p class="px-3 pb-2 text-[12px] text-faint">{diff.loading ? 'Loading' : 'No difference'}</p>}>
-            {(d) => <Hunks f={d()} />}
-          </Show>
+        <Show when={diff.value()} fallback={<p class="px-3 pb-2 text-[12px] text-mute">{said()}</p>}>
+          {(d) => <Hunks f={d()} />}
         </Show>
       </Show>
     </div>

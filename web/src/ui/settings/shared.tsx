@@ -1,7 +1,8 @@
-import { Show, createEffect, createResource, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
+import { Show, createEffect, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Check from 'lucide-solid/icons/check'
 import Copy from '~glyph/copy-simple'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
@@ -16,10 +17,12 @@ import { Row } from '../kit'
 import { Dot } from '../status'
 
 const [wanted, setWanted] = createSignal(false)
-const [secretNames, secretsRes] = createRoot(() =>
-  createResource(
-    () => wanted() && hubConnected(),
+const secretNames = createRoot(() =>
+  createKept(
+    'secret-names',
+    () => wanted() && {},
     () => call({ op: 'list_secrets' }),
+    { when: hubConnected },
   ),
 )
 
@@ -27,14 +30,14 @@ export const hasSecret = (n: string) => {
   untrack(() => {
     if (!wanted()) setWanted(true)
   })
-  return !!secretNames.latest?.includes(n)
+  return !!secretNames.value()?.includes(n)
 }
 
-export const secretsKnown = () => secretNames.latest !== undefined || !!secretNames.error
+export const secretsKnown = () => secretNames.value() !== undefined || !!secretNames.error()
 
 export const CHECKING = { tone: 'off', text: 'Checking…' } as const
 export const refreshKeys = () => {
-  void secretsRes.refetch()
+  void secretNames.ask()
   refreshCatalog()
 }
 

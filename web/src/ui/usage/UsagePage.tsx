@@ -1,7 +1,9 @@
-import { For, Match, Show, Switch, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { harnessOf, hubConnected, state } from '../../lib/state'
+import { errorText } from '../../lib/action'
+import { createKept } from '../../lib/kept'
 import { href } from '../../lib/route'
 import { prefs } from '../../lib/prefs'
 import { RANGES, allTokens, filtered, modelName, money, toggled, upTo, type FilterKey } from '../../lib/usageStats'
@@ -12,7 +14,7 @@ import type { UsageRange } from '../../proto/UsageRange'
 import type { UsageReport } from '../../proto/UsageReport'
 import { AgentIcon } from '../icons'
 import { Segmented } from '../controls'
-import { AgentCost, Headline, UsageFigures, cachedReport, usageReport } from './parts'
+import { AgentCost, Headline, UsageFigures, askUsage, usageOf } from './parts'
 import { SpendList, projectName } from './SpendList'
 import { UsageChart, stepWord, type Measure } from './UsageChart'
 
@@ -37,27 +39,16 @@ export function UsagePage() {
   }
   const [filter, setFilter] = createSignal<UsageFilter>({})
   const pick = (key: FilterKey, value: string) => setFilter(toggled(filter(), key, value))
-  const ask = createMemo(() => (hubConnected() ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
-  const [data, { refetch }] = createResource(ask, (a) => usageReport(a.range, a.filter))
+  const data = createKept('usage', () => usageOf(range(), filter()), askUsage, { when: hubConnected, again: finishedTurns })
+  const last = createMemo<UsageReport | undefined>((before) => data.value() ?? before)
   const view = (): View => {
+    const report = data.value()
+    if (report) return { kind: 'ready', report, stale: false }
     if (!hubConnected()) return { kind: 'offline' }
-    if (data.state === 'errored') {
-      const failed: unknown = data.error
-      return { kind: 'failed', error: failed instanceof Error ? failed.message : String(failed) }
-    }
-    const f = filter()
-    const shown = data.latest
-    const current =
-      !!shown &&
-      shown.range === range() &&
-      shown.filter.agent === f.agent &&
-      shown.filter.model === f.model &&
-      shown.filter.project === f.project
-    if (current) return { kind: 'ready', report: shown, stale: false }
-    const cached = cachedReport(range(), f)
-    if (cached) return { kind: 'ready', report: cached, stale: true }
-    if (!shown) return { kind: 'loading' }
-    return { kind: 'ready', report: shown, stale: true }
+    const error = data.error()
+    if (error) return { kind: 'failed', error: errorText(error) }
+    const before = last()
+    return before ? { kind: 'ready', report: before, stale: true } : { kind: 'loading' }
   }
   const shownReport = () => {
     const v = view()
@@ -100,7 +91,7 @@ export function UsagePage() {
                   data-ui="button"
                   type="button"
                   class="font-medium text-ink underline underline-offset-2"
-                  onClick={() => void refetch()}
+                  onClick={() => void data.ask()}
                 >
                   Try again
                 </button>

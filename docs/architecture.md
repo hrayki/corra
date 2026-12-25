@@ -132,6 +132,12 @@ cap 10 s), resends `send` and `create_thread` calls carrying a `client_id` (a cl
 that the hub deduplicates, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is
 offline.
 
+A view that asks the hub or a machine for something (files, folders, diffs, usage, repos, settings) asks through
+`createKept` (`kept.ts`): it shows the last answer at once, asks again, and changes only what differs. `answers.ts`
+keeps the answers in memory and, up to 200,000 characters each and 400 in all, in IndexedDB. Another build ignores
+them, since their shape may have changed. A thread's answers go when it's deleted, and all of them on sign-out. Give
+`when` for a machine that may sleep, so the view shows what it knew without asking.
+
 What an agent is doing shows as it happens in the sidebar and the chat. The app holds the events only of the threads on
 screen, so the hub (`hub/doing.rs`) also sends every app the latest step of each working thread in `doing`: the tool and
 a short form of its input without file contents. It reads it from the thread's history after a restart. `steps.ts` turns

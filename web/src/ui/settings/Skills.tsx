@@ -1,5 +1,6 @@
-import { For, Show, createEffect, createResource, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, type JSX } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { setState } from '../../lib/state'
 import { errorText, useAction } from '../../lib/action'
@@ -198,16 +199,18 @@ function Header(props: { back: string; to: string; title: string; about?: string
 }
 
 export function SkillPage(props: { name: string }) {
-  const { run, busy, error } = useAction()
-  const [detail] = createResource(
-    () => props.name,
-    (name) => call({ op: 'get_skill', name }),
+  const { run, busy: acting, error } = useAction()
+  const busy = () => acting() || detail.asking()
+  const detail = createKept(
+    'skill',
+    () => ({ name: props.name }),
+    (a) => call({ op: 'get_skill', name: a.name }),
   )
   const [files, setFiles] = createSignal<SkillFileView[] | null>(null)
   const [adding, setAdding] = createSignal(false)
   const [newPath, setNewPath] = createSignal('')
   createEffect(() => {
-    const d = detail.error ? undefined : detail()
+    const d = detail.value()
     if (d) setFiles(viewFiles(d.files))
   })
   const summary = () => shared().skills.find((s) => s.name === props.name)
@@ -217,11 +220,14 @@ export function SkillPage(props: { name: string }) {
     return path ? files()?.find((f) => f.path === path) : undefined
   }
   const write = async (next: SkillFileView[]) => {
+    const unread = detail.error()
+    if (unread) throw unread
     const total = next.reduce((n, f) => n + f.size, 0)
     checkSkillSize(props.name, total)
     checkTotalSize(usedBytes() - (summary()?.bytes ?? 0) + total)
     setState('settings', await call({ op: 'set_skill', name: props.name, files: next.map(toSkillFile) }))
     setFiles(sortFiles(next))
+    void detail.ask()
   }
   const save = (path: string, text: string) => {
     const current = files()
@@ -283,7 +289,7 @@ export function SkillPage(props: { name: string }) {
                 when={files()}
                 fallback={
                   <p class="px-4 py-3 text-[13px] text-mute">
-                    {detail.error ? `Couldn't load this skill. ${errorText(detail.error)}` : 'Loading…'}
+                    {detail.error() ? `Couldn't load this skill. ${errorText(detail.error())}` : 'Loading…'}
                   </p>
                 }
               >

@@ -1,9 +1,10 @@
-import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
+import { Show, createMemo, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { harnessOf, hubConnected, state } from '../lib/state'
+import { createKept } from '../lib/kept'
 import { tokens } from '../lib/format'
 import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
-import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
+import { AgentCost, ModelCosts, UsageFigures, askUsage, usageOf } from './usage/parts'
 import type { UsageReport } from '../proto/UsageReport'
 import type { AgentKind } from '../proto/AgentKind'
 import { closes } from '../lib/nav'
@@ -14,14 +15,12 @@ function threadCost(thread: () => string) {
     const v = state.views[thread()]
     return v ? v.turns.filter((t) => t.outcome).length : null
   })
-  const ask = createMemo(() => {
+  const ran = () => {
     const turns = finished()
-    if (!hubConnected() || turns === null) return null
-    if (turns === 0 && state.earlier[thread()] == null) return null
-    return { thread: thread(), turns }
-  })
-  const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
-  const report = () => (data.state === 'errored' ? undefined : (data.latest ?? cachedReport('all', {}, thread())))
+    return turns !== null && !(turns === 0 && state.earlier[thread()] == null)
+  }
+  const data = createKept('usage', () => ran() && usageOf('all', {}, thread()), askUsage, { when: hubConnected, again: finished })
+  const report = data.value
   const label = () => {
     const t = report()?.totals
     if (!t?.turns) return ''

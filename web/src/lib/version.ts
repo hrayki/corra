@@ -1,16 +1,10 @@
 import { createEffect, createRoot, createSignal } from 'solid-js'
 import { isSending, persistDrafts } from './drafts'
 import { desktop } from './bridge'
+import { build } from './build'
 import { prefs } from './prefs'
 import { state } from './state'
 import { hasUnsentCalls } from './transport'
-
-const own = (() => {
-  const assets = [...document.querySelectorAll('script[src], link[href]')]
-    .map((x) => new URL((x as HTMLScriptElement).src || (x as HTMLLinkElement).href, location.href).pathname)
-    .filter((p) => p.startsWith('/assets/'))
-  return assets.length ? assets.join(' ') : null
-})()
 
 const [updateAvailable, setUpdateAvailable] = createSignal(false)
 
@@ -36,7 +30,7 @@ createRoot(() => {
 
 export function checkBuild(theirs: string | undefined) {
   if (desktop()) return
-  if (own && theirs && own !== theirs) {
+  if (build && theirs && build !== theirs) {
     setUpdateAvailable(true)
     if (!hasUnsentCalls() && !isSending()) reloadForUpdate()
   }

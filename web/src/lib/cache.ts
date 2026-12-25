@@ -1,3 +1,4 @@
+import { forgetAnswers } from './answers.ts'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { HubToApp } from '../proto/HubToApp'
@@ -199,6 +200,7 @@ export async function saveCachedThread(
 }
 
 export async function deleteCachedThread(scope: string, thread: string): Promise<void> {
+  void forgetAnswers(`${scope}|${thread}|`)
   const db = await openDb()
   if (!db) return
   try {
@@ -213,6 +215,10 @@ export async function deleteCachedThread(scope: string, thread: string): Promise
 }
 
 export async function pruneCachedThreads(scope: string, keep: Set<string>): Promise<void> {
+  void forgetAnswers(`${scope}|`, (key) => {
+    const thread = key.slice(scope.length + 1).split('|', 1)[0]
+    return !thread || keep.has(thread)
+  })
   const db = await openDb()
   if (!db) return
   try {
@@ -233,6 +239,7 @@ export async function pruneCachedThreads(scope: string, keep: Set<string>): Prom
 }
 
 export async function clearCache(scope: string): Promise<void> {
+  void forgetAnswers(`${scope}|`)
   const db = await openDb()
   if (!db) return
   try {

@@ -1,6 +1,8 @@
 import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { FilesPanel } from '../../src/ui/panel/FilesPanel'
+import { hubOrigin } from '../../src/lib/auth'
+import { cacheScope, deleteCachedThread } from '../../src/lib/cache'
 import { setState } from '../../src/lib/state'
 import { setPanel } from '../../src/lib/panel'
 import type { Machine } from '../../src/proto/Machine'
@@ -62,7 +64,10 @@ setState({
   threads: { [thread.id]: thread },
 })
 
-setPanel({ kind: 'files', path: 'big.txt' })
+window.sleepMachine = () => setState('machines', machine.id, 'status', 'offline')
+window.deleteThread = () => deleteCachedThread(cacheScope(hubOrigin()), thread.id)
+
+setPanel({ kind: 'files', path: location.search === '?slow' ? undefined : 'big.txt' })
 
 render(
   () => (
@@ -72,3 +77,10 @@ render(
   ),
   document.getElementById('root')!,
 )
+
+declare global {
+  interface Window {
+    sleepMachine: () => void
+    deleteThread: () => Promise<void>
+  }
+}

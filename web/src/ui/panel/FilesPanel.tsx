@@ -1,10 +1,10 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, type Signal } from 'solid-js'
-import { createStore, reconcile } from 'solid-js/store'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Download from '~glyph/download-simple'
 import FolderIcon from '~glyph/folder'
 import Search from '~glyph/magnifying-glass'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { state, turnsDone } from '../../lib/state'
 import { cancelDownload, download, downloadStarting, progressLine, runningIn, startingIn, startingLabel } from '../../lib/download'
@@ -16,22 +16,11 @@ import { Btn } from '../controls'
 import { CodeBlock } from '../tools'
 import { Markdown } from '../Markdown'
 import { folderBasename, machineAway, projectOf } from '../../lib/machines'
-import { WakeNotice } from './WakeNotice'
+import { NOT_KEPT, WakeNotice } from './WakeNotice'
 import { errorText } from '../../lib/action'
+import { agoText } from '../../lib/format'
 import type { DirEntry } from '../../proto/DirEntry'
 import type { FileContent } from '../../proto/FileContent'
-
-const keepRows = <T,>(first: T): Signal<T> => {
-  const [kept, setKept] = createStore({ v: first })
-  return [
-    () => kept.v,
-    (next: unknown) => {
-      const v = typeof next === 'function' ? next(kept.v) : next
-      setKept('v', reconcile(v, { key: 'name' }))
-      return kept.v
-    },
-  ] as Signal<T>
-}
 
 type Opened = { path: string; line?: number; find?: boolean }
 
@@ -121,39 +110,38 @@ export function FilesPanel(props: { thread: string }) {
   )
   const away = 'invisible pointer-events-none'
   return (
-    <Show when={!machineAway(props.thread)} fallback={<WakeNotice thread={props.thread} />}>
-      <div data-ui="files-panel" class="flex h-full flex-col">
-        <div class="relative min-h-0 flex-1">
-          <div class="absolute inset-0 flex flex-col" classList={{ [away]: reading() }}>
-            <FindBox thread={props.thread} q={q()} setQ={setQ} onOpen={(path) => show({ path })} />
-            <div class="min-h-0 flex-1 overflow-auto py-1.5" classList={{ hidden: !!q().trim() }}>
-              <Dir thread={props.thread} path="" depth={0} onOpen={(path) => show({ path })} selected={selected()} />
-            </div>
+    <div data-ui="files-panel" class="flex h-full flex-col">
+      <WakeNotice thread={props.thread} compact />
+      <div class="relative min-h-0 flex-1">
+        <div class="absolute inset-0 flex flex-col" classList={{ [away]: reading() }}>
+          <FindBox thread={props.thread} q={q()} setQ={setQ} onOpen={(path) => show({ path })} />
+          <div class="min-h-0 flex-1 overflow-auto py-1.5" classList={{ hidden: !!q().trim() }}>
+            <Dir thread={props.thread} path="" depth={0} onOpen={(path) => show({ path })} selected={selected()} />
           </div>
-          <Show when={open()} keyed>
-            {(o) => (
-              <div class="absolute inset-0 overflow-auto" classList={{ [away]: !reading() }}>
-                <FileView
-                  thread={props.thread}
-                  path={o.path}
-                  line={o.line}
-                  find={o.find}
-                  again={again()}
-                  onShown={(path) => {
-                    setShown(path)
-                    setSelected(path)
-                  }}
-                  onPick={(path) => show({ path, line: o.line })}
-                  onBack={() => setReading(false)}
-                  onReveal={reveal}
-                />
-              </div>
-            )}
-          </Show>
         </div>
-        <StartingDownloads thread={props.thread} />
+        <Show when={open()} keyed>
+          {(o) => (
+            <div class="absolute inset-0 overflow-auto" classList={{ [away]: !reading() }}>
+              <FileView
+                thread={props.thread}
+                path={o.path}
+                line={o.line}
+                find={o.find}
+                again={again()}
+                onShown={(path) => {
+                  setShown(path)
+                  setSelected(path)
+                }}
+                onPick={(path) => show({ path, line: o.line })}
+                onBack={() => setReading(false)}
+                onReveal={reveal}
+              />
+            </div>
+          )}
+        </Show>
       </div>
-    </Show>
+      <StartingDownloads thread={props.thread} />
+    </div>
   )
 }
 
@@ -178,11 +166,13 @@ async function projectFiles(thread: string): Promise<string[]> {
 
 function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; onOpen: (path: string) => void }) {
   const [want, setWant] = createSignal(false)
-  const [files, { refetch }] = createResource(
-    () => (want() ? props.thread : false),
-    (t) => projectFiles(t as string),
+  const files = createKept(
+    'project-files',
+    () => want() && { thread: props.thread },
+    (a) => projectFiles(a.thread),
+    { when: () => !machineAway(props.thread) },
   )
-  const results = createMemo(() => rankFiles(files.error ? [] : (files() ?? []), props.q))
+  const results = createMemo(() => rankFiles(files.value() ?? [], props.q))
   const [active, setActive] = createSignal(0)
   createEffect(on(results, () => setActive(0)))
   const key = (e: KeyboardEvent) => {
@@ -206,7 +196,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
             class="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-faint"
             value={props.q}
             onInput={(e) => props.setQ(e.currentTarget.value)}
-            onFocus={() => (want() ? void refetch() : setWant(true))}
+            onFocus={() => (want() && !machineAway(props.thread) ? void files.ask() : setWant(true))}
             onKeyDown={key}
           />
         </div>
@@ -225,7 +215,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
             each={results()}
             fallback={
               <p class="px-3 py-1.5 text-[12.5px] text-faint">
-                {files.loading ? 'Loading' : files.error ? errorText(files.error) : 'No files match.'}
+                {files.value() ? 'No files match.' : files.asking() ? 'Loading' : files.error() ? errorText(files.error()) : NOT_KEPT}
               </p>
             }
           >
@@ -308,16 +298,24 @@ function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
   )
 }
 
-function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
-  const [list] = createResource(
-    () => ({ path: props.path, turns: turnsDone(props.thread) }),
-    async (o) => (await call({ op: 'list_dir', thread: props.thread, path: o.path || '.' })).entries.filter((e) => e.name !== '.git'),
-    { storage: keepRows },
+const createFolder = (thread: () => string, path: () => string) =>
+  createKept(
+    'folder',
+    () => ({ thread: thread(), path: path() || '.' }),
+    async (a) => (await call({ op: 'list_dir', thread: a.thread, path: a.path })).entries.filter((e) => e.name !== '.git'),
+    { when: () => !machineAway(thread()), again: () => turnsDone(thread()), rows: 'name' },
   )
+
+function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
+  const list = createFolder(
+    () => props.thread,
+    () => props.path,
+  )
+  const said = () => (list.asking() ? 'Loading' : list.error() ? errorText(list.error()) : NOT_KEPT)
   return (
-    <Show when={list.latest || !list.error} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
-      <Show when={list.latest} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Loading</p>}>
-        <For each={list.latest} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
+    <Show when={list.value()} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{said()}</p>}>
+      {(entries) => (
+        <For each={entries()} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
           {(e) => (
             <Node
               thread={props.thread}
@@ -329,7 +327,7 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
             />
           )}
         </For>
-      </Show>
+      )}
     </Show>
   )
 }
@@ -394,21 +392,23 @@ function FileView(props: {
   onBack: () => void
   onReveal: (dir: string) => void
 }) {
-  const [file] = createResource(
-    () => ({ path: props.path, turns: turnsDone(props.thread), again: props.again }),
-    async ({ path: p }): Promise<Found> => {
-      const read = async (path: string) => ({ ...(await call({ op: 'read_file', thread: props.thread, path })), path })
+  const file = createKept(
+    'file',
+    () => ({ thread: props.thread, path: props.path, find: props.find }),
+    async (a): Promise<Found> => {
+      const read = async (path: string) => ({ ...(await call({ op: 'read_file', thread: a.thread, path })), path })
       try {
-        return await read(p)
+        return await read(a.path)
       } catch (e) {
-        const matches = props.find ? await locate(props.thread, p) : []
+        const matches = a.find ? await locate(a.thread, a.path) : []
         if (matches.length === 1) return await read(matches[0])
         if (matches.length > 1) return { matches }
         throw e
       }
     },
+    { when: () => !machineAway(props.thread), again: () => [turnsDone(props.thread), props.again] },
   )
-  const got = () => (file.state === 'ready' || file.state === 'refreshing' ? file.latest : undefined)
+  const got = file.value
   const read = () => {
     const f = got()
     return f && 'path' in f ? f : undefined
@@ -462,10 +462,14 @@ function FileView(props: {
           </Btn>
         </div>
       </Show>
-      <Switch fallback={<p class="p-4 text-[13px] text-mute">Loading</p>}>
-        <Match when={file.state === 'errored'}>
-          <p class="p-4 text-[13px] text-mute">{errorText(file.error)}</p>
-        </Match>
+      <Show when={read() && file.error()}>
+        <p class="border-b border-line px-3 py-2 text-[12px] text-mute">
+          {errorText(file.error())} This is the file it showed {agoText(file.at()!)}.
+        </p>
+      </Show>
+      <Switch
+        fallback={<p class="p-4 text-[13px] text-mute">{file.asking() ? 'Loading' : file.error() ? errorText(file.error()) : NOT_KEPT}</p>}
+      >
         <Match when={matches()}>
           {(list) => (
             <div class="p-4">

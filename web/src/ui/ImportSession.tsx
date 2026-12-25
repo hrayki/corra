@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal, onCleanup } from 'solid-js'
+import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from '~glyph/magnifying-glass'
@@ -14,6 +14,7 @@ import { Menu } from './menus'
 import { AgentIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
 import { replaceRoute } from '../lib/nav'
+import { createKept } from '../lib/kept'
 import { errorText } from '../lib/action'
 import { MachineNotice } from './panel/WakeNotice'
 
@@ -34,11 +35,12 @@ export function ImportSession(props: { machine?: string }) {
   const machine = () => props.machine ?? defaultMachine(listedMachines())?.id
   const picked = () => state.machines[machine() ?? '']
   const awake = () => picked()?.status === 'connected'
-  const [found, { refetch }] = createResource(
-    () => (awake() ? machine() : undefined),
-    (m) => agentSessions(m),
+  const found = createKept(
+    'sessions-to-bring',
+    () => awake() && { machine: machine()! },
+    (a) => agentSessions(a.machine),
   )
-  const listed = () => (awake() && !found.error ? found() : undefined)
+  const listed = found.value
   const home = () => (machine() ? (state.machines[machine()!]?.info?.home ?? '') : '')
   const where = () => state.machines[machine() ?? '']?.name ?? 'this machine'
   const [q, setQ] = createSignal('')
@@ -151,8 +153,8 @@ export function ImportSession(props: { machine?: string }) {
                   />
                 }
               >
-                <Show when={!found.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
-                  <Show when={!found.error} fallback={<p class="px-3 py-3 text-[13px] text-mute">{errorText(found.error)}</p>}>
+                <Show when={listed() || found.error()} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
+                  <Show when={listed()} fallback={<p class="px-3 py-3 text-[13px] text-mute">{errorText(found.error())}</p>}>
                     <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
                       {(s) => (
                         <button
@@ -190,7 +192,7 @@ export function ImportSession(props: { machine?: string }) {
                 </p>
               }
             >
-              <SignInHere machine={machine()!} where={where()} missed={m} onDone={() => void refetch()} />
+              <SignInHere machine={machine()!} where={where()} missed={m} onDone={() => void found.ask()} />
             </Show>
           )}
         </For>

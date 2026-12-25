@@ -19,7 +19,7 @@ import { LazyPane } from './controls'
 import { Gutter } from './Gutter'
 import { PhoneHeader, ThreadCorners, clearsCorners } from './ThreadHeader'
 import { RunningTasks } from './Agents'
-import { refreshChanges } from '../lib/changes'
+import { recallChanges, refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
 import { poppedOut } from '../lib/layout'
 import { href } from '../lib/route'
@@ -360,6 +360,13 @@ export function ThreadPane(props: { id: string }) {
       if (stick()) requestAnimationFrame(toBottom)
       requestAnimationFrame(checkAsk)
     }),
+  )
+
+  createEffect(
+    on(
+      () => props.id,
+      (id) => void recallChanges(id),
+    ),
   )
 
   createEffect(

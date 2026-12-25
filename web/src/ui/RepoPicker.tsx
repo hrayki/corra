@@ -2,13 +2,11 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-j
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Lock from '~glyph/lock-simple'
 import Search from '~glyph/magnifying-glass'
+import { createKept } from '../lib/kept'
 import { call } from '../lib/transport'
 import { closes } from '../lib/nav'
 import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
-import type { GithubRepo } from '../proto/GithubRepo'
-
-const [repos, setRepos] = createSignal<GithubRepo[] | null>(null)
 
 export function RepoPicker(props: {
   value?: string
@@ -19,12 +17,15 @@ export function RepoPicker(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal('')
-  const [error, setError] = createSignal('')
   let box!: HTMLDivElement
-  const load = () => {
-    setError('')
-    call({ op: 'list_repos' }).then(setRepos, (e) => setError(errorText(e)))
-  }
+  const listed = createKept(
+    'repos',
+    () => open() && {},
+    () => call({ op: 'list_repos' }),
+    { rows: 'full_name' },
+  )
+  const repos = listed.value
+  const error = () => (listed.error() ? errorText(listed.error()) : '')
   const typed = () => {
     const t = q()
       .trim()
@@ -57,10 +58,7 @@ export function RepoPicker(props: {
         type="button"
         class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint max-md:h-10"
         aria-expanded={open()}
-        onClick={() => {
-          setOpen(!open())
-          if (open()) load()
-        }}
+        onClick={() => setOpen(!open())}
       >
         <span class="min-w-0 flex-1 truncate" classList={{ 'text-faint': !props.value, 'font-mono text-[12.5px]': !!props.value }}>
           {props.value || props.placeholder || 'Pick a repo'}

@@ -1,8 +1,9 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
 import Check from 'lucide-solid/icons/check'
 import Copy from '~glyph/copy-simple'
 import HardDrive from '~glyph/hard-drives'
 import { hubConnected, state } from '../../lib/state'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { errorText, useAction } from '../../lib/action'
 import { providerOf } from '../../lib/catalog'
@@ -221,9 +222,10 @@ const planText = (p: ServerPlan) =>
 function Rent(props: { done: () => void }) {
   const has = (key: string) => !!providerOf('server')?.credentials.find((c) => c.name === key)?.set
   const [host, setHost] = createSignal(HOSTS.find((h) => has(h.key)) ?? HOSTS[0])
-  const [offers, { refetch }] = createResource(
-    () => has(host().key) && host().id,
-    (from) => call({ op: 'server_offers', from }),
+  const offers = createKept(
+    'server-offers',
+    () => has(host().key) && { from: host().id },
+    (a) => call({ op: 'server_offers', from: a.from }),
   )
   const [picked, setRegion] = createSignal('')
   const region = () => {
@@ -233,7 +235,7 @@ function Rent(props: { done: () => void }) {
   const [plan, setPlan] = createSignal('')
   const [name, setName] = createSignal('')
   const { run, busy, error } = useAction()
-  const ready = () => (offers.error ? undefined : offers())
+  const ready = offers.value
   const plans = () => (ready()?.plans ?? []).filter((p) => p.regions.includes(region()))
   const chosen = () => plans().find((p) => p.id === plan())
   createEffect(() => {
@@ -275,12 +277,12 @@ function Rent(props: { done: () => void }) {
             </span>
           }
         >
-          <Show when={offers.error && !offers.loading}>
-            <Btn class="max-md:h-10" onClick={() => void refetch()}>
+          <Show when={offers.error() && !ready() && !offers.asking()}>
+            <Btn class="max-md:h-10" onClick={() => void offers.ask()}>
               Try again
             </Btn>
           </Show>
-          <Show when={!offers.error || offers.loading}>
+          <Show when={!offers.error() || ready() || offers.asking()}>
             <select data-ui="input" class={pick} aria-label="Region" disabled={!ready()} onChange={(e) => setRegion(e.currentTarget.value)}>
               <Show when={ready() && !region()}>
                 <option value="" selected disabled>

@@ -5,6 +5,7 @@ import Laptop from '~glyph/laptop'
 import MonitorSmartphone from '~glyph/devices'
 import Server from '~glyph/hard-drives'
 import { renderSVG } from 'uqr'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { hubAround, hubConnected, localConnected, thisComputer } from '../../lib/state'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
@@ -20,7 +21,7 @@ import { AddRow, Btn, InlineConfirm } from '../controls'
 import { Card, Fold, Line, Page, Problem, Section } from '../kit'
 import { Updates } from './Updates'
 import { Dot } from '../status'
-import { useAction } from '../../lib/action'
+import { errorText, useAction } from '../../lib/action'
 
 export function HubPage() {
   const hubUp = hubAround
@@ -67,19 +68,23 @@ function DeviceIcon(props: { form: DeviceForm | null }) {
 function Devices() {
   const [code, setCode] = createSignal('')
   const { run, error } = useAction()
-  const [sessions, { refetch }] = createResource(hubConnected, () => call({ op: 'sessions' }))
+  const sessions = createKept(
+    'devices',
+    () => hubConnected() && {},
+    () => call({ op: 'sessions' }),
+  )
   createEffect(() => {
     if (!code()) return
-    const every = window.setInterval(() => hubConnected() && void refetch(), 5000)
+    const every = window.setInterval(() => hubConnected() && void sessions.ask(), 5000)
     onCleanup(() => clearInterval(every))
   })
   createEffect(
     on(
-      () => sessions()?.length,
+      () => sessions.value()?.length,
       (now, before) => code() && before !== undefined && now !== undefined && now > before && setCode(''),
     ),
   )
-  const list = () => [...(sessions() ?? [])].sort((a, b) => Number(b.current) - Number(a.current))
+  const list = () => [...(sessions.value() ?? [])].sort((a, b) => Number(b.current) - Number(a.current))
   const addDevice = () => run(async () => setCode(await newPairingCode()))
   const end = (s: SignedIn) =>
     run(async () => {
@@ -89,14 +94,18 @@ function Devices() {
         return
       }
       await call({ op: 'revoke_session', session: s.id })
-      await refetch()
+      await sessions.ask()
     })
   return (
     <Section title="Signed-in devices">
       <Card>
         <For
           each={list()}
-          fallback={<p class="px-4 py-3 text-[13px] text-mute">{sessions.loading ? 'Loading…' : 'No signed-in devices.'}</p>}
+          fallback={
+            <p class="px-4 py-3 text-[13px] text-mute">
+              {sessions.value() ? 'No signed-in devices.' : sessions.error() ? errorText(sessions.error()) : 'Loading…'}
+            </p>
+          }
         >
           {(s) => <Device s={s} onEnd={() => end(s)} />}
         </For>
@@ -113,7 +122,7 @@ function Devices() {
                 10 minutes.
               </p>
               <div class="num mt-2.5 font-mono text-[18px] tracking-[0.3em]">{code()}</div>
-              <Btn small class="mt-2 max-md:h-10" onClick={() => (setCode(''), void refetch())}>
+              <Btn small class="mt-2 max-md:h-10" onClick={() => (setCode(''), void sessions.ask())}>
                 Done
               </Btn>
             </div>

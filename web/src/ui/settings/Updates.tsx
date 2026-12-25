@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import MonitorSmartphone from '~glyph/devices'
 import Server from '~glyph/hard-drives'
@@ -9,6 +9,7 @@ import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import { bytes } from '../../lib/format'
 import { appStanding, failedUpdate, hubStanding, isNewer, named, versionName, when } from '../../lib/hubversion'
 import { hubConnected, state } from '../../lib/state'
+import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { changes, checkForUpdates } from '../../lib/updates'
 import { keepsAgents, latestAgents, type AgentChange } from '../../lib/agentupdates'
@@ -30,28 +31,20 @@ type Switching = { to: string; back: boolean }
 
 export function Updates() {
   const app = desktop()
-  const [info, { mutate, refetch }] = createResource(
-    () => hubConnected(),
-    (up) => (up ? call({ op: 'hub_version', check: false }) : Promise.resolve(null)),
+  const info = createKept(
+    'hub-version',
+    () => hubConnected() && {},
+    () => call({ op: 'hub_version', check: false }),
   )
-  const hub = () => (hubConnected() ? (info.latest ?? null) : null)
-  const every = window.setInterval(() => !going() && hubConnected() && void refetch(), 30_000)
+  const hub = () => info.value() ?? null
+  const every = window.setInterval(() => !going() && void info.ask(), 30_000)
   onCleanup(() => clearInterval(every))
 
   const [failed, setFailed] = createSignal('')
   const [asked, setAsked] = createSignal<Switching | null>(null)
   const checking = useAction(setFailed)
   const installing = useAction(setFailed)
-  createEffect(
-    on(
-      hubConnected,
-      (up) => {
-        setAsked(null)
-        if (!up) mutate(null)
-      },
-      { defer: true },
-    ),
-  )
+  createEffect(on(hubConnected, () => setAsked(null), { defer: true }))
 
   const managed = () => !!hub()?.managed
   const retry = () => failedUpdate(hub())
@@ -61,7 +54,7 @@ export function Updates() {
   const checkNow = () =>
     checking.run(async () => {
       const got = await checkForUpdates(managed())
-      if (got.hub) mutate(got.hub)
+      if (got.hub) info.set(got.hub)
       if (got.error) throw new Error(`Couldn't check for updates: ${got.error}`)
     })
 
@@ -195,7 +188,11 @@ function Hub(props: {
   onSwitch: (to: Switching) => void
 }) {
   const [open, setOpen] = createSignal(false)
-  const [stats] = createResource(open, () => call({ op: 'db_stats' }))
+  const stats = createKept(
+    'db-stats',
+    () => open() && {},
+    () => call({ op: 'db_stats' }),
+  )
   const i = () => props.info
   const line = () => {
     const g = going()
@@ -262,7 +259,7 @@ function Hub(props: {
         )}
       </Show>
       <Row indent title="Database">
-        <span class="text-[12.5px] text-mute tabular-nums">{stats()?.db_bytes != null ? bytes(stats()!.db_bytes!) : '…'}</span>
+        <span class="text-[12.5px] text-mute tabular-nums">{stats.value()?.db_bytes != null ? bytes(stats.value()!.db_bytes!) : '…'}</span>
       </Row>
     </Fold>
   )
