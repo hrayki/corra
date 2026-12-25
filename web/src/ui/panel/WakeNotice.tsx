@@ -16,7 +16,7 @@ const AWAY: Partial<Record<MachineStatus, string>> = {
   destroying: 'is being removed.',
 }
 
-export const NOT_KEPT = 'Shows once the machine is awake.'
+export const NOT_KEPT = 'Shows once the machine is back.'
 
 export function WakeNotice(props: { thread: string; compact?: boolean }) {
   return (

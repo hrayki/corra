@@ -311,11 +311,26 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
     () => props.thread,
     () => props.path,
   )
+  const under = () => ({ 'padding-left': `${12 + props.depth * 12}px` })
   const said = () => (list.asking() ? 'Loading' : list.error() ? errorText(list.error()) : NOT_KEPT)
   return (
-    <Show when={list.value()} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{said()}</p>}>
+    <Show
+      when={list.value()}
+      fallback={
+        <p class="py-1.5 pr-3 text-[12px] text-mute" style={under()}>
+          {said()}
+        </p>
+      }
+    >
       {(entries) => (
-        <For each={entries()} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
+        <For
+          each={entries()}
+          fallback={
+            <p class="py-1.5 pr-3 text-[12px] text-faint" style={under()}>
+              Empty folder
+            </p>
+          }
+        >
           {(e) => (
             <Node
               thread={props.thread}
