@@ -1090,15 +1090,7 @@ def hold(found, ratchets, failures, unsure, modes, messages, tighten):
     elif tighten:
         RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
     elif slack:
-        failures.append(
-            "\n".join(
-                [
-                    "Debt went down, but scripts/ratchets.json still allows the old counts, so it could grow back.",
-                    *slack,
-                    "  Fix: run scripts/check tighten and commit scripts/ratchets.json.",
-                ]
-            )
-        )
+        print("Debt went down: scripts/check tighten lowers what scripts/ratchets.json allows.", *slack, sep="\n", file=sys.stderr)
 
 
 def parse_args(args):

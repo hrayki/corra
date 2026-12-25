@@ -17,6 +17,8 @@ REACH = [
     (r"web/.*", ("web", "desktop", "rust-test")),
     (r"desktop/src/(shared/.*|main/local(Pipe|Socket)\.ts)", ("desktop", "web")),
     (r"desktop/.*", ("desktop",)),
+    (r"\.github/workflows/ci\.yml", SUITES),
+    (r"scripts/ci-plan", ("scripts",)),
     (r"scripts/dev/.*", ("web", "scripts")),
     (r"scripts/(guard|ratchets\.json)", ("rust-lint", "web", "desktop", "scripts")),
     (r"scripts/bundle-budget", ("web", "scripts")),

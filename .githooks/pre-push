@@ -7,104 +7,20 @@ unset "${git_env[@]}"
 cd "$root" || exit
 
 none='^0+$'
-declare -A bases=() pushed=()
-order=()
-while read -r local_ref sha remote_ref remote_sha; do
+suites=()
+while read -r _ sha _ remote_sha; do
   [[ $sha =~ $none ]] && continue
-  pushed[$local_ref]=$sha
   sha=$(git rev-parse --verify --quiet "$sha^{commit}") || continue
-  [[ -v "bases[$sha]" ]] || order+=("$sha")
-  base=$remote_sha
-  [[ $base =~ $none ]] && base=refs/remotes/$remote/main
-  [[ $remote_ref == refs/heads/main || $remote_ref == refs/tags/* ]] && base=everything
-  bases[$sha]+=" $base"
+  base=$(git merge-base "$sha" "refs/remotes/$remote/next" 2>/dev/null) || base=$remote_sha
+  [[ $base != "$sha" ]] || continue
+  if [[ $sha != "$(git rev-parse HEAD)" || -n $(git status --porcelain) ]]; then
+    echo "pre-push: ${sha:0:9} isn't what's in this folder, so only GitHub checks it" >&2
+    continue
+  fi
+  mapfile -t reached < <(scripts/affected "$base" "$sha" 2>/dev/null || echo all)
+  suites+=("${reached[@]}")
 done
 
-is_checked_out() {
-  [[ $(git rev-parse HEAD) == "$1" ]] &&
-    git diff --quiet HEAD -- &&
-    [[ -z $(git ls-files --others --exclude-per-directory=.gitignore) ]]
-}
-
-reached() {
-  local tree=$1 sha=$2 base
-  for base in ${bases[$sha]}; do
-    if [[ $base == everything || ! -x $tree/scripts/affected ]] ||
-      ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null ||
-      ! "$tree/scripts/affected" "$base" "$sha"; then
-      echo all
-    fi
-  done
-}
-
-check() {
-  local tree=$1 sha=$2 suites
-  mapfile -t suites < <(reached "$tree" "$sha" | sort -u)
-  if [[ " ${suites[*]} " == *" all "* ]]; then
-    suites=(all)
-  fi
-  if ((!${#suites[@]})); then
-    echo "pre-push: nothing in ${sha:0:9} can change a check's result" >&2
-    return 0
-  fi
-  echo "pre-push: checking ${sha:0:9} in $tree: ${suites[*]}" >&2
-  if [[ $tree == "$root" ]]; then
-    "$tree/scripts/check" "${suites[@]}" </dev/null
-  else
-    CARGO_TARGET_DIR=$tree/target CARGO_BUILD_BUILD_DIR=$tree/target "$tree/scripts/check" "${suites[@]}" </dev/null
-  fi
-}
-
-build_dir() {
-  cargo metadata --format-version 1 --no-deps --offline 2>/dev/null |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["build_directory"])' 2>/dev/null
-}
-
-start_warm() {
-  local from
-  [[ ! -e $tree/target ]] && from=$(build_dir) && [[ -d $from/debug ]] || return 0
-  mkdir "$tree/target" &&
-    tar -C "$from" --exclude='corra*' --exclude='libcorra*' --exclude=incremental -cf - debug |
-    tar -C "$tree/target" -xf - && return
-  rm -rf "$tree/target"
-}
-
-own_tree() {
-  local sha=$1 common dir app
-  common=$(git rev-parse --path-format=absolute --git-common-dir) || return
-  dir=${XDG_CACHE_HOME:-$HOME/.cache}/corra/push/$(printf '%s' "$common" | sha256sum | cut -c1-16)
-  mkdir -p "$dir" || return
-  exec 9>"$dir/lock"
-  flock 9 || return
-  tree=$dir/tree
-  if [[ -e $tree/.git ]] && git -C "$tree" rev-parse HEAD >/dev/null 2>&1; then
-    git -C "$tree" checkout --quiet --force --detach "$sha" && git -C "$tree" clean -ffdq || return
-  else
-    git worktree prune
-    git worktree add --quiet --force --detach "$tree" "$sha" || return
-  fi
-  start_warm
-  for app in web desktop; do
-    [[ ! -f $tree/$app/pnpm-lock.yaml ]] ||
-      (cd "$tree/$app" && pnpm install --frozen-lockfile --prefer-offline --silent) || return
-  done
-}
-
-for sha in "${order[@]}"; do
-  if is_checked_out "$sha"; then
-    check "$root" "$sha" || exit 1
-    is_checked_out "$sha" && continue
-    echo "pre-push: files here changed during the checks, so they run again on a separate copy of ${sha:0:9}" >&2
-  fi
-  own_tree "$sha" || {
-    echo "pre-push: couldn't check out ${sha:0:9} beside this folder" >&2
-    exit 1
-  }
-  check "$tree" "$sha" || exit 1
-done
-
-for ref in "${!pushed[@]}"; do
-  [[ $(git rev-parse --verify --quiet "$ref") == "${pushed[$ref]}" ]] && continue
-  echo "pre-push: $ref moved while ${pushed[$ref]:0:9} was checked, and git could push the unchecked commit: push again" >&2
-  exit 1
-done
+((${#suites[@]})) || exit 0
+scripts/check quick "${suites[@]}" </dev/null || exit
+echo "pre-push: the quick checks passed; GitHub runs the tests, so wait for its result" >&2

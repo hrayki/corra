@@ -19,9 +19,13 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.next.outputs.version }}
       previous: ${{ steps.next.outputs.previous }}
+      checked: ${{ steps.checked.outputs.checked }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -38,15 +42,31 @@ jobs:
           version=$(printf '%s\n' "$out" | sed -n '1p')
           previous=$(printf '%s\n' "$out" | sed -n '2p')
           printf 'version=%s\nprevious=%s\n' "$version" "$previous" >> "$GITHUB_OUTPUT"
+      - name: See whether this commit passed its checks already
+        id: checked
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "checked=$(scripts/ci-plan green)" | tee -a "$GITHUB_OUTPUT"
 
   ci:
     needs: [prepare]
+    if: needs.prepare.outputs.checked != 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [prepare]
+    uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
 
   publish:
-    needs: [prepare, ci]
+    needs: [prepare, ci, build]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.prepare.outputs.checked == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
@@ -117,6 +137,7 @@ jobs:
 
   image:
     needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:

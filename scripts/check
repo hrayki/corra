@@ -3,6 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 
 failed=()
+quick=
 
 run() {
   printf '\n==> %s\n' "$*" >&2
@@ -26,11 +27,47 @@ gofmt_clean() {
   return 1
 }
 
-rust_tests() {
+with_proto() {
   local proto code=0
   proto=$(mktemp -d) || return
-  TS_RS_EXPORT_DIR=$proto run cargo nextest run --workspace --features corra-proto/ts && run proto_matches "$proto" || code=1
+  TS_RS_EXPORT_DIR=$proto run "$@" && run proto_matches "$proto" || code=1
   rm -r "$proto"
+  return "$code"
+}
+
+flaky() {
+  local name
+  while read -r name; do
+    [[ $name ]] || continue
+    echo "failed once and passed the second time: $name" >&2
+    [[ ! ${GITHUB_ACTIONS:-} ]] || echo "::warning title=Flaky test::$name"
+  done
+}
+
+nextest() {
+  local log code
+  log=$(mktemp) || return
+  cargo nextest run "$@" 2>&1 | tee "$log" >&2
+  code=${PIPESTATUS[0]}
+  sed -n 's/.*FLAKY [^)]*) *//p' "$log" | sort -u | flaky
+  rm "$log"
+  return "$code"
+}
+
+node_tests() {
+  local state log code
+  state=$(mktemp -u) && log=$(mktemp) || return
+  env -u CORRA_HUB node --test --test-rerun-failures="$state" tests/ >"$log"
+  code=$?
+  cat "$log"
+  if ((code)) && [[ ${CI:-} ]]; then
+    echo "==> once more, only what failed" >&2
+    if env -u CORRA_HUB node --test --test-rerun-failures="$state" tests/; then
+      code=0
+      sed -n 's/^✖ \(.*\) ([0-9.]*ms)$/\1/p' "$log" | sort -u | flaky
+    fi
+  fi
+  rm -f "$state" "$log"
   return "$code"
 }
 
@@ -79,6 +116,10 @@ rust_lint() {
 }
 
 rust_test() {
+  if [[ $quick ]]; then
+    with_proto cargo test --quiet -p corra-proto --features ts
+    return
+  fi
   if ! cargo nextest --version >/dev/null 2>&1; then
     echo "cargo-nextest is missing: mise install puts it on your PATH" >&2
     failed+=("cargo nextest")
@@ -88,14 +129,13 @@ rust_test() {
     run node_modules_ready web || return
     run in_dir web pnpm build || return
   fi
-  rust_tests
+  with_proto nextest --workspace --features corra-proto/ts
 }
 
 modal() {
   run in_dir helpers/modal gofmt_clean
   run in_dir helpers/modal go vet ./...
-  run in_dir helpers/modal go build ./...
-  run in_dir helpers/modal go test ./...
+  [[ $quick ]] || run in_dir helpers/modal go test ./...
 }
 
 web() {
@@ -103,7 +143,7 @@ web() {
   run in_dir web pnpm run format:check
   run scripts/guard web
   [[ ${web_built:-} ]] || build_web
-  run in_dir web env -u CORRA_HUB pnpm test
+  [[ $quick ]] || run in_dir web node_tests
 }
 
 desktop() {
@@ -111,7 +151,7 @@ desktop() {
   run in_dir desktop pnpm run format:check
   run scripts/guard desktop
   run in_dir desktop pnpm build
-  run in_dir desktop pnpm test
+  [[ $quick ]] || run in_dir desktop node_tests
 }
 
 scripts() {
@@ -176,13 +216,16 @@ side_by_side() {
   set -m
   trap stop EXIT
   trap 'exit 130' INT TERM HUP
-  [[ " $* " == *" web "* && " $* " == *" rust-test "* ]] && need_web=(rust-test web)
+  [[ ! $quick && " $* " == *" web "* && " $* " == *" rust-test "* ]] && need_web=(rust-test web)
   for suite in "$@"; do
     [[ " ${need_web[*]} " == *" $suite "* ]] || begin "$suite"
   done
   if ((${#need_web[@]})); then
     web_built=1
-    build_web >"$logs/web-build" 2>&1 </dev/null || report web-build 1 "$SECONDS"
+    if ! build_web >"$logs/web-build" 2>&1 </dev/null; then
+      report web-build 1 "$SECONDS"
+      [[ ! $quick ]] || return 1
+    fi
     for suite in "${need_web[@]}"; do
       begin "$suite"
     done
@@ -193,6 +236,7 @@ side_by_side() {
     suite=${running[$pid]}
     unset "running[$pid]"
     report "$suite" "$code" $((SECONDS - started[$suite]))
+    [[ ! $quick || ! ${broken[*]} ]] || break
   done
   ((${#broken[@]})) || return 0
   printf 'failed: %s\n' "${broken[*]}" >&2
@@ -200,11 +244,16 @@ side_by_side() {
 }
 
 usage() {
-  echo "usage: scripts/check [rust-lint|rust-test|modal|web|desktop|scripts|all]... or scripts/check tighten" >&2
+  echo "usage: scripts/check [quick] [rust-lint|rust-test|modal|web|desktop|scripts|all]... or scripts/check tighten" >&2
   exit 2
 }
 
 [[ $* == tighten ]] && exec scripts/guard all --tighten
+
+if [[ ${1:-} == quick ]]; then
+  quick=1
+  shift
+fi
 
 suites=()
 for arg in "${@:-all}"; do

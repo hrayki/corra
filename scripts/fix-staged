@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RATCHETS = "scripts/ratchets.json"
+
+
+def git(*args):
+    out = subprocess.run(["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    return [p.decode(errors="surrogateescape") for p in out.split(b"\0") if p]
+
+
+def format_rust(path):
+    file = ROOT / path
+    was = file.read_bytes()
+    out = subprocess.run(["rustfmt", "--edition", "2024"], cwd=ROOT, input=was, stdout=subprocess.PIPE)
+    if out.returncode == 0 and out.stdout != was:
+        file.write_bytes(out.stdout)
+
+
+def main():
+    staged = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    unstaged = set(git("diff", "--name-only", "-z"))
+    whole = [p for p in staged if p not in unstaged and not (ROOT / p).is_symlink()]
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(format_rust, (p for p in whole if p.endswith(".rs"))))
+    if go := [p for p in whole if p.startswith("helpers/modal/") and p.endswith(".go")]:
+        subprocess.run(["gofmt", "-w", *go], cwd=ROOT)
+    tighten = []
+    for app in ("web", "desktop"):
+        mine = [p.removeprefix(f"{app}/") for p in whole if p.startswith((f"{app}/src/", f"{app}/tests/"))]
+        if mine and (ROOT / app / "node_modules").is_dir():
+            subprocess.run(
+                ["node_modules/.bin/prettier", "--write", "--log-level", "warn", "--ignore-unknown", *mine], cwd=ROOT / app
+            )
+            if not any(p.startswith(f"{app}/") for p in unstaged):
+                tighten.append(app)
+    changed = set(git("diff", "--name-only", "-z")) - unstaged
+    if tighten and RATCHETS not in unstaged:
+        for app in tighten:
+            subprocess.run(["scripts/guard", app, "--tighten"], cwd=ROOT, stderr=subprocess.DEVNULL)
+        was = json.loads(subprocess.run(["git", "show", f":{RATCHETS}"], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout)
+        if json.loads((ROOT / RATCHETS).read_text()) != was:
+            changed.add(RATCHETS)
+    if changed:
+        subprocess.run(["git", "add", "--", *sorted(changed)], cwd=ROOT, check=True)
+        print("pre-commit fixed and staged:", *sorted(changed), sep="\n  ", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

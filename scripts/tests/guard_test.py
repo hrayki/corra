@@ -93,11 +93,9 @@ class Guard(unittest.TestCase):
         guard.scan_ts_tests("web", found)
         self.assertEqual(found["test-sleep"]["web/tests/a.test.ts"], [2])
 
-    def test_a_count_must_match_its_allowance_exactly(self):
-        self.assertIn("crates/a.rs has 3, the ratchet in scripts/ratchets.json allows 2", self.held(3, 2)[0])
-        self.assertEqual(self.held(2, 2)[0], "")
-        for have in (1, 0):
-            self.assertIn(f"crates/a.rs is down from 2 to {have}", self.held(have, 2)[0])
+    def test_a_count_may_not_go_over_its_allowance(self):
+        self.assertIn("crates/a.rs has 3", self.held(3, 2)[0])
+        self.assertEqual(self.held(1, 2)[0], "")
 
     def test_tighten_lowers_an_allowance_and_never_raises_one(self):
         self.assertEqual(self.held(1, 2, tighten=True), ("", {"comment": {"crates/a.rs": 1}}))

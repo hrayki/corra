@@ -113,13 +113,27 @@ runner.
 
 ## Checks
 
+The full tests run once per commit, on GitHub. Committing formats the staged files and lowers the counts in
+`scripts/ratchets.json` that went down (`scripts/fix-staged`; a file staged only in part is left alone), then checks
+types and lint for what's staged. Pushing runs `scripts/check quick` on the suites the change reaches: everything below
+except the tests, stopped at the first suite that fails. It checks only what's in the folder, so with uncommitted work
+there it leaves the commit to GitHub. After a push, wait for the result:
+
+    gh run watch --exit-status $(gh run list -c $(git rev-parse HEAD) -w ci -L 1 --json databaseId -q '.[0].databaseId')
+
+There, `scripts/ci-plan` picks the suites with `scripts/affected`, from what changed since the newest commit in the
+history that passed, so a push that cancels or follows a failed one still covers its changes. A commit that passed
+isn't checked again. Release files are built (`build.yml`) only for a release and when what they're built from changes,
+like `Cargo.lock` or `scripts/release`. A test that fails runs once more; one that then passes shows as a flaky test
+warning on the run, and needs fixing.
+
 `scripts/check rust-lint` runs `cargo fmt --check` and `scripts/guard rust`. The guard fails on any compiler or Clippy
 warning and holds old debt to per-file counts in `scripts/ratchets.json`: four Clippy lints, code comments, `"existing"`
 literals outside `providers/`, checks of which agent a thread runs outside that agent's own files, `~/.corra` path
 literals outside a `src/paths.rs`, real waits (a sleep, a polling tick, a short timeout, or a helper that does one) and
 `elapsed()` in tests, `#[cfg(test)]` on anything but a module, doc attributes, and one dependency at two incompatible
-versions. It holds the Modal helper's Go to the same count for comments. A count can only go down; when yours does, the
-guard fails until you lower it with `scripts/check tighten`.
+versions. It holds the Modal helper's Go to the same count for comments. A count can only go down; lower the Rust ones
+with `scripts/check tighten` when the guard says yours did.
 
 `scripts/check rust-test` runs the Rust tests and fails when `web/src/proto` doesn't match the protocol. Dependencies
 are built with `opt-level = 1` even in dev builds, because the tests spend much of their time in them.
@@ -134,7 +148,7 @@ and import cycles. `web/src/lib` never imports `web/src/ui`. `scripts/check tigh
 of them, Rust and TypeScript, at once.
 
 `scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, actionlint
-over `.github/workflows/`, and the tests of the guard, the pre-push hook and `scripts/affected` in `scripts/tests/`. A
+over `.github/workflows/`, and the tests of the guard, the pre-push hook and what CI runs in `scripts/tests/`. A
 new top-level folder reaches every check until `scripts/affected` says otherwise. CI installs the tools `mise.toml` pins
 with `scripts/ci-tools`, so a version bump there needs the new release's sha256 in that script.
 
@@ -179,7 +193,7 @@ sides together.
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
 | No doc attributes, so no doc test that never runs | `scripts/guard` (doc-attribute) |
-| A push is checked as the commit it sends | `.githooks/pre-push`, `scripts/tests/pre_push_test.py` |
+| Every commit on `next` and `main` passes the tests once, and a release only from one that did | `scripts/ci-plan`, `.github/workflows/release.yml` |
 | One version of each dependency | `scripts/guard` (dependency-split) |
 | Search never slices, indexes or unwraps, so no message can bring the hub down | `deny` in `crates/corra-hub/src/search/mod.rs` |
 | The hub never sleeps on a tokio thread | `crates/corra-hub/clippy.toml` |
@@ -205,10 +219,11 @@ that can't wait goes on `main`, and `next` merges it. Pull requests from others 
 
 Then run the Release workflow from the Actions tab, or `gh workflow run release.yml -f bump=minor`, with `patch`, `minor`,
 `major` or an exact version like `v0.14.0-rc.1`. `scripts/release-version next` picks the version and refuses one that
-already exists or isn't newer than the newest SemVer tag. The workflow runs CI, signs the files with the `release`
-environment's keys and leaves a draft whose notes cover the changes since the previous tag. Read the notes, then publish
-the draft: publishing creates the tag, and the Release published workflow moves `latest` to it when it is the newest
-final version. Hubs see a release only once it is published.
+already exists or isn't newer than the newest SemVer tag. The workflow builds the files, runs CI only when the commit
+hasn't passed it yet, signs the files with the `release` environment's keys and leaves a draft whose notes cover the
+changes since the previous tag. Read the notes, then publish the draft: publishing creates the tag, and the Release
+published workflow moves `latest` to it when it is the newest final version. Hubs see a release only once it is
+published.
 
 ## Recordings
 

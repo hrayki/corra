@@ -5,6 +5,8 @@ cd "$(git rev-parse --show-toplevel)" || exit
 mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR)
 ((${#staged[@]})) || exit 0
 
+scripts/fix-staged || exit
+
 failed=()
 
 run() {
@@ -40,7 +42,16 @@ app() {
   run scripts/guard "$dir"
 }
 
-[[ -n $(pick '\.rs$' '') ]] && run cargo fmt --all --check
+rust_formatted() {
+  local f bad=0
+  for f in "$@"; do
+    git show ":$f" | rustfmt --edition 2024 --check >/dev/null || { echo "$f isn't formatted, and it's only partly staged, so format it yourself" >&2; bad=1; }
+  done
+  return "$bad"
+}
+
+mapfile -t rust < <(pick '\.rs$' '')
+((${#rust[@]})) && run rust_formatted "${rust[@]}"
 mapfile -t go < <(pick '^helpers/modal/.*\.go$' 'helpers/modal/')
 if ((${#go[@]})); then
   bad=$(cd helpers/modal && gofmt -l "${go[@]}")

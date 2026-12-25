@@ -56,7 +56,8 @@ class Affected(unittest.TestCase):
             "machines/base.Dockerfile": ["rust-lint", "rust-test"],
             "scripts/ratchets.json": ["rust-lint", "web", "desktop", "scripts"],
             "scripts/install-desktop.sh": ["desktop", "scripts"],
-            ".github/workflows/ci.yml": ["scripts"],
+            ".github/workflows/release.yml": ["scripts"],
+            ".github/workflows/ci.yml": ["rust-lint", "rust-test", "modal", "web", "desktop", "scripts"],
         }
         self.assertEqual({path: affected.affected([path]) for path in cases}, cases)
 
