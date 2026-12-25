@@ -132,15 +132,12 @@ cap 10 s), resends `send` and `create_thread` calls carrying a `client_id` (a cl
 that the hub deduplicates, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is
 offline.
 
-What an agent is doing shows as it happens in the sidebar, the chat and on the All agents page (`AllAgents.tsx`,
-Ctrl+J). The app holds the events only of the threads on screen, so the hub (`hub/doing.rs`) also sends every app the
-last five steps of each working thread in `doing`: the tool, a short form of its input without file contents, and how
-many lines it changed. It reads them from the thread's history after a restart. `steps.ts` turns a tool call of any
-harness into words, a kind (reading, searching, editing, running, testing and so on) and its line count, and
-`web/tests/steps/changed.json` holds the counts that the hub and the app must agree on. `step.tsx` draws a step,
-`agentmark.tsx` an agent with the ring that shows its status. A folded run of steps carries the names of its tools, for
-its icons. All agents opens the threads that wait or have ended, for their request or reply, and reads the rest from
-`doing`; a card there takes no keys, since Enter couldn't say which request it means.
+What an agent is doing shows as it happens in the sidebar and the chat. The app holds the events only of the threads on
+screen, so the hub (`hub/doing.rs`) also sends every app the latest step of each working thread in `doing`: the tool and
+a short form of its input without file contents. It reads it from the thread's history after a restart. `steps.ts` turns
+a tool call of any harness into words, a kind (reading, searching, editing, running, testing and so on) and its line
+count. `step.tsx` draws a step, `agentmark.tsx` an agent with the ring that shows its status. A folded run of steps
+carries the names of its tools, for its icons.
 
 Icons come from Phosphor's duotone set: import `~glyph/NAME` and `web/glyphs.ts` puts that one drawing in the bundle.
 Arrows, chevrons, ticks and crosses are Lucide's. A file's icon is Material Icon Theme's, picked by name in

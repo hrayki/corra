@@ -1085,16 +1085,9 @@ pub struct LocalState {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Step {
-    pub id: String,
     pub name: String,
     pub input: Value,
     pub status: ToolStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub added: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub removed: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1241,7 +1234,9 @@ pub enum HubToApp {
     },
     Doing {
         thread: ThreadId,
-        steps: Vec<Step>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        step: Option<Step>,
     },
     HubUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]

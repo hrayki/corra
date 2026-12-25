@@ -483,7 +483,6 @@ input:focus-visible,
   }
   :is(a, button):hover
     > :is(
-      [data-glyph='squares-four'],
       [data-glyph='tree-structure'],
       [data-glyph='chats'],
       [data-glyph='terminal-window'],
@@ -788,36 +787,6 @@ input:focus-visible,
   from {
     transform: scale(0);
   }
-}
-
-.agents-asking {
-  background: light-dark(color-mix(in srgb, var(--warn) 78%, #000), var(--warn));
-  color: light-dark(#fff, #1a1300);
-}
-.agent-card:hover {
-  border-color: color-mix(in srgb, var(--faint) 60%, var(--line));
-  box-shadow: var(--shadow);
-  translate: 0 -2px;
-}
-.agent-card:is([data-status='waiting'], [data-status='asks']) {
-  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
-}
-.agent-feed {
-  mask-image: linear-gradient(transparent, #000 44%);
-}
-.agent-said {
-  mask-image: linear-gradient(#000 72px, transparent 104px);
-}
-::view-transition-group(zoom) {
-  animation-duration: 0.3s;
-  animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
-}
-::view-transition-old(zoom) {
-  animation-duration: 0.12s;
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 0.18s;
 }
 
 @media (prefers-reduced-motion: reduce) {

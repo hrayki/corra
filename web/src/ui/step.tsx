@@ -52,7 +52,7 @@ export function StepPile(props: { kinds: readonly StepKind[] }) {
   )
 }
 
-export function StepWhat(props: { name: string; detail: string; plain?: boolean; live?: boolean; short?: boolean }) {
+export function StepWhat(props: { name: string; detail: string; plain?: boolean; live?: boolean }) {
   const file = () => stepFile(props.name, props.detail)
   return (
     <Show
@@ -75,7 +75,7 @@ export function StepWhat(props: { name: string; detail: string; plain?: boolean;
         <span class="flex min-w-0 items-center gap-1.5" title={props.detail}>
           <FileIcon path={f().file} size={15} />
           <span class="flex min-w-0 font-mono text-[12px]">
-            <Show when={!props.short && f().dir}>
+            <Show when={f().dir}>
               <span class="min-w-0 truncate text-faint">{f().dir}</span>
             </Show>
             <span class="max-w-full shrink-0 truncate text-ink/85">{f().file}</span>

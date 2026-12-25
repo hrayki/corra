@@ -78,7 +78,7 @@ export type State = {
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
   working: Record<string, { agents: number; commands: number; since?: number }>
-  doing: Record<string, Step[]>
+  doing: Record<string, Step>
   asks: Record<string, boolean>
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
@@ -397,7 +397,7 @@ export function reduce(s: State, m: StateMessage) {
       else delete s.working[m.thread]
       return
     case 'doing':
-      if (m.steps.length) s.doing[m.thread] = m.steps
+      if (m.step) s.doing[m.thread] = m.step
       else delete s.doing[m.thread]
       return
     case 'hub_update':

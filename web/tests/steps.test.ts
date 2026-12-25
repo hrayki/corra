@@ -8,7 +8,7 @@ const cases: { says: string; input: Record<string, never>; added: number | null;
   readFileSync(path.join(import.meta.dirname, 'steps', 'changed.json'), 'utf8'),
 )
 
-test('the app counts changed lines as the hub does', () => {
+test('an edit counts its changed lines, whichever agent made it', () => {
   for (const c of cases) {
     const n = linesChanged(c.input)
     assert.deepEqual([n?.added ?? null, n?.removed ?? null], [c.added, c.removed], c.says)

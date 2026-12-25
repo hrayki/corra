@@ -19,7 +19,6 @@ import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentMark, Doing } from './agentmark'
-import { AgentsButton } from './AgentsButton'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
@@ -629,7 +628,6 @@ export function Sidebar() {
           <ChartColumn size={17} />
         </a>
         <div class="flex-1" />
-        <AgentsButton class={headBtn} />
         <a href={href({ kind: 'new-project' })} aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />
         </a>

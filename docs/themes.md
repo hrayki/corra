@@ -141,7 +141,6 @@ markup changes, so select on these, not on class names:
 | `scene` | the frames a scene draws in |
 | `sidebar` | the sidebar |
 | `project-card` | a project and its threads in the sidebar |
-| `agent-card` | an agent on the All agents page; a scene gets it as a `project-card` |
 | `thread-row` | a thread in a list; the open one also has `data-selected="true"` |
 | `project-icon` | a project's icon |
 | `chat`, `timeline` | a thread's page, and its messages |
@@ -155,8 +154,7 @@ markup changes, so select on these, not on class names:
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |
 
-`thread-row`, `agent-card`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own
-way.
+`thread-row`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own way.
 
 `url()` takes a file in the theme's folder by its name. Draw what moves on `art` with `::before` and `::after`: the
 veils cover it too, and it never blocks a click. What should stay beside the text, like a moon, goes on `chat` instead,

@@ -1,7 +1,7 @@
 use corra_hub::hub::HubRef;
 use corra_proto::app::{HubToApp, Step};
 use corra_proto::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 async fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
@@ -51,58 +51,69 @@ async fn working_thread(hub: &HubRef) -> ThreadId {
     t.id
 }
 
-fn call(id: &str, parent: Option<&str>, input: Value) -> Item {
+fn call(id: &str, parent: Option<&str>, status: ToolStatus) -> Item {
     Item {
         id: id.into(),
         parent: parent.map(Into::into),
         body: ItemBody::ToolCall {
             name: "Edit".into(),
-            input,
+            input: json!({ "file_path": id, "old_string": "secret", "new_string": "secret", "content": "secret" }),
             output: None,
-            status: ToolStatus::Running,
+            status,
             subagent: None,
         },
     }
 }
 
-async fn starts(hub: &HubRef, thread: ThreadId, item: Item) {
-    let event = Event::ItemStarted {
-        turn: "t1".into(),
-        item,
-    };
+async fn append(hub: &HubRef, thread: ThreadId, event: Event) {
     hub.append(thread, None, now_ms(), event).await.unwrap();
 }
 
-async fn doing(hub: &HubRef, thread: ThreadId) -> Vec<Step> {
-    let said = hub.doing_messages().await;
-    said.into_iter()
-        .find_map(|m| {
-            let HubToApp::Doing { thread: t, steps } = m else {
-                return None;
-            };
-            (t == thread).then_some(steps)
-        })
-        .unwrap_or_default()
+async fn starts(hub: &HubRef, thread: ThreadId, id: &str, parent: Option<&str>) {
+    let item = call(id, parent, ToolStatus::Running);
+    let turn = "t1".into();
+    append(hub, thread, Event::ItemStarted { turn, item }).await;
+}
+
+async fn ends(hub: &HubRef, thread: ThreadId, id: &str) {
+    let item = call(id, None, ToolStatus::Completed);
+    let turn = "t1".into();
+    append(hub, thread, Event::ItemCompleted { turn, item }).await;
+}
+
+async fn doing(hub: &HubRef, thread: ThreadId) -> Option<Step> {
+    hub.doing_messages().await.into_iter().find_map(|m| {
+        let HubToApp::Doing { thread: t, step } = m else {
+            return None;
+        };
+        step.filter(|_| t == thread)
+    })
 }
 
 #[tokio::test]
-async fn a_threads_last_steps_survive_a_restart_and_end_with_its_turn() {
+async fn a_working_threads_latest_step_survives_a_restart_and_ends_with_its_turn() {
     let dir = tempfile::tempdir().unwrap();
     let hub = open(dir.path()).await;
     let thread = working_thread(&hub).await;
-    for n in 1..=7 {
-        starts(&hub, thread, call(&format!("s{n}"), None, json!({}))).await;
-    }
-    starts(&hub, thread, call("inner", Some("s7"), json!({}))).await;
-    let ids = |steps: Vec<Step>| steps.into_iter().map(|s| s.id).collect::<Vec<_>>();
-    let last = ["s3", "s4", "s5", "s6", "s7"];
-    assert_eq!(ids(doing(&hub, thread).await), last);
+    starts(&hub, thread, "first", None).await;
+    starts(&hub, thread, "second", None).await;
+    starts(&hub, thread, "inside", Some("second")).await;
+    ends(&hub, thread, "first").await;
+    let second = Step {
+        name: "Edit".into(),
+        input: json!({ "file_path": "second" }),
+        status: ToolStatus::Running,
+    };
+    assert_eq!(doing(&hub, thread).await, Some(second.clone()));
 
     drop(hub);
     let hub = open(dir.path()).await;
-    assert_eq!(ids(doing(&hub, thread).await), last);
+    assert_eq!(doing(&hub, thread).await, Some(second));
+    ends(&hub, thread, "second").await;
+    let ended = doing(&hub, thread).await.unwrap();
+    assert_eq!(ended.status, ToolStatus::Completed);
 
-    let ended = Event::TurnCompleted {
+    let over = Event::TurnCompleted {
         turn: "t1".into(),
         outcome: TurnOutcome::Completed,
         usage: None,
@@ -112,29 +123,6 @@ async fn a_threads_last_steps_survive_a_restart_and_end_with_its_turn() {
         summary: None,
         session_lost: false,
     };
-    hub.append(thread, None, now_ms(), ended).await.unwrap();
-    assert!(doing(&hub, thread).await.is_empty());
-}
-
-#[tokio::test]
-async fn a_step_carries_how_much_it_changes_but_never_the_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = open(dir.path()).await;
-    let thread = working_thread(&hub).await;
-    let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../../../web/tests/steps/changed.json")).unwrap();
-    for c in &cases {
-        starts(&hub, thread, call("s", None, c["input"].clone())).await;
-        let step = doing(&hub, thread).await.remove(0);
-        assert_eq!(
-            (json!(step.added), json!(step.removed)),
-            (c["added"].clone(), c["removed"].clone()),
-            "{}",
-            c["says"]
-        );
-        let sent = step.input.to_string();
-        for heavy in ["old_string", "new_string", "content", "diff"] {
-            assert!(!sent.contains(heavy), "{sent}");
-        }
-    }
+    append(&hub, thread, over).await;
+    assert_eq!(doing(&hub, thread).await, None);
 }

@@ -121,7 +121,7 @@ function Answered(props: { r: RequestView; cwd?: string }) {
   )
 }
 
-export function RequestCard(props: { thread: string; r: RequestView; cwd?: string; bare?: boolean }) {
+export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
   const pending = () => !props.r.response
   const access = () => accessAsk(req())
@@ -157,7 +157,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   })
   const allowEnter = () => pending() && req().type === 'tool_approval'
   const allowEscape = () =>
-    !props.bare && pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn() && !access()))
+    pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn() && !access()))
   useKeys(
     'approval',
     (e) => {
@@ -189,7 +189,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         data-request={props.r.id}
         data-waiting=""
         data-approval={allowEscape() ? '' : undefined}
-        classList={{ 'rounded-2xl border border-warn/50 bg-[color-mix(in_oklab,var(--warn)_6%,var(--raised))] p-4': !props.bare }}
+        class="rounded-2xl border border-warn/50 bg-[color-mix(in_oklab,var(--warn)_6%,var(--raised))] p-4"
       >
         <Switch>
           <Match when={req().type === 'tool_approval' && req()}>
@@ -223,19 +223,17 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                   <Show when={x.reason}>
                     <div class="mt-1.5 text-[12.5px] text-mute">{x.reason}</div>
                   </Show>
-                  <div class="mt-3 flex flex-wrap" classList={{ 'gap-2': !props.bare, 'gap-1.5': props.bare }}>
-                    <Btn small={props.bare} kind="primary" disabled={sending()} onClick={() => respond({ type: 'allow', always: false })}>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <Btn kind="primary" disabled={sending()} onClick={() => respond({ type: 'allow', always: false })}>
                       Allow once
                     </Btn>
-                    <Btn small={props.bare} disabled={sending()} onClick={() => respond({ type: 'allow', always: true })}>
-                      {props.bare ? 'For this session' : 'Allow for this session'}
+                    <Btn disabled={sending()} onClick={() => respond({ type: 'allow', always: true })}>
+                      Allow for this session
                     </Btn>
-                    <Btn small={props.bare} free kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
+                    <Btn free kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
                       Deny
                     </Btn>
-                    <Show when={!props.bare}>
-                      <span class="self-center text-[12px] text-mute max-md:hidden">Enter allows once, Esc denies</span>
-                    </Show>
+                    <span class="self-center text-[12px] text-mute max-md:hidden">Enter allows once, Esc denies</span>
                   </div>
                 </>
               )

@@ -17,7 +17,6 @@ import { unread } from '../lib/seen'
 import { liveStatus, state, threadWord } from '../lib/state'
 import { shownStatus, statusTone, statusWord } from '../lib/status'
 import { ProjectIcon, hueOf } from './icons'
-import { AgentsButton } from './AgentsButton'
 import { Menu, type MenuItem } from './menus'
 import { StatusMark } from './status'
 import { UsageMeter } from './UsagePopover'
@@ -110,7 +109,6 @@ export function Strip() {
         <a href={href({ kind: 'new' })} class={button} aria-label="New thread" title="New thread">
           <SquarePen size={16} />
         </a>
-        <AgentsButton class={button} />
         <button
           data-ui="button"
           type="button"

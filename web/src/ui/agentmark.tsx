@@ -45,7 +45,7 @@ export function AgentMark(props: { agent: AgentKind; status: Shown; size?: numbe
 }
 
 export function Doing(props: { thread: Thread; status: Shown; context?: WordContext }) {
-  const step = createMemo(() => state.doing[props.thread.id]?.at(-1))
+  const step = createMemo(() => state.doing[props.thread.id])
   const running = () => props.status === 'running'
   const word = () => threadWord(props.thread, props.status, props.context)
   return (

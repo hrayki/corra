@@ -13,7 +13,6 @@ REACH = [
     (r"helpers/modal/testdata/.*", ("modal", *RUST)),
     (r"helpers/modal/.*", ("modal", "rust-lint")),
     (r"web/csp(-scene)?\.json", ("web", "desktop", *RUST)),
-    (r"web/tests/steps/changed\.json", ("web", "rust-test")),
     (r"web/tests/.*|web/\.[^/]+|web/tsconfig[^/]*\.json", ("web",)),
     (r"web/.*", ("web", "desktop", "rust-test")),
     (r"desktop/src/(shared/.*|main/local(Pipe|Socket)\.ts)", ("desktop", "web")),

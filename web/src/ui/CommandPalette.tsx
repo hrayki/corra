@@ -2,7 +2,6 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack }
 import { Portal } from 'solid-js/web'
 import Search from '~glyph/magnifying-glass'
 import SquarePen from '~glyph/note-pencil'
-import SquaresFour from '~glyph/squares-four'
 import FolderPlus from '~glyph/folder-plus'
 import SettingsIcon from '~glyph/gear-six'
 import Folder from '~glyph/folder'
@@ -33,7 +32,7 @@ type PaletteEntry = {
   label: string
   hint?: string
   status?: Shown
-  icon?: 'new' | 'agents' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
+  icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   project?: Project
   disabled?: boolean
   message?: { thread: Thread; hit: SearchHit; first: boolean }
@@ -84,14 +83,6 @@ export function CommandPalette() {
         hint: 'Start a conversation',
         icon: 'new',
         run: () => go({ kind: 'new' }),
-      },
-      {
-        id: 'act:agents',
-        section: 'Actions',
-        label: 'All agents',
-        hint: keyLabel('mod+j'),
-        icon: 'agents',
-        run: () => go({ kind: 'agents' }),
       },
       {
         id: 'act:new-project',
@@ -324,8 +315,6 @@ export function CommandPalette() {
     switch (e.icon) {
       case 'new':
         return <SquarePen size={14} class="shrink-0 text-mute" />
-      case 'agents':
-        return <SquaresFour size={15} class="shrink-0 text-mute" />
       case 'project-new':
         return <FolderPlus size={14} class="shrink-0 text-mute" />
       case 'project':

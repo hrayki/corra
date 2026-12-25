@@ -257,25 +257,3 @@ test('a flood of statuses leaves End now and a waiting card where they are', () 
     },
     { access: true },
   ))
-
-test('on the All agents page a card answers for its own thread, and a key answers for none', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/requests/index.html?agents`)
-    const second = page.locator('[data-card="b"]')
-    await second.getByRole('button', { name: 'Allow once' }).waitFor()
-    await page.waitForFunction(() => !document.querySelector('[data-request] [data-waits]'))
-    await page.keyboard.press('Enter')
-    await page.keyboard.press('Escape')
-    assert.deepEqual(await sent(page), [])
-    await second.getByRole('button', { name: 'Allow once' }).click()
-    const calls = await page.evaluate(() => (window as unknown as { calls: { thread: string; request: string }[] }).calls)
-    assert.deepEqual(
-      calls.map((c) => [c.thread, c.request]),
-      [['b', 'ask-b']],
-    )
-  } finally {
-    await context.close()
-  }
-})

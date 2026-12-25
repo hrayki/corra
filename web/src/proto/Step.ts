@@ -2,4 +2,4 @@
 import type { ToolStatus } from "./ToolStatus";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type Step = { id: string, name: string, input: JsonValue, status: ToolStatus, added?: number, removed?: number, };
+export type Step = { name: string, input: JsonValue, status: ToolStatus, };
