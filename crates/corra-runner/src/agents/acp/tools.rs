@@ -32,7 +32,9 @@ pub(super) fn tool_name(kind: &str, call: &Value) -> String {
 
 pub(super) fn tool_input(kind: &str, call: &Value) -> Value {
     let mut input = object_or_empty(&call["rawInput"]);
-    let title = call["title"].as_str().filter(|t| !t.is_empty());
+    let title = call["title"]
+        .as_str()
+        .filter(|t| !t.is_empty() && Some(*t) != call["name"].as_str());
     if let Some(t) = title {
         input["title"] = json!(t);
     }
@@ -47,7 +49,7 @@ pub(super) fn tool_input(kind: &str, call: &Value) -> Value {
             let cmd = input["command"]
                 .as_str()
                 .or_else(|| input["CommandLine"].as_str())
-                .or(title.filter(|t| Some(*t) != call["name"].as_str()))
+                .or(title)
                 .map(String::from);
             if let Some(c) = cmd {
                 if let Some(t) = title

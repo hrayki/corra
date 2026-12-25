@@ -108,7 +108,7 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
     case 'Grep':
       return {
         verb: 'Searched',
-        detail: `${f('pattern') ?? f('title') ?? ''}${i.path ? `  in ${shortPath(i.path, cwd)}` : ''}`,
+        detail: `${f('pattern') ?? f('title') ?? ''}${i.path && i.path !== cwd ? `  in ${shortPath(i.path, cwd)}` : ''}`,
       }
     case 'Glob':
       return { verb: 'Listed', detail: String(f('pattern') ?? '') }
@@ -327,12 +327,12 @@ const FILE_STEPS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'
 export function stepFile(name: string, detail: string): { dir: string; file: string; more: string } | undefined {
   if (!FILE_STEPS.has(name) || !detail) return undefined
   const [, path, more] = detail.match(/^(.*?)( and \d+ more)?$/)!
-  const cut = path.lastIndexOf('/') + 1
+  const cut = path.replace(/\/$/, '').lastIndexOf('/') + 1
   return { dir: path.slice(0, cut), file: path.slice(cut), more: more ?? '' }
 }
 
-export function stepLine(step: Pick<Step, 'name' | 'input' | 'status'>): string {
-  const { verb, detail, told } = toolSummary(step.name, step.input)
+export function stepLine(step: Pick<Step, 'name' | 'input' | 'status'>, cwd?: string): string {
+  const { verb, detail, told } = toolSummary(step.name, step.input, undefined, cwd)
   if (told) return detail
   const file = stepFile(step.name, detail)
   const what = file ? `${file.file}${file.more}` : detail

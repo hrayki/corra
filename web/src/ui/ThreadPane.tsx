@@ -6,7 +6,7 @@ import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
 import { panel, panelCovers, panelForAnotherThread, setPanel } from '../lib/panel'
 import { backCloses } from '../lib/nav'
-import { threadFacts } from '../lib/threadFacts'
+import { threadCwd, threadFacts } from '../lib/threadFacts'
 import { isAwake } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
@@ -62,11 +62,7 @@ export function ThreadPane(props: { id: string }) {
   const view = () => state.views[props.id]
   const facts = threadFacts(props.id)
   const machine = facts.machine
-  const cwd = () => {
-    const c = thread()?.cwd ?? ''
-    const home = machine()?.info?.home
-    return home && c.startsWith('~/') ? home + c.slice(1) : c
-  }
+  const cwd = () => threadCwd(props.id)
 
   const turnsById = createMemo(() => new Map((view()?.turns ?? []).map((t) => [t.id, t])))
   const sending = createMemo(() => (state.pending[props.id] ?? []).filter((p) => !p.queued))

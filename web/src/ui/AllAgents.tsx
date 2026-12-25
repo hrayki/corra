@@ -9,6 +9,7 @@ import { go } from '../lib/nav'
 import { href } from '../lib/route'
 import { shownStatus, working, type Shown } from '../lib/status'
 import { linesChanged, nowDoing, stepFile, stepKind, toolSummary } from '../lib/steps'
+import { threadCwd } from '../lib/threadFacts'
 import { ownFolder } from '../lib/machines'
 import { unread } from '../lib/seen'
 import type { RequestView, TurnView } from '../lib/timeline'
@@ -196,14 +197,18 @@ function Feed(props: { t: Thread; status: Shown }) {
   return (
     <div class="agent-feed mt-2 flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
       <For each={ids()} fallback={<span class="breathes w-fit text-[13px] font-medium">{threadWord(props.t, props.status)}</span>}>
-        {(id) => <Show when={steps().find((s) => s.id === id)}>{(s) => <FeedLine step={s()} last={ids().at(-1) === id} />}</Show>}
+        {(id) => (
+          <Show when={steps().find((s) => s.id === id)}>
+            {(s) => <FeedLine cwd={threadCwd(props.t.id)} step={s()} last={ids().at(-1) === id} />}
+          </Show>
+        )}
       </For>
     </div>
   )
 }
 
-function FeedLine(props: { step: Step; last: boolean }) {
-  const said = createMemo(() => toolSummary(props.step.name, props.step.input))
+function FeedLine(props: { step: Step; cwd: string; last: boolean }) {
+  const said = createMemo(() => toolSummary(props.step.name, props.step.input, undefined, props.cwd))
   const running = () => props.step.status === 'running'
   return (
     <div
@@ -246,7 +251,7 @@ function Asks(props: { t: Thread }) {
       <div class="relative z-10 mt-auto min-w-0 pt-3">
         <Show when={open()}>
           {(r) => (
-            <Show when={longAsk(r())} fallback={<RequestCard thread={props.t.id} r={r()} cwd={props.t.cwd} bare />}>
+            <Show when={longAsk(r())} fallback={<RequestCard thread={props.t.id} r={r()} cwd={threadCwd(props.t.id)} bare />}>
               {(says) => (
                 <>
                   <p class="line-clamp-4 text-[13.5px] leading-[1.5]">{says()}</p>

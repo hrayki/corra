@@ -2,6 +2,7 @@ import { Show, createMemo } from 'solid-js'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
 import { stepKind, stepLine, wantedLine } from '../lib/steps'
+import { threadCwd } from '../lib/threadFacts'
 import { state, threadWord } from '../lib/state'
 import { statusTone, type Shown, type WordContext } from '../lib/status'
 import { AgentIcon } from './icons'
@@ -60,7 +61,7 @@ export function Doing(props: { thread: Thread; status: Shown; context?: WordCont
       {(s) => (
         <span class="doing flex min-w-0 items-center gap-1.5">
           <StepGlyph kind={stepKind(s.name, s.input)} live={s.status === 'running'} size={14} />
-          <span class="min-w-0 truncate">{stepLine(s)}</span>
+          <span class="min-w-0 truncate">{stepLine(s, threadCwd(props.thread.id))}</span>
         </span>
       )}
     </Show>

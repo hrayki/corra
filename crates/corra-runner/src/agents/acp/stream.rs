@@ -307,7 +307,9 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         .then(|| agent.backgrounded(u))
         .flatten()
         .filter(|_| t.subagent.is_some());
-    if grew && let Some(sub) = refresh_subagent(agent, t) {
+    let ended = matches!(u["status"].as_str(), Some("completed" | "failed"));
+    let sub = grew.then(|| refresh_subagent(agent, t)).flatten();
+    if sub.is_some() || (grew && !ended && t.subagent.is_none()) {
         let item = Item {
             id: id.to_string(),
             parent: None,
@@ -316,10 +318,12 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 input: t.input.clone(),
                 output: None,
                 status: ToolStatus::Running,
-                subagent: Some(Box::new(sub.clone())),
+                subagent: sub.clone().map(Box::new),
             },
         };
-        st.subagents.insert(id.to_string(), sub);
+        if let Some(sub) = sub {
+            st.subagents.insert(id.to_string(), sub);
+        }
         let home = st.homes.get(id).cloned().unwrap_or_else(|| turn.clone());
         ctx.out.started(home, item);
     }

@@ -109,6 +109,7 @@ const BY_END: Record<string, string> = {
 }
 
 export function fileKind(path: string): string {
+  if (path.endsWith('/')) return 'folder'
   const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
   if (NAMED[name]) return NAMED[name]
   if (name.startsWith('dockerfile')) return 'docker'

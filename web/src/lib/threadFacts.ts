@@ -8,6 +8,12 @@ import { isCompactCommand } from './timeline'
 
 export type CheckTone = 'ok' | 'bad' | 'warn' | 'mute'
 
+export function threadCwd(id: string): string {
+  const cwd = state.threads[id]?.cwd ?? ''
+  const home = threadMachine(id)?.info?.home
+  return home && cwd.startsWith('~/') ? home + cwd.slice(1) : cwd
+}
+
 export function threadFacts(id: string) {
   const thread = () => state.threads[id]
   const machine = () => threadMachine(id)

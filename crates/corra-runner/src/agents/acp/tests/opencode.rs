@@ -136,6 +136,37 @@ async fn a_corra_tool_opencode_calls_is_approved_under_its_corra_name() {
         && matches!(&i.body, ItemBody::ToolCall { name, .. } if name == "corra.threads_list")));
 }
 
+#[tokio::test]
+async fn a_running_step_says_what_it_runs_once_opencode_does() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sh","name":"shell","title":"shell","kind":"execute","status":"pending","locations":[{"path":"/w"}],"rawInput":{"cwd":"/w"}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_rd","name":"read","title":"read","kind":"read","status":"pending","locations":[],"rawInput":{}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sh","kind":"execute","title":"cargo test","status":"in_progress","locations":[{"path":"/w"}],"rawInput":{"command":"cargo test","cwd":"/w"}}))).await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let said: Vec<(String, Value)> = tool_items(&events(&out), false)
+        .into_iter()
+        .filter_map(|i| {
+            let ItemBody::ToolCall { input, .. } = &i.body else {
+                return None;
+            };
+            Some((i.id.clone(), input.clone()))
+        })
+        .collect();
+    let of = |id: &str| -> Vec<&Value> {
+        said.iter()
+            .filter(|(i, _)| i == id)
+            .map(|(_, v)| v)
+            .collect()
+    };
+    let ran = of("call_sh");
+    assert!(ran[0]["command"].is_null());
+    assert_eq!(ran.last().unwrap()["command"], "cargo test");
+    assert!(of("call_rd").iter().all(|v| v["file_path"].is_null()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn opencode_backgrounds_its_subagent_and_reports_the_child_when_it_finishes() {
     let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});

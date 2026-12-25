@@ -30,6 +30,7 @@ export function duration(ms: number): string {
 
 export function shortPath(p: unknown, cwd?: string): string {
   let s = String(p ?? '')
+  if (cwd && s === cwd) return `${s.slice(s.lastIndexOf('/') + 1)}/`
   if (cwd && s.startsWith(cwd + '/')) s = s.slice(cwd.length + 1)
   s = s.replace(/^\/(root|home\/[^/]+)\/projects\/[^/]+\//, '')
   return s
