@@ -292,8 +292,6 @@ function PendingImage(props: { image: Image }) {
   )
 }
 
-const TWO_LINES = 620
-
 const boxButton =
   'num flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-9'
 
@@ -308,14 +306,10 @@ export function InputBox(props: {
 }) {
   let ta!: HTMLTextAreaElement
   let box!: HTMLDivElement
-  const [tall, setTall] = createSignal(window.innerWidth < TWO_LINES)
   const resize = () => {
     if (!ta) return
     const top = ta.scrollTop
     ta.style.height = 'auto'
-    if (box.clientWidth < TWO_LINES) setTall(true)
-    else if (!props.input.text()) setTall(false)
-    else if (!tall() && ta.scrollHeight > 1.5 * parseFloat(getComputedStyle(ta).lineHeight)) setTall(true)
     ta.style.height = ta.scrollHeight + 'px'
     ta.scrollTop = document.activeElement === ta && ta.selectionEnd === ta.value.length ? ta.scrollHeight : top
   }
@@ -484,8 +478,7 @@ export function InputBox(props: {
           rows={1}
           aria-controls={menu() ? listId : undefined}
           aria-activedescendant={menu() ? optionId(active()) : undefined}
-          class="block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed placeholder:whitespace-nowrap placeholder:text-faint"
-          classList={{ 'col-span-3 px-4 pt-3.5 pb-1': tall(), 'col-start-2 row-start-2 px-1.5': !tall() }}
+          class="col-span-3 block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-relaxed placeholder:whitespace-nowrap placeholder:text-faint"
           placeholder={props.placeholder}
           value={props.input.text()}
           onInput={(e) => props.input.setText(e.currentTarget.value)}
@@ -524,7 +517,7 @@ export function InputBox(props: {
             ta.selectionStart = ta.selectionEnd = list.caret
           }}
         />
-        <div class="col-start-1 flex min-w-0 items-center gap-0.5 pl-2" classList={{ 'row-start-2': !tall(), 'pb-1.5': tall() }}>
+        <div class="col-start-1 flex min-w-0 items-center gap-0.5 pb-1.5 pl-2">
           <label
             class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
             title="Attach files"
@@ -544,9 +537,7 @@ export function InputBox(props: {
           </label>
           {props.left}
         </div>
-        <div class="col-start-3 flex min-w-0 items-center gap-1.5 py-2 pr-2" classList={{ 'row-start-2': !tall(), 'pt-0.5': tall() }}>
-          {props.right}
-        </div>
+        <div class="col-start-3 flex min-w-0 items-center gap-1.5 pt-0.5 pr-2 pb-2">{props.right}</div>
       </div>
     </div>
   )

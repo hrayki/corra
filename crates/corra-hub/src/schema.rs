@@ -188,6 +188,7 @@ const MIGRATIONS: &[Migration] = &[
     setups_per_machine,
     accounts_and_switches,
     servers,
+    unsaid,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2320,6 +2321,18 @@ fn servers(tx: &Transaction) -> Result<()> {
              facts TEXT,
              rented TEXT,
              rental TEXT
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn unsaid(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE unsaid (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+             agent TEXT,
+             since INTEGER,
+             said TEXT NOT NULL
          ) WITHOUT ROWID;",
     )?;
     Ok(())

@@ -100,6 +100,25 @@ impl Room {
             .unwrap();
     }
 
+    async fn notices(&self) -> Vec<String> {
+        let events = self
+            .hub
+            .db()
+            .events_after(self.thread, 0, 1000)
+            .await
+            .unwrap();
+        events
+            .into_iter()
+            .filter_map(|e| {
+                if let Event::Notice { text, .. } = e.event {
+                    Some(text)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     async fn next_spec(&mut self, say: &str) -> StartSpec {
         self.hub
             .send(
@@ -185,6 +204,38 @@ async fn a_switch_taken_back_before_a_message_repeats_nothing() {
 }
 
 #[tokio::test]
+async fn a_switch_shows_with_the_first_message_it_applies_to() {
+    let mut r = room().await;
+    r.session("claude-1").await;
+    r.turn("t1", "one", "1").await;
+    r.switch(AgentKind::Codex).await;
+    r.switch(AgentKind::Opencode).await;
+    r.switch(AgentKind::Claude).await;
+    assert_eq!(r.notices().await, [""; 0]);
+    r.hub.rewind_point(r.thread, "t1").await.unwrap();
+    r.next_spec("two").await;
+    r.answer("two", "2").await;
+    assert_eq!(r.notices().await, [""; 0]);
+
+    r.switch(AgentKind::Opencode).await;
+    r.switch(AgentKind::Codex).await;
+    assert_eq!(r.notices().await, [""; 0]);
+    r.next_spec("three").await;
+    assert_eq!(r.notices().await, ["Switched from Claude Code to Codex."]);
+    r.answer("three", "3").await;
+    let edits = AgentSettings {
+        permission_mode: Some("acceptEdits".into()),
+        ..Default::default()
+    };
+    r.hub.update_settings(r.thread, edits).await.unwrap();
+    assert_eq!(r.notices().await.len(), 1);
+    r.next_spec("four").await;
+    let notices = r.notices().await;
+    assert_eq!(notices.len(), 2);
+    assert!(notices[1].contains("Runs in Read-only"), "{notices:?}");
+}
+
+#[tokio::test]
 async fn a_failed_first_turn_keeps_the_handover_for_the_next_one() {
     let mut r = room().await;
     r.session("claude-1").await;
@@ -219,10 +270,12 @@ async fn a_long_thread_hands_over_its_start_and_its_newest_turns() {
 
 #[tokio::test]
 async fn turns_from_before_a_switch_cannot_be_rewound_or_forked() {
-    let r = room().await;
+    let mut r = room().await;
     r.session("claude-1").await;
     r.turn("t1", "one", "1").await;
     r.switch(AgentKind::Codex).await;
+    r.next_spec("meanwhile").await;
+    r.answer("meanwhile", "done").await;
     r.switch(AgentKind::Claude).await;
     r.turn("t2", "two", "2").await;
     let why = r.hub.rewind_point(r.thread, "t1").await.unwrap_err();

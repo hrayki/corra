@@ -10,6 +10,7 @@ export type MenuItem =
       icon?: JSX.Element
       danger?: boolean
       checked?: boolean
+      soft?: boolean
       current?: boolean
       tail?: JSX.Element
       disabled?: boolean
@@ -197,7 +198,7 @@ export function Menu(props: {
             class="z-50 flex min-w-44 flex-col rounded-xl border border-line p-1 text-[13px]"
             classList={{ 'shadow-[var(--shadow)]': true }}
           >
-            <div class="flex min-h-0 gap-1">
+            <div class="flex min-h-0 flex-1 gap-1">
               <Show when={props.rail?.length}>
                 <div class="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line pr-1">
                   <For each={props.rail}>
@@ -267,7 +268,7 @@ export function Menu(props: {
                           <span class="num shrink-0 text-[12px]">{it.tail}</span>
                         </Show>
                         <Show when={it.checked}>
-                          <span class="text-accent">✓</span>
+                          <span class={it.soft ? 'text-faint' : 'text-accent'}>✓</span>
                         </Show>
                       </button>
                     ),

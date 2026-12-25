@@ -532,12 +532,11 @@ pub fn models_of(reply: &Value) -> Vec<Choice> {
                 .into_iter()
                 .flatten()
                 .filter_map(|e| {
+                    let id = e["reasoningEffort"].as_str()?;
                     Some(Choice {
-                        id: e["reasoningEffort"].as_str()?.to_string(),
-                        name: e["description"]
-                            .as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| e["reasoningEffort"].as_str().unwrap().to_string()),
+                        id: id.to_string(),
+                        name: corra_proto::settings::effort_name(id),
+                        hint: e["description"].as_str().map(String::from),
                         ..Default::default()
                     })
                 })

@@ -1410,6 +1410,7 @@ impl Hub {
         {
             return Ok(false);
         }
+        self.tell_unsaid(&t).await?;
         if let Some(now) = self.db.thread(thread).await? {
             spec.settings = now.settings;
         }
@@ -1660,7 +1661,11 @@ impl Hub {
             self.start_over(thread).await?;
         }
         self.publish_thread(t.id).await;
-        self.tell_fitted(thread, &notices).await;
+        if self.busy(thread).await {
+            self.tell_fitted(thread, &notices).await;
+        } else {
+            self.say_with_next(thread, notices).await?;
+        }
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
         {

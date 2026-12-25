@@ -187,7 +187,7 @@ fn models_carry_their_reasoning_efforts() {
             .iter()
             .map(|e| (e.id.as_str(), e.name.as_str()))
             .collect::<Vec<_>>(),
-        [("low", "Fast"), ("xhigh", "Deep")]
+        [("low", "Low"), ("xhigh", "xHigh")]
     );
 }
 

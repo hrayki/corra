@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::settings::effort_rank;
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -487,7 +488,7 @@ impl Choices {
                     .strip_prefix(name.as_str())
                     .and_then(|l| l.strip_prefix(" (")?.strip_suffix(')'));
                 let named = self.effort_names.get(id).cloned();
-                if named.is_none() && label.is_none() && rank(id).is_none() {
+                if named.is_none() && label.is_none() && effort_rank(id).is_none() {
                     return None;
                 }
                 Some(Choice {
@@ -499,7 +500,7 @@ impl Choices {
                 })
             })
             .collect();
-        out.sort_by_key(|c| rank(&c.id).unwrap_or(usize::MAX));
+        out.sort_by_key(|c| effort_rank(&c.id).unwrap_or(usize::MAX));
         out
     }
 
@@ -595,12 +596,6 @@ fn mode_for(permission: &str, available: &[String]) -> Option<String> {
     available.iter().find(|a| a.as_str() == alt).cloned()
 }
 
-const RANKS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
-
-fn rank(id: &str) -> Option<usize> {
-    RANKS.iter().position(|r| r.eq_ignore_ascii_case(id))
-}
-
 fn effort_for(effort: &str, available: &[Choice]) -> Option<String> {
     if let Some(c) = available
         .iter()
@@ -608,10 +603,10 @@ fn effort_for(effort: &str, available: &[Choice]) -> Option<String> {
     {
         return Some(c.id.clone());
     }
-    let want = rank(effort)?;
+    let want = effort_rank(effort)?;
     let ranked: Vec<(usize, &Choice)> = available
         .iter()
-        .filter_map(|c| Some((rank(&c.id)?, c)))
+        .filter_map(|c| Some((effort_rank(&c.id)?, c)))
         .collect();
     ranked
         .iter()

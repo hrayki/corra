@@ -19,8 +19,16 @@ pub enum Access {
 
 pub const BYPASS_EVERYTHING: &str = "bypassEverything";
 
-pub const EFFORTS: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+pub const EFFORTS: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 
 pub fn effort_rank(id: &str) -> Option<usize> {

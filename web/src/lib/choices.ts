@@ -15,6 +15,7 @@ export const EFFORTS: Record<string, string> = {
   xhigh: 'xHigh',
   max: 'Max',
   ultra: 'Ultra',
+  persistent: 'Persistent',
 }
 
 export function normalizeModeId(id: string | undefined): string | undefined {
@@ -49,7 +50,7 @@ function closestMode(offered: Choice[], wanted: Choice, usual: string): Choice |
   return tied.find((m) => m.id === usual) ?? tied[0]
 }
 
-function closestEffort(wanted: string | undefined, offered: Choice[]): string | undefined {
+export function closestEffort(wanted: string | undefined, offered: Choice[]): string | undefined {
   if (!wanted || !offered.length || offered.some((e) => e.id === wanted)) return wanted
   const order = Object.keys(EFFORTS)
   const ranked = offered.filter((e) => order.includes(e.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
@@ -85,7 +86,10 @@ export function pickerState(p: PickerInput) {
   const h = p.harness
   const modelId = p.settings.model ?? h.default_model ?? p.model
   const model = findModel(p.models, modelId)
-  const efforts = model?.efforts ?? (model && model.id === p.model ? p.efforts : undefined) ?? []
+  const efforts = (model?.efforts ?? (model && model.id === p.model ? p.efforts : undefined) ?? []).map((e) => ({
+    ...e,
+    name: EFFORTS[e.id] ?? e.name,
+  }))
   const effort = closestEffort(p.settings.effort, efforts)
   const all = p.modes?.length ? p.modes.map((m) => ({ ...m, id: normalizeModeId(m.id)! })) : h.modes
   const gated = new Set(h.auto_mode_per_model ? h.modes.filter((m) => m.auto_mode).map((m) => m.id) : [])

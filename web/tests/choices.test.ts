@@ -190,3 +190,22 @@ test('a thread calls its model what the newest list calls it, also on a machine 
     assert.equal(s.modelName, 'Opus 5.6')
   }
 })
+
+test('an effort has one name whatever its agent calls it', () => {
+  const models = [
+    {
+      id: 'gpt',
+      name: 'GPT',
+      efforts: [
+        { id: 'low', name: 'Fast responses' },
+        { id: 'persistent', name: 'Keep working' },
+      ],
+    },
+  ]
+  const s = pickerState({ harness: CLAUDE, settings: { model: 'gpt', effort: 'persistent' }, models })
+  assert.deepEqual(
+    s.efforts.map((e) => e.name),
+    ['Low', 'Persistent'],
+  )
+  assert.equal(s.effortName, 'Persistent')
+})

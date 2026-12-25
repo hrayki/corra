@@ -3,7 +3,7 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
-import { offered, pickerState, type Session } from '../lib/choices'
+import { closestEffort, findModel, offered, pickerState, type Session } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { Machine } from '../proto/Machine'
@@ -51,30 +51,56 @@ export function SettingsPickers(props: {
   const [looking, setLooking] = createSignal<Seat>()
   const shown = () => looking() ?? seat()
   const same = () => shown().agent === agent() && shown().account === seat().account
-  const elsewhere = createMemo(() => offered(state.choices, shown().agent, props.machine).models ?? [])
-  const move = (model?: string) => {
+  const there = createMemo(() => offered(state.choices, shown().agent, props.machine))
+  const wanted = createMemo((): AgentSettings => {
+    const to = shown().agent
+    if (to === agent()) return props.settings
+    const last = state.picks[to]
+    const known = there().models ?? []
+    const model = findModel(known, last?.model) ? last?.model : (harnessOf(to).default_model ?? there().model ?? known[0]?.id)
+    return { model, effort: last?.effort ?? props.settings.effort }
+  })
+  const would = createMemo(() =>
+    pickerState({ harness: harnessOf(shown().agent), settings: wanted(), models: there().models ?? [], model: there().model }),
+  )
+  const move = (change: AgentSettings) => {
     const to = shown()
-    const next = { account: to.account, ...(model ? { model } : {}) }
-    if (to.agent === agent()) props.onChange(next)
-    else props.onSwitch?.(to.agent, next)
+    if (to.agent === agent()) props.onChange({ account: to.account, ...change })
+    else props.onSwitch?.(to.agent, { account: to.account, ...change })
   }
   const otherItems = (): MenuItem[] => {
     const to = shown()
-    const name = harnessOf(agent()).name
     const why = !to.ready
       ? 'Sign in under Settings › Accounts first.'
       : props.busy && to.agent !== agent()
-        ? `You can switch once ${name} is done.`
+        ? `You can switch once ${harnessOf(agent()).name} is done.`
         : ''
-    const list = elsewhere()
+    const known = there().models ?? []
     return [
       { heading: to.label, note: why || undefined },
-      ...(list.length ? list : [{ id: '', name: 'Default model', hint: undefined }]).map((m) => ({
-        label: m.name,
-        detail: m.hint,
-        disabled: !!why,
-        onSelect: () => move(m.id || undefined),
-      })),
+      ...(known.length
+        ? known.map((m) => ({
+            label: m.name,
+            detail: m.hint,
+            checked: would().model?.id === m.id,
+            soft: true,
+            disabled: !!why,
+            onSelect: () => move({ model: m.id, effort: closestEffort(wanted().effort, m.efforts ?? []) }),
+          }))
+        : [{ label: 'Default model', disabled: !!why, onSelect: () => move({}) }]),
+      ...(would().efforts.length
+        ? [
+            'col' as const,
+            { heading: 'Effort' },
+            ...would().efforts.map((e) => ({
+              label: e.name,
+              checked: would().effort === e.id,
+              soft: true,
+              disabled: !!why,
+              onSelect: () => move({ model: would().model?.id, effort: e.id }),
+            })),
+          ]
+        : []),
     ]
   }
   const pickModel = (id: string) => props.onChange({ model: id })

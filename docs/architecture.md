@@ -188,7 +188,9 @@ the last event it saw (`parked_sessions`), so switching back resumes it as it wa
 (`StartSpec.handoff`) that the runner puts before the message and the app doesn't show: the first request, the newest
 turns word for word with a line for each tool call, at most 48,000 characters, and where `threads.read` has the rest. No
 model writes it. Session files carry the agent they belong to, so a machine restores only the current one's. Turns from
-before a switch can't be rewound or forked.
+before a switch can't be rewound or forked. A switch counts once a message uses it: until then `unsaid` keeps the agent
+that last worked and where it began, so the thread says nothing, and switching back leaves its turns as they were. The
+menu shows another agent's models with its efforts, marking the model and effort last picked for it.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -814,7 +816,7 @@ No mode becomes the harness's `default_mode`. Claude Code's Auto on a model with
 an effort the model doesn't offer becomes the nearest lower one it does. A thread an agent starts takes the calling
 thread's effort and permission mode, fitted when it runs another agent, and the caller's model only when it runs the
 same agent; otherwise it takes the pick's model, or the agent's default. Each change shows as one notice on the thread,
-and `threads.start` lists them in its result. The runner fails a turn whose mode its harness doesn't offer, and says so.
+with the next message when the thread was idle, and `threads.start` lists them in its result. The runner fails a turn whose mode its harness doesn't offer, and says so.
 
 The composer accepts arbitrary file attachments, and local images referenced by an agent render inline in thread
 markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, shows as a link to it, and markdown drops
@@ -1049,8 +1051,8 @@ Closed, the sidebar is a strip with one tile per project, in the same order. A t
 its project's threads and opens a menu of them.
 
 The message box holds everything about the next message: files, permissions, borrowed access, how full the context is,
-the model and effort. Its context button opens the exact numbers with the thread's cost. The box is one line until the
-text needs more, and always two where it's narrow. Branch, line changes and pull request are in the thread's card.
+the model and effort. Its context button opens the exact numbers with the thread's cost. The text has its own row above
+the buttons. Branch, line changes and pull request are in the thread's card.
 Resting the pointer on a thread in the sidebar opens a card with every detail and action. Its facts load first, so
 nothing in it moves, and asking for them never wakes a machine. With the sidebar closed or the thread in its own window,
 the chat's top left corner names the project, the thread and a machine that isn't awake, and the name opens the card.

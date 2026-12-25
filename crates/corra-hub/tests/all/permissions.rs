@@ -294,7 +294,6 @@ async fn a_mode_from_another_harness_changed_on_a_thread_lands_on_one_it_offers(
         .unwrap();
     let after = s.hub.db().thread(t.id).await.unwrap().unwrap();
     assert_eq!(after.settings.permission_mode.as_deref(), Some("read-only"));
-    assert_eq!(notices(&s, t.id).await.len(), 1);
 }
 
 #[tokio::test]

@@ -19,6 +19,11 @@ pub(super) struct Epoch {
     pub(super) handoff_from: Option<i64>,
 }
 
+struct Worked {
+    agent: AgentKind,
+    since: i64,
+}
+
 struct Told {
     asked: String,
     lines: Vec<String>,
@@ -196,14 +201,21 @@ impl Hub {
         let fitted = self.fit_after(agent, wanted, changes, None).await?;
         let (from, next) = (t.agent, fitted.settings.clone());
         let left = serde_json::to_string(&t.settings)?;
+        let mut said: Vec<String> = freer
+            .filter(|_| settings.permission_mode.is_none())
+            .into_iter()
+            .collect();
+        said.extend(fitted.notices());
         self.db
             .write(move |tx| -> rusqlite::Result<()> {
                 let id = thread.to_string();
-                let (last, pending): (i64, Option<i64>) = tx.query_row(
-                    "SELECT last_seq, (SELECT handoff_from FROM agent_epochs WHERE thread = ?1) FROM threads WHERE id = ?1",
+                let (last, since, pending): (i64, i64, Option<i64>) = tx.query_row(
+                    "SELECT t.last_seq, COALESCE(e.since, 0), e.handoff_from
+                     FROM threads t LEFT JOIN agent_epochs e ON e.thread = t.id WHERE t.id = ?1",
                     [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
+                let worked = last_worked(tx, thread)?.unwrap_or(Worked { agent: from, since });
                 if let Some(session) = &t.session_id {
                     tx.execute(
                         "INSERT OR REPLACE INTO parked_sessions (thread, agent, session, seq, settings) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -217,6 +229,10 @@ impl Hub {
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
+                let since = match &back {
+                    Some(_) if worked.agent == agent => worked.since,
+                    Some(_) | None => last,
+                };
                 let (session, seen) = match back {
                     Some((session, seq)) => (Some(session), seq),
                     None => (None, 0),
@@ -231,19 +247,46 @@ impl Hub {
                        fork_thread = NULL WHERE id = ?1",
                     params![id, agent.as_str()],
                 )?;
-                begin_epoch(tx, thread, last, (seen < last).then_some(seen))?;
-                Ok(())
+                begin_epoch(tx, thread, since, (seen < last).then_some(seen))?;
+                leave_unsaid(tx, thread, Some(worked).filter(|w| w.agent != agent), &said)
             })
             .await?;
         drop(guard);
         self.publish_thread(thread).await;
-        let mut said = vec![format!(
-            "Switched from {} to {}.",
-            from.name(),
-            agent.name()
-        )];
-        said.extend(freer.filter(|_| settings.permission_mode.is_none()));
-        said.extend(fitted.notices());
+        Ok(())
+    }
+
+    pub(super) async fn say_with_next(&self, thread: ThreadId, said: Vec<String>) -> Result<()> {
+        self.db
+            .write(move |tx| {
+                let worked = last_worked(tx, thread)?;
+                leave_unsaid(tx, thread, worked, &said)
+            })
+            .await
+    }
+
+    pub(super) async fn tell_unsaid(&self, t: &Thread) -> Result<()> {
+        let thread = t.id;
+        let left: Option<(Option<String>, String)> = self
+            .db
+            .write(move |tx| {
+                tx.query_row(
+                    "DELETE FROM unsaid WHERE thread = ?1 RETURNING agent, said",
+                    [thread.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .await?;
+        let Some((agent, said)) = left else {
+            return Ok(());
+        };
+        let from = agent.as_deref().and_then(AgentKind::parse);
+        let said: Vec<String> = from
+            .map(|a| format!("Switched from {} to {}.", a.name(), t.agent.name()))
+            .into_iter()
+            .chain(serde_json::from_str::<Vec<String>>(&said)?)
+            .collect();
         self.hub_notice(thread, NoticeLevel::Info, said.join(" "))
             .await;
         Ok(())
@@ -377,6 +420,46 @@ impl Hub {
         out.push("[corra] End of what happened before. The user's message:".into());
         Ok(Some(out.join("\n\n")))
     }
+}
+
+fn last_worked(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Option<Worked>> {
+    let found: Option<(Option<String>, Option<i64>)> = c
+        .query_row(
+            "SELECT agent, since FROM unsaid WHERE thread = ?1",
+            [thread.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(agent, since)| {
+        Some(Worked {
+            agent: AgentKind::parse(&agent?)?,
+            since: since?,
+        })
+    }))
+}
+
+fn leave_unsaid(
+    c: &rusqlite::Connection,
+    thread: ThreadId,
+    worked: Option<Worked>,
+    said: &[String],
+) -> rusqlite::Result<()> {
+    let id = thread.to_string();
+    if worked.is_none() && said.is_empty() {
+        return c
+            .execute("DELETE FROM unsaid WHERE thread = ?1", [id])
+            .map(drop);
+    }
+    c.execute(
+        "INSERT OR REPLACE INTO unsaid (thread, agent, since, said) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            id,
+            worked.as_ref().map(|w| w.agent.as_str()),
+            worked.as_ref().map(|w| w.since),
+            corra_core::json(&said),
+        ],
+    )
+    .map(drop)
 }
 
 pub(super) fn begin_epoch(
