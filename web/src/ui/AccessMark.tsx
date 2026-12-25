@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web'
 import KeyRound from 'lucide-solid/icons/key-round'
 import { allowedNow, nameOf } from '../lib/access'
 import { clock } from '../lib/format'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 import { state } from '../lib/state'
 import type { AccessAsk } from '../proto/AccessAsk'
@@ -40,7 +40,7 @@ export function AccessMark(props: { thread: string; class: string }) {
   const [at, setAt] = createSignal(new DOMRect())
   let button!: HTMLButtonElement
   const close = () => setOpen(false)
-  escapeCloses(open, close)
+  closes(open, close)
   createEffect(() => {
     if (!allowed().length) close()
   })

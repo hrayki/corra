@@ -5,7 +5,7 @@ import { call } from '../lib/transport'
 import { dismissToast, pushToast, toasts } from '../lib/toast'
 import { closeRename, renaming } from '../lib/dialogs'
 import { Btn, inputClass } from './controls'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { errorText } from '../lib/action'
 
 export function ToastHost() {
@@ -59,7 +59,7 @@ export function RenameDialog() {
       inputRef?.select()
     })
   })
-  escapeCloses(renaming, closeRename, 'dialog')
+  closes(renaming, closeRename, 'dialog')
 
   const save = async () => {
     const t = renaming()

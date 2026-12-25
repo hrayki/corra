@@ -28,7 +28,7 @@ import { LazyPane } from './controls'
 import { lazyPart } from '../lib/version'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
-import { go, route } from '../lib/nav'
+import { backCloses, go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { toggleSidebar } from '../lib/layout'
 import { mostUrgent, needsYou, shownStatus, statusTone, toneText, type Shown } from '../lib/status'
@@ -208,6 +208,15 @@ export function Sidebar() {
     threads()
       .filter((t) => !t.pinned_at && topLevel(t) && familySettled(t, childrenOf(t)))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
+  )
+  const onHome = () => route().kind === 'home'
+  backCloses(
+    () => onHome() && settledOpen(),
+    () => setSettledOpen(false),
+  )
+  backCloses(
+    () => onHome() && q().trim(),
+    () => setQ(''),
   )
   const settledShown = () => (settledOpen() || !!q().trim()) && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>

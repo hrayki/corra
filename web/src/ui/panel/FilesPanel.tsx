@@ -9,6 +9,7 @@ import Search from 'lucide-solid/icons/search'
 import { call } from '../../lib/transport'
 import { state, turnsDone } from '../../lib/state'
 import { cancelDownload, download, downloadStarting, progressLine, runningIn, startingIn, startingLabel } from '../../lib/download'
+import { backCloses } from '../../lib/nav'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
@@ -108,6 +109,15 @@ export function FilesPanel(props: { thread: string }) {
     on(panel, (p) => {
       if (p?.kind === 'files' && p.path) show({ path: inside(state.threads[props.thread]?.cwd ?? '', p.path), line: p.line, find: true })
     }),
+  )
+  const [listed, setListed] = createSignal(false)
+  createEffect(() => {
+    if (!reading()) setListed(true)
+  })
+  backCloses(q, () => setQ(''))
+  backCloses(
+    () => reading() && listed(),
+    () => setReading(false),
   )
   const away = 'invisible pointer-events-none'
   return (

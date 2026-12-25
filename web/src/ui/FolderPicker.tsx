@@ -2,7 +2,7 @@ import { For, Show, createResource, createSignal, onCleanup, onMount } from 'sol
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import Folder from 'lucide-solid/icons/folder'
 import { errorText } from '../lib/action'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { folders, tildePath } from '../lib/machines'
 import type { Machine } from '../proto/Machine'
 import { TOUCH } from './Composer'
@@ -40,7 +40,7 @@ export function FolderPicker(props: {
     props.pick(short)
     setLooking(short)
   }
-  escapeCloses(
+  closes(
     () => true,
     () => {
       props.pick(before)

@@ -4,7 +4,8 @@ import { closeThread, loadEarlier, openThread } from '../lib/feed'
 import { liveStatus, state, synced } from '../lib/state'
 import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
-import { panel, panelForAnotherThread, setPanel } from '../lib/panel'
+import { panel, panelCovers, panelForAnotherThread, setPanel } from '../lib/panel'
+import { backCloses } from '../lib/nav'
 import { threadFacts } from '../lib/threadFacts'
 import { isAwake } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
@@ -54,6 +55,10 @@ export function ThreadPane(props: { id: string }) {
     panelForAnotherThread()
   })
   const thread = () => state.threads[props.id]
+  backCloses(
+    () => panel() && panelCovers() && thread(),
+    () => setPanel(null),
+  )
   const view = () => state.views[props.id]
   const facts = threadFacts(props.id)
   const machine = facts.machine

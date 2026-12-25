@@ -70,6 +70,7 @@ export function UsagePage() {
           <div class="flex min-w-0 flex-1 basis-40 items-center gap-2">
             <a
               href={href({ kind: 'home' })}
+              data-nav="back"
               aria-label="Back"
               class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
             >

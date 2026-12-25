@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 
 export type MenuItem =
   | {
@@ -57,7 +57,7 @@ export function Menu(props: {
     setOpen(false)
     if (inside && btn.isConnected) btn.focus()
   }
-  escapeCloses(open, close)
+  closes(open, close)
   createEffect(
     on(open, (now) => {
       if (!now) return setFirst(undefined)
@@ -332,7 +332,7 @@ export function ContextMenuHost() {
     setCtx(null)
     if (inside && anchor instanceof HTMLElement && anchor.isConnected) anchor.focus()
   }
-  escapeCloses(ctx, close)
+  closes(ctx, close)
   createEffect(() => {
     if (!ctx()) return
     queueMicrotask(() => menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus())

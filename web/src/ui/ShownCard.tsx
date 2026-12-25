@@ -1,8 +1,7 @@
 import { Match, Show, Switch, createEffect, createResource, createSignal, on, onCleanup, onMount } from 'solid-js'
 import Maximize2 from 'lucide-solid/icons/maximize-2'
 import X from 'lucide-solid/icons/x'
-import { escapeCloses } from '../lib/keymap'
-import { backCloses } from '../lib/nav'
+import { closes } from '../lib/nav'
 import { errorText } from '../lib/action'
 import { heightOf, isPage, keepHeight, pageText } from '../lib/shown'
 import { mode } from '../lib/theme'
@@ -106,8 +105,7 @@ function Page(props: { item: Shown; title: string }) {
     if (full()) box.showPopover()
     else if (box.matches(':popover-open')) box.hidePopover()
   })
-  escapeCloses(full, () => setFull(false), 'dialog')
-  backCloses(full, () => setFull(false))
+  closes(full, () => setFull(false), 'dialog')
 
   return (
     <div class="my-3">

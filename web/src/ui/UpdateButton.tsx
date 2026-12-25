@@ -13,7 +13,7 @@ import { changes, checkForUpdates } from '../lib/updates'
 import { wantsYou, type AgentChange } from '../lib/agentupdates'
 import { AgentUpdates, updateAgent, updatingAgent } from './AgentUpdates'
 import { Btn } from './controls'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
 import { errorText } from '../lib/action'
 
@@ -120,7 +120,7 @@ export function UpdateButton() {
 
   const close = () => setOpen(false)
   createEffect(() => !updateCount() && close())
-  escapeCloses(open, close)
+  closes(open, close)
   const show = () => {
     setError('')
     setChecked(false)

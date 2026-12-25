@@ -1,7 +1,7 @@
 import { ErrorBoundary, For, Show, createSignal, type JSX } from 'solid-js'
 import ChevronsUpDown from 'lucide-solid/icons/chevrons-up-down'
 import Plus from 'lucide-solid/icons/plus'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { useAction } from '../lib/action'
 import { Menu, type MenuItem } from './menus'
 
@@ -171,7 +171,7 @@ export function Pick<T>(props: {
     setTyping(null)
     props.onError('')
   }
-  escapeCloses(() => typing() !== null, cancel)
+  closes(() => typing() !== null, cancel)
   const save = async (value: T) => {
     if (await run(() => props.save(value))) setTyping(null)
   }
@@ -306,7 +306,11 @@ export function LazyPane(props: { what?: string; backHref?: string; onClose?: ()
             </Show>
             <Show when={props.backHref}>
               {(to) => (
-                <a href={to()} class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink md:hidden">
+                <a
+                  href={to()}
+                  data-nav="back"
+                  class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink md:hidden"
+                >
                   Back
                 </a>
               )}

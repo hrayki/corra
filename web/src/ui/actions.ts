@@ -6,7 +6,7 @@ import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
 import { openRename, setSettling } from '../lib/dialogs'
-import { go, route } from '../lib/nav'
+import { go, goUp, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 import type { CallOf } from '../lib/reply'
 
@@ -52,7 +52,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
         run(
           call({ op: 'update_thread', thread: t.id, hidden: true }).then(() => {
             const r = route()
-            if (r.kind === 'thread' && r.id === t.id) go({ kind: 'home' })
+            if (r.kind === 'thread' && r.id === t.id) goUp({ kind: 'home' })
           }),
         ),
     },

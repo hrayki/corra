@@ -3,6 +3,7 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Lock from 'lucide-solid/icons/lock'
 import Search from 'lucide-solid/icons/search'
 import { call } from '../lib/transport'
+import { closes } from '../lib/nav'
 import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
 import type { GithubRepo } from '../proto/GithubRepo'
@@ -46,6 +47,7 @@ export function RepoPicker(props: {
   const onDoc = (e: PointerEvent) => {
     if (open() && !box.contains(e.target as Node)) setOpen(false)
   }
+  closes(open, () => setOpen(false))
   onMount(() => document.addEventListener('pointerdown', onDoc, true))
   onCleanup(() => document.removeEventListener('pointerdown', onDoc, true))
   return (
@@ -80,7 +82,6 @@ export function RepoPicker(props: {
               value={q()}
               onInput={(e) => setQ(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setOpen(false)
                 if (e.key === 'Enter') {
                   const first = typed() || shown()[0]?.full_name
                   if (first) pick(first)

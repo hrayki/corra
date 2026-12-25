@@ -3,8 +3,7 @@ import FileIcon from 'lucide-solid/icons/file'
 import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
-import { escapeCloses } from '../lib/keymap'
-import { backCloses } from '../lib/nav'
+import { closes } from '../lib/nav'
 import { deviceToken } from '../lib/auth'
 import { blobSrc } from '../lib/upload'
 const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
@@ -115,8 +114,7 @@ export function PictureViewer() {
     setViewing(null)
     if (prev?.isConnected) prev.focus()
   }
-  escapeCloses(viewing, close, 'dialog')
-  backCloses(viewing, close)
+  closes(viewing, close, 'dialog')
   return (
     <Show when={viewing()} keyed>
       {(v) => (

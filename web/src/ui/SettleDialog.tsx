@@ -4,13 +4,13 @@ import { call } from '../lib/transport'
 import { pushToast } from '../lib/toast'
 import { setSettling, settling } from '../lib/dialogs'
 import { Btn } from './controls'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { errorText } from '../lib/action'
 
 export function SettleDialog() {
   const close = () => setSettling(null)
   let buttons: HTMLDivElement | undefined
-  escapeCloses(settling, close, 'dialog')
+  closes(settling, close, 'dialog')
   createEffect(() => {
     if (settling()) queueMicrotask(() => buttons?.querySelector<HTMLElement>('button:last-child')?.focus())
   })

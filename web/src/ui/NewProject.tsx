@@ -14,7 +14,7 @@ import { MainLine, SetupLines, type Setup } from './SetupLines'
 import { RepoPicker } from './RepoPicker'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
-import { go } from '../lib/nav'
+import { replaceRoute } from '../lib/nav'
 import { useAction } from '../lib/action'
 import type { Project } from '../proto/Project'
 
@@ -127,7 +127,7 @@ export function NewProject() {
         ...setup(),
         allow_main: allowMain(),
       })
-      go({ kind: 'project', id: made.id })
+      replaceRoute({ kind: 'project', id: made.id })
     })
   }
 
@@ -140,6 +140,7 @@ export function NewProject() {
         <div class="mb-5 flex items-center gap-2">
           <a
             href={href({ kind: 'home' })}
+            data-nav="back"
             aria-label="Back"
             class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
           >

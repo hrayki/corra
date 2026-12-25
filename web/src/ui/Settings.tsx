@@ -100,6 +100,7 @@ export function Settings() {
           <div class="mb-3 flex items-center gap-2 md:hidden">
             <a
               href={href({ kind: 'home' })}
+              data-nav="back"
               aria-label="Back"
               class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
             >

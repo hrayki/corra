@@ -9,6 +9,7 @@ import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, togethe
 import { passage, setPassage } from '../lib/search'
 import type { FindHit } from '../proto/FindHit'
 import { IconBtn } from './controls'
+import { backCloses } from '../lib/nav'
 import { bind, pressed, watchKeys } from '../lib/keymap'
 import { pushToast } from '../lib/toast'
 
@@ -329,6 +330,8 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     setFindTarget(null)
     clear()
   }
+
+  backCloses(open, close)
 
   const unbind = bind(
     'global',

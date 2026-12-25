@@ -98,7 +98,8 @@ test('the open thread scrolls out of view like any other', () =>
         return [asked, nav.scrollTop]
       }, to)
       assert.equal(stayed, asked)
-      const { top, bottom, height } = await boxIn(page, 'nav a[href="#/t/c080"]').catch(() => ({ top: -1, bottom: -1, height: 0 }))
+      if (!(await page.locator('nav a[href="#/t/c080"]').count())) continue
+      const { top, bottom, height } = await boxIn(page, 'nav a[href="#/t/c080"]')
       assert.ok(bottom < 0 || top > height, `the open thread is still in view at ${asked}`)
     }
   }))
@@ -135,7 +136,7 @@ test('holding a thread on an iPhone opens its actions and letting go stays on th
     await page.locator('body[data-let-go]').waitFor()
     assert.equal(await page.locator('body').getAttribute('data-let-go'), 'true', 'letting go would also open the thread')
     assert.equal(await page.getByRole('menuitem', { name: 'Rename' }).isVisible(), true)
-    assert.equal(await page.evaluate(() => location.hash), '')
+    assert.equal(await page.evaluate(() => location.hash), '#/')
     await page.keyboard.press('Escape')
     await row.tap()
     assert.equal(await page.evaluate(() => location.hash), '#/t/d001')

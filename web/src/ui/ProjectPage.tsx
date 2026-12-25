@@ -17,7 +17,7 @@ import { diskText, isAwake, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
 import { projectIconPng } from '../lib/projectIcon'
 import { href } from '../lib/route'
-import { go } from '../lib/nav'
+import { goUp } from '../lib/nav'
 import { errorText, useAction } from '../lib/action'
 import type { CallOf } from '../lib/reply'
 import { Btn, InlineConfirm } from './controls'
@@ -71,7 +71,7 @@ export function ProjectPage(props: { id: string }) {
   const deleteProject = () =>
     run(async () => {
       await call({ op: 'delete_project', project: props.id })
-      go({ kind: 'home' })
+      goUp({ kind: 'home' })
     })
   const makes = () => !!providerOf(p()?.provider)?.creates_machines
   const openThreads = createMemo(() =>
@@ -92,6 +92,7 @@ export function ProjectPage(props: { id: string }) {
               <div class="mb-5 flex items-center gap-2">
                 <a
                   href={href({ kind: 'home' })}
+                  data-nav="back"
                   aria-label="Back"
                   class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
                 >

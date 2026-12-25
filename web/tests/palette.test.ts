@@ -133,7 +133,7 @@ test('Enter before the answer to what is typed waits for it, and opens nothing o
     await asked(page, 'garden')
     await field(page).press('Enter')
     assert.ok(await page.locator('[data-entry="m:b:8"]').isVisible(), 'the rows should stay')
-    assert.equal(await page.evaluate(() => location.hash), '')
+    assert.equal(await page.evaluate(() => location.hash), '#/')
     await answer(page, 'garden', { threads: [{ thread: 'c', hits: [hit(1, 'The garden gate', 'garden')] }] })
     await page.waitForFunction(() => location.hash === '#/t/c')
   }))

@@ -180,7 +180,7 @@ export async function showNotice(n: Notice) {
   const shown = new Notification(title, opts)
   shown.onclick = () => {
     window.focus()
-    location.hash = hash
+    go(parse(hash))
     shown.close()
   }
 }

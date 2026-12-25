@@ -138,6 +138,15 @@ that stops at `[data-safe]`, the attribute on requests, sign-in and setup. `Scen
 `hiddenByTheme` in `theme.ts` looks for a request the theme hides or covers, when one appears and again when it's
 answered. [themes.md](themes.md) describes the format.
 
+The Back button closes what is open, one thing per press, then goes to the page before, and only leaves the app from the
+thread list. `nav.ts` does this for the whole app. Everything that opens over a page registers there with `closes`, or
+with `backCloses` when it handles Escape itself, and has one browser history entry while it's open. Menus and the side
+panel do so on phones and touch screens only; dialogs and full screen pictures everywhere. Each history entry carries
+the addresses beneath it, so a back arrow goes back to a page instead of adding it again, and a page opened from a
+notification or a link has the thread list beneath it. Use `go` for a new page, `replaceRoute` when the page left behind
+is done with (a thread that was just started), and `goUp` for the page above. Chrome's Back skips history entries added
+before the person has tapped anything, so until then a `CloseWatcher` catches Back instead.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its

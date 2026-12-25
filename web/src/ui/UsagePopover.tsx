@@ -5,7 +5,7 @@ import { hubConnected, loaded, state } from '../lib/state'
 import { chatgpt, refreshUsage } from '../lib/hub'
 import { limitedNow, usageProviders } from '../lib/usage'
 import { MAIN, seatsOf } from '../lib/accounts'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { lazyPart } from '../lib/version'
 import type { Limits } from './UsageLimits'
 
@@ -39,7 +39,7 @@ export function UsageMeter() {
   const anyBlocked = createMemo(() => rows().some((p) => limitedNow(p.usage, now())))
 
   const close = () => setOpen(false)
-  escapeCloses(open, close)
+  closes(open, close)
 
   const toggle = () => {
     if (open()) return close()

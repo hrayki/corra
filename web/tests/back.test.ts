@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -15,7 +15,7 @@ before(async () => {
   server = await createServer({
     root: web,
     configFile: path.join(web, 'vite.config.ts'),
-    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'pictures'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'back'),
     logLevel: 'error',
     server: { port: 0, strictPort: false, hmr: false },
   })
@@ -33,14 +33,20 @@ after(async () => {
   await server?.close()
 })
 
-test('back closes the picture and leaves the page under it, and closing it another way adds no extra step', async () => {
+async function onPhone(url: string, run: (page: Page, back: () => Promise<void>, at: (want: string) => Promise<unknown>) => Promise<void>) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   const page = await context.newPage()
-  const hash = () => page.evaluate(() => location.hash)
-  const at = (want: string) => page.waitForFunction((want) => location.hash === want && history.state === null, want)
-  const back = () => page.evaluate(() => history.back())
+  const at = (want: string) => page.waitForFunction((want) => location.hash === want && history.state?.over === 0, want)
   try {
-    await page.goto(`${base}tests/pictures/index.html#/t/a`)
+    await page.goto(base + url)
+    await run(page, () => page.evaluate(() => history.back()), at)
+  } finally {
+    await context.close()
+  }
+}
+
+test('back closes the picture and leaves the page under it, and closing it another way adds no extra step', () =>
+  onPhone('tests/pictures/index.html#/t/a', async (page, back, at) => {
     await page.evaluate(() => (location.hash = '#/t/b'))
     const dialog = page.getByRole('dialog', { name: 'Image' })
     const open = page.getByRole('button', { name: 'Open image' })
@@ -48,7 +54,7 @@ test('back closes the picture and leaves the page under it, and closing it anoth
     await dialog.waitFor()
     await back()
     await dialog.waitFor({ state: 'detached' })
-    assert.equal(await hash(), '#/t/b')
+    await at('#/t/b')
 
     await open.tap()
     await dialog.waitFor()
@@ -57,7 +63,6 @@ test('back closes the picture and leaves the page under it, and closing it anoth
       document.querySelector('button')!.click()
     })
     await dialog.waitFor()
-    await page.waitForFunction(() => history.state === 'over')
     await dialog.getByRole('button', { name: 'Close' }).tap()
     await dialog.waitFor({ state: 'detached' })
     await at('#/t/b')
@@ -72,8 +77,35 @@ test('back closes the picture and leaves the page under it, and closing it anoth
     await dialog.waitFor()
     await page.evaluate(() => (location.hash = '#/t/c'))
     await dialog.waitFor({ state: 'detached' })
-    assert.equal(await hash(), '#/t/c')
-  } finally {
-    await context.close()
-  }
-})
+    await at('#/t/c')
+    await back()
+    await at('#/t/a')
+  }))
+
+test('a thread opened from outside goes back to the list, one open thing at a time', () =>
+  onPhone('tests/header/index.html#/t/a', async (page, back, at) => {
+    const panel = page.locator('[data-ui="side-panel"]')
+    const menu = page.getByRole('menu')
+    await page.locator('[aria-expanded][aria-label^="Changes"]:visible').tap()
+    await panel.waitFor()
+    await back()
+    await panel.waitFor({ state: 'detached' })
+    await at('#/t/a')
+
+    await page.locator('[data-ui="composer"] [aria-haspopup="menu"]').first().tap()
+    await menu.waitFor()
+    await back()
+    await menu.waitFor({ state: 'detached' })
+    await at('#/t/a')
+    await back()
+    await at('#/')
+  }))
+
+test('the arrow back to the list leaves nothing to go back to', () =>
+  onPhone('tests/header/index.html#/t/a', async (page, _back, at) => {
+    await page.evaluate(() => (location.hash = '#/t/b'))
+    await at('#/t/b')
+    await page.locator('a[href="#/"]:visible').first().tap()
+    await at('#/')
+    assert.deepEqual(await page.evaluate(() => history.state.trail), [])
+  }))

@@ -13,7 +13,7 @@ import { ago } from '../lib/format'
 import { Menu } from './menus'
 import { AgentIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
-import { go } from '../lib/nav'
+import { replaceRoute } from '../lib/nav'
 import { errorText } from '../lib/action'
 import { MachineNotice } from './panel/WakeNotice'
 
@@ -62,7 +62,7 @@ export function ImportSession(props: { machine?: string }) {
     setBusy(s.id)
     try {
       const r = await importSession(machine()!, s.agent, s.id, into() ?? undefined)
-      go({ kind: 'thread', id: r.thread })
+      replaceRoute({ kind: 'thread', id: r.thread })
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -76,6 +76,7 @@ export function ImportSession(props: { machine?: string }) {
         <div class="mb-2 flex items-center gap-2">
           <a
             href={href({ kind: 'home' })}
+            data-nav="back"
             aria-label="Back"
             class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
           >
@@ -100,7 +101,7 @@ export function ImportSession(props: { machine?: string }) {
                 checked: machine() === m.id,
                 onSelect: () => {
                   setInto(null)
-                  go({ kind: 'import', machine: m.id })
+                  replaceRoute({ kind: 'import', machine: m.id })
                 },
               }))}
             >

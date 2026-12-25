@@ -6,7 +6,7 @@ import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
 import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import type { UsageReport } from '../proto/UsageReport'
 import type { AgentKind } from '../proto/AgentKind'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 
 function threadCost(thread: () => string) {
@@ -40,7 +40,7 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
   const [at, setAt] = createSignal(new DOMRect())
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
-  escapeCloses(open, close)
+  closes(open, close)
   const toggle = () => {
     if (open()) return close()
     setAt(btn.getBoundingClientRect())

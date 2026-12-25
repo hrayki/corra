@@ -1,5 +1,6 @@
 import { createEffect, createSignal } from 'solid-js'
-import { route } from './nav'
+import { go, route } from './nav'
+import { parse } from './route'
 import { desktop, type UpdateState } from './bridge'
 import { initAutoPair } from './pair'
 import { liveStatus, hubConnected, localConnected, state } from './state'
@@ -30,7 +31,7 @@ export function initDesktopBridge(): void {
   initAutoPair(d)
 
   d.onNavigate((hash) => {
-    if (hash) location.hash = hash
+    if (hash) go(parse(hash))
   })
 
   createEffect(() => {

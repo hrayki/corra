@@ -21,6 +21,7 @@ export function setPanel(p: Panel | null) {
 
 export function panelForAnotherThread() {
   const p = panel()
+  if (windowWidth() < 768) return setPanelSignal(null)
   if (p?.kind === 'agent') setPanelSignal(lastTab())
   else if (p?.kind === 'files' || p?.kind === 'diff') setPanelSignal({ kind: p.kind })
 }
@@ -45,6 +46,10 @@ export function panelWidth() {
 
 export function panelOverlays() {
   return windowWidth() >= 768 && windowWidth() - sidebar() - CHAT_MIN < 360
+}
+
+export function panelCovers() {
+  return windowWidth() < 768 || panelOverlays()
 }
 
 export function setPanelWidth(w: number) {

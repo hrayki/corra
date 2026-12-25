@@ -46,7 +46,7 @@ import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
 import { holdSending } from '../lib/drafts'
 import { href } from '../lib/route'
-import { go, route } from '../lib/nav'
+import { go, replaceRoute, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 
 const [uploading, setUploading] = createSignal<string | null>(null)
@@ -231,7 +231,7 @@ export function NewThread(props: { project?: string }) {
             client_id: client,
           })
           settlePending(thread.id, pending, sentReply.queued)
-          if (route().kind === 'new') go({ kind: 'thread', id: thread.id })
+          if (route().kind === 'new') replaceRoute({ kind: 'thread', id: thread.id })
         } catch (e) {
           dropPending(thread.id, pending)
           if (route().kind === 'new') {
@@ -247,7 +247,7 @@ export function NewThread(props: { project?: string }) {
           throw e
         })
         addPending(thread.id, parts, false, createId, true)
-        go({ kind: 'thread', id: thread.id })
+        replaceRoute({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)
       setAgentRaw(undefined)

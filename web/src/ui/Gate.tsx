@@ -3,7 +3,7 @@ import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
 import { desktop } from '../lib/bridge'
 import { localConnected } from '../lib/state'
 import { Btn, inputClass } from './controls'
-import { go, route } from '../lib/nav'
+import { goUp, route } from '../lib/nav'
 import { useAction } from '../lib/action'
 
 function codeFromHash() {
@@ -21,7 +21,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
   const run = (f: () => Promise<unknown>) => () =>
     act.run(async () => {
       await f()
-      if (route().kind === 'pair') go({ kind: 'home' })
+      if (route().kind === 'pair') goUp({ kind: 'home' })
       props.onDone()
     })
   const pair = run(() => pairDevice(code()))

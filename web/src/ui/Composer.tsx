@@ -56,6 +56,7 @@ import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
+import { backCloses } from '../lib/nav'
 import { keyLabel } from '../lib/keymap'
 import { errorText } from '../lib/action'
 
@@ -353,6 +354,7 @@ export function InputBox(props: {
   createEffect(on(matches, () => setActive(0)))
   createEffect(on(props.input.text, (t) => t !== dismissed() && setDismissed(null)))
   const menu = () => matches().length > 0 && props.input.text() !== dismissed()
+  backCloses(menu, () => setDismissed(props.input.text()))
   const listId = createUniqueId()
   const optionId = (i: number) => `${listId}-${i}`
   const pick = (c: string) => {

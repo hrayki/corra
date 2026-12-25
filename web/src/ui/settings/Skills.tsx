@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import { call } from '../../lib/transport'
 import { setState } from '../../lib/state'
 import { errorText, useAction } from '../../lib/action'
-import { go, replaceRoute, route } from '../../lib/nav'
+import { goUp, replaceRoute, route } from '../../lib/nav'
 import { href } from '../../lib/route'
 import {
   MAX_BYTES,
@@ -180,6 +180,7 @@ function Header(props: { back: string; to: string; title: string; about?: string
     <header>
       <a
         href={props.to}
+        data-nav="up"
         class="-ml-1 inline-flex items-center gap-1.5 rounded-lg px-1 py-1 text-[13px] text-mute hover:text-ink max-md:min-h-10"
       >
         <ArrowLeft size={14} />
@@ -237,12 +238,12 @@ export function SkillPage(props: { name: string }) {
         moveUnsaved(draftScope(props.name, path), draftScope(props.name, from))
         throw e
       }
-      go({ ...LIST, skill: props.name, file: path })
+      replaceRoute({ ...LIST, skill: props.name, file: path })
     })
   const removeFile = (path: string) =>
     run(async () => {
       await write((files() ?? []).filter((f) => f.path !== path))
-      go({ ...LIST, skill: props.name })
+      goUp({ ...LIST, skill: props.name })
     })
   const closeAdd = () => {
     setAdding(false)
@@ -258,7 +259,7 @@ export function SkillPage(props: { name: string }) {
   const removeSkill = () =>
     run(async () => {
       setState('settings', await call({ op: 'delete_skill', name: props.name }))
-      replaceRoute(LIST)
+      goUp(LIST)
     })
   return (
     <Show

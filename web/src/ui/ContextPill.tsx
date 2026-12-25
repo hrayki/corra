@@ -1,6 +1,6 @@
 import { Show, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 import { threadFacts } from '../lib/threadFacts'
 import { ThreadCost } from './ThreadUsage'
@@ -16,7 +16,7 @@ export function ContextPill(props: { thread: string; class: string }) {
   const [open, setOpen] = createSignal(false)
   const [at, setAt] = createSignal(new DOMRect())
   let btn!: HTMLButtonElement
-  escapeCloses(open, () => setOpen(false))
+  closes(open, () => setOpen(false))
   return (
     <Show when={f.context()}>
       {(c) => (

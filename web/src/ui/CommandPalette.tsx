@@ -10,7 +10,7 @@ import PanelLeft from 'lucide-solid/icons/panel-left'
 import Trash from 'lucide-solid/icons/trash'
 import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
-import { go, route } from '../lib/nav'
+import { closes, go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
@@ -24,7 +24,7 @@ import { ProjectIcon } from './icons'
 import type { Project } from '../proto/Project'
 import type { SearchHit } from '../proto/SearchHit'
 import type { Thread } from '../proto/Thread'
-import { escapeCloses, keyLabel } from '../lib/keymap'
+import { keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
   id: string
@@ -55,7 +55,7 @@ export function CommandPalette() {
   let inputRef: HTMLInputElement | undefined
   let list: HTMLDivElement | undefined
 
-  escapeCloses(paletteOpen, () => setPaletteOpen(false), 'dialog')
+  closes(paletteOpen, () => setPaletteOpen(false), 'dialog')
   createEffect(() => search(query()))
   queueMicrotask(() => {
     inputRef?.focus()

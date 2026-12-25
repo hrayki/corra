@@ -1,10 +1,9 @@
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import { escapeCloses } from '../lib/keymap'
+import { closes } from '../lib/nav'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { projectOf } from '../lib/machines'
-import { backCloses } from '../lib/nav'
 import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
@@ -114,8 +113,7 @@ function Title(props: HeaderProps) {
     setOpen(false)
     if (inside) title.focus()
   }
-  escapeCloses(open, close)
-  backCloses(open, close)
+  closes(open, close)
   const place = () => {
     const chat = title.closest('[data-ui="chat"]')!.getBoundingClientRect()
     const own = title.getBoundingClientRect()
