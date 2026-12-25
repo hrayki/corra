@@ -1,4 +1,4 @@
-import { Show, createMemo, lazy, type JSX } from 'solid-js'
+import { Show, createMemo, lazy, type JSX, onMount } from 'solid-js'
 import RotateCw from '~glyph/arrow-clockwise'
 import FileDiff from '~glyph/git-diff'
 import FolderTree from '~glyph/tree-view'
@@ -25,6 +25,9 @@ export function SidePanel(props: { thread: string }) {
   const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
   const tab = () => (panel()?.kind === 'threads' && !started().length ? 'diff' : panel()?.kind)
   const changed = () => totals(props.thread).files
+  onMount(() => {
+    for (const next of [DiffPanel, FilesPanel]) void next.preload().catch((e) => console.warn('could not load a panel tab early', e))
+  })
   const startDrag = (e: PointerEvent) => {
     e.preventDefault()
     const move = (ev: PointerEvent) => setPanelWidth(window.innerWidth - ev.clientX)

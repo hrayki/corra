@@ -124,8 +124,8 @@ paint before the socket finishes syncing (pruned against each hub snapshot, vali
 cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting subscribed threads
 and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what it has or
 start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
-(`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load lazily behind an inline
-retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
+(`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load two seconds after start, or when opened if
+the browser saves data, behind an inline retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
 until pending calls settle). `conn.ts` treats any received frame as proof the socket is alive, reconnects once with no
 delay after a drop, probes when a hidden tab becomes visible with a timeout scaled to measured ping RTT (floor 1.2 s,
 cap 10 s), resends `send` and `create_thread` calls carrying a `client_id` (a client-generated UUIDv7 for new threads)

@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createSignal, lazy, onMount } from 'solid-js'
+import { Match, Show, Switch, createSignal, lazy, onCleanup, onMount } from 'solid-js'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
@@ -36,6 +36,15 @@ const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
 const ImportSession = lazy(lazyPart(() => import('./ui/ImportSession').then((m) => ({ default: m.ImportSession }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
+
+const SOON = [Settings, CommandPalette, ProjectPage, UsagePage, NewProject, ImportSession]
+const SOON_MS = 2000
+
+const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+
+async function loadSoon() {
+  for (const screen of SOON) await screen.preload()
+}
 
 export default function App() {
   onMount(() => {
@@ -89,6 +98,11 @@ export default function App() {
 }
 
 function Main() {
+  onMount(() => {
+    if (savesData()) return
+    const timer = setTimeout(() => void loadSoon().catch((e) => console.warn('could not load the other screens early', e)), SOON_MS)
+    onCleanup(() => clearTimeout(timer))
+  })
   const r = route
   const [dragging, setDragging] = createSignal(false)
   useKeys('global', (e) => {

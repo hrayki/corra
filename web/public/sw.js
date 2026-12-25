@@ -1,5 +1,5 @@
 const ASSET_CACHE = 'corra-assets-v1'
-const MAX_ASSETS = 80
+const MAX_ASSETS = 160
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (e) =>
