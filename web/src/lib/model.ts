@@ -19,6 +19,7 @@ import type { ProviderInfo } from '../proto/ProviderInfo'
 import type { Queued } from '../proto/Queued'
 import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
+import type { Step } from '../proto/Step'
 import type { Thread } from '../proto/Thread'
 import type { ConnState } from './conn'
 import { apply, applyDelta, emptyView, type ThreadView } from './timeline.ts'
@@ -77,6 +78,7 @@ export type State = {
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
   working: Record<string, { agents: number; commands: number; since?: number }>
+  doing: Record<string, Step[]>
   asks: Record<string, boolean>
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
@@ -118,6 +120,7 @@ export function initialState(): State {
     queues: {},
     usage: {},
     working: {},
+    doing: {},
     asks: {},
     sent: {},
     hubUpdate: null,
@@ -295,6 +298,7 @@ function forgetAllBut(s: State, m: Extract<HubToApp, { t: 'snapshot' }>) {
   for (const k of Object.keys(s.machines)) delete s.machines[k]
   for (const k of Object.keys(s.threads)) delete s.threads[k]
   for (const k of Object.keys(s.working)) delete s.working[k]
+  for (const k of Object.keys(s.doing)) delete s.doing[k]
   for (const k of Object.keys(s.asks)) delete s.asks[k]
   const here = new Set(m.threads.map((t) => t.id))
   for (const k of Object.keys(s.sent)) if (!here.has(k)) delete s.sent[k]
@@ -391,6 +395,10 @@ export function reduce(s: State, m: StateMessage) {
     case 'working':
       if (m.agents || m.commands) s.working[m.thread] = { agents: m.agents, commands: m.commands, since: m.since }
       else delete s.working[m.thread]
+      return
+    case 'doing':
+      if (m.steps.length) s.doing[m.thread] = m.steps
+      else delete s.doing[m.thread]
       return
     case 'hub_update':
       s.hubUpdate = { version: m.version ?? undefined, changes: m.changes ?? undefined }

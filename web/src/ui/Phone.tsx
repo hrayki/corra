@@ -2,7 +2,7 @@ import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onClea
 import { produce } from 'solid-js/store'
 import ChevronLeft from 'lucide-solid/icons/chevron-left'
 import Circle from 'lucide-solid/icons/circle'
-import Smartphone from 'lucide-solid/icons/smartphone'
+import Smartphone from '~glyph/device-mobile'
 import Square from 'lucide-solid/icons/square'
 import { b64bytes, listenPhone } from '../lib/connect'
 import { hubConnected, setState, state } from '../lib/state'
@@ -357,7 +357,7 @@ export function PhonePanel() {
 
   const Notice = (p: { title: string; text?: string; children?: any }) => (
     <div class="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-      <Smartphone size={28} class="text-faint" stroke-width={1.5} />
+      <Smartphone size={28} class="text-faint" />
       <div class="text-[14px] font-medium text-balance">{p.title}</div>
       <Show when={p.text}>
         <p class="max-w-[300px] text-[13px] text-mute text-balance">{p.text}</p>

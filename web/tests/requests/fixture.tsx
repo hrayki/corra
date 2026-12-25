@@ -1,11 +1,13 @@
 import '../../src/index.css'
 import { Show, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
+import { AllAgents } from '../../src/ui/AllAgents'
 import { RequestCard, RequestsOutOfView } from '../../src/ui/Requests'
 import { AccessMark } from '../../src/ui/AccessMark'
 import { ContextMenuHost, Menu, contextMenu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
-import type { RequestView } from '../../src/lib/timeline'
+import { buildView, type RequestView } from '../../src/lib/timeline'
+import type { Thread } from '../../src/proto/Thread'
 import type { AccessAsk } from '../../src/proto/AccessAsk'
 
 const COMMAND: RequestView = { id: 'r1', request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' } } }
@@ -86,13 +88,50 @@ function Long() {
   )
 }
 
+function Agents() {
+  const threads = ['a', 'b'].map((id, i): Thread => ({
+    id,
+    project: 'p',
+    title: `Thread ${id}`,
+    agent: 'claude',
+    cwd: '~',
+    settings: {},
+    status: 'waiting',
+    last_seq: 1,
+    last_reply_seq: 0,
+    seen_seq: 0,
+    created_at: i,
+    updated_at: i,
+    nested: false,
+  }))
+  const asked = (id: string) =>
+    buildView(
+      [
+        { seq: 1, ts: 1, kind: 'turn_started', turn: 't', input: [], settings: {} },
+        {
+          seq: 2,
+          ts: 2,
+          kind: 'request',
+          turn: 't',
+          id: `ask-${id}`,
+          request: { type: 'tool_approval', tool: 'Bash', input: { command: `deploy ${id}` } },
+        },
+      ],
+      false,
+    )
+  setState({ threads: Object.fromEntries(threads.map((t) => [t.id, t])), views: { a: asked('a'), b: asked('b') } })
+  return <AllAgents />
+}
+
+const agents = new URLSearchParams(location.search).has('agents')
+
 const asks = new URLSearchParams(location.search).has('access')
 
 const long = new URLSearchParams(location.search).has('long')
 
 render(
   () => (
-    <Show when={!long} fallback={<Long />}>
+    <Show when={!long && !agents} fallback={agents ? <Agents /> : <Long />}>
       <Show when={asks} fallback={<Fixture />}>
         <Access />
       </Show>

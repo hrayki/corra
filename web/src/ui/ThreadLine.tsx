@@ -5,8 +5,7 @@ import { unread } from '../lib/seen'
 import { ago } from '../lib/format'
 import { threadPlace } from '../lib/machines'
 import type { Thread } from '../proto/Thread'
-import { AgentIcon } from './icons'
-import { StatusMark } from './status'
+import { AgentMark } from './agentmark'
 import { href } from '../lib/route'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
@@ -19,9 +18,7 @@ export function ThreadLine(props: { t: Thread; project?: boolean }) {
       data-status={shown()}
       class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 max-md:py-3"
     >
-      <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>
-        <StatusMark status={shown()} />
-      </Show>
+      <AgentMark agent={props.t.agent} status={shown()} size={24} class="-my-0.5" />
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[14px]">{props.t.title}</span>
         <Show when={props.project}>

@@ -7,6 +7,7 @@ import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
 import { machineAway, threadMachine } from '../../lib/machines'
 import { WakeNotice } from './WakeNotice'
+import { FileIcon } from '../fileicon'
 
 function plainGit(stderr: string) {
   if (/cannot change to|not a git repository|No such file or directory/i.test(stderr))
@@ -107,6 +108,7 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
         onClick={() => setOpen(!open())}
       >
         <ChevronRight size={13} class="shrink-0 text-faint transition-transform duration-100" classList={{ 'rotate-90': open() }} />
+        <FileIcon path={props.f.path} size={16} />
         <span class="min-w-0 flex-1 truncate font-mono" style={{ direction: 'rtl', 'text-align': 'left' }}>
           <bdi>{props.f.path}</bdi>
         </span>

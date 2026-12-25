@@ -348,6 +348,7 @@ impl Hub {
         if let Some(id) = event.message() {
             self.took(id).await;
         }
+        self.doing(thread, &event);
         self.publish(Outbound::Thread(
             thread,
             HubToApp::Events {
@@ -923,6 +924,7 @@ impl Hub {
     }
 
     pub(super) async fn forget_live(&self, thread: ThreadId) {
+        self.doing_nothing(thread);
         self.set_background(thread, Some(0), Some(0)).await;
         self.live_status.lock().unwrap().remove(&thread);
         self.left_context
@@ -942,6 +944,7 @@ impl Hub {
     }
 
     pub async fn background_gone(&self, thread: ThreadId) {
+        self.doing_nothing(thread);
         self.set_background(thread, Some(0), Some(0)).await;
         let running = self
             .live_status

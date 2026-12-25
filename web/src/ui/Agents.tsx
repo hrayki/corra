@@ -1,20 +1,19 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
-import Hourglass from 'lucide-solid/icons/hourglass'
+import Hourglass from '~glyph/hourglass-medium'
 import type { BackgroundWork } from '../proto/BackgroundWork'
-import Bot from 'lucide-solid/icons/bot'
-import SquareTerminal from 'lucide-solid/icons/square-terminal'
+import Bot from '~glyph/robot'
+import SquareTerminal from '~glyph/terminal-window'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import MessagesSquare from 'lucide-solid/icons/messages-square'
 import { call } from '../lib/transport'
-import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
+import { liveStatus, state, threadHarness } from '../lib/state'
 import { setPanel } from '../lib/panel'
 import { ago, duration, tokens } from '../lib/format'
 import { EFFORTS, modelLabel, offered } from '../lib/choices'
 import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, type AgentInfo, type Started } from '../lib/agents'
 import type { ItemView } from '../lib/timeline'
-import { toolSummary } from './tools'
+import { toolSummary } from '../lib/steps'
 import { Btn } from './controls'
-import { StatusMark } from './status'
+import { AgentMark, Doing } from './agentmark'
 import { href } from '../lib/route'
 import { errorText } from '../lib/action'
 import { pushToast } from '../lib/toast'
@@ -240,9 +239,9 @@ export function ThreadRow(props: { started: Started }) {
       class="group flex w-full items-start gap-2.5 text-left"
       title="Open this thread"
     >
-      <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-ink/[0.05] text-mute">
-        <MessagesSquare size={13} />
-      </span>
+      <Show when={t()} fallback={<Face agent />}>
+        {(th) => <AgentMark agent={th().agent} status={liveStatus(th())} size={24} class="mt-1" />}
+      </Show>
       <span class="min-w-0 flex-1 leading-[1.45]">
         <span class="flex items-baseline gap-2 text-[13px]">
           <span class="min-w-0 truncate font-medium text-ink">{t()?.title ?? asked()}</span>
@@ -251,10 +250,9 @@ export function ThreadRow(props: { started: Started }) {
         <span class="flex items-center gap-1.5 text-[12.5px] text-mute">
           <Show when={t()} fallback={<span>Not on this hub any more</span>}>
             {(th) => (
-              <>
-                <StatusMark status={liveStatus(th())} />
-                <span class="num">{threadWord(th(), liveStatus(th())) || `Updated ${ago(th().updated_at)}`}</span>
-              </>
+              <Show when={liveStatus(th()) !== 'idle'} fallback={<span class="num">Updated {ago(th().updated_at)}</span>}>
+                <Doing thread={th()} status={liveStatus(th())} />
+              </Show>
             )}
           </Show>
         </span>

@@ -1,13 +1,14 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import Search from 'lucide-solid/icons/search'
-import SquarePen from 'lucide-solid/icons/square-pen'
-import FolderPlus from 'lucide-solid/icons/folder-plus'
-import SettingsIcon from 'lucide-solid/icons/settings'
-import Folder from 'lucide-solid/icons/folder'
-import SunMoon from 'lucide-solid/icons/sun-moon'
-import PanelLeft from 'lucide-solid/icons/panel-left'
-import Trash from 'lucide-solid/icons/trash'
+import Search from '~glyph/magnifying-glass'
+import SquarePen from '~glyph/note-pencil'
+import SquaresFour from '~glyph/squares-four'
+import FolderPlus from '~glyph/folder-plus'
+import SettingsIcon from '~glyph/gear-six'
+import Folder from '~glyph/folder'
+import SunMoon from '~glyph/circle-half'
+import PanelLeft from '~glyph/sidebar-simple'
+import Trash from '~glyph/trash'
 import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
 import { closes, go, route } from '../lib/nav'
@@ -32,7 +33,7 @@ type PaletteEntry = {
   label: string
   hint?: string
   status?: Shown
-  icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
+  icon?: 'new' | 'agents' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   project?: Project
   disabled?: boolean
   message?: { thread: Thread; hit: SearchHit; first: boolean }
@@ -83,6 +84,14 @@ export function CommandPalette() {
         hint: 'Start a conversation',
         icon: 'new',
         run: () => go({ kind: 'new' }),
+      },
+      {
+        id: 'act:agents',
+        section: 'Actions',
+        label: 'All agents',
+        hint: keyLabel('mod+j'),
+        icon: 'agents',
+        run: () => go({ kind: 'agents' }),
       },
       {
         id: 'act:new-project',
@@ -311,10 +320,12 @@ export function CommandPalette() {
 
   const renderIcon = (e: PaletteEntry) => {
     if (e.status) return <StatusMark status={e.status} />
-    if (e.project?.icon) return <ProjectIcon project={e.project} size={14} />
+    if (e.project) return <ProjectIcon project={e.project} size={16} />
     switch (e.icon) {
       case 'new':
         return <SquarePen size={14} class="shrink-0 text-mute" />
+      case 'agents':
+        return <SquaresFour size={15} class="shrink-0 text-mute" />
       case 'project-new':
         return <FolderPlus size={14} class="shrink-0 text-mute" />
       case 'project':

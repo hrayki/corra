@@ -31,8 +31,9 @@ const SURFACES = [
   'dialog',
   'command-palette',
 ]
-const REQUEST = '[data-request][data-safe]'
-const LOOK_FOR = [REQUEST, ...SURFACES.map((kind) => `[data-ui="${kind}"]`)].join()
+const CARD = '[data-ui="agent-card"]'
+const REQUEST = `[data-request][data-safe]:not(${CARD} *)`
+const LOOK_FOR = [REQUEST, CARD, ...SURFACES.map((kind) => `[data-ui="${kind}"]`)].join()
 
 export type Surface = { id: number; kind: string; box: Box; round: number; within: Box }
 
@@ -63,7 +64,7 @@ export function surfaces(): Surface[] {
     now.set(id, el)
     list.push({
       id,
-      kind: el.dataset.ui ?? 'request',
+      kind: el.matches(CARD) ? 'project-card' : (el.dataset.ui ?? 'request'),
       box,
       round: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0,
       within: boxOf(scrollerOf(el)) ?? [0, 0, innerWidth, innerHeight],

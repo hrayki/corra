@@ -1,8 +1,8 @@
 import { Match, Show, Switch, createResource, onCleanup, onMount } from 'solid-js'
 import Check from 'lucide-solid/icons/check'
-import Download from 'lucide-solid/icons/download'
-import File from 'lucide-solid/icons/file'
-import Folder from 'lucide-solid/icons/folder'
+import Download from '~glyph/download-simple'
+import { FileIcon } from './fileicon'
+import Folder from '~glyph/folder'
 import {
   cancelDownload,
   cardShown,
@@ -80,7 +80,7 @@ export function DownloadCard(props: { thread?: string; item: Extract<ItemBody, {
       </Show>
       <span class="relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
         <Show when={!done()} fallback={<Check size={16} class="text-ok" />}>
-          {props.item.dir ? <Folder size={16} /> : <File size={16} />}
+          {props.item.dir ? <Folder size={18} /> : <FileIcon path={props.item.name} size={20} />}
         </Show>
       </span>
       <div class="relative min-w-0 flex-1 leading-snug">

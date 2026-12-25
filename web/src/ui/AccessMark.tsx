@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import KeyRound from 'lucide-solid/icons/key-round'
+import KeyRound from '~glyph/key'
 import { allowedNow, nameOf } from '../lib/access'
 import { clock } from '../lib/format'
 import { closes } from '../lib/nav'

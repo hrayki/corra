@@ -1106,6 +1106,7 @@ impl Runner {
                 | HubToApp::Sent { .. }
                 | HubToApp::AsksAccess { .. }
                 | HubToApp::Working { .. }
+                | HubToApp::Doing { .. }
                 | HubToApp::HubUpdate { .. }
                 | HubToApp::Notify { .. }
                 | HubToApp::SignedOut

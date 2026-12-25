@@ -29,7 +29,9 @@
   },
   "devDependencies": {
     "@interfere/landmines": "^0.4.0",
+    "@phosphor-icons/core": "^2.1.1",
     "@types/node": "^24.19.2",
+    "material-icon-theme": "^5.41.0",
     "oxlint": "^1.97.0",
     "playwright": "^1.65.1",
     "prettier": "^3.10.1",

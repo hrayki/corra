@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
-import Search from 'lucide-solid/icons/search'
+import Search from '~glyph/magnifying-glass'
 import { harnessOf, state } from '../lib/state'
 import { agentSessions, agentSignIn, cancelAgentSignIn, finishAgentSignIn, importSession, isPhone, machineLook } from '../lib/machines'
 import type { FoundSession } from '../proto/FoundSession'

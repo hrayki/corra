@@ -178,6 +178,7 @@ mod all {
     mod copy_sync;
     mod deliveries;
     mod devices;
+    mod doing;
     mod downloads;
     mod env;
     mod exa;

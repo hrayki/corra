@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import Info from 'lucide-solid/icons/info'
+import Info from '~glyph/info'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'

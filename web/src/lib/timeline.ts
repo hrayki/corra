@@ -38,6 +38,7 @@ export type RequestView = {
 export type FoldView = {
   turn: string
   steps: number
+  tools: string[]
   ranges: FoldRange[]
 }
 
@@ -249,7 +250,7 @@ export function buildView(events: StoredEvent[], partial: boolean, folds: FoldBl
     for (const { f } of ordered) {
       const t = v.turns.find((x) => x.id === f.turn)
       if (!t) continue
-      insertFold(t, { type: 'fold', fold: { turn: f.turn, steps: f.steps, ranges: f.ranges } }, f.at)
+      insertFold(t, { type: 'fold', fold: { turn: f.turn, steps: f.steps, tools: f.tools, ranges: f.ranges } }, f.at)
     }
   }
   return v

@@ -399,6 +399,9 @@ async fn send_initial(hub: &HubRef, tx: &AppTx) -> Result<()> {
     for working in hub.working_messages() {
         tx.send(&working).await;
     }
+    for doing in hub.doing_messages().await {
+        tx.send(&doing).await;
+    }
     for item in sent {
         tx.send(&item).await;
     }

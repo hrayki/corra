@@ -1,8 +1,8 @@
 import { For, Show, createMemo } from 'solid-js'
-import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
-import Search from 'lucide-solid/icons/search'
-import Settings from 'lucide-solid/icons/settings'
-import SquarePen from 'lucide-solid/icons/square-pen'
+import PanelLeftOpen from '~glyph/sidebar-simple'
+import Search from '~glyph/magnifying-glass'
+import Settings from '~glyph/gear-six'
+import SquarePen from '~glyph/note-pencil'
 import type { Thread } from '../proto/Thread'
 import { setPaletteOpen } from '../lib/dialogs'
 import { ago } from '../lib/format'
@@ -16,7 +16,8 @@ import { href } from '../lib/route'
 import { unread } from '../lib/seen'
 import { liveStatus, state, threadWord } from '../lib/state'
 import { shownStatus, statusTone, statusWord } from '../lib/status'
-import { ProjectIcon } from './icons'
+import { ProjectIcon, hueOf } from './icons'
+import { AgentsButton } from './AgentsButton'
 import { Menu, type MenuItem } from './menus'
 import { StatusMark } from './status'
 import { UsageMeter } from './UsagePopover'
@@ -82,7 +83,14 @@ export function Strip() {
         items={items()}
         class={`relative flex size-8 shrink-0 items-center justify-center rounded-lg border bg-raised text-[11.5px] font-semibold hover:border-faint hover:text-sidebar-text ${here() ? 'border-faint text-sidebar-text' : 'border-sidebar-border text-sidebar-mute'}`}
       >
-        <Show when={project()?.icon} fallback={marks().get(props.name)}>
+        <Show
+          when={project()?.icon}
+          fallback={
+            <span class="project-tile size-full rounded-[7px]" style={{ '--hue': hueOf(props.name) }}>
+              {marks().get(props.name)}
+            </span>
+          }
+        >
           <ProjectIcon project={project()} size={18} />
         </Show>
         <Show when={mark() !== 'idle'}>
@@ -102,6 +110,7 @@ export function Strip() {
         <a href={href({ kind: 'new' })} class={button} aria-label="New thread" title="New thread">
           <SquarePen size={16} />
         </a>
+        <AgentsButton class={button} />
         <button
           data-ui="button"
           type="button"

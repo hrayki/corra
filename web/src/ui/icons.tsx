@@ -1,9 +1,9 @@
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import type { AgentKind } from '../proto/AgentKind'
-import Cloud from 'lucide-solid/icons/cloud'
-import Laptop from 'lucide-solid/icons/laptop'
-import Server from 'lucide-solid/icons/server'
+import Cloud from '~glyph/cloud'
+import Laptop from '~glyph/laptop'
+import Server from '~glyph/hard-drives'
 import { authVersion } from '../lib/auth'
 import { paired } from '../lib/catalog'
 import { hubConnected } from '../lib/state'
@@ -263,6 +263,12 @@ const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => J
   sail: SailIcon,
 }
 
+const HUES = [255, 160, 45, 305, 205, 15, 335, 185, 275, 145]
+
+export const hueOf = (name: string) => HUES[[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)!) % 9973, 7) % HUES.length]
+
+const firstLetter = (name: string) => (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '#').toUpperCase()
+
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {
   const size = () => props.size ?? 16
   const [attempt, setAttempt] = createSignal(0)
@@ -311,7 +317,22 @@ export function ProjectIcon(props: { project?: Project; size?: number; class?: s
     return n ? `${base}&retry=${n}` : base
   }
   return (
-    <Show when={props.project?.icon}>
+    <Show
+      when={props.project?.icon}
+      fallback={
+        <Show when={props.project}>
+          {(p) => (
+            <span
+              class={`project-tile ${props.class ?? ''}`}
+              style={{ width: `${size()}px`, height: `${size()}px`, 'font-size': `${size() * 0.58}px`, '--hue': hueOf(p().name) }}
+              aria-hidden="true"
+            >
+              {firstLetter(p().name)}
+            </span>
+          )}
+        </Show>
+      }
+    >
       {(icon) => (
         <img
           data-ui="project-icon"

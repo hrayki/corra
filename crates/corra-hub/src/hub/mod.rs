@@ -4,6 +4,7 @@ mod approvals;
 mod blobs;
 pub mod browse;
 mod choices;
+mod doing;
 mod env;
 pub mod machine_log;
 mod moving;
@@ -140,6 +141,7 @@ pub struct Hub {
     status_paces: Mutex<HashMap<ThreadId, StatusPace>>,
     status_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     working: Mutex<HashMap<ThreadId, Background>>,
+    doing: doing::Doing,
     requests: requests::Requests,
     quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
@@ -356,6 +358,7 @@ impl Hub {
             status_paces: Mutex::default(),
             status_locks: Mutex::default(),
             working: Mutex::new(HashMap::new()),
+            doing: doing::Doing::default(),
             requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),

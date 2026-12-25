@@ -1,6 +1,6 @@
 import { For, Show, createResource, createSignal, onCleanup, onMount } from 'solid-js'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
-import Folder from 'lucide-solid/icons/folder'
+import Folder from '~glyph/folder'
 import { errorText } from '../lib/action'
 import { closes } from '../lib/nav'
 import { folders, tildePath } from '../lib/machines'

@@ -86,6 +86,7 @@ Set these on `:root`. One you leave out keeps Corra's own for that mode, from th
 | `--warn` | a thread that needs you |
 | `--bad` | errors and failed threads |
 | `--done` | a finished thread you haven't read |
+| `--step-read`, `--step-find`, `--step-edit`, `--step-run`, `--step-test`, `--step-web`, `--step-agent`, `--step-ask` | the icon of each kind of step an agent takes |
 | `--series-1` to `--series-4` | each agent's colour in usage charts |
 | `--selection` | the background of selected text |
 | `--shadow` | the shadow under menus, popovers and the command palette |
@@ -140,6 +141,7 @@ markup changes, so select on these, not on class names:
 | `scene` | the frames a scene draws in |
 | `sidebar` | the sidebar |
 | `project-card` | a project and its threads in the sidebar |
+| `agent-card` | an agent on the All agents page; a scene gets it as a `project-card` |
 | `thread-row` | a thread in a list; the open one also has `data-selected="true"` |
 | `project-icon` | a project's icon |
 | `chat`, `timeline` | a thread's page, and its messages |
@@ -153,7 +155,8 @@ markup changes, so select on these, not on class names:
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |
 
-`thread-row`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own way.
+`thread-row`, `agent-card`, `chat` and `tool-call` also carry `data-status`, so a theme can show a working thread its own
+way.
 
 `url()` takes a file in the theme's folder by its name. Draw what moves on `art` with `::before` and `::after`: the
 veils cover it too, and it never blocks a click. What should stay beside the text, like a moon, goes on `chat` instead,

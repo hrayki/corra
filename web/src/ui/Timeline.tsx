@@ -1,18 +1,19 @@
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Check from 'lucide-solid/icons/check'
-import RotateCcw from 'lucide-solid/icons/rotate-ccw'
+import RotateCcw from '~glyph/arrow-counter-clockwise'
 import Circle from 'lucide-solid/icons/circle'
 import CircleDot from 'lucide-solid/icons/circle-dot'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
-import Bell from 'lucide-solid/icons/bell'
-import KeyRound from 'lucide-solid/icons/key-round'
-import Copy from 'lucide-solid/icons/copy'
-import GitFork from 'lucide-solid/icons/git-fork'
-import Undo2 from 'lucide-solid/icons/undo-2'
-import Pencil from 'lucide-solid/icons/pencil'
+import Bell from '~glyph/bell'
+import KeyRound from '~glyph/key'
+import Copy from '~glyph/copy-simple'
+import GitFork from '~glyph/git-fork'
+import Undo2 from '~glyph/arrow-u-up-left'
+import Pencil from '~glyph/pencil-simple'
 import X from 'lucide-solid/icons/x'
-import Minimize2 from 'lucide-solid/icons/minimize-2'
+import Minimize2 from '~glyph/arrows-in-simple'
 import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
 import { ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
@@ -37,7 +38,9 @@ import type { Pending } from '../lib/model'
 import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
 import { Btn } from './controls'
 import { Thumbs } from './pictures'
-import { ToolDetail, toolSummary } from './tools'
+import { ToolDetail } from './tools'
+import { kindsIn, linesChanged, nowDoing, stepKind, toolSummary } from '../lib/steps'
+import { LineCount, StepGlyph, StepPile, StepWhat } from './step'
 import { AgentRow, ThreadRow } from './Agents'
 import { isAgentCall, runningHere, startedThreads } from '../lib/agents'
 import { holds } from '../lib/find'
@@ -272,6 +275,20 @@ function FoldCore(props: { thread: string; label: JSX.Element; entries: () => En
   const [loading, setLoading] = createSignal(false)
   const [failure, setFailure] = createSignal('')
   const pending = () => props.entries().find((e): e is Extract<Entry, { type: 'fold' }> => e.type === 'fold')
+  const kinds = createMemo(() => {
+    const found = kindsIn(
+      props
+        .entries()
+        .flatMap((e) =>
+          e.type === 'fold'
+            ? e.fold.tools.map((name) => ({ name }))
+            : e.type === 'item' && e.item.body.type === 'tool_call'
+              ? [{ name: e.item.body.name, input: e.item.body.input }]
+              : [],
+        ),
+    )
+    return found.length ? found : (['think'] as const)
+  })
   const fetch = () => {
     const p = pending()
     if (!p || loading()) return
@@ -288,12 +305,13 @@ function FoldCore(props: { thread: string; label: JSX.Element; entries: () => En
     <>
       <button
         data-ui="button"
-        class="flex items-center gap-1 text-[13px] text-mute hover:text-ink"
+        class="-ml-px inline-flex h-[30px] items-center gap-2 rounded-full border border-line bg-panel pr-2.5 pl-[3px] text-[12.5px] text-mute transition-colors hover:border-faint hover:text-ink max-md:h-9 max-md:pl-1.5"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}
       >
+        <StepPile kinds={kinds()} />
         <span>{props.label}</span>
-        <ChevronRight size={14} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
+        <ChevronDown size={13} class="-ml-0.5 transition-transform duration-150" classList={{ 'rotate-180': open() }} />
       </button>
       <Show when={open()}>
         <Show
@@ -841,7 +859,8 @@ function Reasoning(props: { item: ItemView }) {
     <Show when={streaming() || text().trim()}>
       <div class="text-[13px] text-mute">
         <button data-ui="button" class="flex items-center gap-1 hover:text-ink" aria-expanded={open()} onClick={() => setOpen(!open())}>
-          <span classList={{ pulse: streaming() }}>{streaming() ? 'Thinking' : 'Thought'}</span>
+          <StepGlyph kind="think" live={streaming()} class="mr-1" />
+          <span classList={{ 'breathes font-medium': streaming() }}>{streaming() ? 'Thinking' : 'Thought'}</span>
           <ChevronRight size={13} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
         </button>
         <Show when={open() || streaming()}>
@@ -861,6 +880,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
   const body = () => props.item.body as Extract<ItemView['body'], { type: 'tool_call' }>
   const summary = createMemo(() => toolSummary(body().name, body().input, props.item.liveInput, props.cwd))
   const status = () => body().status
+  const running = () => status() === 'running' && !props.ended
   const kids = () => props.kids?.get(props.item.id) ?? []
   const deferred = () => !!body().output?.deferred
   const fetchDetail = () => {
@@ -884,22 +904,17 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     >
       <button
         data-ui="button"
-        class="flex w-full items-baseline gap-2 text-left text-[13px] leading-[1.5]"
+        class="group/step flex min-h-[22px] w-full items-center gap-2 text-left text-[13px] leading-[1.5]"
         aria-expanded={open()}
         onClick={toggle}
       >
-        <span
-          class="shrink-0 font-medium"
-          classList={{ 'text-mute': status() !== 'running', 'text-ink': status() === 'running', pulse: status() === 'running' }}
-        >
-          {summary().verb}
-        </span>
-        <span
-          class="min-w-0 truncate text-faint"
-          classList={{ 'font-mono text-[12px]': !summary().plain, 'text-[13px]': !!summary().plain }}
-        >
-          {summary().detail}
-        </span>
+        <StepGlyph kind={stepKind(body().name, body().input)} live={running()} />
+        <Show when={!summary().told}>
+          <span class="shrink-0" classList={{ 'text-mute': !running(), 'breathes font-medium': running() }}>
+            {running() ? nowDoing(summary().verb) : summary().verb}
+          </span>
+        </Show>
+        <StepWhat name={body().name} detail={summary().detail} plain={summary().plain} live={running() && !!summary().told} />
         <Show when={status() === 'failed'}>
           <span class="shrink-0 text-[11.5px] text-bad">failed</span>
         </Show>
@@ -908,6 +923,9 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
         </Show>
         <Show when={kids().filter((k) => k.body.type === 'tool_call').length}>
           {(n) => <span class="shrink-0 text-[11.5px] text-faint">{n() === 1 ? '1 step' : `${n()} steps`}</span>}
+        </Show>
+        <Show when={status() === 'completed' && linesChanged(body().input)}>
+          {(n) => <LineCount added={n().added} removed={n().removed} />}
         </Show>
       </button>
       <Show when={open()}>

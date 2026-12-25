@@ -14,7 +14,7 @@ import { paletteOpen, setPaletteOpen } from './lib/dialogs'
 import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
-import { route } from './lib/nav'
+import { go, goBack, route } from './lib/nav'
 import { settling } from './lib/dialogs'
 import { lazyPart } from './lib/version'
 import { takeOffTheme, theme } from './lib/theme'
@@ -31,6 +31,7 @@ const Scene = lazy(lazyPart(() => import('./ui/Scene')))
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
 const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
+const AllAgents = lazy(lazyPart(() => import('./ui/AllAgents').then((m) => ({ default: m.AllAgents }))))
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
 const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
@@ -89,11 +90,18 @@ export default function App() {
 }
 
 function Main() {
+  onMount(() => void AllAgents.preload().catch((e) => console.warn('could not load all agents early', e)))
   const r = route
   const [dragging, setDragging] = createSignal(false)
   useKeys('global', (e) => {
     if (!pressed(e, 'mod+k')) return false
     setPaletteOpen((v) => !v)
+    return true
+  })
+  useKeys('global', (e) => {
+    if (!pressed(e, 'mod+j')) return false
+    if (route().kind === 'agents') goBack()
+    else go({ kind: 'agents' })
     return true
   })
   useKeys('global', (e) => {
@@ -189,6 +197,11 @@ function Main() {
           <Match when={r().kind === 'usage'}>
             <LazyPane what="Usage" backHref={href({ kind: 'home' })}>
               <UsagePage />
+            </LazyPane>
+          </Match>
+          <Match when={r().kind === 'agents'}>
+            <LazyPane what="your agents" backHref={href({ kind: 'home' })}>
+              <AllAgents />
             </LazyPane>
           </Match>
           <Match when={r().kind === 'new-project'}>

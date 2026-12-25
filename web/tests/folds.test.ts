@@ -102,7 +102,7 @@ test('unfolding a completed turn fetches its steps and keeps the fold open', asy
       { seq: 5, ts: 5, kind: 'item_completed', turn: 't1', item: { id: 'answer', type: 'agent_message', text: 'Done.' } },
       { seq: 6, ts: 6, kind: 'turn_completed', turn: 't1', outcome: 'completed' },
     ],
-    folds: [{ turn: 't1', at: 0, steps: 2, ranges: [{ from_seq: 3, to_seq: 4 }] }],
+    folds: [{ turn: 't1', at: 0, steps: 2, tools: ['Read'], ranges: [{ from_seq: 3, to_seq: 4 }] }],
     hidden: [
       {
         seq: 3,
@@ -167,7 +167,7 @@ test('a running turn folds finished steps and streams its current step whole', a
         item: { id: 'run', type: 'tool_call', name: 'Bash', input: { command: 'sleep 1' }, status: 'running' },
       },
     ],
-    folds: [{ turn: 't2', at: 0, steps: 1, ranges: [{ from_seq: 3, to_seq: 4 }] }],
+    folds: [{ turn: 't2', at: 0, steps: 1, tools: ['Read'], ranges: [{ from_seq: 3, to_seq: 4 }] }],
     hidden: [
       {
         seq: 3,

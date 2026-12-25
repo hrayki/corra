@@ -620,6 +620,23 @@ fn count_steps(entries: &[PlanEntry], work: &[usize]) -> u32 {
     count
 }
 
+fn tools_used(entries: &[PlanEntry], work: &[usize]) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    for &i in work {
+        if let PlanKind::Item {
+            ty,
+            name: Some(name),
+            ..
+        } = &entries[i].kind
+            && ty == "tool_call"
+            && !tools.contains(name)
+        {
+            tools.push(name.clone());
+        }
+    }
+    tools
+}
+
 fn coalesce_ranges(mut seqs: Vec<i64>) -> Vec<FoldRange> {
     seqs.sort_unstable();
     seqs.dedup();
@@ -639,6 +656,7 @@ fn coalesce_ranges(mut seqs: Vec<i64>) -> Vec<FoldRange> {
 struct PendingFold {
     anchor: usize,
     steps: u32,
+    tools: Vec<String>,
     hidden: Vec<i64>,
 }
 
@@ -745,6 +763,7 @@ fn completed_pending(
         pending.push(PendingFold {
             anchor: run.anchor,
             steps: count_steps(entries, &run.work),
+            tools: tools_used(entries, &run.work),
             hidden,
         });
     }
@@ -846,6 +865,7 @@ fn running_pending(
         pending.push(PendingFold {
             anchor,
             steps,
+            tools: tools_used(entries, folded),
             hidden,
         });
     }
@@ -900,6 +920,7 @@ fn plan_folds(headers: &[EventHeader], partial: bool) -> FoldPlan {
                 turn: turn.id.clone(),
                 at,
                 steps: p.steps,
+                tools: p.tools,
                 ranges,
             });
         }

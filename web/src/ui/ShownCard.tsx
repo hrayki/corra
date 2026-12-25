@@ -1,5 +1,5 @@
 import { Match, Show, Switch, createEffect, createResource, createSignal, on, onCleanup, onMount } from 'solid-js'
-import Maximize2 from 'lucide-solid/icons/maximize-2'
+import Maximize2 from '~glyph/arrows-out-simple'
 import X from 'lucide-solid/icons/x'
 import { closes } from '../lib/nav'
 import { errorText } from '../lib/action'

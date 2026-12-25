@@ -54,6 +54,14 @@
   --series-2: #00b894;
   --series-3: #257de0;
   --series-4: #f2a600;
+  --step-read: #1f6fc4;
+  --step-find: #8a46c7;
+  --step-edit: #d9480f;
+  --step-run: #22884c;
+  --step-test: #0d8a83;
+  --step-web: #a86d00;
+  --step-agent: #4b5fc9;
+  --step-ask: #b45f06;
   --selection: color-mix(in srgb, var(--accent) 28%, transparent);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 24px -8px rgb(0 0 0 / 0.1);
   color-scheme: light;
@@ -76,6 +84,14 @@
   --series-2: #00a888;
   --series-3: #338ced;
   --series-4: #d28e05;
+  --step-read: #5aa9ff;
+  --step-find: #c58af9;
+  --step-edit: #ff8a4c;
+  --step-run: #4fd08b;
+  --step-test: #35c9c0;
+  --step-web: #f2b63c;
+  --step-agent: #92a4ff;
+  --step-ask: #fcc419;
   --selection: color-mix(in srgb, var(--accent) 28%, transparent);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6);
   color-scheme: dark;
@@ -428,6 +444,394 @@ input:focus-visible,
   }
 }
 
+[data-glyph] path {
+  stroke: currentColor;
+  stroke-width: 5;
+}
+[data-glyph] .tone {
+  stroke: none;
+  opacity: 0.3;
+  transition:
+    fill 0.15s,
+    opacity 0.15s;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(a, button):hover > [data-glyph] .tone {
+    fill: var(--accent);
+    opacity: 0.8;
+  }
+  :is(a, button):hover > [data-glyph='gauge'] {
+    animation: glyph-swing 0.7s ease;
+  }
+  :is(a, button):hover > :is([data-glyph='chart-bar'], [data-glyph='git-diff']) {
+    transform-origin: 50% 88%;
+    animation: glyph-grow 0.45s ease;
+  }
+  :is(a, button) > [data-glyph='gear-six'] {
+    transition: rotate 0.45s cubic-bezier(0.3, 1.5, 0.5, 1);
+  }
+  :is(a, button):hover > [data-glyph='gear-six'] {
+    rotate: 60deg;
+  }
+  :is(a, button):hover > :is([data-glyph='note-pencil'], [data-glyph='pencil-simple'], [data-glyph='push-pin'], [data-glyph='key']) {
+    animation: glyph-write 0.6s ease;
+  }
+  :is(a, button):hover
+    > :is([data-glyph='folder-plus'], [data-glyph='tree-view'], [data-glyph='folder'], [data-glyph='robot'], [data-glyph='device-mobile']) {
+    animation: glyph-lift 0.4s ease;
+  }
+  :is(a, button):hover
+    > :is(
+      [data-glyph='squares-four'],
+      [data-glyph='tree-structure'],
+      [data-glyph='chats'],
+      [data-glyph='terminal-window'],
+      [data-glyph='magnifying-glass'],
+      [data-glyph='cpu'],
+      [data-glyph='hard-drives']
+    ) {
+    animation: glyph-pop 0.4s ease;
+  }
+  :is(a, button):hover > :is([data-glyph='arrow-circle-up'], [data-glyph='paperclip']) {
+    animation: glyph-rise 0.5s ease;
+  }
+}
+@keyframes glyph-swing {
+  30% {
+    transform: rotate(-14deg);
+  }
+  65% {
+    transform: rotate(10deg);
+  }
+}
+@keyframes glyph-grow {
+  0% {
+    transform: scaleY(0.55);
+  }
+  60% {
+    transform: scaleY(1.12);
+  }
+}
+@keyframes glyph-write {
+  25% {
+    transform: translate(1px, -1px) rotate(-9deg);
+  }
+  50% {
+    transform: translate(1px, 0) rotate(5deg);
+  }
+  75% {
+    transform: translate(0, -1px) rotate(-6deg);
+  }
+}
+@keyframes glyph-lift {
+  40% {
+    transform: translateY(-3px) rotate(-5deg);
+  }
+}
+@keyframes glyph-pop {
+  40% {
+    transform: scale(0.82);
+  }
+  70% {
+    transform: scale(1.1);
+  }
+}
+@keyframes glyph-rise {
+  40% {
+    transform: translateY(-3px);
+  }
+}
+
+.step-glyph {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--mute);
+}
+.step-glyph[data-step='read'] {
+  color: var(--step-read);
+}
+.step-glyph:is([data-step='find'], [data-step='think']) {
+  color: var(--step-find);
+}
+.step-glyph[data-step='edit'] {
+  color: var(--step-edit);
+}
+.step-glyph[data-step='run'] {
+  color: var(--step-run);
+}
+.step-glyph:is([data-step='test'], [data-step='phone']) {
+  color: var(--step-test);
+}
+.step-glyph:is([data-step='web'], [data-step='picture']) {
+  color: var(--step-web);
+}
+.step-glyph:is([data-step='agent'], [data-step='plan']) {
+  color: var(--step-agent);
+}
+.step-glyph[data-step='ask'] {
+  color: var(--step-ask);
+}
+.step-glyph[data-live] > svg {
+  animation: step-nod 1.6s ease-in-out infinite;
+}
+.step-glyph[data-live][data-step='edit'] > svg {
+  animation: step-write 1s ease-in-out infinite;
+}
+.step-glyph[data-live][data-step='find'] > svg {
+  animation: step-look 1.7s linear infinite;
+}
+.step-glyph[data-live][data-step='run'] > svg {
+  animation: pulse-soft 1.1s steps(2) infinite;
+}
+.step-glyph[data-live][data-step='test'] > svg {
+  transform-origin: 50% 20%;
+  animation: step-shake 1.3s ease-in-out infinite;
+}
+.step-glyph[data-live][data-step='web'] > svg {
+  animation: spin 5s linear infinite;
+}
+@keyframes step-nod {
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes step-write {
+  0%,
+  100% {
+    transform: translate(-1px, 1px) rotate(4deg);
+  }
+  25%,
+  75% {
+    transform: translate(1px, -1px) rotate(-7deg);
+  }
+  50% {
+    transform: translate(1.5px, 0) rotate(4deg);
+  }
+}
+@keyframes step-look {
+  0%,
+  100% {
+    transform: translateX(1.5px);
+  }
+  25% {
+    transform: translateY(1.5px);
+  }
+  50% {
+    transform: translateX(-1.5px);
+  }
+  75% {
+    transform: translateY(-1.5px);
+  }
+}
+@keyframes step-shake {
+  25% {
+    transform: rotate(11deg);
+  }
+  75% {
+    transform: rotate(-11deg);
+  }
+}
+
+.step-pile {
+  display: inline-flex;
+  flex: none;
+}
+.step-pile > .step-glyph {
+  width: 24px;
+  height: 24px;
+  margin-left: -6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background: var(--solid);
+  transition: margin-left 0.25s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.step-pile > .step-glyph:first-child {
+  margin-left: 0;
+}
+:is(a, button):hover > .step-pile > .step-glyph:not(:first-child) {
+  margin-left: 1px;
+}
+
+.doing {
+  animation: comes-in 0.3s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+@keyframes comes-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.breathes {
+  color: var(--ink);
+  animation: breathes 1.8s ease-in-out infinite;
+}
+@keyframes breathes {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.project-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  border-radius: calc(5px * var(--round));
+  background: light-dark(oklch(0.93 0.05 var(--hue)), oklch(0.36 0.07 var(--hue)));
+  color: light-dark(oklch(0.45 0.14 var(--hue)), oklch(0.86 0.1 var(--hue)));
+  font-weight: 700;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+}
+
+.agent-mark {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+}
+.agent-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  rotate: -90deg;
+}
+.agent-ring circle {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 2.2;
+}
+.agent-ring .arc {
+  stroke: none;
+}
+.agent-mark:is([data-status='running'], [data-status='starting'], [data-status='background']) .arc {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-dasharray: 24 60.2;
+}
+.agent-mark:is([data-status='running'], [data-status='starting']) .agent-ring {
+  animation: spin 1.25s linear infinite;
+}
+.agent-mark[data-status='background'] .arc {
+  stroke: var(--mute);
+}
+.agent-mark:is([data-status='waiting'], [data-status='asks']) {
+  --mark: var(--warn);
+}
+.agent-mark[data-status='done'] {
+  --mark: var(--done);
+}
+.agent-mark[data-status='error'] {
+  --mark: var(--bad);
+}
+.agent-mark:is([data-status='waiting'], [data-status='asks'], [data-status='done'], [data-status='error']) .arc {
+  stroke: var(--mark);
+}
+.agent-mark[data-status='waiting']::before {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--mark);
+  border-radius: 50%;
+  content: '';
+  animation: agent-calls 2.4s ease-out infinite;
+}
+.agent-mark[data-status='done'] .arc {
+  stroke-dasharray: 84.2;
+  animation: ring-closes 0.7s ease both;
+}
+.agent-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+  border: 2px solid var(--solid);
+  border-radius: 50%;
+  background: var(--mark);
+  color: var(--solid);
+  font: 800 9px/1 var(--font-sans);
+}
+.agent-badge svg {
+  width: 8px;
+  height: 8px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.agent-mark[data-status='done'] .agent-badge {
+  animation: badge-pops 0.4s 0.45s both cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+@keyframes agent-calls {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  60%,
+  100% {
+    transform: scale(1.4);
+    opacity: 0;
+  }
+}
+@keyframes ring-closes {
+  from {
+    stroke-dashoffset: 84.2;
+  }
+}
+@keyframes badge-pops {
+  from {
+    transform: scale(0);
+  }
+}
+
+.agents-asking {
+  background: light-dark(color-mix(in srgb, var(--warn) 78%, #000), var(--warn));
+  color: light-dark(#fff, #1a1300);
+}
+.agent-card:hover {
+  border-color: color-mix(in srgb, var(--faint) 60%, var(--line));
+  box-shadow: var(--shadow);
+  translate: 0 -2px;
+}
+.agent-card:is([data-status='waiting'], [data-status='asks']) {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+}
+.agent-feed {
+  mask-image: linear-gradient(transparent, #000 44%);
+}
+.agent-said {
+  mask-image: linear-gradient(#000 72px, transparent 104px);
+}
+::view-transition-group(zoom) {
+  animation-duration: 0.3s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+::view-transition-old(zoom) {
+  animation-duration: 0.12s;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.18s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-glyph > svg,
+  .doing,
+  .breathes,
+  .agent-ring,
+  .agent-ring .arc,
+  .agent-badge,
+  .agent-mark::before {
+    animation: none !important;
+  }
+}
+
 .md {
   overflow-wrap: anywhere;
 }
@@ -516,6 +920,18 @@ input:focus-visible,
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
   text-underline-offset: 2px;
+}
+.md code.filelink > img {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  max-height: none;
+  margin: -0.15em 0.35em 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  vertical-align: middle;
+  cursor: inherit;
 }
 .md code.filelink:hover {
   text-decoration-color: currentColor;

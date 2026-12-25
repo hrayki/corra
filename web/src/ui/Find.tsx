@@ -1,5 +1,5 @@
 import { Show, batch, createEffect, createSignal, on, onCleanup, untrack } from 'solid-js'
-import Search from 'lucide-solid/icons/search'
+import Search from '~glyph/magnifying-glass'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import X from 'lucide-solid/icons/x'

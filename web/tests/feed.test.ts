@@ -315,7 +315,7 @@ test('a cached folded window paints its fold and loads it again', async () => {
       },
     },
   ]
-  const folds: FoldBlock[] = [{ turn, at: 0, steps: 1, ranges: [{ from_seq: 3, to_seq: 3 }] }]
+  const folds: FoldBlock[] = [{ turn, at: 0, steps: 1, tools: ['Read'], ranges: [{ from_seq: 3, to_seq: 3 }] }]
   await page.routeWebSocket('**/app*', (ws) => {
     ws.onMessage((raw) => {
       const msg = JSON.parse(String(raw)) as { id?: number; op: string; thread?: string; after_seq?: number; tail?: number }

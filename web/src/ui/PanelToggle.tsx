@@ -1,6 +1,6 @@
 import { Show } from 'solid-js'
-import ExternalLink from 'lucide-solid/icons/external-link'
-import PanelRight from 'lucide-solid/icons/panel-right'
+import ExternalLink from '~glyph/arrow-square-out'
+import PanelRight from '~glyph/sidebar-simple'
 import { desktop } from '../lib/bridge'
 import { poppedOut } from '../lib/layout'
 import { lastTab, panel, setPanel } from '../lib/panel'
@@ -31,7 +31,7 @@ export function PanelToggle() {
         setPanel(panel() ? null : lastTab())
       }}
     >
-      <PanelRight size={18} />
+      <PanelRight size={19} class="-scale-x-100" />
     </button>
   )
 }

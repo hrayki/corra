@@ -14,14 +14,15 @@ import {
 } from 'solid-js'
 import { createStore, produce } from 'solid-js/store'
 import ArrowUp from 'lucide-solid/icons/arrow-up'
-import Bell from 'lucide-solid/icons/bell'
+import Bell from '~glyph/bell'
 import Square from 'lucide-solid/icons/square'
 import X from 'lucide-solid/icons/x'
-import Paperclip from 'lucide-solid/icons/paperclip'
-import Pencil from 'lucide-solid/icons/pencil'
-import RotateCw from 'lucide-solid/icons/rotate-cw'
-import ImageIcon from 'lucide-solid/icons/image'
-import FileIcon from 'lucide-solid/icons/file'
+import Paperclip from '~glyph/paperclip'
+import Pencil from '~glyph/pencil-simple'
+import RotateCw from '~glyph/arrow-clockwise'
+import ImageIcon from '~glyph/image'
+import FileGlyph from '~glyph/file'
+import { FileIcon } from './fileicon'
 import { deviceToken } from '../lib/auth'
 import { addPending, dropPending, settlePending, stopThread, takeRestored } from '../lib/feed'
 import { Withdrawn } from '../lib/conn'
@@ -433,7 +434,7 @@ export function InputBox(props: {
             <For each={props.input.uploaded()}>
               {(f, i) => (
                 <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
-                  <Show when={f.media_type?.startsWith('image/')} fallback={<FileIcon size={13} class="shrink-0 text-mute" />}>
+                  <Show when={f.media_type?.startsWith('image/')} fallback={<FileIcon path={f.name} size={16} />}>
                     <ImageIcon size={13} class="shrink-0 text-mute" />
                   </Show>
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
@@ -453,7 +454,7 @@ export function InputBox(props: {
             <For each={props.input.files()}>
               {(f, i) => (
                 <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
-                  <FileIcon size={13} class="shrink-0 text-mute" />
+                  <FileIcon path={f.name} size={16} />
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
                   <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
@@ -900,7 +901,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                         .map((f) => f.name)
                         .join(', ')}
                     >
-                      <FileIcon size={13} />
+                      <FileGlyph size={13} />
                       <Show when={attached().length > 1}>
                         <span class="num">{attached().length}</span>
                       </Show>

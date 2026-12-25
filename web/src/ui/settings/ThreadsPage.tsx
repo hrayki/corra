@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
-import TrashIcon from 'lucide-solid/icons/trash'
-import Undo2 from 'lucide-solid/icons/undo-2'
+import TrashIcon from '~glyph/trash'
+import Undo2 from '~glyph/arrow-u-up-left'
 import { state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { compactsWhen } from '../../lib/compaction'

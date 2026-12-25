@@ -7,6 +7,7 @@ export type Route =
   | { kind: 'thread'; id: string }
   | { kind: 'settings'; page?: string; skill?: string; file?: string; pair?: boolean }
   | { kind: 'usage' }
+  | { kind: 'agents' }
   | { kind: 'pair'; code: string }
 
 export function parse(h: string): Route {
@@ -27,6 +28,7 @@ export function parse(h: string): Route {
   }
   if (h.startsWith('#/new-project')) return { kind: 'new-project' }
   if (h === '#/usage') return { kind: 'usage' }
+  if (h === '#/agents') return { kind: 'agents' }
   m = h.match(/^#\/import(?:\/([0-9a-f-]+))?/)
   if (m) return { kind: 'import', machine: m[1] }
   m = h.match(/^#\/project\/([0-9a-f-]+)/)
@@ -55,6 +57,8 @@ export function href(r: Route): string {
     }
     case 'new-project':
       return '#/new-project'
+    case 'agents':
+      return '#/agents'
     case 'usage':
       return '#/usage'
     case 'import':

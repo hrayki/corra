@@ -9,7 +9,7 @@ import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
 import type { ThreadFacts } from '../lib/threadFacts'
 import { PanelToggle } from './PanelToggle'
-import { StatusMark } from './status'
+import { AgentMark } from './agentmark'
 import { Machine, ThreadCard } from './ThreadCard'
 
 const CARD = 336
@@ -24,8 +24,8 @@ const alone = () => poppedOut() || sidebarCollapsed()
 function Status(props: { facts: ThreadFacts }) {
   const word = () => props.facts.word() || undefined
   return (
-    <span class="mr-[5px] -ml-[3px] flex shrink-0" role={word() ? 'img' : undefined} aria-label={word()} title={word()}>
-      <StatusMark status={liveStatus(props.facts.thread()!)} />
+    <span class="mr-1.5 flex shrink-0" role={word() ? 'img' : undefined} aria-label={word()} title={word()}>
+      <AgentMark agent={props.facts.thread()!.agent} status={liveStatus(props.facts.thread()!)} size={22} />
     </span>
   )
 }

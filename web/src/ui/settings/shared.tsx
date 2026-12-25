@@ -1,7 +1,7 @@
 import { Show, createEffect, createResource, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Check from 'lucide-solid/icons/check'
-import Copy from 'lucide-solid/icons/copy'
+import Copy from '~glyph/copy-simple'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'

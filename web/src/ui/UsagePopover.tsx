@@ -1,6 +1,6 @@
 import { Show, Suspense, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import Gauge from 'lucide-solid/icons/gauge'
+import Gauge from '~glyph/gauge'
 import { hubConnected, loaded, state } from '../lib/state'
 import { chatgpt, refreshUsage } from '../lib/hub'
 import { limitedNow, usageProviders } from '../lib/usage'

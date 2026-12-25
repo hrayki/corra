@@ -1,7 +1,7 @@
 import { Show, createSignal, createUniqueId, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import Info from 'lucide-solid/icons/info'
+import Info from '~glyph/info'
 
 export function Page(props: { title: string; subtitle?: string; action?: JSX.Element; children: JSX.Element }) {
   return (

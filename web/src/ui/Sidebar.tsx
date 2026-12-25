@@ -1,24 +1,26 @@
 import { For, Show, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
-import SquarePen from 'lucide-solid/icons/square-pen'
-import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
-import Settings from 'lucide-solid/icons/settings'
-import Search from 'lucide-solid/icons/search'
-import KeyRound from 'lucide-solid/icons/key-round'
+import SquarePen from '~glyph/note-pencil'
+import PanelLeftClose from '~glyph/sidebar-simple'
+import Settings from '~glyph/gear-six'
+import Search from '~glyph/magnifying-glass'
+import KeyRound from '~glyph/key'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
-import MessageSquareText from 'lucide-solid/icons/message-square-text'
+import MessageSquareText from '~glyph/chat-text'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
-import Pin from 'lucide-solid/icons/pin'
+import Pin from '~glyph/push-pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
-import FolderPlus from 'lucide-solid/icons/folder-plus'
-import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
-import ChartColumn from 'lucide-solid/icons/chart-column'
-import { harnessOf, liveStatus, loaded, state, threadWord } from '../lib/state'
+import FolderPlus from '~glyph/folder-plus'
+import SlidersHorizontal from '~glyph/sliders-horizontal'
+import ChartColumn from '~glyph/chart-bar'
+import { harnessOf, liveStatus, loaded, state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
+import { AgentMark, Doing } from './agentmark'
+import { AgentsButton } from './AgentsButton'
+import { ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
 import { contextMenu } from './menus'
@@ -31,7 +33,7 @@ import { ago } from '../lib/format'
 import { backCloses, go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { toggleSidebar } from '../lib/layout'
-import { mostUrgent, needsYou, shownStatus, statusTone, toneText, type Shown } from '../lib/status'
+import { mostUrgent, needsYou, shownStatus, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { byProject } from '../lib/order'
@@ -486,7 +488,7 @@ export function Sidebar() {
       return (
         <BlockHeader
           title={g().name}
-          icon={<ProjectIcon project={p()} size={16} />}
+          icon={<ProjectIcon project={p()} size={18} class="mr-0.5" />}
           folded={!open()}
           activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
           count={open() ? undefined : g().open.length}
@@ -627,6 +629,7 @@ export function Sidebar() {
           <ChartColumn size={17} />
         </a>
         <div class="flex-1" />
+        <AgentsButton class={headBtn} />
         <a href={href({ kind: 'new-project' })} aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />
         </a>
@@ -903,11 +906,21 @@ function Row(props: {
   separator?: boolean
 }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active, !!props.t.settled_at)
-  const word = () =>
-    threadWord(props.t, shown(), {
-      waited: shown() === 'background' ? waitingWord(props.t) : undefined,
-    })
   const strong = () => shown() === 'waiting' || shown() === 'done'
+  const place = () => (props.showPlace ? props.place : undefined)
+  const when = () => (
+    <Show when={hints() && props.num} fallback={<span class="num block shrink-0 text-[12px] text-faint">{ago(props.t.updated_at)}</span>}>
+      <kbd
+        class="num flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-sidebar-border bg-raised px-1 font-mono text-[11px] text-sidebar-text shadow-[0_1px_0_var(--line)]"
+        title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
+      >
+        <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
+          <ArrowBigUp size={11} class="mr-px text-sidebar-mute" aria-label="Shift" />
+        </Show>
+        {props.num}
+      </kbd>
+    </Show>
+  )
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}
@@ -917,59 +930,40 @@ function Row(props: {
       {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
       {...threadHover(() => props.t.id)}
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-x-1.5 gap-y-0.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
+      class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-2.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
       classList={{
-        'flex-wrap': !props.quiet,
-        'border-t border-sidebar-border/60': props.separator !== false,
-        'pl-3': !props.nested,
+        'border-t border-transparent': props.separator !== false,
+        'pl-2.5': !props.nested,
         'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
       }}
     >
-      <AgentIcon agent={props.t.agent} size={14} />
+      <AgentMark agent={props.t.agent} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
       <span class="sr-only">{harnessOf(props.t.agent).name}</span>
-      <span
-        class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
-        classList={{
-          'pr-12': !!props.aside && !props.quiet,
-          'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.active,
-          'font-medium text-sidebar-text': strong() || props.active,
-          'text-sidebar-text/80 group-hover/card:text-sidebar-text': !props.t.settled_at && !strong() && !props.active,
-        }}
-      >
-        {props.t.title}
-      </span>
-      <span
-        class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute"
-        classList={{ 'shrink-0': props.quiet, 'mr-12': props.quiet && !!props.aside, 'min-w-0 basis-full pl-5': !props.quiet }}
-      >
-        <Show when={word()}>
-          <span class="inline-flex shrink-0 items-center gap-1">
-            <StatusMark status={shown()} class="-mx-[2px]" />
-            <span class={`font-medium ${statusTone[shown()]}`}>{word()}</span>
-          </span>
-        </Show>
-        <Show when={props.showPlace && props.place}>
-          <span class="min-w-0 truncate text-faint" classList={{ 'max-w-20': props.quiet }}>
-            {props.place}
-          </span>
-        </Show>
-        <Show
-          when={hints() && props.num}
-          fallback={
-            <Show when={!(props.quiet && props.aside)}>
-              <span class="num ml-auto shrink-0">{ago(props.t.updated_at)}</span>
-            </Show>
-          }
-        >
-          <kbd
-            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-sidebar-border bg-raised px-1 font-mono text-[11px] text-sidebar-text shadow-[0_1px_0_var(--line)]"
-            title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
+      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span class="flex items-center gap-2">
+          <span
+            class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
+            classList={{
+              'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.active,
+              'font-medium text-sidebar-text': strong() || props.active,
+              'text-sidebar-text/80 group-hover/card:text-sidebar-text': !props.t.settled_at && !strong() && !props.active,
+            }}
           >
-            <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
-              <ArrowBigUp size={11} class="mr-px text-sidebar-mute" aria-label="Shift" />
+            {props.t.title}
+          </span>
+          <Show when={props.quiet && place()}>{(p) => <span class="max-w-20 truncate text-[12px] text-faint">{p()}</span>}</Show>
+          <Show when={!props.aside} fallback={<span class="w-9 shrink-0" />}>
+            {when()}
+          </Show>
+        </span>
+        <Show when={!props.quiet}>
+          <span class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute">
+            <Doing thread={props.t} status={shown()} context={{ waited: shown() === 'background' ? waitingWord(props.t) : undefined }} />
+            <Show when={place()}>{(p) => <span class="ml-auto max-w-24 shrink-0 truncate pl-1 text-faint">{p()}</span>}</Show>
+            <Show when={props.aside}>
+              <span class="ml-auto shrink-0">{when()}</span>
             </Show>
-            {props.num}
-          </kbd>
+          </span>
         </Show>
       </span>
     </a>

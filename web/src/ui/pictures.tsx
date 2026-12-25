@@ -1,5 +1,5 @@
 import { For, Show, Suspense, createSignal, lazy } from 'solid-js'
-import FileIcon from 'lucide-solid/icons/file'
+import { FileIcon } from './fileicon'
 import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
@@ -96,7 +96,7 @@ export function Thumbs(props: { parts: InputPart[]; class?: string }) {
               onClick={() => openFile({ path: p.path })}
               class="inline-flex max-w-64 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-left text-[12.5px] hover:border-faint"
             >
-              <FileIcon size={13} class="shrink-0 text-mute" />
+              <FileIcon path={p.name} size={16} />
               <span class="min-w-0 truncate font-medium">{p.name}</span>
               <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(p.size)}</span>
             </button>

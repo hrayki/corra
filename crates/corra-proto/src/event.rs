@@ -20,6 +20,8 @@ pub struct FoldBlock {
     pub turn: String,
     pub at: u32,
     pub steps: u32,
+    #[serde(default)]
+    pub tools: Vec<String>,
     pub ranges: Vec<FoldRange>,
 }
 

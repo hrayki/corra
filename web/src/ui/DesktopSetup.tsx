@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onMount } from 'solid-js'
-import Laptop from 'lucide-solid/icons/laptop'
-import Trash2 from 'lucide-solid/icons/trash'
+import Laptop from '~glyph/laptop'
+import Trash2 from '~glyph/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
 import { connectLocalRunner, enterOfflineMode } from '../lib/connect'
 import { localConnected } from '../lib/state'

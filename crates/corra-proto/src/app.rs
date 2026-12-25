@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::{
     AgentAccount, AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart,
     LiveDelta, Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, Server,
-    ServerId, SetupLog, StoredEvent, Thread, ThreadId,
+    ServerId, SetupLog, StoredEvent, Thread, ThreadId, ToolStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1081,6 +1081,22 @@ pub struct LocalState {
     pub recent_folders: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Step {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    pub status: ToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub removed: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -1222,6 +1238,10 @@ pub enum HubToApp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         since: Option<i64>,
+    },
+    Doing {
+        thread: ThreadId,
+        steps: Vec<Step>,
     },
     HubUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -779,7 +779,7 @@ const THREADS = [
         text: "Ship the billing page: API, UI and an end-to-end run, in parallel.",
         items: [
           tool(
-            "mcp__corra__threads_start",
+            "corra.threads_start",
             {
               under_me: true,
               workspace: "worktree",
@@ -791,7 +791,7 @@ const THREADS = [
             '{"threads":[…],"wake":"all","under_me":true,"workspace":"worktree"}',
           ),
           tool(
-            "mcp__corra__threads_start",
+            "corra.threads_start",
             {
               under_me: true,
               prompt: "Review both branches for security issues.",
@@ -801,7 +801,7 @@ const THREADS = [
             '{"threads":[…],"wake":"all","under_me":true,"workspace":"folder"}',
           ),
           tool(
-            "mcp__corra__threads_start",
+            "corra.threads_start",
             {
               under_me: true,
               prompt: "Run the end-to-end suite on a clean machine.",

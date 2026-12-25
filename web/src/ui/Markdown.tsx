@@ -3,6 +3,7 @@ import { highlightIn, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
+import { fileIconSrc } from './fileicon'
 import { viewPicture } from './pictures'
 
 function copyButton(text: () => string) {
@@ -148,6 +149,12 @@ function markFiles(root: HTMLElement, base?: string) {
     code.role = 'link'
     code.tabIndex = 0
     code.title = `Open ${ref.path}`
+    if (!code.querySelector('img')) {
+      const icon = document.createElement('img')
+      icon.src = fileIconSrc(ref.path)
+      icon.alt = ''
+      code.prepend(icon)
+    }
   }
 }
 

@@ -2,7 +2,8 @@ import { Show, createMemo, createSignal } from 'solid-js'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
-import ShieldOff from 'lucide-solid/icons/shield-off'
+import HandPalm from '~glyph/hand-palm'
+import ShieldOff from '~glyph/shield-slash'
 import { closestEffort, findModel, noModeAsCareful, offered, pickerState, type Session } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
 import type { Offer } from '../lib/harness'
@@ -155,8 +156,8 @@ export function SettingsPickers(props: {
           onSelect: () => props.onChange({ permission_mode: m.id }),
         }))}
       >
-        <Show when={BYPASS.has(st().mode.id)}>
-          <ShieldOff size={12} class="shrink-0" />
+        <Show when={BYPASS.has(st().mode.id)} fallback={<HandPalm size={16} class="shrink-0" />}>
+          <ShieldOff size={16} class="shrink-0" />
         </Show>
         <span class="max-md:hidden">{st().mode.name}</span>
         <span class="md:hidden">{st().mode.id === 'bypassEverything' ? 'Bypass all' : st().mode.name.split(' ')[0]}</span>

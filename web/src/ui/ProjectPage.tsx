@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import KeyRound from 'lucide-solid/icons/key-round'
+import KeyRound from '~glyph/key'
 import Plus from 'lucide-solid/icons/plus'
 import X from 'lucide-solid/icons/x'
 import { setState, state, synced } from '../lib/state'

@@ -2,14 +2,14 @@ import { For, Match, Show, Switch, createEffect, createMemo, createResource, cre
 import { createStore, reconcile } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import Download from 'lucide-solid/icons/download'
-import FileIcon from 'lucide-solid/icons/file'
-import FolderIcon from 'lucide-solid/icons/folder'
-import Search from 'lucide-solid/icons/search'
+import Download from '~glyph/download-simple'
+import FolderIcon from '~glyph/folder'
+import Search from '~glyph/magnifying-glass'
 import { call } from '../../lib/transport'
 import { state, turnsDone } from '../../lib/state'
 import { cancelDownload, download, downloadStarting, progressLine, runningIn, startingIn, startingLabel } from '../../lib/download'
 import { backCloses } from '../../lib/nav'
+import { FileIcon } from '../fileicon'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
@@ -353,7 +353,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
           style={{ 'padding-left': `${10 + props.depth * 12}px` }}
           onClick={() => (props.e.dir ? setExpanded(!expanded()) : props.onOpen(props.path))}
         >
-          {props.e.dir ? <FolderIcon size={13} class="shrink-0 text-mute" /> : <FileIcon size={13} class="shrink-0 text-faint" />}
+          {props.e.dir ? <FolderIcon size={15} class="shrink-0 text-mute" /> : <FileIcon path={props.e.name} size={15} />}
           <span class="truncate" classList={{ 'text-mute': props.e.name.startsWith('.') }}>
             {props.e.name}
           </span>
