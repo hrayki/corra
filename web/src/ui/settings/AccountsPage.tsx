@@ -1,3 +1,4 @@
+import X from 'lucide-solid/icons/x'
 import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
 import { providers } from '../../lib/catalog'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
@@ -5,15 +6,16 @@ import type { GithubSignIn } from '../../proto/GithubSignIn'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
 import { hubConnected, state } from '../../lib/state'
-import { errorText } from '../../lib/action'
+import { errorText, useAction } from '../../lib/action'
+import { call } from '../../lib/transport'
 import { ExaIcon, GitHubIcon, ProviderIcon } from '../icons'
-import { AddLabel, Btn, InlineConfirm, addRowClass } from '../controls'
+import { AddLabel, Btn, IconBtn, InlineConfirm, addRowClass } from '../controls'
 import { Card, Fold, Page, Row, Section } from '../kit'
 import { Menu } from '../menus'
 import { Dot } from '../status'
 import { AgentAccounts } from './AgentAccounts'
 import { EnvVars } from './EnvVars'
-import { ExtLink, KeyRow, SignInCode, hasSecret, panelText } from './shared'
+import { ExtLink, KeyRow, SignInCode, counted, hasSecret, panelText, refreshKeys } from './shared'
 
 export function AccountsPage() {
   return (
@@ -147,10 +149,12 @@ function Exa() {
   )
 }
 
+const keyed = (p: ProviderInfo) => (p.credentials.every((c) => c.optional) ? p.credentials.some((c) => hasSecret(c.name)) : p.connected)
+
 function CloudProviders() {
   const [picked, setPicked] = createSignal<string[]>([])
   const all = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
-  const started = (p: ProviderInfo) => p.connected || p.credentials.some((c) => hasSecret(c.name)) || picked().includes(p.name)
+  const started = (p: ProviderInfo) => keyed(p) || p.credentials.some((c) => hasSecret(c.name)) || picked().includes(p.name)
   const names = () =>
     all()
       .filter(started)
@@ -162,7 +166,11 @@ function CloudProviders() {
         <Card>
           <For each={names()}>
             {(name) => (
-              <Show when={all().find((p) => p.name === name)}>{(p) => <Provider p={p()} adding={picked().includes(name)} />}</Show>
+              <Show when={all().find((p) => p.name === name)}>
+                {(p) => (
+                  <Provider p={p()} adding={picked().includes(name)} onRemove={() => setPicked(picked().filter((n) => n !== name))} />
+                )}
+              </Show>
             )}
           </For>
           <Show when={rest().length}>
@@ -185,13 +193,37 @@ function CloudProviders() {
   )
 }
 
-function Provider(props: { p: ProviderInfo; adding: boolean }) {
+function Provider(props: { p: ProviderInfo; adding: boolean; onRemove: () => void }) {
   const [open, setOpen] = createSignal(props.adding)
+  const { run, error } = useAction()
+  const keys = () => props.p.credentials.filter((c) => hasSecret(c.name))
+  const loses = () => {
+    const [key, it] = keys().length === 1 ? ['key', 'it'] : ['keys', 'them']
+    const gone = `Deletes its ${key} from Corra.`
+    if (props.p.credentials.every((c) => c.optional))
+      return `${gone} Servers you rented keep running and costing money, and Corra can't delete them until you add ${it} again.`
+    const n = Object.values(state.machines).filter((m) => m.provider === props.p.name && m.status !== 'destroyed').length
+    if (!n) return gone
+    return `${gone} Corra can't wake, sleep or delete its ${counted(n, 'machine')} until you add ${it} again, and ${n === 1 ? 'it' : 'they'} may keep costing money.`
+  }
+  const remove = () =>
+    run(async () => {
+      for (const c of keys()) await call({ op: 'delete_secret', name: c.name })
+      props.onRemove()
+      refreshKeys()
+    })
   return (
     <Fold
       icon={<ProviderIcon provider={props.p.name} size={17} />}
       name={props.p.label}
-      detail={keyState(props.p.connected)}
+      detail={keyState(keyed(props.p))}
+      action={
+        <Show when={!keyed(props.p) && !keys().length}>
+          <IconBtn label={`Remove ${props.p.label}`} class="max-md:size-10" onClick={props.onRemove}>
+            <X size={14} />
+          </IconBtn>
+        </Show>
+      }
       open={open()}
       onToggle={() => setOpen(!open())}
     >
@@ -209,6 +241,19 @@ function Provider(props: { p: ProviderInfo; adding: boolean }) {
       <For each={props.p.credentials}>
         {(c) => <KeyRow name={c.name} label={c.label} hint={c.hint} adding={props.adding && !c.optional} />}
       </For>
+      <Show when={keys().length}>
+        <Row indent title={`Remove ${props.p.label}`} detail={error() || undefined}>
+          <InlineConfirm
+            label="Remove"
+            confirmLabel="Remove"
+            danger
+            kind="danger-ghost"
+            class="max-md:h-10"
+            detail={loses()}
+            onConfirm={remove}
+          />
+        </Row>
+      </Show>
     </Fold>
   )
 }

@@ -29,7 +29,7 @@ export const hasSecret = (n: string) => {
   })
   return !!secretNames()?.includes(n)
 }
-const refreshKeys = () => {
+export const refreshKeys = () => {
   void secretsRes.refetch()
   refreshCatalog()
 }
