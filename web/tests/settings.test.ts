@@ -290,11 +290,11 @@ test('shared rules keep unsaved text across tab switches and hub reconnects', as
     await rules.waitFor({ timeout: 2000 })
     assert.equal(await rules.inputValue(), 'unsaved shared rules')
     await rules.locator('..').getByRole('button', { name: 'Save' }).waitFor({ timeout: 1000 })
-    await page.evaluate(() => window.settingsFixture.setConn(false))
-    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 2000 })
-    await page.evaluate(() => window.settingsFixture.setConn(true))
-    await rules.waitFor({ timeout: 2000 })
-    assert.equal(await rules.inputValue(), 'unsaved shared rules')
+    await rules.evaluate((el) => el.setAttribute('data-same', ''))
+    for (const up of [false, true]) {
+      await page.evaluate((v) => window.settingsFixture.setConn(v), up)
+      assert.equal(await page.locator('[data-same]').inputValue(), 'unsaved shared rules')
+    }
   } finally {
     await context.close()
   }

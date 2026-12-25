@@ -152,10 +152,41 @@ impl JsonlChild {
     }
 }
 
+#[derive(Debug)]
+pub struct EndedTurn(pub String);
+
+impl std::fmt::Display for EndedTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EndedTurn {}
+
+#[derive(Debug)]
+pub struct GaveUp;
+
+impl std::fmt::Display for GaveUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the user gave up signing in")
+    }
+}
+
+impl std::error::Error for GaveUp {}
+
+pub fn stopped(name: &str, tail: &str) -> String {
+    let said = format!("{name} stopped unexpectedly. Send a message to carry on.");
+    if tail.is_empty() {
+        said
+    } else {
+        format!("{said}\n\n{tail}")
+    }
+}
+
 pub fn with_output(what: String, tail: &str) -> String {
     if tail.is_empty() || what.contains(tail) {
         what
     } else {
-        format!("{what}. The end of its output:\n\n```\n{tail}\n```")
+        format!("{what}. The end of its output:\n\n{tail}")
     }
 }

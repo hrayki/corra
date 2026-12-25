@@ -1,6 +1,6 @@
 import { For, Show, createResource } from 'solid-js'
 import { call } from '../../lib/transport'
-import { hubConnected, state } from '../../lib/state'
+import { hubAround, state } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
 import { ThemePicker } from './ThemePicker'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
@@ -11,7 +11,7 @@ import type { NotifyKinds } from '../../proto/NotifyKinds'
 import { useAction } from '../../lib/action'
 
 export function GeneralPage() {
-  const hubUp = () => hubConnected()
+  const hubUp = hubAround
   return (
     <Page title="General">
       <Section title="Appearance">
@@ -86,7 +86,11 @@ function Notifications() {
                   type="checkbox"
                   class="size-3.5 accent-[var(--accent)]"
                   checked={kinds()[k.key]}
-                  onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
+                  disabled={busy()}
+                  onChange={async (e) => {
+                    const box = e.currentTarget
+                    if (!(await setKind(k.key, box.checked))) box.checked = kinds()[k.key]
+                  }}
                 />
                 {k.label}
               </label>

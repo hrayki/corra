@@ -98,7 +98,7 @@ async fn assert_migrated_events(app: &mut LocalApp, running_id: ThreadId) {
     ));
     assert!(matches!(
         &events[3].event,
-        Event::Notice { level: NoticeLevel::Warning, text } if text.contains("stopped mid-turn")
+        Event::Notice { level: NoticeLevel::Warning, text } if text.contains("cut off mid-turn")
     ));
     assert!(matches!(
         &events[4].event,
@@ -146,7 +146,7 @@ async fn assert_paired_hub(rig: &super::linked::Rig, running_id: ThreadId, confi
     );
     assert!(matches!(
         &hub_running_events[3].event,
-        Event::Notice { level: NoticeLevel::Warning, text } if text.contains("stopped mid-turn")
+        Event::Notice { level: NoticeLevel::Warning, text } if text.contains("cut off mid-turn")
     ));
     let hub_confirmed_events = rig
         .hub

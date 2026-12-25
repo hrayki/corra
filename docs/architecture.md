@@ -189,8 +189,10 @@ the last event it saw (`parked_sessions`), so switching back resumes it as it wa
 turns word for word with a line for each tool call, at most 48,000 characters, and where `threads.read` has the rest. No
 model writes it. Session files carry the agent they belong to, so a machine restores only the current one's. Turns from
 before a switch can't be rewound or forked. A switch counts once a message uses it: until then `unsaid` keeps the agent
-that last worked and where it began, so the thread says nothing, and switching back leaves its turns as they were. The
-menu shows another agent's models with its efforts, marking the model and effort last picked for it.
+that last worked and where it began, so the thread says nothing, isn't compacted for the agent it left, and switching
+back leaves its turns and context as they were. The app hides Fork and Rewind on turns before `agent_since`. The menu
+shows another agent's models with its efforts, marking the model and effort last picked for it, and says when it has no
+mode as careful as the thread's. A new thread uses the same menu.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -266,7 +268,7 @@ when the account has none, since DigitalOcean would otherwise email a root passw
 ### The phone
 
 The hub can run one Android phone for all its threads: an Agent37 VM from the `agent37-android` template (Android 14
-with `adb`), turned on and sized in Settings → Machines. It's an ordinary machine with no project, running Corra's
+with `adb`), turned on and sized in Settings › Machines. It's an ordinary machine with no project, running Corra's
 runner, which drives the phone with `adb`; turning it off deletes it, and a new size applies at its next wake. While
 it's on, every thread gets the `phone.*` tools: start, screenshot, the screen's elements, tap, swipe, type, key, install
 an app, forward a port, and stop. A thread holds the phone from its `phone.start` until its turn ends, and another
@@ -331,7 +333,7 @@ keys it merged into `~/.claude/settings.json`, the `AGENTS.md` and `CLAUDE.md` i
 
 ## Shared agent settings
 
-Settings → Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and
+Settings › Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and
 whether agent memory, AI attribution and telemetry are on, all off until turned on. The hub keeps them, skills as files
 in its database. Every thread gets the rules, the git identity and the three switches. Skills land on cloud machines, and
 on a paired computer while "Apply Corra's setup on this computer" is on for it; turning it off takes back what Corra put
@@ -371,10 +373,10 @@ check value, machine tokens and env var values). Settings sets and lists only th
 login rechecks that agent's usage. The hub keeps no key outside the registry.
 
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
-pastes it in Settings → Accounts, and the hub saves it as `claude.token`.
+pastes it in Settings › Accounts, and the hub saves it as `claude.token`.
 
 Codex signs in once for every machine with Sign in with ChatGPT using OpenAI's device-code OAuth
-(`crates/corra-hub/src/chatgpt.rs`). Settings → Accounts shows a short code and link to `auth.openai.com/codex/device`
+(`crates/corra-hub/src/chatgpt.rs`). Settings › Accounts shows a short code and link to `auth.openai.com/codex/device`
 while the hub polls OpenAI in the background, exchanges the approved code with its PKCE verifier, extracts account and
 plan metadata from the token claims, and stores the tokens. The hub hands out access tokens with at least ten minutes
 left; below that (or on a forced refresh after a 401, deduplicated per token/recent refresh) it refreshes one at a time
@@ -573,7 +575,7 @@ the user's messages and a thread's own turns follow the thread as above. It can 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
 the default branch and merging wait for a yes, the names of the env vars Corra sets, never their values, and the
-project's repos when it has more than one. The shared rules from Settings → Agents come next, then the project's rules;
+project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules;
 Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
 `developerInstructions`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP
@@ -900,7 +902,8 @@ and never stores, so older turns get the same words. It is known only by the sha
 a status code after `API Error:` or an error type like `overloaded_error`, so a tool's own 401 or a full disk stays as
 it came. The app shows the sentence with the raw error under Details, push and Desktop notifications show the sentence,
 and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came. A failed turn
-with no reset time shows as Limited only when the same classifier calls it a usage limit or a rate limit.
+with no reset time shows as Limited only when the same classifier calls it a usage limit; a provider asking for a short
+pause doesn't count.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With **Resume after a usage

@@ -2333,7 +2333,8 @@ fn unsaid(tx: &Transaction) -> Result<()> {
              agent TEXT,
              since INTEGER,
              said TEXT NOT NULL
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         ALTER TABLE setups DROP COLUMN untold;",
     )?;
     Ok(())
 }

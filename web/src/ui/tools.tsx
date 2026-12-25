@@ -19,6 +19,60 @@ function partialField(json: string | undefined, key: string): string | undefined
   }
 }
 
+const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
+  agents_get: ['Read the agent settings'],
+  agents_remove_skill: ['Removed skill', 'name'],
+  agents_set_skill: ['Saved skill', 'name'],
+  agents_update: ['Changed the agent settings'],
+  env_attach: ['Changed a project’s env vars', 'project'],
+  env_list: ['Listed env vars'],
+  env_remove: ['Removed env var', 'env'],
+  env_set: ['Saved env var', 'label'],
+  files_fetch: ['Fetched file', 'path'],
+  files_list: ['Listed files', 'path'],
+  github_checks: ['Checked CI', 'ref'],
+  github_comment: ['Commented on GitHub', 'body'],
+  github_issue_create: ['Opened issue', 'title'],
+  github_list: ['Listed GitHub', 'what'],
+  github_pr_create: ['Opened pull request', 'title'],
+  github_pr_merge: ['Merged pull request', 'number'],
+  github_pr_update: ['Updated pull request', 'number'],
+  github_repo_create: ['Created repo', 'name'],
+  github_run_logs: ['Read CI logs'],
+  github_run_rerun: ['Ran CI again'],
+  github_view: ['Read on GitHub', 'number'],
+  machines_destroy: ['Deleted machine', 'machine'],
+  machines_list: ['Listed machines'],
+  machines_sleep: ['Put machine to sleep', 'machine'],
+  machines_wake: ['Woke machine', 'machine'],
+  phone_forward: ['Forwarded a port to the phone', 'port'],
+  phone_install: ['Installed an app on the phone'],
+  phone_key: ['Pressed on the phone', 'key'],
+  phone_screenshot: ['Took a phone screenshot'],
+  phone_start: ['Started the phone'],
+  phone_stop: ['Stopped the phone'],
+  phone_swipe: ['Swiped on the phone'],
+  phone_tap: ['Tapped on the phone', 'text'],
+  phone_type: ['Typed on the phone', 'text'],
+  phone_ui: ['Read the phone’s screen'],
+  projects_list: ['Listed projects'],
+  projects_save: ['Saved project', 'project'],
+  projects_setup: ['Checked project setup', 'project'],
+  reminders_cancel: ['Cancelled reminder'],
+  reminders_list: ['Listed reminders'],
+  reminders_set: ['Set reminder', 'message'],
+  secret_request: ['Asked you for', 'name'],
+  threads_follow: ['Followed thread'],
+  threads_list: ['Listed threads'],
+  threads_read: ['Read a thread'],
+  threads_search: ['Searched threads', 'query'],
+  threads_send: ['Messaged a thread', 'message'],
+  threads_settle: ['Settled a thread'],
+  threads_start: ['Started threads'],
+  threads_stop: ['Stopped a thread'],
+  usage_limits: ['Checked usage limits'],
+}
+
 export function toolSummary(name: string, input: JsonValue | null | undefined, live?: string, cwd?: string): Summary {
   const i = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, any>
   const f = (k: string) => i[k] ?? partialField(live, k)
@@ -36,8 +90,18 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
     case 'Write':
       return { verb: 'Wrote', detail: path('file_path') }
     case 'Edit':
-    case 'MultiEdit':
-      return { verb: 'Edited', detail: path('file_path') }
+    case 'MultiEdit': {
+      const more = Array.isArray(i.changes) ? i.changes.length - 1 : 0
+      return { verb: 'Edited', detail: `${path('file_path')}${more > 0 ? ` and ${more} more` : ''}` }
+    }
+    case 'wait':
+      return { verb: 'Waited for its agents', detail: '', plain: true }
+    case 'closeAgent':
+      return { verb: 'Closed an agent', detail: '', plain: true }
+    case 'resumeAgent':
+      return { verb: 'Resumed an agent', detail: '', plain: true }
+    case 'sendInput':
+      return { verb: 'Messaged an agent', detail: String(f('prompt') ?? '').split('\n')[0], plain: true }
     case 'Delete':
       return { verb: 'Deleted', detail: path('file_path'), plain: true }
     case 'Move':
@@ -66,7 +130,7 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
     case 'TaskCreate':
       return { verb: 'Added task', detail: String(f('subject') ?? '') }
     case 'TaskUpdate':
-      return { verb: 'Updated task', detail: [f('taskId'), f('status')].filter(Boolean).join(' → ') }
+      return { verb: 'Updated tasks', detail: String(f('subject') ?? '') }
     case 'TaskList':
     case 'TaskGet':
       return { verb: 'Checked tasks', detail: '' }
@@ -124,20 +188,24 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
             detail: first ? first.split('\n')[0].slice(0, 120) : '',
           }
         }
-        if (m[1] === 'corra' && m[2] === 'reminders_set') {
+        const undone =
+          m[2] === 'threads_settle' && i.settled === false
+            ? 'Reopened a thread'
+            : m[2] === 'threads_follow' && i.follow === false
+              ? 'Stopped following a thread'
+              : undefined
+        if (m[1] === 'corra' && undone) return { verb: undone, detail: '', plain: true }
+        const own = m[1] === 'corra' ? CORRA_TOOLS[m[2]] : undefined
+        if (own) {
+          const [verb, key] = own
+          const said = key ? f(key) : undefined
           return {
-            verb: 'Set reminder',
-            detail: String(f('message') ?? '')
+            verb,
+            detail: String(said ?? '')
               .split('\n')[0]
               .slice(0, 120),
             plain: true,
           }
-        }
-        if (m[1] === 'corra' && m[2] === 'reminders_list') {
-          return { verb: 'Listed reminders', detail: '', plain: true }
-        }
-        if (m[1] === 'corra' && m[2] === 'reminders_cancel') {
-          return { verb: 'Cancelled reminder', detail: String(f('id') ?? '') }
         }
         const what = m[2].replace(/_/g, ' ')
         const arg = Object.values(i).find((v) => typeof v === 'string') as string | undefined
@@ -155,7 +223,10 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
   const name = () => props.name
   const i = () => (props.input && typeof props.input === 'object' ? props.input : {}) as Record<string, any>
   const out = () => props.output?.text ?? ''
+  const patches = () =>
+    (Array.isArray(i().changes) ? (i().changes as { path?: string; diff?: string; kind?: { type?: string } }[]) : []).filter((c) => c.diff)
   const hasDiff = () =>
+    patches().length > 0 ||
     (name() === 'Edit' && (i().old_string !== undefined || i().new_string !== undefined)) ||
     (name() === 'MultiEdit' && Array.isArray(i().edits))
   const hasWrite = () => name() === 'Write' && i().content !== undefined
@@ -168,7 +239,17 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
   }
   return (
     <div class="space-y-2">
-      <Show when={hasDiff()}>
+      <For each={patches()}>
+        {(c) => (
+          <div>
+            <Show when={patches().length > 1}>
+              <div class="mb-1 font-mono text-[11.5px] text-mute">{shortPath(c.path ?? '')}</div>
+            </Show>
+            <Patch text={c.diff!} added={c.kind?.type === 'add'} removed={c.kind?.type === 'delete'} />
+          </div>
+        )}
+      </For>
+      <Show when={hasDiff() && !patches().length}>
         <For each={name() === 'MultiEdit' ? ((i().edits as any[]) ?? []) : [i()]}>
           {(e) => <MiniDiff before={String(e.old_string ?? '')} after={String(e.new_string ?? '')} />}
         </For>
@@ -269,6 +350,26 @@ export function lineDiff(a: string, b: string): Line[] {
   while (i < n) out.push({ t: '-', s: A[i++] })
   while (j < m) out.push({ t: '+', s: B[j++] })
   return out
+}
+
+function Patch(props: { text: string; added: boolean; removed: boolean }) {
+  const signed = () => /^@@/m.test(props.text)
+  const lines = () => props.text.replace(/\n$/, '').split('\n')
+  const sign = (l: string) => (signed() ? l[0] : props.added ? '+' : props.removed ? '-' : ' ')
+  return (
+    <div data-ui="code-block" class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]">
+      <For each={lines()}>
+        {(l) => (
+          <div class="flex px-2" classList={{ 'bg-ok/10': sign(l) === '+', 'bg-bad/10': sign(l) === '-', 'text-faint': sign(l) === '@' }}>
+            <span class="w-4 shrink-0 select-none" classList={{ 'text-ok': sign(l) === '+', 'text-bad': sign(l) === '-' }}>
+              {sign(l) === '+' || sign(l) === '-' ? sign(l) : ''}
+            </span>
+            <span class="min-w-0 whitespace-pre-wrap">{signed() && l[0] !== '@' ? l.slice(1) : l}</span>
+          </div>
+        )}
+      </For>
+    </div>
+  )
 }
 
 export function MiniDiff(props: { before: string; after: string }) {

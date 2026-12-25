@@ -628,8 +628,7 @@ async fn access_token_claims_sign_in_and_a_refresh_is_refused_with_guidance() {
     let refused = replies(&log, 9001);
     assert_eq!(refused.len(), 1, "{log:?}");
     let message = refused[0]["error"]["message"].as_str().unwrap_or("");
-    assert!(message.contains("CODEX_ACCESS_TOKEN"), "{message}");
-    assert!(message.contains("Settings"), "{message}");
+    assert!(message.contains("Settings › Accounts"), "{message}");
 }
 
 #[tokio::test]
@@ -672,7 +671,7 @@ async fn a_local_machine_without_a_sign_in_fails_the_turn_cleanly() {
         }
     });
     let error = error.expect("failed turn");
-    assert!(error.contains("Codex needs a sign-in"), "{error}");
+    assert!(error.contains("Codex isn't signed in here"), "{error}");
 }
 
 #[tokio::test]

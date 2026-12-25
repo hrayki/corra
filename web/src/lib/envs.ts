@@ -8,7 +8,7 @@ const [wanted, setWanted] = createSignal(false)
 const [envSecretsRaw, res] = createRoot(() =>
   createResource(
     () => wanted() && hubConnected(),
-    (up) => (up ? call({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
+    () => call({ op: 'list_env' }),
   ),
 )
 
@@ -16,7 +16,7 @@ export function envSecrets(): EnvSecret[] | undefined {
   untrack(() => {
     if (!wanted()) setWanted(true)
   })
-  return envSecretsRaw()
+  return envSecretsRaw.error ? undefined : envSecretsRaw.latest
 }
 
 export const savedEnv = (key: string) => envSecrets()?.find((e) => e.key === key)

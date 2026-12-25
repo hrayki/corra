@@ -314,7 +314,7 @@ fn plainly(e: anyhow::Error) -> anyhow::Error {
     let said = &e.message;
     e.plain = match e.status {
         401 | 403 => Some(format!(
-            "Sail refused the API key ({said}). Put one that works in Settings → Accounts, then try again."
+            "Sail refused the API key ({said}). Put one that works in Settings › Accounts, then try again."
         )),
         402 => Some(format!(
             "your Sail account is out of credit, so its machines can't run. Add some at {BILLING}, then try again."

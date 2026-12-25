@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, type JSX } from 
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Smartphone from 'lucide-solid/icons/smartphone'
-import { hubConnected, state } from '../../lib/state'
+import { hubAround, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
 import { clock, minutesText } from '../../lib/format'
@@ -68,15 +68,15 @@ export function MachinesPage() {
           >
             {(key) => <Show when={list().find((e) => e.key === key)}>{(e) => <MachineFold entry={e()} onError={setError} />}</Show>}
           </For>
-          <Show when={hubConnected() && state.settings}>{(settings) => <Phone settings={settings()} onError={setError} />}</Show>
-          <Show when={hubConnected()}>
+          <Show when={hubAround() && state.settings}>{(settings) => <Phone settings={settings()} onError={setError} />}</Show>
+          <Show when={hubAround()}>
             <PairComputer onError={setError} />
           </Show>
         </Card>
         <Problem text={error()} />
       </section>
       <Servers />
-      <Show when={hubConnected() && state.settings}>{(settings) => <Running settings={settings()} />}</Show>
+      <Show when={hubAround() && state.settings}>{(settings) => <Running settings={settings()} />}</Show>
     </Page>
   )
 }
@@ -138,7 +138,7 @@ function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
       open={open()}
       onToggle={() => setOpen(!open())}
     >
-      <Show when={props.entry.kind === 'computer' && hubConnected()}>
+      <Show when={props.entry.kind === 'computer' && hubAround()}>
         <ComputerSettings m={props.entry.machine!} onError={props.onError} />
       </Show>
       <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
@@ -255,6 +255,8 @@ function PairComputer(props: { onError: (e: string) => void }) {
       if (!pairing()) startPair()
     }),
   )
+  const computers = () => Object.values(state.machines).filter((m) => paired(m.provider) && m.status !== 'destroyed').length
+  createEffect(on(computers, (now, before) => before !== undefined && now > before && setPairing(null), { defer: true }))
   return (
     <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
       {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={startPair} onDone={() => setPairing(null)} onError={props.onError} />}

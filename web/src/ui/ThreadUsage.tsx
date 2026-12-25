@@ -5,6 +5,7 @@ import { tokens } from '../lib/format'
 import { allTokens, cost, priceOf, priceText } from '../lib/usageStats'
 import { AgentCost, ModelCosts, UsageFigures, cachedReport, usageReport } from './usage/parts'
 import type { UsageReport } from '../proto/UsageReport'
+import type { AgentKind } from '../proto/AgentKind'
 import { escapeCloses } from '../lib/keymap'
 import { endOf } from '../lib/popover'
 
@@ -32,8 +33,8 @@ function threadCost(thread: () => string) {
 export function ThreadUsage(props: { thread: string; class: string; children: (cost: () => string) => JSX.Element }) {
   const { report, label } = threadCost(() => props.thread)
   const by = () => {
-    const t = state.threads[props.thread]
-    return t ? harnessOf(t.agent).name : undefined
+    const ran = report()?.agents ?? []
+    return ran.length === 1 ? harnessOf(ran[0].key as AgentKind).name : undefined
   }
   const [open, setOpen] = createSignal(false)
   const [at, setAt] = createSignal(new DOMRect())
@@ -98,8 +99,8 @@ function Figures(props: { report: UsageReport; by?: string }) {
 export function ThreadCost(props: { thread: string }) {
   const { report, label } = threadCost(() => props.thread)
   const by = () => {
-    const t = state.threads[props.thread]
-    return t ? harnessOf(t.agent).name : undefined
+    const ran = report()?.agents ?? []
+    return ran.length === 1 ? harnessOf(ran[0].key as AgentKind).name : undefined
   }
   return (
     <Show when={label() ? report() : undefined}>

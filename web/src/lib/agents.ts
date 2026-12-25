@@ -31,14 +31,17 @@ export function subagentOf(it: ItemView): Subagent | undefined {
 
 export const isAgentCall = (it: ItemView) => subagentOf(it) !== undefined
 
-export function startedThread(it: ItemView): string | undefined {
+export type Started = { thread: string; asked?: string }
+
+export function startedThreads(it: ItemView): Started[] {
   const b = it.body
-  if (b.type !== 'tool_call' || b.name !== 'corra.threads_start' || b.status !== 'completed') return undefined
+  if (b.type !== 'tool_call' || b.name !== 'corra.threads_start' || b.status !== 'completed') return []
   try {
-    const v = JSON.parse(b.output?.text ?? '') as { thread?: unknown }
-    return typeof v.thread === 'string' ? v.thread : undefined
+    const { threads } = JSON.parse(b.output?.text ?? '') as { threads?: { thread?: string }[] }
+    const input = b.input as { prompt?: string; threads?: { prompt?: string }[] } | null
+    return (threads ?? []).flatMap((t, i) => (t.thread ? [{ thread: t.thread, asked: input?.threads?.[i]?.prompt ?? input?.prompt }] : []))
   } catch {
-    return undefined
+    return []
   }
 }
 

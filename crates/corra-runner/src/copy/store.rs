@@ -670,7 +670,7 @@ impl Copy {
             if let Some(turn) = turn {
                 closing.push(Event::Notice {
                     level: NoticeLevel::Warning,
-                    text: "The machine restarted; the agent stopped mid-turn.".into(),
+                    text: "The agent was cut off mid-turn. Send a message to carry on.".into(),
                 });
                 closing.push(Event::TurnCompleted {
                     turn,

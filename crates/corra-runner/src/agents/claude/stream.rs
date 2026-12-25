@@ -122,7 +122,8 @@ pub(super) fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         }
         ctx.out.event(Event::Notice {
             level: NoticeLevel::Error,
-            text: text.to_string(),
+            text: corra_proto::turn_error::summary(&AgentKind::Claude.harness(), text)
+                .unwrap_or_else(|| text.to_string()),
         });
         return;
     }

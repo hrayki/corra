@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::Harness;
-use super::child::{JsonlChild, with_output};
+use super::child::{EndedTurn, JsonlChild, stopped, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Places, Release};
@@ -155,8 +155,10 @@ async fn run(mut ctx: SessionCtx) {
 }
 
 fn finish(ctx: &SessionCtx, result: Result<()>) {
-    let error = result.err().map(|e| format!("{e:#}"));
-    if let Some(e) = &error {
+    let failed = result.err();
+    let shown = failed.as_ref().is_some_and(|e| e.is::<EndedTurn>());
+    let error = failed.map(|e| format!("{e:#}"));
+    if let Some(e) = error.as_ref().filter(|_| !shown) {
         ctx.out
             .notice(NoticeLevel::Error, format!("Claude Code stopped: {e}"));
     }
@@ -166,10 +168,6 @@ fn finish(ctx: &SessionCtx, result: Result<()>) {
 struct Proc {
     io: JsonlChild,
     next_req: u64,
-}
-
-fn exit_text(status: std::process::ExitStatus, tail: &str) -> String {
-    with_output(format!("claude exited ({status})"), tail)
 }
 
 impl Proc {
@@ -631,6 +629,7 @@ async fn talk(
     close_tools(ctx, st.tools.drain());
     match result {
         Ok(()) => Ok(()),
+        Err(e) if e.is::<EndedTurn>() => Err(e),
         Err(e) => {
             let tail = proc.stderr_tail().await;
             Err(anyhow!(with_output(format!("{e:#}"), &tail)))
@@ -689,10 +688,13 @@ async fn converse(
                     if let Some(r) = &mut proc.io.rec {
                         r.exit(status.code());
                     }
-                    let why = exit_text(status, &proc.stderr_tail().await);
+                    let tail = proc.stderr_tail().await;
+                    let open = st.turns.is_open();
+                    let why = stopped("Claude Code", format!("It ended with {status}.\n{tail}").trim());
                     finish_open_turn(ctx, st, TurnOutcome::Failed, Some(why.clone()));
                     if status.success() { return Ok(()); }
-                    return Err(anyhow!(why));
+                    if open { return Err(EndedTurn(why).into()); }
+                    return Err(anyhow!(with_output(format!("it ended with {status}"), &tail)));
                 };
                 on_message(ctx, st, proc, msg).await?;
                 if st.signed_out && !st.turns.is_open() {

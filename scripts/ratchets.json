@@ -145,7 +145,6 @@
     "web/src/lib/desktop.ts": 3,
     "web/src/lib/notify.ts": 2,
     "web/src/lib/seen.ts": 1,
-    "web/src/ui/Agents.tsx": 1,
     "web/src/ui/UsagePopover.tsx": 1
   },
   "landmines/no-test-doubles": {

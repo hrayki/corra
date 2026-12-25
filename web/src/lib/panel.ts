@@ -19,6 +19,12 @@ export function setPanel(p: Panel | null) {
   setPanelSignal(p)
 }
 
+export function panelForAnotherThread() {
+  const p = panel()
+  if (p?.kind === 'agent') setPanelSignal(lastTab())
+  else if (p?.kind === 'files' || p?.kind === 'diff') setPanelSignal({ kind: p.kind })
+}
+
 export function lastTab(): Panel {
   return { kind: prefs.panelTab.get() }
 }

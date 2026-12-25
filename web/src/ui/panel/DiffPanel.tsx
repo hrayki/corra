@@ -77,7 +77,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
 function LazyFile(props: { thread: string; repo: string; base: string; f: ChangedFile; focus: boolean }) {
   const [open, setOpen] = createSignal(false)
   const [diff] = createResource(
-    () => (open() ? { ...props.f, base: props.base } : null),
+    () => (open() ? { ...props.f, base: props.base, at: changesOf(props.thread)?.at } : null),
     async (f) => {
       const args = f.untracked
         ? ['diff', '--no-color', '--no-index', '--', '/dev/null', f.path]

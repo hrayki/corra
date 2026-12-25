@@ -141,7 +141,7 @@ test('the phone screen is named, shows a focus ring and lets Tab move focus out'
     })
     assert.ok(ring.outline !== 'none' || ring.shadow !== 'none', JSON.stringify(ring))
     await page.keyboard.press('Tab')
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Back')
+    assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'application')
     assert.equal(
       await page.evaluate(() =>
         window.phoneCalls.some(

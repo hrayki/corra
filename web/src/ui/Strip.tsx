@@ -14,7 +14,7 @@ import { nestUnder, nestedMark } from '../lib/nested'
 import { byProject } from '../lib/order'
 import { href } from '../lib/route'
 import { unread } from '../lib/seen'
-import { liveStatus, state } from '../lib/state'
+import { liveStatus, state, threadWord } from '../lib/state'
 import { shownStatus, statusTone, statusWord } from '../lib/status'
 import { ProjectIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
@@ -62,7 +62,7 @@ export function Strip() {
         ...listed().map((t) => ({
           label: t.title,
           icon: <StatusMark status={shown(t)} />,
-          tail: <span class={statusTone[shown(t)] || 'text-faint'}>{statusWord(shown(t)) || ago(t.updated_at)}</span>,
+          tail: <span class={statusTone[shown(t)] || 'text-faint'}>{threadWord(t, shown(t)) || ago(t.updated_at)}</span>,
           current: t.id === current(),
           onSelect: () => go({ kind: 'thread', id: t.id }),
         })),

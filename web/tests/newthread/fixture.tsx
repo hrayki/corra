@@ -34,6 +34,7 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>):
   connected: true,
   billed: '',
   changes: '',
+  kinds_share_disk: false,
 })
 
 const project = (p: ShortProject): Project => ({

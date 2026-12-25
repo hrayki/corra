@@ -265,11 +265,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::SwitchAgent { .. } => to(switch_agent(hub, call), |r| r.switch_agent),
         call @ AppCall::AddAccount { .. } => to(add_account(hub, call), |r| r.add_account),
         call @ AppCall::ChangeAccount { .. } => to(change_account(hub, call), |r| r.change_account),
-        AppCall::SignInAccount { account } => {
-            to(async move { hub.sign_in_account(&account).await }, |r| {
-                r.sign_in_account
-            })
-        }
+        AppCall::SignInAccount { account, cancel } => to(
+            async move { hub.sign_in_account(&account, cancel).await },
+            |r| r.sign_in_account,
+        ),
         AppCall::RemoveAccount { account } => {
             to(async move { hub.remove_account(&account).await }, |r| {
                 r.remove_account

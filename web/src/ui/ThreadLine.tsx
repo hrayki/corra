@@ -1,6 +1,6 @@
 import { Show } from 'solid-js'
-import { liveStatus } from '../lib/state'
-import { shownStatus, statusTone, statusWord } from '../lib/status'
+import { liveStatus, threadWord } from '../lib/state'
+import { shownStatus, statusTone } from '../lib/status'
 import { unread } from '../lib/seen'
 import { ago } from '../lib/format'
 import { threadPlace } from '../lib/machines'
@@ -11,7 +11,7 @@ import { href } from '../lib/route'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false, !!props.t.settled_at)
-  const word = () => statusWord(shown(), { settled: !!props.t.settled_at })
+  const word = () => threadWord(props.t, shown(), { settled: !!props.t.settled_at })
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}

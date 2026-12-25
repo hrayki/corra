@@ -7,7 +7,7 @@ use corra_proto::app::{HubSettings, HubToApp, SkillDetails, SkillFile, SkillFile
 use corra_proto::reply::ProjectRuntime;
 use corra_proto::runner::{MachineSetup, RunnerRequest, Skill, SkillFileRef};
 use corra_proto::*;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{Hub, NewProject, Outbound};
 use crate::db::NewSkillFile;
@@ -422,24 +422,21 @@ impl Hub {
 
     pub async fn save_setup(&self, project: ProjectId, log: &SetupLog) -> Result<()> {
         let log = log.to_owned();
-        let lines: Vec<&str> = log.log.lines().collect();
-        let untold = (!log.ok).then(|| lines[lines.len().saturating_sub(30)..].join("\n"));
         self.db
             .write(move |c| -> rusqlite::Result<()> {
                 c.execute(
-                    "INSERT INTO setups(project, machine, ok, at, log, untold, dismissed)
-                       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                    "INSERT INTO setups(project, machine, ok, at, log, dismissed)
+                       SELECT ?1, ?2, ?3, ?4, ?5, ?6
                         WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1)
                           AND EXISTS (SELECT 1 FROM machines WHERE id = ?2)
                      ON CONFLICT(project, machine) DO UPDATE SET ok = excluded.ok, at = excluded.at,
-                       log = excluded.log, untold = excluded.untold, dismissed = excluded.dismissed",
+                       log = excluded.log, dismissed = excluded.dismissed",
                     params![
                         project.to_string(),
                         log.machine.to_string(),
                         log.ok,
                         log.at,
                         log.log,
-                        untold,
                         log.dismissed
                     ],
                 )?;
@@ -465,33 +462,6 @@ impl Hub {
             .await?;
         self.publish_project_status(project).await;
         Ok(())
-    }
-
-    pub(crate) async fn take_setup_failure(
-        &self,
-        project: ProjectId,
-        machine: MachineId,
-    ) -> Result<Option<String>> {
-        self.db
-            .write(move |tx| -> rusqlite::Result<_> {
-                let key = params![project.to_string(), machine.to_string()];
-                let untold: Option<String> = tx
-                    .query_row(
-                        "SELECT untold FROM setups WHERE project = ?1 AND machine = ?2",
-                        key,
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .flatten();
-                if untold.is_some() {
-                    tx.execute(
-                        "UPDATE setups SET untold = NULL WHERE project = ?1 AND machine = ?2",
-                        key,
-                    )?;
-                }
-                Ok(untold)
-            })
-            .await
     }
 
     pub async fn publish_project_status(&self, project: ProjectId) {
@@ -562,7 +532,11 @@ impl Hub {
         let changed = self
             .db
             .change_project(project, move |p| {
-                if p.repos.iter().any(|r| r.name == short) {
+                if let Some(r) = p.repos.iter().find(|r| r.name == short) {
+                    let same = r.github.as_ref().is_none_or(|g| g.eq_ignore_ascii_case(&full));
+                    if !same {
+                        bail!("this project already has another repo called {short}, and both need the folder {short}");
+                    }
                     return Ok(None);
                 }
                 p.repos.push(Repo {

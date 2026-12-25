@@ -21,7 +21,7 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
     <MachineNotice
       project={projectOf(props.thread)}
       machine={threadMachine(props.thread)}
-      name="This project’s machine"
+      name={threadMachine(props.thread)?.ephemeral ? 'This thread’s machine' : 'This project’s machine'}
       box={
         props.compact
           ? 'flex items-center gap-2 border-b border-line bg-panel px-3 py-2 text-[12px]'
@@ -36,7 +36,8 @@ export function MachineNotice(props: { project?: Project; machine?: Machine; nam
   const p = () => props.project
   const m = () => props.machine
   const makes = () => !!providerOf(p()?.provider)?.creates_machines
-  const stage = () => (p() ? state.projectStatus[p()!.id]?.stage : undefined)
+  const stage = () => (p() && !alone() ? state.projectStatus[p()!.id]?.stage : undefined)
+  const alone = () => !!m()?.ephemeral
   const needsWake = () => !!p() && makes() && m()?.status !== 'connected'
   const offline = () => (!!p() || !!m()) && !makes() && m()?.status !== 'connected'
   const wake = () => {
@@ -59,7 +60,9 @@ export function MachineNotice(props: { project?: Project; machine?: Machine; nam
               when={stage() || waking.busy()}
               fallback={
                 <span class="text-mute">
-                  {m() ? `${props.name} ${AWAY[m()!.status] ?? 'is asleep.'}` : 'This project doesn’t have a running machine yet.'}
+                  {m()
+                    ? `${props.name} ${AWAY[m()!.status] ?? 'is asleep.'}${alone() ? ' Send a message to wake it.' : ''}`
+                    : 'This project doesn’t have a running machine yet.'}
                 </span>
               }
             >
@@ -72,7 +75,7 @@ export function MachineNotice(props: { project?: Project; machine?: Machine; nam
               <div class="mt-1 text-[12px] text-bad">{waking.error()}</div>
             </Show>
           </div>
-          <Show when={!stage() && !waking.busy()}>
+          <Show when={!stage() && !waking.busy() && !alone()}>
             <Btn kind="primary" class="max-md:h-10" onClick={wake}>
               Wake machine
             </Btn>

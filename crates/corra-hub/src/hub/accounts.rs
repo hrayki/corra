@@ -259,8 +259,11 @@ impl Hub {
                 )
             })
             .await?;
-        if login.on_hub {
-            self.account_chatgpt(&stored.id).start().await?;
+        if login.on_hub
+            && let Err(e) = self.account_chatgpt(&stored.id).start().await
+        {
+            self.remove_account(&stored.id).await?;
+            return Err(e);
         }
         self.publish_accounts().await;
         Ok(self.shown(stored).await)
@@ -296,12 +299,17 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn sign_in_account(&self, id: &str) -> Result<()> {
+    pub async fn sign_in_account(&self, id: &str, cancel: bool) -> Result<()> {
         let a = self.stored_account(id).await?;
         if !a.login.on_hub {
             bail!("{} uses a key, not a sign-in", a.name);
         }
-        self.account_chatgpt(&a.id).start().await?;
+        let login = self.account_chatgpt(&a.id);
+        if cancel {
+            login.cancel().await;
+        } else {
+            login.start().await?;
+        }
         self.publish_accounts().await;
         Ok(())
     }

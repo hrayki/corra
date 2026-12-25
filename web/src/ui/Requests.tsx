@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js'
 import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
@@ -241,6 +241,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
           <Match when={req().type === 'question' && req()}>
             {(r) => (
               <QuestionForm
+                id={props.r.id}
                 r={r() as Extract<RequestView['request'], { type: 'question' }>}
                 disabled={sending()}
                 onAnswer={(a) => respond({ type: 'answers', answers: a })}
@@ -299,7 +300,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                   name={String(x.input?.name ?? '')}
                   why={String(x.input?.why ?? '')}
                   onSend={(value) =>
-                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).catch((e) => setError(errorText(e)))
+                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).then(
+                      () => true,
+                      (e) => (setError(errorText(e)), false),
+                    )
                   }
                   disabled={sending()}
                   onDecline={() => respond({ type: 'deny' })}
@@ -481,7 +485,7 @@ function SecretForm(props: {
   name: string
   why: string
   disabled?: boolean
-  onSend: (value: string) => Promise<unknown>
+  onSend: (value: string) => Promise<boolean>
   onDecline: () => void
 }) {
   const [value, setValue] = createSignal('')
@@ -489,8 +493,7 @@ function SecretForm(props: {
   const send = async () => {
     if (!value() || busy()) return
     setBusy(true)
-    await props.onSend(value())
-    setValue('')
+    if (await props.onSend(value())) setValue('')
     setBusy(false)
   }
   return (
@@ -531,15 +534,26 @@ function SecretForm(props: {
   )
 }
 
+const unanswered = new Map<string, { picked: string[][]; other: string[] }>()
+
 function QuestionForm(props: {
+  id: string
   r: Extract<RequestView['request'], { type: 'question' }>
   disabled?: boolean
   onAnswer: (a: string[][]) => void
 }) {
-  const [picked, setPicked] = createSignal<string[][]>(props.r.questions.map(() => []))
-  const [other, setOther] = createSignal<string[]>(props.r.questions.map(() => ''))
-  const toggle = (qi: number, label: string, multi: boolean) =>
-    setPicked((p) => p.map((x, i) => (i !== qi ? x : multi ? (x.includes(label) ? x.filter((l) => l !== label) : [...x, label]) : [label])))
+  const left = untrack(() => unanswered.get(props.id))
+  const [picked, setPicked] = createSignal<string[][]>(left?.picked ?? props.r.questions.map(() => []))
+  const [other, setOther] = createSignal<string[]>(left?.other ?? props.r.questions.map(() => ''))
+  createEffect(() => unanswered.set(props.id, { picked: picked(), other: other() }))
+  const toggle = (qi: number, label: string, multi: boolean) => {
+    setPicked((p) => p.map((x, i) => (i !== qi ? x : x.includes(label) ? x.filter((l) => l !== label) : multi ? [...x, label] : [label])))
+    if (!multi) setOther((o) => o.map((x, i) => (i === qi ? '' : x)))
+  }
+  const type = (qi: number, text: string, multi: boolean) => {
+    setOther((o) => o.map((x, i) => (i === qi ? text : x)))
+    if (!multi && text.trim()) setPicked((p) => p.map((x, i) => (i === qi ? [] : x)))
+  }
   const answers = () => picked().map((p, i) => (other()[i].trim() ? [...p, other()[i].trim()] : p))
   const ready = () => answers().every((a) => a.length > 0)
   return (
@@ -568,13 +582,15 @@ function QuestionForm(props: {
                   )
                 }}
               </For>
-              <input
-                data-ui="input"
-                class="h-9 rounded-xl border border-line bg-bg/60 px-3 text-[13px] placeholder:text-faint focus:border-faint"
-                placeholder="Something else"
-                value={other()[qi()]}
-                onInput={(e) => setOther((o) => o.map((x, i) => (i === qi() ? e.currentTarget.value : x)))}
-              />
+              <Show when={!q.options_only}>
+                <input
+                  data-ui="input"
+                  class="h-9 rounded-xl border border-line bg-bg/60 px-3 text-[13px] placeholder:text-faint focus:border-faint"
+                  placeholder="Something else"
+                  value={other()[qi()]}
+                  onInput={(e) => type(qi(), e.currentTarget.value, q.multi_select)}
+                />
+              </Show>
             </div>
           </div>
         )}

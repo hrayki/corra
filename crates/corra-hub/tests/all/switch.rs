@@ -236,6 +236,22 @@ async fn a_switch_shows_with_the_first_message_it_applies_to() {
 }
 
 #[tokio::test]
+async fn an_agent_is_not_shown_with_the_context_of_the_one_before() {
+    let r = room().await;
+    r.session("claude-1").await;
+    r.turn("t1", "one", "1").await;
+    let full = json!({ "used_tokens": 180_000, "window_tokens": 200_000 });
+    r.hub
+        .set_live_status(r.thread, json!({ "context": full }))
+        .await;
+    let context = async || r.hub.live_status(r.thread).await.unwrap()["context"].clone();
+    r.switch(AgentKind::Codex).await;
+    assert_eq!(context().await, Value::Null);
+    r.switch(AgentKind::Claude).await;
+    assert_eq!(context().await, full);
+}
+
+#[tokio::test]
 async fn a_failed_first_turn_keeps_the_handover_for_the_next_one() {
     let mut r = room().await;
     r.session("claude-1").await;

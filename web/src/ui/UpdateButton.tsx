@@ -6,7 +6,7 @@ import RefreshCw from 'lucide-solid/icons/refresh-cw'
 import Check from 'lucide-solid/icons/check'
 import { state } from '../lib/state'
 import { pushToast } from '../lib/toast'
-import { versionName } from '../lib/hubversion'
+import { named, versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
 import { changes, checkForUpdates } from '../lib/updates'
@@ -91,7 +91,7 @@ export function UpdateButton() {
       return when ? `Desktop update available · released ${when}` : 'Desktop update available'
     }
     const when = hubNamed().when
-    return going() ? `Updating to ${going()!.to}` : when ? `Hub update available · released ${when}` : 'Update available'
+    return going() ? `Updating to ${named(going()!.to)}` : when ? `Hub update available · released ${when}` : 'Update available'
   }
 
   const failed = (message: string) => {
@@ -111,13 +111,15 @@ export function UpdateButton() {
     try {
       for (const step of steps) await step()
     } catch (e) {
-      failed(errorText(e))
+      setError(errorText(e))
+      pushToast(errorText(e))
     } finally {
       setDesktopBusy(false)
     }
   }
 
   const close = () => setOpen(false)
+  createEffect(() => !updateCount() && close())
   escapeCloses(open, close)
   const show = () => {
     setError('')
@@ -344,7 +346,7 @@ export function UpdateButton() {
                   {(g) => (
                     <p class="mt-2.5 text-[12.5px] text-ink">
                       {g().restarting ? 'Restarting hub into ' : 'Getting '}
-                      <span class="font-mono break-all">{g().to}</span>…
+                      <span class="font-medium break-all">{named(g().to)}</span>…
                     </p>
                   )}
                 </Show>

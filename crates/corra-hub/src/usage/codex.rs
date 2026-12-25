@@ -159,7 +159,13 @@ pub fn windows_of(body: &Value) -> Vec<UsageWindow> {
                 .get("primary_window")
                 .filter(|w| !w.is_null())
                 .unwrap_or(extra);
-            let mut one: Vec<_> = window_of(window, &key, "5-hour").into_iter().collect();
+            let mut one: Vec<_> = window_of(window, &key, "5-hour")
+                .map(|w| UsageWindow {
+                    label: format!("{name} · {}", w.label),
+                    ..w
+                })
+                .into_iter()
+                .collect();
             block_the_fullest(&mut one, limit);
             out.append(&mut one);
         }

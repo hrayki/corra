@@ -23,7 +23,7 @@ const NAMES: Record<Part, string> = {
 
 const HINTS: Record<Part, string> = {
   ...SETUP_HINTS,
-  env: 'Saved once in Settings → Accounts, then attached to the projects that use them. Attaching one for a variable already here swaps it.',
+  env: 'Saved once in Settings › Accounts, then attached to the projects that use them. Attaching one for a variable already here swaps it.',
 }
 
 const ADDS: Record<Part, string> = {
@@ -106,7 +106,9 @@ function summary(part: Part, setup: Setup): JSX.Element {
     case 'script':
       return mono(firstLine(setup.script))
     case 'env':
-      return setup.env.map((k) => savedEnv(k)?.label ?? k).join(', ')
+      return envSecrets()
+        ? setup.env.map((k) => savedEnv(k)?.label ?? 'A removed one').join(', ')
+        : `${setup.env.length} ${setup.env.length === 1 ? 'variable' : 'variables'}`
     default:
       return mono(setup[part].join(' '))
   }
@@ -163,14 +165,15 @@ function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
           return (
             <span
               class="inline-flex h-8 max-w-full items-center gap-1.5 rounded-md bg-ink/[0.05] pr-1 pl-2 text-[12.5px] max-md:h-10"
-              title={saved() ? `${saved()!.label} sets ${saved()!.var}` : `Nothing saved sets ${key} yet`}
+              title={saved() ? `${saved()!.label} sets ${saved()!.var}` : envSecrets() ? 'It was removed from Settings' : undefined}
             >
               <Show
                 when={saved()}
                 fallback={
                   <>
-                    <span class="font-mono text-[12px]">{key}</span>
-                    <span class="text-warn">not set</span>
+                    <Show when={envSecrets()} fallback={<span class="text-mute">Loading…</span>}>
+                      <span class="text-warn">Removed variable</span>
+                    </Show>
                   </>
                 }
               >
@@ -186,7 +189,7 @@ function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
               <button
                 data-ui="button"
                 type="button"
-                aria-label={`Remove ${saved()?.label ?? key}`}
+                aria-label={`Remove ${saved()?.label ?? 'this variable'}`}
                 class="flex size-6 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                 onClick={() => props.onChange(props.env.filter((x) => x !== key))}
               >
@@ -200,7 +203,7 @@ function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
         when={addable().length}
         fallback={
           <Show when={!props.env.length}>
-            <span class="text-[13px] text-mute">None saved yet.</span>
+            <span class="text-[13px] text-mute">{envSecrets() ? 'None saved yet.' : 'Loading…'}</span>
           </Show>
         }
       >

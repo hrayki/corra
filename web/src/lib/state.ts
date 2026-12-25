@@ -1,3 +1,4 @@
+import { createEffect, createRoot, createSignal } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
@@ -5,7 +6,10 @@ import { hubOrigin } from './auth'
 import { blankHarness, pickHarness, withSession } from './harness'
 import { computerLink, initialState, type State } from './model'
 import { canLeaveSetup, screenOf, type ScreenInputs } from './screen'
-import type { Live } from './status'
+import { statusWord, type Live, type Shown, type WordContext } from './status'
+import type { AgentUsage } from '../proto/AgentUsage'
+import { MAIN } from './accounts'
+import { limitedNow } from './usage'
 
 const [state, setState] = createStore<State>(initialState())
 export { state, setState }
@@ -30,6 +34,18 @@ export const hubConnected = () => {
   if (state.conn !== 'open' || state.connection === 'runner-local') return false
   return state.connection === 'runner-linked' ? state.local.hubConnected : true
 }
+
+const AWAY_FOR_GOOD_MS = 5 * 60_000
+const [hubAround, setHubAround] = createSignal(false)
+createRoot(() => {
+  let gone: ReturnType<typeof setTimeout> | undefined
+  createEffect(() => {
+    clearTimeout(gone)
+    if (hubConnected()) setHubAround(true)
+    else gone = setTimeout(() => setHubAround(false), AWAY_FOR_GOOD_MS)
+  })
+})
+export { hubAround }
 
 export const loaded = () => state.hubLoaded
 
@@ -75,6 +91,19 @@ export function liveStatus(t: Thread): Live {
   if (state.asks[t.id]) return 'asks'
   return w?.commands ? 'background' : 'idle'
 }
+
+export const turnsDone = (thread: string) => state.views[thread]?.turns.filter((t) => t.outcome).length ?? 0
+
+export function threadUsage(t: Thread): AgentUsage | undefined {
+  const other = t.settings.account && t.settings.account !== MAIN ? t.settings.account : undefined
+  return other ? state.accounts.find((a) => a.id === other)?.usage : state.usage[t.agent]
+}
+
+export function threadWord(t: Thread, shown: Shown, c: WordContext = {}): string {
+  return statusWord(shown, { limited: shown === 'error' && limitedNow(threadUsage(t)), ...c })
+}
+
+export const ranByThisAgent = (thread: string, seq: number | undefined) => seq === undefined || seq > (state.live[thread]?.agent_since ?? 0)
 
 export function backgroundOn(machine: string): boolean {
   return Object.values(state.threads).some((t) => t.machine === machine && !!state.working[t.id])

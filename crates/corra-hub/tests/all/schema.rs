@@ -1110,14 +1110,6 @@ async fn machine_and_project_records_move_into_their_rows() {
         (laptop, false, 5, "boom")
     );
     let c = rusqlite::Connection::open(&path).unwrap();
-    let failed: Option<String> = c
-        .query_row(
-            "SELECT untold FROM setups WHERE project = ?1",
-            [project.to_string()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(failed.as_deref(), Some("the end of boom"));
     let left: Vec<String> = c
         .prepare("SELECT name FROM pragma_table_info('machines') UNION ALL SELECT name FROM pragma_table_info('projects')")
         .unwrap()

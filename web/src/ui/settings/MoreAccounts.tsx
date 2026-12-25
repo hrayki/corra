@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js'
+import { For, Show, createMemo, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { useAction } from '../../lib/action'
@@ -41,11 +41,11 @@ const formRow = 'flex flex-wrap items-center gap-2 px-4 py-3 sm:pl-[var(--indent
 const problem = 'px-4 pb-3 text-[12.5px] text-bad sm:pl-[var(--indent,1rem)]'
 
 export function MoreAccounts(props: { agent: AgentKind }) {
-  const mine = () => state.accounts.filter((a) => a.agent === props.agent)
+  const mine = createMemo(() => state.accounts.filter((a) => a.agent === props.agent).map((a) => a.id))
   const [adding, setAdding] = createSignal(false)
   return (
     <>
-      <For each={mine()}>{(a) => <OneAccount account={a} />}</For>
+      <For each={mine()}>{(id) => <Show when={state.accounts.find((a) => a.id === id)}>{(a) => <OneAccount account={a()} />}</Show>}</For>
       <Row indent title="Another account" detail="Pick it in the model menu, in new threads and in ones you already have.">
         <Btn small kind={adding() ? 'ghost' : 'plain'} class="min-w-[4.5rem] max-md:h-10" onClick={() => setAdding(!adding())}>
           {adding() ? 'Cancel' : 'Add'}
@@ -160,16 +160,31 @@ function OneAccount(props: { account: AgentAccount }) {
         <Show
           when={paste()}
           fallback={
-            <Show when={!props.account.ready && !waiting()}>
-              <Btn
-                small
-                kind="primary"
-                class="max-md:h-10"
-                disabled={busy()}
-                onClick={() => void run(() => call({ op: 'sign_in_account', account: props.account.id }))}
-              >
-                Sign in
-              </Btn>
+            <Show
+              when={!waiting()}
+              fallback={
+                <Btn
+                  small
+                  kind="ghost"
+                  class="max-md:h-10"
+                  disabled={busy()}
+                  onClick={() => void run(() => call({ op: 'sign_in_account', account: props.account.id, cancel: true }))}
+                >
+                  Cancel
+                </Btn>
+              }
+            >
+              <Show when={!props.account.ready}>
+                <Btn
+                  small
+                  kind="primary"
+                  class="max-md:h-10"
+                  disabled={busy()}
+                  onClick={() => void run(() => call({ op: 'sign_in_account', account: props.account.id }))}
+                >
+                  Sign in
+                </Btn>
+              </Show>
             </Show>
           }
         >

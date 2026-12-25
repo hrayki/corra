@@ -28,6 +28,8 @@ export function approvalHeading(tool: string, input: unknown): string {
       return 'Fetch this page?'
     case 'Read':
       return 'Read this file?'
+    case 'Permissions':
+      return 'Allow more than its mode does?'
     default: {
       if (tool === 'acp:other' || tool === 'Tool' || tool === '') {
         return title && title.length <= 72 ? `Allow ${title}?` : 'Allow this?'

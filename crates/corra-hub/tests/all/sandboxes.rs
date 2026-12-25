@@ -1093,7 +1093,7 @@ async fn e2b_reaches_its_api_and_sandboxes_on_a_saved_domain() {
     ] {
         let err = save(bad).await.unwrap_err().to_string();
         assert!(
-            err.starts_with("e2b.domain: give a domain like e2b.example.com"),
+            err.contains("give a domain like e2b.example.com"),
             "{bad}: {err}"
         );
     }
@@ -1314,7 +1314,10 @@ async fn provider_keys_are_checked_before_they_are_saved() {
     let err = check("e2b.api_key", "53ae1fed-8275-4c17-ad80-77fbc8bcdd90")
         .unwrap_err()
         .to_string();
-    assert!(err.starts_with("e2b.api_key: "), "{err}");
+    assert!(
+        err.contains("starts with e2b_") && !err.contains("e2b.api_key"),
+        "{err}"
+    );
     assert!(check("sprites.token", "fm2_lJPECAAAAAAAAMN").is_ok());
     assert!(check("sprites.token", "my-org/1234/tok-id/secret").is_ok());
     assert!(check("sprites.token", "just-a-word").is_err());

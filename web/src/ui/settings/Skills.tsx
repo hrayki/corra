@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import { call } from '../../lib/transport'
 import { setState } from '../../lib/state'
 import { errorText, useAction } from '../../lib/action'
-import { go, route } from '../../lib/nav'
+import { go, replaceRoute, route } from '../../lib/nav'
 import { href } from '../../lib/route'
 import {
   MAX_BYTES,
@@ -25,7 +25,7 @@ import {
 import { AddLabel, AddRow, Btn, InlineConfirm, addRowClass, inputClass } from '../controls'
 import { Card, Line, Problem, Section } from '../kit'
 import { Menu } from '../menus'
-import { TextBox } from '../SetupFields'
+import { TextBox, moveUnsaved } from '../SetupFields'
 import { counted, shared } from './shared'
 
 const LIST = { kind: 'settings', page: 'agents' } as const
@@ -206,7 +206,7 @@ export function SkillPage(props: { name: string }) {
   const [adding, setAdding] = createSignal(false)
   const [newPath, setNewPath] = createSignal('')
   createEffect(() => {
-    const d = detail()
+    const d = detail.error ? undefined : detail()
     if (d) setFiles(viewFiles(d.files))
   })
   const summary = () => shared().skills.find((s) => s.name === props.name)
@@ -230,7 +230,13 @@ export function SkillPage(props: { name: string }) {
     run(async () => {
       const current = files() ?? []
       const path = filePath(to, current, from)
-      await write(current.map((f) => (f.path === from ? { ...f, path } : f)))
+      moveUnsaved(draftScope(props.name, from), draftScope(props.name, path))
+      try {
+        await write(current.map((f) => (f.path === from ? { ...f, path } : f)))
+      } catch (e) {
+        moveUnsaved(draftScope(props.name, path), draftScope(props.name, from))
+        throw e
+      }
       go({ ...LIST, skill: props.name, file: path })
     })
   const removeFile = (path: string) =>
@@ -252,7 +258,7 @@ export function SkillPage(props: { name: string }) {
   const removeSkill = () =>
     run(async () => {
       setState('settings', await call({ op: 'delete_skill', name: props.name }))
-      go(LIST)
+      replaceRoute(LIST)
     })
   return (
     <Show
@@ -351,6 +357,8 @@ function PathForm(props: {
   )
 }
 
+const draftScope = (skill: string, path: string) => `skill:${skill}:${path}`
+
 function FilePage(props: {
   skill: string
   file: SkillFileView
@@ -403,7 +411,7 @@ function FilePage(props: {
           label={props.file.path}
           mono
           rows={Math.min(32, Math.max(12, (props.file.text ?? '').split('\n').length + 2))}
-          scope={`skill:${props.skill}:${props.file.path}`}
+          scope={draftScope(props.skill, props.file.path)}
           value={props.file.text ?? ''}
           placeholder=""
           busy={props.busy}

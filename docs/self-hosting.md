@@ -56,11 +56,11 @@ And if you need them:
 Open the address, sign in with the key, and in Settings add:
 
 - Claude Code: run `claude setup-token` on any computer with Claude Code and paste the token as `claude.token` in
-  Settings → Accounts, or add `anthropic.api_key`.
+  Settings › Accounts, or add `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
-- Codex: press Continue with ChatGPT in Settings → Accounts and enter the code it shows at `auth.openai.com/codex/device`;
+- Codex: press Continue with ChatGPT in Settings › Accounts and enter the code it shows at `auth.openai.com/codex/device`;
   Corra finishes on its own. Or paste a `codex.access_token`, or add `openai.api_key` (which OpenCode uses too).
-- A second subscription or key: open the agent in Settings → Accounts and choose Another account. Pick it in the model
+- A second subscription or key: open the agent in Settings › Accounts and choose Another account. Pick it in the model
   menu, where each account and agent has its own icon.
 - `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.

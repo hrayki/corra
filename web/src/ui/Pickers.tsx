@@ -3,8 +3,9 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
-import { closestEffort, findModel, offered, pickerState, type Session } from '../lib/choices'
+import { closestEffort, findModel, noModeAsCareful, offered, pickerState, type Session } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
+import type { Offer } from '../lib/harness'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { Machine } from '../proto/Machine'
 import { MAIN, seatIn, seatsOf, type Seat } from '../lib/accounts'
@@ -30,6 +31,7 @@ export function SettingsPickers(props: {
   mode?: string
   busy?: boolean
   onSwitch?: (agent: AgentKind, s: AgentSettings) => void
+  offers?: Offer[]
 }) {
   const agent = () => props.agent ?? state.harnesses[0]?.kind ?? 'claude'
   const harness = () => props.harness ?? harnessOf(agent())
@@ -68,16 +70,20 @@ export function SettingsPickers(props: {
     if (to.agent === agent()) props.onChange({ account: to.account, ...change })
     else props.onSwitch?.(to.agent, { account: to.account, ...change })
   }
+  const offer = (agent: AgentKind) => props.offers?.find((o) => o.harness.kind === agent)
   const otherItems = (): MenuItem[] => {
     const to = shown()
+    const place = offer(to.agent)
     const why = !to.ready
       ? 'Sign in under Settings › Accounts first.'
-      : props.busy && to.agent !== agent()
-        ? `You can switch once ${harnessOf(agent()).name} is done.`
-        : ''
+      : place && !place.ready
+        ? `${place.note}.`
+        : props.busy && to.agent !== agent()
+          ? `You can switch once ${harnessOf(agent()).name} is done.`
+          : ''
     const known = there().models ?? []
     return [
-      { heading: to.label, note: why || undefined },
+      { heading: to.label, note: why || noModeAsCareful(harness(), st().mode, harnessOf(to.agent)) || place?.note || undefined },
       ...(known.length
         ? known.map((m) => ({
             label: m.name,
@@ -103,9 +109,12 @@ export function SettingsPickers(props: {
         : []),
     ]
   }
-  const pickModel = (id: string) => props.onChange({ model: id })
+  const pickModel = (m: Choice) => {
+    const effort = m.efforts && closestEffort(props.settings.effort, m.efforts)
+    props.onChange({ model: m.id, ...(effort && effort !== props.settings.effort ? { effort } : {}) })
+  }
   const ownItems = (): MenuItem[] => [
-    { heading: seats().length ? seat().label : 'Model' },
+    { heading: seats().length ? seat().label : 'Model', note: offer(agent())?.note },
     ...(!models().length
       ? [
           {
@@ -119,7 +128,7 @@ export function SettingsPickers(props: {
           label: m.name,
           detail: m.hint,
           checked: st().model?.id === m.id,
-          onSelect: () => pickModel(m.id),
+          onSelect: () => pickModel(m),
         }))),
     ...(st().efforts.length
       ? [
@@ -173,6 +182,11 @@ export function SettingsPickers(props: {
         }
         items={same() ? ownItems() : otherItems()}
       >
+        <Show when={props.onSwitch}>
+          <span class="shrink-0" title={seat().label} classList={{ 'mr-1.5': seat().account !== MAIN, 'mr-0.5': seat().account === MAIN }}>
+            <SeatIcon agent={agent()} name={seat().name} size={14} />
+          </span>
+        </Show>
         <Show when={props.onSwitch && seat().account !== MAIN}>
           <span class="max-w-24 shrink-0 truncate text-faint @max-xl:hidden">{seat().name}</span>
         </Show>

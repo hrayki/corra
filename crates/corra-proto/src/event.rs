@@ -651,6 +651,9 @@ pub struct Question {
     pub header: Option<String>,
     pub options: Vec<QuestionOption>,
     pub multi_select: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub options_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { blankHarness, byHarnessOrder, canFork, defaultAgent, offers, pickHarness } from '../src/lib/harness.ts'
 import { mcpParts } from '../src/lib/toolnames.ts'
 import { approvalHeading } from '../src/lib/approval.ts'
-import { agentInfo, isAgentCall, runningWork, startedThread, subagentOf } from '../src/lib/agents.ts'
+import { agentInfo, isAgentCall, runningWork, startedThreads, subagentOf } from '../src/lib/agents.ts'
 import type { HarnessInfo } from '../src/proto/HarnessInfo.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { ItemView } from '../src/lib/timeline.ts'
@@ -19,14 +19,23 @@ test('an MCP tool reads as its tool from its server', () => {
   assert.equal(approvalHeading('corra.files_download', {}), 'Use files download from corra?')
 })
 
-test('a thread started through any harness links to the new thread', () => {
+test('every thread one call started is linked, and one that failed is not', () => {
   const started = (name: string) =>
     ({
       id: 'c',
-      body: { type: 'tool_call', name, input: {}, status: 'completed', output: { text: '{"thread":"t2"}', is_error: false } },
+      body: {
+        type: 'tool_call',
+        name,
+        input: { threads: [{ prompt: 'one' }, { prompt: 'two' }, { prompt: 'three' }] },
+        status: 'completed',
+        output: { text: '{"threads":[{"thread":"t1"},{"error":"no such model"},{"thread":"t3"}],"wake":"all"}', is_error: false },
+      },
     }) as unknown as ItemView
-  assert.equal(startedThread(started('corra.threads_start')), 't2')
-  assert.equal(startedThread(started('corra.threads_list')), undefined)
+  assert.deepEqual(startedThreads(started('corra.threads_start')), [
+    { thread: 't1', asked: 'one' },
+    { thread: 't3', asked: 'three' },
+  ])
+  assert.deepEqual(startedThreads(started('corra.threads_list')), [])
 })
 
 test('an Antigravity subagent reads like a Claude Code background agent', () => {

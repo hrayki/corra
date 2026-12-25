@@ -1,4 +1,5 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, type Signal } from 'solid-js'
+import { createStore, reconcile } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Download from 'lucide-solid/icons/download'
@@ -6,7 +7,7 @@ import FileIcon from 'lucide-solid/icons/file'
 import FolderIcon from 'lucide-solid/icons/folder'
 import Search from 'lucide-solid/icons/search'
 import { call } from '../../lib/transport'
-import { state } from '../../lib/state'
+import { state, turnsDone } from '../../lib/state'
 import { cancelDownload, download, downloadStarting, progressLine, runningIn, startingIn, startingLabel } from '../../lib/download'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
@@ -18,6 +19,18 @@ import { WakeNotice } from './WakeNotice'
 import { errorText } from '../../lib/action'
 import type { DirEntry } from '../../proto/DirEntry'
 import type { FileContent } from '../../proto/FileContent'
+
+const keepRows = <T,>(first: T): Signal<T> => {
+  const [kept, setKept] = createStore({ v: first })
+  return [
+    () => kept.v,
+    (next: unknown) => {
+      const v = typeof next === 'function' ? next(kept.v) : next
+      setKept('v', reconcile(v, { key: 'name' }))
+      return kept.v
+    },
+  ] as Signal<T>
+}
 
 type Opened = { path: string; line?: number; find?: boolean }
 
@@ -76,7 +89,9 @@ export function FilesPanel(props: { thread: string }) {
   const [selected, setSelected] = createSignal<string | null>(null)
   const [reading, setReading] = createSignal(false)
   const [q, setQ] = createSignal('')
+  const [again, setAgain] = createSignal(0)
   const show = (o: Opened) => {
+    setAgain(again() + 1)
     if (o.line !== undefined || (o.path !== shown() && o.path !== open()?.path)) {
       setOpen(o)
       setShown(null)
@@ -113,6 +128,7 @@ export function FilesPanel(props: { thread: string }) {
                   path={o.path}
                   line={o.line}
                   find={o.find}
+                  again={again()}
                   onShown={(path) => {
                     setShown(path)
                     setSelected(path)
@@ -133,13 +149,20 @@ export function FilesPanel(props: { thread: string }) {
 
 async function projectFiles(thread: string): Promise<string[]> {
   const repos = ['.', ...(projectOf(thread)?.repos.map((r) => r.name) ?? [])]
-  const lists = await Promise.all(
-    repos.map((repo) =>
-      call({ op: 'git', thread, repo, args: ['ls-files', '--cached', '--others', '--exclude-standard'] })
-        .then((r) => (r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []).map((f) => (repo === '.' ? f : `${repo}/${f}`)))
-        .catch(() => [] as string[]),
-    ),
+  const listed = await Promise.all(
+    repos.map(async (repo) => {
+      const r = await call({ op: 'git', thread, repo, args: ['ls-files', '--cached', '--others', '--exclude-standard'] }).catch(
+        () => undefined,
+      )
+      if (r?.code !== 0) return undefined
+      return r.stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((f) => (repo === '.' ? f : `${repo}/${f}`))
+    }),
   )
+  const lists = listed.filter((l) => l !== undefined)
+  if (!lists.length) throw new Error('Search needs a git repo. Browse the folders instead.')
   return [...new Set(lists.flat())].sort()
 }
 
@@ -149,7 +172,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
     () => (want() ? props.thread : false),
     (t) => projectFiles(t as string),
   )
-  const results = createMemo(() => rankFiles(files() ?? [], props.q))
+  const results = createMemo(() => rankFiles(files.error ? [] : (files() ?? []), props.q))
   const [active, setActive] = createSignal(0)
   createEffect(on(results, () => setActive(0)))
   const key = (e: KeyboardEvent) => {
@@ -277,13 +300,14 @@ function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
 
 function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
   const [list] = createResource(
-    () => props.path,
-    async (p) => (await call({ op: 'list_dir', thread: props.thread, path: p || '.' })).entries,
+    () => ({ path: props.path, turns: turnsDone(props.thread) }),
+    async (o) => (await call({ op: 'list_dir', thread: props.thread, path: o.path || '.' })).entries.filter((e) => e.name !== '.git'),
+    { storage: keepRows },
   )
   return (
-    <Show when={!list.error} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
-      <Show when={list()} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Loading</p>}>
-        <For each={list()!.filter((e) => e.name !== '.git')} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
+    <Show when={list.latest || !list.error} fallback={<p class="px-3 py-1.5 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
+      <Show when={list.latest} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Loading</p>}>
+        <For each={list.latest} fallback={<p class="px-3 py-1.5 text-[12px] text-faint">Empty folder</p>}>
           {(e) => (
             <Node
               thread={props.thread}
@@ -346,7 +370,7 @@ type Found = FileContent | { matches: string[] }
 
 async function locate(thread: string, path: string): Promise<string[]> {
   if (!filesEndingIn([path], path).length) return []
-  return filesEndingIn(await projectFiles(thread), path)
+  return filesEndingIn(await projectFiles(thread).catch(() => []), path)
 }
 
 function FileView(props: {
@@ -354,14 +378,15 @@ function FileView(props: {
   path: string
   line?: number
   find?: boolean
+  again: number
   onShown: (path: string) => void
   onPick: (path: string) => void
   onBack: () => void
   onReveal: (dir: string) => void
 }) {
   const [file] = createResource(
-    () => props.path,
-    async (p): Promise<Found> => {
+    () => ({ path: props.path, turns: turnsDone(props.thread), again: props.again }),
+    async ({ path: p }): Promise<Found> => {
       const read = async (path: string) => ({ ...(await call({ op: 'read_file', thread: props.thread, path })), path })
       try {
         return await read(p)
@@ -373,21 +398,22 @@ function FileView(props: {
       }
     },
   )
+  const got = () => (file.state === 'ready' || file.state === 'refreshing' ? file.latest : undefined)
   const read = () => {
-    if (file.state !== 'ready') return undefined
-    const f = file()
+    const f = got()
     return f && 'path' in f ? f : undefined
   }
   const matches = () => {
-    if (file.state !== 'ready') return undefined
-    const f = file()
+    const f = got()
     return f && 'matches' in f ? f.matches : undefined
   }
   const path = () => read()?.path ?? props.path
-  createEffect(() => {
-    const f = read()
-    if (f) props.onShown(f.path)
-  })
+  createEffect(
+    on(
+      () => read()?.path,
+      (p) => p && props.onShown(p),
+    ),
+  )
   const mime = () => {
     const ext = path().split('.').pop()?.toLowerCase()
     return ext === 'svg' ? 'image/svg+xml' : `image/${ext === 'jpg' ? 'jpeg' : ext}`

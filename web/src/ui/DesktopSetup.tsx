@@ -4,7 +4,7 @@ import Trash2 from 'lucide-solid/icons/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
 import { connectLocalRunner, enterOfflineMode } from '../lib/connect'
 import { localConnected } from '../lib/state'
-import { Btn, inputClass } from './controls'
+import { Btn, InlineConfirm, inputClass } from './controls'
 import { errorText } from '../lib/action'
 
 function labelForUrl(raw: string): string {
@@ -170,16 +170,13 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
                       </div>
                       <div class="truncate font-mono text-[11.5px] text-mute">{h.url}</div>
                     </button>
-                    <button
-                      data-ui="button"
-                      type="button"
-                      aria-label={`Remove ${h.name}`}
-                      title="Remove hub"
-                      class="flex size-7 shrink-0 items-center justify-center rounded-lg text-faint hover:bg-ink/[0.06] hover:text-bad"
-                      onClick={() => void removeHub(h.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <InlineConfirm
+                      label={`Remove ${h.name}`}
+                      confirmLabel="Remove"
+                      danger
+                      icon={<Trash2 size={14} />}
+                      onConfirm={() => removeHub(h.id)}
+                    />
                   </div>
                 )}
               </For>

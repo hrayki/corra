@@ -19,7 +19,7 @@ const [wanted, setWanted] = createSignal(false)
 const [secretNames, secretsRes] = createRoot(() =>
   createResource(
     () => wanted() && hubConnected(),
-    (up) => (up ? call({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
+    () => call({ op: 'list_secrets' }),
   ),
 )
 
@@ -27,8 +27,12 @@ export const hasSecret = (n: string) => {
   untrack(() => {
     if (!wanted()) setWanted(true)
   })
-  return !!secretNames()?.includes(n)
+  return !!secretNames.latest?.includes(n)
 }
+
+export const secretsKnown = () => secretNames.latest !== undefined || !!secretNames.error
+
+export const CHECKING = { tone: 'off', text: 'Checking…' } as const
 export const refreshKeys = () => {
   void secretsRes.refetch()
   refreshCatalog()
@@ -124,7 +128,10 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
         title={
           <>
             {props.label}
-            <Show when={flash.on()} fallback={<Dot tone={saved() ? 'ok' : 'off'} text={saved() ? 'Saved' : 'Not set'} />}>
+            <Show
+              when={flash.on()}
+              fallback={<Dot {...(secretsKnown() ? { tone: saved() ? 'ok' : 'off', text: saved() ? 'Saved' : 'Not set' } : CHECKING)} />}
+            >
               <FlashNote show />
             </Show>
           </>

@@ -4,7 +4,7 @@ import Copy from 'lucide-solid/icons/copy'
 import HardDrive from 'lucide-solid/icons/server'
 import { hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
-import { useAction } from '../../lib/action'
+import { errorText, useAction } from '../../lib/action'
 import { providerOf } from '../../lib/catalog'
 import { href } from '../../lib/route'
 import { machineLook } from '../../lib/machines'
@@ -111,7 +111,8 @@ function OneServer(props: { server: Server }) {
     if (!next || next === props.server.name) return
     await rename.run(() => call({ op: 'rename_server', server: props.server.id, name: next }))
   }
-  createEffect(() => setName(props.server.name))
+  const saved = createMemo(() => props.server.name)
+  createEffect(() => setName(saved()))
   return (
     <Fold
       icon={<HardDrive size={16} />}
@@ -220,7 +221,7 @@ const planText = (p: ServerPlan) =>
 function Rent(props: { done: () => void }) {
   const has = (key: string) => !!providerOf('server')?.credentials.find((c) => c.name === key)?.set
   const [host, setHost] = createSignal(HOSTS.find((h) => has(h.key)) ?? HOSTS[0])
-  const [offers] = createResource(
+  const [offers, { refetch }] = createResource(
     () => has(host().key) && host().id,
     (from) => call({ op: 'server_offers', from }),
   )
@@ -274,46 +275,53 @@ function Rent(props: { done: () => void }) {
             </span>
           }
         >
-          <select data-ui="input" class={pick} aria-label="Region" disabled={!ready()} onChange={(e) => setRegion(e.currentTarget.value)}>
-            <Show when={ready() && !region()}>
-              <option value="" selected disabled>
-                Region
-              </option>
-            </Show>
-            <For each={ready()?.regions} fallback={<option>Loading…</option>}>
-              {(r) => (
-                <option value={r.id} selected={r.id === region()}>
-                  {r.name}
+          <Show when={offers.error && !offers.loading}>
+            <Btn class="max-md:h-10" onClick={() => void refetch()}>
+              Try again
+            </Btn>
+          </Show>
+          <Show when={!offers.error || offers.loading}>
+            <select data-ui="input" class={pick} aria-label="Region" disabled={!ready()} onChange={(e) => setRegion(e.currentTarget.value)}>
+              <Show when={ready() && !region()}>
+                <option value="" selected disabled>
+                  Region
                 </option>
-              )}
-            </For>
-          </select>
-          <select
-            data-ui="input"
-            class={`${pick} basis-full`}
-            aria-label="Size"
-            disabled={!plans().length}
-            onChange={(e) => setPlan(plans()[e.currentTarget.selectedIndex]?.id ?? '')}
-          >
-            <For each={plans()} fallback={<option>{ready() ? 'Size' : 'Loading…'}</option>}>
-              {(p) => <option selected={p.id === plan()}>{planText(p)}</option>}
-            </For>
-          </select>
-          <input
-            data-ui="input"
-            class={`${pick} flex-1 basis-40`}
-            aria-label="Name"
-            placeholder="Name"
-            maxLength={60}
-            value={name()}
-            onInput={(e) => setName(e.currentTarget.value)}
-          />
-          <Btn kind="primary" class="max-md:h-10" disabled={!chosen() || busy()} onClick={() => void rent()}>
-            {busy() ? 'Renting…' : chosen() ? `Rent for ${money(chosen()!.monthly, chosen()!.currency)} a month` : 'Rent'}
-          </Btn>
+              </Show>
+              <For each={ready()?.regions} fallback={<option>Loading…</option>}>
+                {(r) => (
+                  <option value={r.id} selected={r.id === region()}>
+                    {r.name}
+                  </option>
+                )}
+              </For>
+            </select>
+            <select
+              data-ui="input"
+              class={`${pick} basis-full`}
+              aria-label="Size"
+              disabled={!plans().length}
+              onChange={(e) => setPlan(plans()[e.currentTarget.selectedIndex]?.id ?? '')}
+            >
+              <For each={plans()} fallback={<option>{ready() ? 'Size' : 'Loading…'}</option>}>
+                {(p) => <option selected={p.id === plan()}>{planText(p)}</option>}
+              </For>
+            </select>
+            <input
+              data-ui="input"
+              class={`${pick} flex-1 basis-40`}
+              aria-label="Name"
+              placeholder="Name"
+              maxLength={60}
+              value={name()}
+              onInput={(e) => setName(e.currentTarget.value)}
+            />
+            <Btn kind="primary" class="max-md:h-10" disabled={!chosen() || busy()} onClick={() => void rent()}>
+              {busy() ? 'Renting…' : chosen() ? `Rent for ${money(chosen()!.monthly, chosen()!.currency)} a month` : 'Rent'}
+            </Btn>
+          </Show>
         </Show>
       </div>
-      <Problem text={error() || (offers.error ? String(offers.error.message ?? offers.error) : '')} />
+      <Problem text={error() || (offers.error ? errorText(offers.error) : '')} />
     </div>
   )
 }

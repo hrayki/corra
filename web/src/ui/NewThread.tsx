@@ -13,6 +13,7 @@ import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
 import {
   InputBox,
+  InputError,
   SendButton,
   SettingsPickers,
   UploadBar,
@@ -28,11 +29,11 @@ import {
   type Sent,
 } from './Composer'
 import { UploadCancelled } from '../lib/upload'
-import { AgentIcon, SeatIcon, ProjectIcon, ProviderIcon } from './icons'
+import { ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { FolderPicker } from './FolderPicker'
-import { MAIN, seatIn, seatsOf } from '../lib/accounts'
+import { MAIN } from '../lib/accounts'
 import { IconBtn, quietMenu } from './controls'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { folderBasename, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
@@ -55,6 +56,10 @@ const keep = (sent: Sent, e: unknown) => {
   if (!(e instanceof Withdrawn) || e.edit) giveBack('new', sent)
   if (e instanceof Withdrawn) focusComposer()
 }
+
+const [chosen, setAgentRaw] = createSignal<AgentKind>()
+const [picked, setPicked] = createSignal<AgentSettings>({})
+const [fresh, setFresh] = createSignal(false)
 
 export function NewThread(props: { project?: string }) {
   const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
@@ -135,7 +140,6 @@ export function NewThread(props: { project?: string }) {
     ]
   })
 
-  const [chosen, setAgentRaw] = createSignal<AgentKind>()
   const lastAgent = prefs.lastAgent.get()
   const hubLogins = () => {
     const m = machine()
@@ -156,24 +160,17 @@ export function NewThread(props: { project?: string }) {
     ),
   )
   const offered = () => agents().find((o) => o.harness.kind === agent()) ?? agents()[0]
-  const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {
     const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
     const gone = last.account && !state.accounts.some((a) => a.id === last.account)
     return { ...last, ...(gone ? { account: MAIN } : {}), ...picked() }
   })
-  const seat = () => seatIn(seatsOf(state.harnesses, state.accounts), agent(), settings())
-  const setAgent = (a: AgentKind, account = MAIN) => {
-    setAgentRaw(a)
-    setPicked({ account })
-  }
   const input = useInput(() => 'new')
   const { error, setError } = input
   const [starting, setStarting] = createSignal(false)
   const busy = () => starting() || !!uploading()
-  const [fresh, setFresh] = createSignal(false)
   createEffect(() => {
-    if (!makes()) setFresh(false)
+    if (project() && !makes()) setFresh(false)
   })
 
   const start = async () => {
@@ -253,6 +250,9 @@ export function NewThread(props: { project?: string }) {
         go({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)
+      setAgentRaw(undefined)
+      setPicked({})
+      setFresh(false)
     } catch (e) {
       if (!(e instanceof UploadCancelled || e instanceof Withdrawn)) setError(errorText(e))
     } finally {
@@ -303,6 +303,17 @@ export function NewThread(props: { project?: string }) {
       return machine()
     },
     onChange: (s) => setPicked({ ...picked(), ...s }),
+    onSwitch: (a, s) => {
+      setAgentRaw(a)
+      setPicked(s)
+    },
+    get offers() {
+      return agents().map((o) =>
+        !o.note && o.harness.works_without_login && !hubLogins().includes(o.harness.kind)
+          ? { ...o, note: 'Free models without a login' }
+          : o,
+      )
+    },
   })
   const place = 'inline-flex h-8 shrink-0 items-center gap-1.5 text-[13px] max-md:h-10'
   const chevron = () => <ChevronsUpDown size={13} class="shrink-0 text-faint @max-md:hidden" />
@@ -426,9 +437,7 @@ export function NewThread(props: { project?: string }) {
         </div>
         <div class="shrink-0 px-4 pt-1 pb-3 max-md:pb-1.5 sm:px-6">
           <div class="mx-auto max-w-3xl">
-            <Show when={error()}>
-              <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
-            </Show>
+            <InputError text={error()} onClose={() => setError('')} />
             <Show when={uploadOf(uploading() ?? '')}>
               {(p) => <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />}
             </Show>
@@ -485,43 +494,6 @@ export function NewThread(props: { project?: string }) {
                     {chevron()}
                   </Menu>
                 </Show>
-                <Menu
-                  label="Agent"
-                  side="top"
-                  align="end"
-                  class={`${quietMenu} ml-auto shrink-0`}
-                  items={agents().flatMap((o) => [
-                    {
-                      label: o.harness.name,
-                      icon: <AgentIcon agent={o.harness.kind} size={14} />,
-                      hint: o.harness.vendor,
-                      detail:
-                        o.note ??
-                        (o.harness.works_without_login && !hubLogins().includes(o.harness.kind)
-                          ? 'Free models without a login'
-                          : undefined),
-                      disabled: !o.ready,
-                      checked: agent() === o.harness.kind && seat().account === MAIN,
-                      onSelect: () => setAgent(o.harness.kind),
-                    },
-                    ...state.accounts
-                      .filter((a) => a.agent === o.harness.kind)
-                      .map((a) => ({
-                        label: a.name,
-                        icon: <SeatIcon agent={a.agent} name={a.name} size={14} />,
-                        hint: o.harness.name,
-                        disabled: !o.ready || !a.ready,
-                        checked: seat().account === a.id,
-                        onSelect: () => setAgent(a.agent, a.id),
-                      })),
-                  ])}
-                >
-                  <span classList={{ 'mr-1': !!seat().name }}>
-                    <SeatIcon agent={agent()} name={seat().name} size={14} />
-                  </span>
-                  {seat().name ? seat().label : (offered()?.harness.name ?? agent())}
-                  {chevron()}
-                </Menu>
               </div>
             </div>
             <InputBox

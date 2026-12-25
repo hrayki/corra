@@ -3,6 +3,8 @@ import { call } from '../lib/transport'
 import { hubConnected } from '../lib/state'
 import { Btn } from './controls'
 import { errorText } from '../lib/action'
+import { named } from '../lib/hubversion'
+import { pushToast } from '../lib/toast'
 
 export type Going = { to: string; restarting: boolean }
 
@@ -14,7 +16,14 @@ createRoot(() =>
     on(
       () => hubConnected(),
       (up) => {
-        if (up && going()?.restarting) setGoing(null)
+        const g = going()
+        if (!up || !g?.restarting) return
+        setGoing(null)
+        void call({ op: 'hub_version', check: false })
+          .then((v) => {
+            if (v.version !== g.to) pushToast(`${named(g.to)} didn't start, so the hub went back to ${named(v.version)}.`)
+          })
+          .catch((e) => console.warn("couldn't check the hub's version after its update", e))
       },
       { defer: true },
     ),
@@ -48,7 +57,7 @@ export function SwitchConfirm(props: {
   return (
     <div class={`rounded-xl border border-warn/40 bg-warn/[0.06] px-3.5 py-3 text-[12.5px] ${props.class ?? ''}`}>
       <div class="text-ink">
-        {props.back ? 'Roll the hub back' : 'Update the hub'} to <span class="font-mono font-medium break-all">{props.to}</span>? The hub
+        {props.back ? 'Roll the hub back' : 'Update the hub'} to <span class="font-medium break-all">{named(props.to)}</span>? The hub
         restarts and cancels any open approval cards while apps and machines reconnect.
       </div>
       <div class="mt-2.5 flex gap-2">

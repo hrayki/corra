@@ -131,6 +131,7 @@ pub(super) fn form_fields(params: &Value) -> Option<Vec<(FormField, Question)>> 
                     })
                     .collect(),
                 multi_select: multi,
+                options_only: !props.contains_key(&other),
             };
             (
                 FormField {
@@ -271,6 +272,7 @@ fn question_request(call: &Value, options: &[Value]) -> AgentRequest {
                 })
                 .collect(),
             multi_select: false,
+            options_only: true,
         }],
     }
 }

@@ -148,6 +148,7 @@ fn asks(request: &AgentRequest) -> String {
                 let path = i["file_path"].as_str().unwrap_or_default();
                 format!("Wants to edit {}", path.rsplit('/').next().unwrap_or(path))
             }
+            ("Permissions", _) => "Wants more permissions".into(),
             _ => format!("Wants to use {tool}"),
         },
         AgentRequest::Question { questions } => match questions.first() {
@@ -169,6 +170,19 @@ fn asks(request: &AgentRequest) -> String {
         }
         AgentRequest::HubAction { action, input } if action == ACCESS_REQUEST => {
             format!("Asks for access to {}", crate::access::names_of(input))
+        }
+        AgentRequest::HubAction { action, input } if action == "github.pr.merge" => {
+            let repo = input["repo"].as_str().unwrap_or("a repo");
+            match input["number"].as_u64() {
+                Some(n) => format!("Wants to merge #{n} in {repo}"),
+                None => format!("Wants to merge a pull request in {repo}"),
+            }
+        }
+        AgentRequest::HubAction { action, input } if action == "agent.sign_in" => {
+            format!(
+                "Needs you to sign in to {}",
+                input["agent"].as_str().unwrap_or("its agent")
+            )
         }
         AgentRequest::HubAction { action, .. } => format!("Wants your yes for {action}"),
     }

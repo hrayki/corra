@@ -8,7 +8,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::child::{JsonlChild, with_output};
+use super::child::{EndedTurn, GaveUp, JsonlChild, stopped, with_output};
 use super::session::{Asks, Turns, Work, add_usage};
 use super::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
 
@@ -100,19 +100,11 @@ impl Drop for Watch {
     }
 }
 
-#[derive(Debug)]
-struct EndedTurn(String);
-
-impl std::fmt::Display for EndedTurn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for EndedTurn {}
-
 pub async fn run(mut ctx: SessionCtx, agent: &'static dyn AcpAgent) {
-    let failed = drive(&mut ctx, agent).await.err();
+    let failed = drive(&mut ctx, agent)
+        .await
+        .err()
+        .filter(|e| !e.is::<GaveUp>());
     let shown = failed.as_ref().is_some_and(|e| e.is::<EndedTurn>());
     let error = failed.map(|e| format!("{e:#}"));
     if let Some(e) = error.as_ref().filter(|_| !shown) {
@@ -773,7 +765,7 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
     drop(server);
     match result {
         Ok(()) => Ok(()),
-        Err(e) if e.is::<EndedTurn>() => Err(e),
+        Err(e) if e.is::<EndedTurn>() || e.is::<GaveUp>() => Err(e),
         Err(e) => {
             let tail = acp.tail().await;
             Err(anyhow!(with_output(format!("{e:#}"), &tail)))
@@ -901,7 +893,7 @@ async fn start_failed(
     e: anyhow::Error,
 ) -> Result<()> {
     let reserved = st.reserved.take();
-    if reserved.is_none() && !st.turns.is_open() {
+    if e.is::<GaveUp>() || reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
     let lost = e.is::<SessionLost>();
@@ -970,14 +962,19 @@ async fn step(
 async fn exited(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> anyhow::Error {
     let code = acp.wait_code().await;
     let code = code.map_or_else(|| "killed".into(), |c| c.to_string());
+    tracing::warn!("{} exited ({code})", acp.program);
     drop_held(ctx, st);
-    finish_turn(
-        ctx,
-        st,
-        TurnOutcome::Failed,
-        Some(format!("{} exited ({code})", acp.program)),
+    let open = st.turns.is_open();
+    let text = stopped(
+        st.agent.kind().name(),
+        format!("It ended with {code}.\n{}", acp.tail().await).trim(),
     );
-    anyhow!("{} exited", acp.program)
+    finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
+    if open {
+        EndedTurn(text).into()
+    } else {
+        anyhow!("it exited")
+    }
 }
 
 fn listed(st: &State) -> Listed {
@@ -1327,13 +1324,22 @@ fn prompt_outcome(st: &State) -> (TurnOutcome, Option<String>) {
     }
 }
 
+fn setting_name(config: Option<&str>) -> &'static str {
+    match config {
+        None | Some("mode") => "mode",
+        Some("model") => "model",
+        Some(_) => "effort",
+    }
+}
+
 fn on_option_reply(ctx: &SessionCtx, st: &mut State, what: &Value, msg: &Value) {
     if let Some(e) = msg.get("error") {
         ctx.out.notice(
             NoticeLevel::Warning,
             format!(
-                "{} didn't change {what}: {}",
+                "{} didn't change its {}: {}",
                 st.agent.kind().name(),
+                setting_name(what["config"].as_str()),
                 e["message"].as_str().unwrap_or("")
             ),
         );

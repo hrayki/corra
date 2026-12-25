@@ -178,7 +178,7 @@ impl Hub {
         let label = label.trim();
         let var = var.trim();
         if label.is_empty() {
-            bail!("give the secret a label");
+            bail!("give the env var a label");
         }
         if !valid_var(var) {
             bail!(
@@ -191,18 +191,18 @@ impl Hub {
             .iter()
             .find(|o| Some(o.key.as_str()) != key && o.label.eq_ignore_ascii_case(label))
         {
-            bail!("a secret is already labeled {}", o.label);
+            bail!("an env var is already labeled {}", o.label);
         }
         let key = match key {
             Some(k) => {
                 if !self.env_exists(k).await {
-                    bail!("no such secret");
+                    bail!("no such env var");
                 }
                 k.to_string()
             }
             None => {
                 if value.is_none() {
-                    bail!("give the secret a value");
+                    bail!("give the env var a value");
                 }
                 new_id().to_string()
             }
@@ -256,7 +256,7 @@ impl Hub {
             .await?
             .into_iter()
             .find(|e| e.key == key)
-            .ok_or_else(|| anyhow!("the secret didn't save"))
+            .ok_or_else(|| anyhow!("the env var didn't save"))
     }
 
     pub async fn delete_env(self: &std::sync::Arc<Self>, key: &str) -> Result<()> {
@@ -304,7 +304,7 @@ impl Hub {
                     ([one], _) | ([], [one]) => one.key.clone(),
                     ([], []) => r.to_string(),
                     _ => bail!(
-                        "more than one secret sets {r}; name one by its label: {}",
+                        "more than one saved env var sets {r}; name one by its label: {}",
                         by_var
                             .iter()
                             .map(|e| e.label.as_str())

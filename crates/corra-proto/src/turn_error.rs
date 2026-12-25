@@ -4,6 +4,7 @@ use crate::{AgentKind, Event, HarnessInfo};
 enum Cause {
     SignIn,
     TooLong,
+    NoCredit,
     UsageLimit,
     RateLimited,
     Overloaded,
@@ -24,6 +25,14 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "exceeds the maximum number of tokens allowed",
             "request_too_large",
             "the input or output tokens must be reduced",
+        ],
+    ),
+    (
+        Cause::NoCredit,
+        &[
+            "insufficient_quota",
+            "credit balance is too low",
+            "insufficient balance",
         ],
     ),
     (
@@ -184,10 +193,7 @@ fn lowered(raw: &str) -> String {
 
 pub fn hits_a_limit(raw: &str) -> bool {
     let lower = lowered(raw);
-    matches!(
-        cause(&lower, status(&lower)),
-        Some(Cause::UsageLimit | Cause::RateLimited)
-    )
+    cause(&lower, status(&lower)) == Some(Cause::UsageLimit)
 }
 
 pub fn needs_sign_in(raw: &str) -> bool {
@@ -207,12 +213,16 @@ pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
     Some(match cause(&lower, code)? {
         Cause::SignIn => {
             format!(
-                "{name}'s sign-in has expired or isn't valid. Sign in again in Settings → Accounts."
+                "{name}'s sign-in has expired or isn't valid. {}",
+                harness.sign_in_again
             )
         }
         Cause::TooLong => {
             "The conversation is too long for the model. Compact it or start a new thread.".into()
         }
+        Cause::NoCredit => format!(
+            "The key for {p} has no credit left. Add some there, or use another key in Settings › Accounts."
+        ),
         Cause::UsageLimit => format!("You've hit {name}'s usage limit. Try again once it resets."),
         Cause::RateLimited => format!(
             "{} is getting too many requests from this account{c}. Try again in a minute.",
@@ -246,7 +256,7 @@ mod tests {
     }
 
     const SIGN_IN_CLAUDE: &str =
-        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.";
+        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings › Accounts.";
     const TOO_LONG: &str =
         "The conversation is too long for the model. Compact it or start a new thread.";
 
@@ -369,7 +379,7 @@ mod tests {
                 "exceeded retry limit, last status: 401 Unauthorized",
                 "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again.",
             ],
-            "Codex's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.",
+            "Codex's sign-in has expired or isn't valid. Sign in again in Settings › Accounts.",
         );
         all_say(
             Codex,
@@ -441,7 +451,7 @@ mod tests {
             &[
                 r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#,
             ],
-            "Antigravity's sign-in has expired or isn't valid. Sign in again in Settings → Accounts.",
+            "Antigravity's sign-in has expired or isn't valid. Sign in to it again on this machine, or check its Gemini API key in Settings › Accounts.",
         );
         all_say(
             Opencode,
@@ -454,6 +464,13 @@ mod tests {
                 r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
             ],
             "You've hit OpenCode's usage limit. Try again once it resets.",
+        );
+        all_say(
+            Opencode,
+            &[
+                r#"[API Error: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}]"#,
+            ],
+            "The key for the model's provider has no credit left. Add some there, or use another key in Settings › Accounts.",
         );
         all_say(
             Opencode,
@@ -482,18 +499,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_usage_or_rate_limit_counts_as_a_limit_hit() {
+    fn only_a_used_up_limit_counts_as_a_limit_hit() {
         for raw in [
             "You've hit your limit · resets 1pm (UTC)",
             "Claude AI usage limit reached|1765900800",
-            "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s.",
             r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
-            r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
             r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
         ] {
             assert!(hits_a_limit(raw), "{raw}");
         }
         for raw in [
+            "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s.",
+            r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
             "EDQUOT: disk quota exceeded, write '/home/me/.claude/projects/-home-me-app/1.jsonl'",
             "No space left on device: /home/me/build-429/out.o",
             "GitHub API rate limit exceeded for 203.0.113.7.",

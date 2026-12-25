@@ -118,7 +118,7 @@ impl Auth {
         match self {
             Auth::ChatgptTokens { client } => client.get(AgentKind::Codex, true).await,
             Auth::AccessToken { .. } => Err(
-                "Codex's access token expired, and Corra can't refresh it. Update CODEX_ACCESS_TOKEN in Settings → Accounts."
+                "Codex's access token expired, and Corra can't refresh it. Replace it in Settings › Accounts."
                     .into(),
             ),
             Auth::ApiKey { .. } | Auth::Local => {

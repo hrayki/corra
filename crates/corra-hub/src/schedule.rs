@@ -394,7 +394,8 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
     let over = settings.compact_over;
     let cached: Vec<(ThreadId, String, CacheUse)> = hub.db().read(move |c| {
         c.prepare(
-            "SELECT cache_tokens, cache_at, cache_tried, id, agent FROM threads WHERE cache_tokens IS NOT NULL AND NOT cache_tried AND cache_tokens >= ?1",
+            "SELECT cache_tokens, cache_at, cache_tried, id, agent FROM threads WHERE cache_tokens IS NOT NULL AND NOT cache_tried AND cache_tokens >= ?1
+               AND NOT EXISTS (SELECT 1 FROM unsaid WHERE unsaid.thread = threads.id AND unsaid.agent IS NOT NULL)",
         )?
         .query_map([over as i64], |r| Ok((uuid(r.get(3)?), r.get(4)?, row_cache_use(r)?)))?
         .collect()
@@ -444,7 +445,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             thread,
             NoticeLevel::Info,
             format!(
-                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings → Threads.",
+                "Compacting this idle thread before its prompt cache expires: it holds {}k tokens, over the {}k set in Settings › Threads.",
                 c.tokens / 1000,
                 over / 1000
             ),

@@ -207,6 +207,9 @@ pub enum AppCall {
     },
     SignInAccount {
         account: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+        cancel: bool,
     },
     RemoveAccount {
         account: String,
@@ -1037,6 +1040,9 @@ pub struct SearchHit {
     pub seq: i64,
     pub ts: i64,
     pub who: Speaker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
     pub context: Vec<ContextPart>,
 }
 
@@ -1118,7 +1124,7 @@ pub enum HubToApp {
         choices: Vec<crate::AgentChoices>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        phone: Option<crate::PhoneStatus>,
+        phone: Option<Box<crate::PhoneStatus>>,
     },
     Settings {
         settings: HubSettings,

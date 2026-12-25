@@ -7,6 +7,7 @@ import X from 'lucide-solid/icons/x'
 import { setState, state, synced } from '../lib/state'
 import { putProject } from '../lib/model'
 import { call } from '../lib/transport'
+import type { KindInfo } from '../proto/KindInfo'
 import type { Machine } from '../proto/Machine'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
@@ -207,6 +208,22 @@ type Run = (f: () => Promise<unknown>) => Promise<boolean>
 
 const panel = 'px-4 py-3 sm:pl-[var(--indent,1rem)]'
 
+function MoveAsk(props: { label: string; text: string; waiting: boolean; onMove: () => void; onStay: () => void }) {
+  return (
+    <div class="mt-3 flex flex-col items-start gap-2" role="group" aria-label={props.label}>
+      <p class="text-[12.5px]">{props.text}</p>
+      <span class="inline-flex flex-wrap items-center gap-1">
+        <Btn small kind="danger" class="max-md:h-10" disabled={props.waiting} onClick={() => props.onMove()}>
+          {props.label}
+        </Btn>
+        <Btn small kind="ghost" class="max-md:h-10" onClick={() => props.onStay()}>
+          Stay
+        </Btn>
+      </span>
+    </div>
+  )
+}
+
 function MachineLine(props: {
   p: Project
   machine?: Machine
@@ -227,7 +244,13 @@ function MachineLine(props: {
   const detail = () => {
     if (!makes()) return 'Your computer'
     if (!kind()) return 'Its server was removed'
-    return [kind()?.label, kind()?.limits && sizeLabel(fitSize(kind()!.limits!, props.p.size))].filter(Boolean).join(' · ') || undefined
+    const wanted = kind()?.limits && sizeLabel(fitSize(kind()!.limits!, props.p.size))
+    return [kind()?.label, sizeNow() ?? wanted].filter(Boolean).join(' · ') || undefined
+  }
+  const sizeNow = () => (kind()?.limits && props.machine?.provider === props.p.provider ? sizeLabel(props.machine.size) : undefined)
+  const sizeNext = () => {
+    const wanted = kind()?.limits && sizeLabel(fitSize(kind()!.limits!, props.p.size))
+    return sizeNow() && wanted && wanted !== sizeNow() ? `It has ${sizeNow()} now.` : undefined
   }
   const versions = () => (props.machine ? agentVersions(props.machine, state.harnesses) : [])
   const facts = () => {
@@ -277,19 +300,26 @@ function MachineLine(props: {
     if (old && !paired(old.provider) && key !== old.provider) setMovingTo(places().find((x) => x.key === key))
     else move(key)
   }
-  const leaving = (to: ProjectPlace) => {
+  const [movingKind, setMovingKind] = createSignal<KindInfo>()
+  const pickKind = (name: string) => {
+    if (name === kind()?.name) return setMovingKind(undefined)
+    const to = kinds().find((k) => k.name === name)
+    if (props.machine && to && !provider()?.kinds_share_disk) setMovingKind(to)
+    else void props.update({ kind: name })
+  }
+  const keeps = (label: string) => {
     const old = props.machine
     const open = Object.values(state.threads).filter((t) => t.machine === old?.id && !t.settled_at && !t.hidden_at).length
-    const label = providerLabel(old?.provider)
+    return open === 0
+      ? `, and the ${label} one is deleted now`
+      : `. The ${open === 1 ? 'open thread stays' : `${open} open threads stay`} on the ${label} one, which is deleted once ${open === 1 ? 'it’s' : 'they’re'} settled`
+  }
+  const leaving = (to: ProjectPlace) => {
     const limits = kindOf(to.provider, undefined)?.limits
     const size = limits && parseSize(fitSize(limits, props.p.size_chosen ? props.p.size : undefined))
     const sized = size ? ` with ${cpuLabel(size.cpu)} and ${size.memory_gb} GB` : ''
     const arriving = paired(to.provider) ? `New threads run on ${to.label}` : `New threads start on a new ${to.label} machine${sized}`
-    const rest =
-      open === 0
-        ? `, and the ${label} one is deleted now`
-        : `. The ${open === 1 ? 'open thread stays' : `${open} open threads stay`} on the ${label} one, which is deleted once ${open === 1 ? 'it’s' : 'they’re'} settled`
-    return `${arriving}${rest}. Anything not pushed from it is lost.`
+    return `${arriving}${keeps(providerLabel(props.machine?.provider))}. Anything not pushed from it is lost.`
   }
   return (
     <div>
@@ -317,7 +347,7 @@ function MachineLine(props: {
               onSelectPlace={pick}
               kinds={kinds()}
               selectedKind={kind()}
-              onSelectKind={(k) => void props.update({ kind: k })}
+              onSelectKind={pickKind}
             />
             <Show when={kind()?.limits}>
               {(limits) => (
@@ -331,33 +361,37 @@ function MachineLine(props: {
               )}
             </Show>
           </div>
-          <Show when={movingTo()}>
+          <Show when={movingKind()}>
             {(to) => (
-              <div class="mt-3 flex flex-col items-start gap-2" role="group" aria-label={`Move to ${to().label}`}>
-                <p class="text-[12.5px]">{leaving(to())}</p>
-                <span class="inline-flex flex-wrap items-center gap-1">
-                  <Btn
-                    small
-                    kind="danger"
-                    class="max-md:h-10"
-                    disabled={waiting()}
-                    onClick={() => {
-                      move(to().key)
-                      setMovingTo(undefined)
-                    }}
-                  >
-                    Move to {to().label}
-                  </Btn>
-                  <Btn small kind="ghost" class="max-md:h-10" onClick={() => setMovingTo(undefined)}>
-                    Stay
-                  </Btn>
-                </span>
-              </div>
+              <MoveAsk
+                label={`Move to ${to().label}`}
+                text={`New threads start on a new ${to().label} machine${keeps(kindOf(props.machine?.provider ?? '', props.machine?.kind)?.label ?? 'old')}. Anything not pushed from it is lost.`}
+                waiting={waiting()}
+                onMove={() => {
+                  void props.update({ kind: to().name })
+                  setMovingKind(undefined)
+                }}
+                onStay={() => setMovingKind(undefined)}
+              />
             )}
           </Show>
-          <Show when={!movingTo() && makes() && (provider()?.billed || provider()?.changes)}>
+          <Show when={movingTo()}>
+            {(to) => (
+              <MoveAsk
+                label={`Move to ${to().label}`}
+                text={leaving(to())}
+                waiting={waiting()}
+                onMove={() => {
+                  move(to().key)
+                  setMovingTo(undefined)
+                }}
+                onStay={() => setMovingTo(undefined)}
+              />
+            )}
+          </Show>
+          <Show when={!movingTo() && !movingKind() && makes() && (provider()?.billed || provider()?.changes)}>
             <p class="mt-2 text-[12.5px] text-mute">
-              {provider()?.billed} {provider()?.changes}
+              {sizeNext()} {provider()?.billed} {provider()?.changes}
             </p>
           </Show>
         </div>
@@ -471,7 +505,7 @@ function SetupRun(props: { log?: SetupLog; stage?: string; busy: boolean; onRun:
       detail={standing()}
       action={
         <Btn small kind="ghost" class="max-md:h-10" disabled={props.busy || !!props.stage} onClick={() => void props.onRun()}>
-          Run again
+          {props.log ? 'Run again' : 'Run it'}
         </Btn>
       }
       open={open()}

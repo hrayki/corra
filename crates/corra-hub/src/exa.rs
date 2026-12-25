@@ -444,7 +444,7 @@ impl Exa {
         }
         let key = key.ok_or_else(|| {
             anyhow!(
-                "the hub has no Exa API key yet; add {} in Settings → Accounts",
+                "the hub has no Exa API key yet; add {} in Settings › Accounts",
                 crate::keys::EXA
             )
         })?;

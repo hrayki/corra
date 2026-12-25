@@ -1005,12 +1005,12 @@ async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_
                 outcome: TurnOutcome::Failed,
                 error: Some(error),
                 ..
-            } if error.contains("opencode exited")
+            } if error.starts_with("OpenCode stopped unexpectedly")
         )));
         let Some(AgentOut::Exited { error: Some(error) }) = out.last() else {
             panic!("no exit error: {out:?}")
         };
-        assert!(error.contains("opencode exited"), "{error}");
+        assert!(error.contains("OpenCode stopped unexpectedly"), "{error}");
     }
     task1.await.unwrap();
     task2.await.unwrap();

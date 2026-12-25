@@ -13,7 +13,7 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
-import { harnessOf, liveStatus, loaded, state } from '../lib/state'
+import { harnessOf, liveStatus, loaded, state, threadWord } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
@@ -30,9 +30,8 @@ import { threadActions } from './actions'
 import { ago } from '../lib/format'
 import { go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
-import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
-import { mostUrgent, needsYou, shownStatus, statusTone, statusWord, toneText, type Shown } from '../lib/status'
+import { mostUrgent, needsYou, shownStatus, statusTone, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { byProject } from '../lib/order'
@@ -210,7 +209,7 @@ export function Sidebar() {
       .filter((t) => !t.pinned_at && topLevel(t) && familySettled(t, childrenOf(t)))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
-  const settledShown = () => settledOpen() && settled().length > 0
+  const settledShown = () => (settledOpen() || !!q().trim()) && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
     more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
   const order = createMemo(() =>
@@ -672,7 +671,11 @@ export function Sidebar() {
         <Show when={empty()}>
           <div class="pt-1 pb-4">
             <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
-              {q().trim() ? 'No matching threads.' : 'No active threads yet. Start one and it shows up here.'}
+              {q().trim()
+                ? settled().length
+                  ? 'Only settled threads match.'
+                  : 'No matching threads.'
+                : 'No active threads yet. Start one and it shows up here.'}
             </p>
           </div>
         </Show>
@@ -853,6 +856,7 @@ function BlockHeader(props: {
 
 const FLAG: Partial<Record<Shown, string>> = {
   waiting: 'A thread here needs you',
+  asks: 'A thread here asks for access',
   error: 'A thread here failed',
   done: 'A thread here is done',
 }
@@ -891,8 +895,7 @@ function Row(props: {
 }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active, !!props.t.settled_at)
   const word = () =>
-    statusWord(shown(), {
-      limited: shown() === 'error' && limitedNow(state.usage[props.t.agent]),
+    threadWord(props.t, shown(), {
       waited: shown() === 'background' ? waitingWord(props.t) : undefined,
     })
   const strong = () => shown() === 'waiting' || shown() === 'done'

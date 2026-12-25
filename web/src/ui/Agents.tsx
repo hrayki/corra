@@ -6,17 +6,18 @@ import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import MessagesSquare from 'lucide-solid/icons/messages-square'
 import { call } from '../lib/transport'
-import { liveStatus, state, threadHarness } from '../lib/state'
+import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { setPanel } from '../lib/panel'
 import { ago, duration, tokens } from '../lib/format'
 import { EFFORTS, modelLabel, offered } from '../lib/choices'
-import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, startedThread, type AgentInfo } from '../lib/agents'
+import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, type AgentInfo, type Started } from '../lib/agents'
 import type { ItemView } from '../lib/timeline'
 import { toolSummary } from './tools'
 import { Btn } from './controls'
 import { StatusMark } from './status'
-import { statusWord } from '../lib/status'
 import { href } from '../lib/route'
+import { errorText } from '../lib/action'
+import { pushToast } from '../lib/toast'
 
 export function useLiveClock(active: () => boolean) {
   const [now, setNow] = createSignal(Date.now())
@@ -158,7 +159,9 @@ export function RunningTasks(props: { thread: string; cwd?: string }) {
                 <Btn
                   small
                   kind="ghost"
-                  onClick={() => void call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch(() => {})}
+                  onClick={() =>
+                    void call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch((e) => pushToast(errorText(e)))
+                  }
                 >
                   Stop
                 </Btn>
@@ -226,14 +229,10 @@ function CommandRow(props: { item: ItemView; cwd?: string }) {
   )
 }
 
-export function ThreadRow(props: { item: ItemView }) {
-  const id = () => startedThread(props.item) ?? ''
+export function ThreadRow(props: { started: Started }) {
+  const id = () => props.started.thread
   const t = () => state.threads[id()]
-  const asked = () => {
-    const b = props.item.body as Extract<ItemView['body'], { type: 'tool_call' }>
-    const i = b.input as Record<string, unknown> | null
-    return String(i?.prompt ?? '').split('\n')[0]
-  }
+  const asked = () => props.started.asked?.split('\n')[0]
   return (
     <a
       data-ui="tool-call"
@@ -254,7 +253,7 @@ export function ThreadRow(props: { item: ItemView }) {
             {(th) => (
               <>
                 <StatusMark status={liveStatus(th())} />
-                <span class="num">{statusWord(liveStatus(th())) || `Updated ${ago(th().updated_at)}`}</span>
+                <span class="num">{threadWord(th(), liveStatus(th())) || `Updated ${ago(th().updated_at)}`}</span>
               </>
             )}
           </Show>

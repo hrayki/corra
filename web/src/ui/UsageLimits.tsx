@@ -27,9 +27,10 @@ const BAR_TONE = { bad: 'bg-bad', warn: 'bg-warn', plain: 'bg-ink/60' }
 
 function emptyText(agent: AgentKind): string {
   const harness = state.harnesses.find((h) => h.kind === agent)
-  if (harness?.protocol !== 'codex_app_server') return 'No live limit readings available yet.'
+  if (harness?.protocol !== 'codex_app_server')
+    return `No limits to show yet. ${harness?.name ?? 'It'} reports them on a plan, not with an API key.`
   if (state.chatgpt?.state === 'signed_out' || state.chatgpt?.state === 'ended') {
-    return 'Sign in with ChatGPT in Settings → Accounts to see Codex limits here. An API key doesn’t report them.'
+    return 'Sign in with ChatGPT in Settings › Accounts to see Codex limits here. An API key doesn’t report them.'
   }
   return 'No live limit readings available yet.'
 }

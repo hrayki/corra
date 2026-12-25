@@ -10,7 +10,7 @@ import { Btn, InlineConfirm } from '../controls'
 import { Fold, Row } from '../kit'
 import { Dot } from '../status'
 import { MoreAccounts } from './MoreAccounts'
-import { ExtLink, KeyRow, SignInCode, code, counted, hasSecret, panelText } from './shared'
+import { CHECKING, ExtLink, KeyRow, SignInCode, code, counted, hasSecret, panelText, secretsKnown } from './shared'
 
 type Standing = { tone: Tone; text: string }
 
@@ -53,7 +53,7 @@ function Account(props: {
     <Fold
       icon={<AgentIcon agent={props.agent} size={17} />}
       name={props.name}
-      detail={<Dot tone={props.standing.tone} text={props.standing.text} />}
+      detail={<Dot {...(props.standing.tone === 'off' && !secretsKnown() ? CHECKING : props.standing)} />}
       action={props.action}
       open={open()}
       onToggle={() => setOpen(!open())}

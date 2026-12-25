@@ -4,7 +4,7 @@ import { closeThread, loadEarlier, openThread } from '../lib/feed'
 import { liveStatus, state, synced } from '../lib/state'
 import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
-import { panel, setPanel } from '../lib/panel'
+import { panel, panelForAnotherThread, setPanel } from '../lib/panel'
 import { threadFacts } from '../lib/threadFacts'
 import { isAwake } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
@@ -49,7 +49,10 @@ export function ThreadPane(props: { id: string }) {
   onMount(() => {
     void SidePanel.preload().catch((e) => console.warn('could not load the side panel early', e))
   })
-  onCleanup(() => closeThread(props.id))
+  onCleanup(() => {
+    closeThread(props.id)
+    panelForAnotherThread()
+  })
   const thread = () => state.threads[props.id]
   const view = () => state.views[props.id]
   const facts = threadFacts(props.id)

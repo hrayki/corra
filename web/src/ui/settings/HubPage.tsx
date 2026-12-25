@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createResource, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createResource, createSignal, on, onCleanup } from 'solid-js'
 import Smartphone from 'lucide-solid/icons/smartphone'
 import Tablet from 'lucide-solid/icons/tablet'
 import Laptop from 'lucide-solid/icons/laptop'
@@ -6,7 +6,7 @@ import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
 import Server from 'lucide-solid/icons/server'
 import { renderSVG } from 'uqr'
 import { call } from '../../lib/transport'
-import { hubConnected, localConnected, thisComputer } from '../../lib/state'
+import { hubAround, hubConnected, localConnected, thisComputer } from '../../lib/state'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { openHubSetup } from '../../lib/connect'
 import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
@@ -23,9 +23,12 @@ import { Dot } from '../status'
 import { useAction } from '../../lib/action'
 
 export function HubPage() {
-  const hubUp = () => hubConnected()
+  const hubUp = hubAround
   return (
     <Page title="Hub">
+      <Show when={!hubConnected()}>
+        <p class="text-[13px] text-mute">The hub isn't answering. Corra keeps trying to reach it.</p>
+      </Show>
       <Show when={hubUp() || desktop()}>
         <Updates />
       </Show>
@@ -64,9 +67,17 @@ function DeviceIcon(props: { form: DeviceForm | null }) {
 function Devices() {
   const [code, setCode] = createSignal('')
   const { run, error } = useAction()
-  const [sessions, { refetch }] = createResource(
-    () => hubConnected(),
-    (up) => (up ? call({ op: 'sessions' }) : Promise.resolve([] as SignedIn[])),
+  const [sessions, { refetch }] = createResource(hubConnected, () => call({ op: 'sessions' }))
+  createEffect(() => {
+    if (!code()) return
+    const every = window.setInterval(() => hubConnected() && void refetch(), 5000)
+    onCleanup(() => clearInterval(every))
+  })
+  createEffect(
+    on(
+      () => sessions()?.length,
+      (now, before) => code() && before !== undefined && now !== undefined && now > before && setCode(''),
+    ),
   )
   const list = () => [...(sessions() ?? [])].sort((a, b) => Number(b.current) - Number(a.current))
   const addDevice = () => run(async () => setCode(await newPairingCode()))

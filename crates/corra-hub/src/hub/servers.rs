@@ -495,6 +495,12 @@ impl Hub {
             }
         };
         tracing::info!(server = %id, %rental, "rented a server from {}", host.label());
+        if let Some(hub) = self.me() {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(JOINS_IN_MS as u64 + 1000)).await;
+                hub.refresh_servers().await;
+            });
+        }
         self.db
             .write(move |c| {
                 c.execute(

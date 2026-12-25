@@ -198,6 +198,12 @@ test('moving a project off its cloud machine says what is lost and waits for a y
       await page.getByRole('group', { name: 'Move to Agent37' }).innerText(),
       /with 8 CPUs and 32 GB, and the Modal one is deleted now/,
     )
+
+    await page.goto(`${base}tests/newproject/index.html?projects&project=p3&chosen&again`)
+    await page.getByRole('button', { name: /^Modal/ }).click()
+    await choose(page, 'Kind', 'Container')
+    assert.match(await page.getByRole('group', { name: 'Move to Container' }).innerText(), /is deleted now.*not pushed/s)
+    assert.deepEqual(await updates(), [])
   } finally {
     await context.close()
   }

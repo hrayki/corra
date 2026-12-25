@@ -363,9 +363,13 @@ fn file_view(item: &Value) -> Option<ToolView> {
         .map(|c| format!("Changed {}", c["path"].as_str().unwrap_or("a file")))
         .collect::<Vec<_>>()
         .join("\n");
+    let mut input = json!({ "changes": changes });
+    if let Some(path) = changes[0]["path"].as_str() {
+        input["file_path"] = json!(path);
+    }
     Some(ToolView {
         name: "Edit".into(),
-        input: json!({ "changes": changes }),
+        input,
         output,
         failed: failed_status(status),
         subagent: None,
@@ -429,13 +433,14 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         .map(|l| l.chars().take(80).collect())
         .unwrap_or_else(|| tool.to_string());
     let failed = failed_status(item["status"].as_str().unwrap_or(""));
+    let spawns = tool == "spawnAgent";
     let subagent = Subagent {
         description: description.clone(),
         prompt: prompt.clone(),
-        kind: Some(tool.to_string()),
+        kind: None,
         model: item["model"].as_str().map(String::from),
         effort: item["reasoningEffort"].as_str().map(String::from),
-        background: tool == "spawnAgent" && !failed,
+        background: !failed,
         session: receivers.first().cloned(),
     };
     let states = item["agentsStates"]
@@ -446,7 +451,7 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         .collect::<Vec<_>>()
         .join("\n");
     Some(ToolView {
-        name: if tool == "spawnAgent" {
+        name: if spawns {
             "Agent".into()
         } else {
             tool.to_string()
@@ -459,7 +464,7 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         }),
         output: states,
         failed,
-        subagent: Some(subagent),
+        subagent: spawns.then_some(subagent),
     })
 }
 
@@ -597,11 +602,13 @@ pub fn windows_of(snapshot: &Value, complete: bool) -> Option<AgentUsage> {
             };
             let mins = w["windowDurationMins"].as_u64();
             let name = match mins {
-                Some(m) if m <= 360 => "5-hour".into(),
-                Some(m) if m >= 8_640 => "Weekly".into(),
-                _ => limit_name
-                    .map(|s| format!("{s} · {label}"))
-                    .unwrap_or_else(|| label.into()),
+                Some(m) if m <= 360 => "5-hour",
+                Some(m) if m >= 8_640 => "Weekly",
+                Some(_) | None => label,
+            };
+            let name = match limit_name.filter(|_| limit_id != "codex") {
+                Some(of) => format!("{of} · {name}"),
+                None => name.into(),
             };
             let key = if limit_id == "codex" {
                 format!("codex.{label}")

@@ -34,7 +34,7 @@ pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 const MACHINES_PER_MESSAGE: i64 = 3;
-pub(super) const AGENT_GONE: &str = "The machine restarted; the agent stopped mid-turn.";
+pub(super) const AGENT_GONE: &str = "The agent was cut off mid-turn. Send a message to carry on.";
 
 pub enum Cwd {
     Project,
@@ -1383,13 +1383,6 @@ impl Hub {
         };
         self.touch_machine(machine);
         let input = self.hand_over_copies(machine, thread, input).await?;
-        if let Some(log) = self.take_setup_failure(t.project, machine).await? {
-            self.hub_notice(
-                thread,
-                NoticeLevel::Warning,
-                format!("The machine's setup failed, so it may be missing tools. The end of its log:\n\n```\n{log}\n```"),
-            ).await;
-        }
         let note = self.note(&delivery).await?;
         let input = match self.place_access(thread, machine, note.as_ref()).await? {
             Some(text) => vec![InputPart::Text { text }],
@@ -1660,12 +1653,11 @@ impl Hub {
         {
             self.start_over(thread).await?;
         }
-        self.publish_thread(t.id).await;
-        if self.busy(thread).await {
-            self.tell_fitted(thread, &notices).await;
-        } else {
-            self.say_with_next(thread, notices).await?;
+        if settings.account.is_some() {
+            crate::schedule::cancel_continue(self, thread).await;
         }
+        self.publish_thread(t.id).await;
+        self.say_with_next(thread, notices).await?;
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
         {
@@ -2101,6 +2093,7 @@ impl Hub {
         drop(guard);
         self.rewound_access(thread).await?;
         self.publish_thread(thread).await;
+        self.forget_context(thread).await;
         self.publish(Outbound::All(HubToApp::Reset { thread }));
         Ok(())
     }

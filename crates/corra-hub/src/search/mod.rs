@@ -375,16 +375,24 @@ struct Read {
     hit: SearchHit,
 }
 
+fn agent_since(c: &Connection, thread: ThreadId) -> rusqlite::Result<i64> {
+    c.query_row(
+        "SELECT COALESCE((SELECT since FROM agent_epochs WHERE thread = ?1), 0)",
+        [thread.to_string()],
+        |r| r.get(0),
+    )
+}
+
 fn read(
     c: &Connection,
-    thread: ThreadId,
+    thread: &Thread,
     id: i64,
     asked: &[Asked],
     worth: &[Worth],
     ask: &Ask,
 ) -> rusqlite::Result<Option<Read>> {
     let place = Place::of(id);
-    let Some(stored) = event_at(c, thread, place.seq)? else {
+    let Some(stored) = event_at(c, thread.id, place.seq)? else {
         return Ok(None);
     };
     let Some((_, text)) = said(&stored.event) else {
@@ -400,6 +408,7 @@ fn read(
             seq: place.seq,
             ts: stored.ts,
             who: place.who,
+            agent: (place.seq > agent_since(c, thread.id)?).then_some(thread.agent),
             context: rank::context(&text, &judged, ask.room),
         },
     }))
@@ -414,7 +423,7 @@ fn open(
 ) -> rusqlite::Result<Option<(f32, FoundThread)>> {
     let mut reads: Vec<Read> = vec![];
     for (_, id) in &one.ids {
-        let Some(new) = read(c, one.shelf.thread.id, *id, asked, worth, ask)? else {
+        let Some(new) = read(c, one.shelf.thread, *id, asked, worth, ask)? else {
             continue;
         };
         match reads

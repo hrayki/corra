@@ -3,18 +3,18 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import Cloud from 'lucide-solid/icons/cloud'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import type { Thread } from '../../proto/Thread'
-import { harnessOf, liveStatus, state } from '../../lib/state'
+import { harnessOf, liveStatus, state, threadWord } from '../../lib/state'
 import { unread } from '../../lib/seen'
-import { shownStatus, statusTone, statusWord, type Shown } from '../../lib/status'
+import { shownStatus, statusTone, type Shown } from '../../lib/status'
 import { nestedTally } from '../../lib/nested'
-import { EFFORTS } from '../../lib/choices'
+import { EFFORTS, modelLabel, offered } from '../../lib/choices'
 import { AgentIcon } from '../icons'
 import { StatusMark } from '../status'
 import { VirtualList } from '../VirtualList'
 import { href } from '../../lib/route'
 
 const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false, !!t.settled_at)
-const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord(s))
+const wordOf = (t: Thread, s: Shown) => (s === 'idle' && !t.settled_at ? 'Finished' : threadWord(t, s, { settled: !!t.settled_at }))
 
 export function StartedPanel(props: { parent: string; threads: Thread[] }) {
   const byId = createMemo(() => new Map(props.threads.map((t) => [t.id, t])))
@@ -44,7 +44,13 @@ function StartedRow(props: { id: string; parent: string; byId: Accessor<Map<stri
   const shown = () => shownOf(t())
   const harness = () => {
     const effort = t().settings.effort
-    return [harnessOf(t().agent).name, t().settings.model, effort && EFFORTS[effort]].filter(Boolean).join(' · ')
+    return [
+      harnessOf(t().agent).name,
+      modelLabel(t().settings.model, offered(state.choices, t().agent, machine()).models),
+      effort && EFFORTS[effort],
+    ]
+      .filter(Boolean)
+      .join(' · ')
   }
   const machine = () => (t().machine ? state.machines[t().machine!] : undefined)
   const shares = () => t().cwd === state.threads[props.parent]?.cwd && t().machine === state.threads[props.parent]?.machine
@@ -59,7 +65,7 @@ function StartedRow(props: { id: string; parent: string; byId: Accessor<Map<stri
         <span class="min-w-0 truncate text-[13.5px] font-medium text-ink">{t().title}</span>
         <span class="ml-auto inline-flex shrink-0 items-center gap-1 text-[12px]">
           <StatusMark status={shown()} class="-mx-[2px]" />
-          <span class={`font-medium ${statusTone[shown()] || 'text-mute'}`}>{wordOf(shown())}</span>
+          <span class={`font-medium ${statusTone[shown()] || 'text-mute'}`}>{wordOf(t(), shown())}</span>
         </span>
       </span>
       <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-mute">

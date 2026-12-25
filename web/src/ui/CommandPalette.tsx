@@ -8,11 +8,11 @@ import Folder from 'lucide-solid/icons/folder'
 import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
 import Trash from 'lucide-solid/icons/trash'
-import { liveStatus, state, threadHarness } from '../lib/state'
+import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
 import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
-import { shownStatus, statusWord, type Shown } from '../lib/status'
+import { shownStatus, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, putOn, setChoice, takeOffTheme, theme, themes, type ThemeChoice } from '../lib/theme'
@@ -43,7 +43,8 @@ const optionId = (id: string) => `palette-${id}`
 
 const speaker = (thread: Thread, hit: SearchHit) => {
   if (hit.who === 'user') return 'You'
-  return hit.who === 'thread' ? 'Another thread' : threadHarness(thread.id).name
+  if (hit.who === 'thread') return 'Another thread'
+  return hit.agent ? threadHarness(thread.id).name : 'Agent'
 }
 
 export function CommandPalette() {
@@ -189,7 +190,7 @@ export function CommandPalette() {
       const proj = state.projects[t.project]?.name ?? ''
       if (!matches(t.title, proj, t.agent)) continue
       const shown = shownStatus(liveStatus(t), unread(t), t.id === cur, !!t.settled_at)
-      const word = statusWord(shown)
+      const word = threadWord(t, shown)
       out.push({
         id: `t:${t.id}`,
         section: 'Threads',

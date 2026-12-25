@@ -26,6 +26,7 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>):
   connected: true,
   billed: '',
   changes: '',
+  kinds_share_disk: false,
 })
 
 const machine = (m: Partial<Machine> & Pick<Machine, 'id' | 'name' | 'provider' | 'status'>): Machine => ({

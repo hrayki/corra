@@ -15,7 +15,7 @@ import X from 'lucide-solid/icons/x'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
 import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
-import { state, threadCaps, threadHarness } from '../lib/state'
+import { ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import {
@@ -39,7 +39,7 @@ import { Btn } from './controls'
 import { Thumbs } from './pictures'
 import { ToolDetail, toolSummary } from './tools'
 import { AgentRow, ThreadRow } from './Agents'
-import { isAgentCall, runningHere, startedThread } from '../lib/agents'
+import { isAgentCall, runningHere, startedThreads } from '../lib/agents'
 import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { DownloadCard } from './DownloadCard'
@@ -264,7 +264,7 @@ const liftedIn = (es: Entry[], live: boolean) =>
   es.filter(
     (e) =>
       e.type === 'item' &&
-      (e.item.body.type === 'download' || e.item.body.type === 'shown' || !!startedThread(e.item) || (live && runningHere(e.item))),
+      (e.item.body.type === 'download' || e.item.body.type === 'shown' || !!startedThreads(e.item).length || (live && runningHere(e.item))),
   )
 
 function FoldCore(props: { thread: string; label: JSX.Element; entries: () => Entry[]; live: boolean; render: (e: Entry) => JSX.Element }) {
@@ -560,6 +560,9 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   const [whole, setWhole] = createSignal(false)
   const [confirmRewind, setConfirmRewind] = createSignal(false)
   const latest = () => state.views[props.thread]?.turns.at(-1)?.id === props.turn.id
+  const ours = () => ranByThisAgent(props.thread, props.turn.seq)
+  const forkable = () =>
+    ours() && !!state.threads[props.thread]?.session_id && canFork(threadCaps(props.thread), latest(), !!props.turn.anchored)
   const [rewinding, setRewinding] = createSignal(false)
   const long = () => {
     const t = text()?.text ?? ''
@@ -570,8 +573,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
     setRewinding(true)
     try {
       await call({ op: 'rewind_thread', thread: props.thread, turn: props.turn.id })
-      const t = text()?.text ?? ''
-      if (t) restoreDraft(props.thread, [[{ type: 'text', text: t }]], true)
+      restoreDraft(props.thread, [props.turn.input])
       setConfirmRewind(false)
     } catch (e) {
       pushToast(errorText(e))
@@ -637,7 +639,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
           >
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
-              <Show when={!props.readonly && canFork(threadCaps(props.thread), latest(), !!props.turn.anchored)}>
+              <Show when={!props.readonly && forkable()}>
                 <button
                   data-ui="button"
                   type="button"
@@ -650,7 +652,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   Fork
                 </button>
               </Show>
-              <Show when={!props.readonly && threadCaps(props.thread).supports_rewind}>
+              <Show when={!props.readonly && ours() && threadCaps(props.thread).supports_rewind}>
                 <button
                   data-ui="button"
                   type="button"
@@ -769,8 +771,10 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       <Match when={b().type === 'reasoning'}>
         <Reasoning item={props.item} />
       </Match>
-      <Match when={b().type === 'tool_call' && startedThread(props.item)}>
-        <ThreadRow item={props.item} />
+      <Match when={startedThreads(props.item).length}>
+        <div class="space-y-2.5">
+          <For each={startedThreads(props.item)}>{(s) => <ThreadRow started={s} />}</For>
+        </div>
       </Match>
       <Match when={b().type === 'tool_call' && isAgentCall(props.item)}>
         <AgentRow thread={props.thread} item={props.item} kids={props.kids} cwd={props.cwd} />

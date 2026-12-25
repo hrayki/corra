@@ -726,13 +726,24 @@ impl Providers {
             .collect()
     }
 
+    pub fn credential_label(&self, name: &str) -> Option<String> {
+        self.by_name.read().unwrap().values().find_map(|p| {
+            let d = p.describe();
+            let c = d.credentials.iter().find(|c| c.name == name)?;
+            Some(match c.label.contains(d.label) {
+                true => c.label.to_string(),
+                false => format!("{} {}", d.label, c.label),
+            })
+        })
+    }
+
     pub fn check_credential(&self, name: &str, value: &str) -> Result<()> {
         for p in self.by_name.read().unwrap().values() {
             for c in p.describe().credentials {
                 if c.name == name
                     && let Some(check) = c.check
                 {
-                    check(value.trim()).map_err(|e| anyhow!("{name}: {e}"))?;
+                    check(value.trim()).map_err(|e| anyhow!("That doesn't look right: {e}"))?;
                 }
             }
         }
@@ -809,6 +820,7 @@ impl Providers {
                         keys_url: d.keys_url.map(String::from),
                         billed: p.billed(),
                         changes,
+                        kinds_share_disk: p.kinds_share_disk(),
                     }
                 })
             })
@@ -982,8 +994,12 @@ impl Providers {
         p: Option<&Project>,
         woke: bool,
         what: &str,
-        label: &str,
+        provider: &dyn Provider,
     ) {
+        let label = match provider.name() {
+            SERVER_PROVIDER => "your server's",
+            _ => provider.describe().label,
+        };
         if let Some(p) = p {
             hub.set_project_stage(
                 p.id,
@@ -1143,7 +1159,7 @@ impl Providers {
         woke: bool,
     ) -> Result<()> {
         if let Some(p) = p {
-            hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
+            hub.set_project_stage(p.id, Some("Connecting to the machine…".into()))
                 .await;
         }
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, r).await {
@@ -1180,7 +1196,7 @@ impl Providers {
         self.starting.lock().unwrap().insert(m.id);
         let _starting = Starting(self.starting.clone(), m.id);
         let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
-        Self::announce_start(hub, p, woke, what, provider.describe().label).await;
+        Self::announce_start(hub, p, woke, what, provider.as_ref()).await;
         self.clear_cut_short(hub, provider.as_ref(), m, woke)
             .await?;
         hub.db().set_machine_starting(m.id, now_ms()).await?;

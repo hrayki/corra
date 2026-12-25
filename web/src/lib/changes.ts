@@ -1,4 +1,4 @@
-import { createStore } from 'solid-js/store'
+import { createStore, reconcile } from 'solid-js/store'
 import { call } from './transport'
 import { errorText } from './action'
 import type { BranchPr } from '../proto/BranchPr'
@@ -46,7 +46,7 @@ export async function refreshChanges(thread: string) {
   try {
     const repos = await call({ op: 'changes', thread })
     const v: Changes = { repos, at: Date.now() }
-    setChanges(thread, v)
+    setChanges(thread, reconcile(v, { key: 'path', merge: true }))
     const b = repos.find((r) => r.branch)
     if (b?.branch) {
       void refreshPr(thread, b.repo === '.' ? undefined : b.repo, b.branch)

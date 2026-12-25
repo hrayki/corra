@@ -7,15 +7,7 @@ import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
 import type { GithubRepo } from '../proto/GithubRepo'
 
-let cached: Promise<GithubRepo[]> | null = null
-
-export function listRepos(): Promise<GithubRepo[]> {
-  cached ??= call({ op: 'list_repos' }).catch((e) => {
-    cached = null
-    throw e
-  })
-  return cached
-}
+const [repos, setRepos] = createSignal<GithubRepo[] | null>(null)
 
 export function RepoPicker(props: {
   value?: string
@@ -26,12 +18,11 @@ export function RepoPicker(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal('')
-  const [repos, setRepos] = createSignal<GithubRepo[] | null>(null)
   const [error, setError] = createSignal('')
   let box!: HTMLDivElement
   const load = () => {
     setError('')
-    listRepos().then(setRepos, (e) => setError(errorText(e)))
+    call({ op: 'list_repos' }).then(setRepos, (e) => setError(errorText(e)))
   }
   const typed = () => {
     const t = q()
@@ -66,7 +57,7 @@ export function RepoPicker(props: {
         aria-expanded={open()}
         onClick={() => {
           setOpen(!open())
-          if (!repos()) load()
+          if (open()) load()
         }}
       >
         <span class="min-w-0 flex-1 truncate" classList={{ 'text-faint': !props.value, 'font-mono text-[12.5px]': !!props.value }}>
@@ -91,9 +82,8 @@ export function RepoPicker(props: {
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setOpen(false)
                 if (e.key === 'Enter') {
-                  const first = shown()[0]?.full_name
+                  const first = typed() || shown()[0]?.full_name
                   if (first) pick(first)
-                  else if (typed()) pick(typed())
                 }
               }}
             />
@@ -126,7 +116,7 @@ export function RepoPicker(props: {
                   </button>
                 )}
               </For>
-              <Show when={!shown().length && typed()}>
+              <Show when={typed() && !shown().some((r) => r.full_name.toLowerCase() === typed().toLowerCase())}>
                 <button
                   data-ui="button"
                   type="button"

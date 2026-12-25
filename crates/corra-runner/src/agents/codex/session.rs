@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::super::child::with_output;
+use super::super::child::{EndedTurn, stopped, with_output};
 use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
@@ -15,17 +15,6 @@ use super::{
 };
 
 const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-#[derive(Debug)]
-struct EndedTurn(String);
-
-impl std::fmt::Display for EndedTurn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for EndedTurn {}
 
 enum RpcKind {
     TurnStart,
@@ -369,8 +358,14 @@ async fn step(
 fn exited(ctx: &SessionCtx, st: &mut State, driver: &mut Driver) -> anyhow::Error {
     give_back_all(ctx, st, driver);
     driver.kids.clear(ctx);
-    finish_turn(ctx, st, TurnOutcome::Failed, Some("Codex exited".into()));
-    anyhow!("Codex exited")
+    let open = st.turns.is_open();
+    let text = stopped("Codex", "");
+    finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
+    if open {
+        EndedTurn(text).into()
+    } else {
+        anyhow!("it exited")
+    }
 }
 
 fn give_back(ctx: &SessionCtx, st: &State, msg: Msg) {
@@ -1477,9 +1472,13 @@ async fn on_file_approval(
         .is_none()
         .then(|| params["itemId"].as_str().and_then(|i| st.tools.get(i)))
         .flatten();
-    let input = tracked
-        .map(|t| t.input.clone())
-        .unwrap_or_else(|| json!({ "grantRoot": params["grantRoot"] }));
+    let input =
+        tracked
+            .map(|t| t.input.clone())
+            .unwrap_or_else(|| match params["grantRoot"].as_str() {
+                Some(root) => json!({ "file_path": root }),
+                None => json!({}),
+            });
     let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     st.asks.ask(
@@ -1571,6 +1570,7 @@ fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, param
                 })
                 .collect(),
             multi_select: false,
+            options_only: false,
         })
         .collect();
     if questions.is_empty() {

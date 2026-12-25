@@ -146,6 +146,8 @@ function agentStanding(behind: AgentChange[]): { tone: Tone; text: string } {
   if (updating) return { tone: 'accent', text: `Updating on ${on(updating)}…` }
   if (count('waiting')) return { tone: 'accent', text: `Waiting to update on ${on(count('waiting'))}` }
   if (count('ready')) return { tone: 'accent', text: `Behind on ${on(count('ready'))}` }
+  const offline = behind.filter((c) => c.state === 'away' && !c.alone).length
+  if (offline) return { tone: 'off', text: `Behind on ${offline === 1 ? '1 offline computer' : `${offline} offline computers`}` }
   const asleep = behind.filter((c) => c.state === 'away' && c.alone).length
   if (asleep) return { tone: 'off', text: `${on(asleep)} ${asleep === 1 ? 'gets it when it wakes' : 'get it when they wake'}` }
   return { tone: 'ok', text: 'Up to date' }

@@ -143,7 +143,7 @@ export function appStanding(u: UpdateState | null): Standing {
     case 'restarting':
       return { tone: 'accent', text: 'Restarting Corra…' }
     case 'error':
-      return { tone: 'bad', text: "Couldn't check for updates" }
+      return { tone: 'bad', text: u.availableVersion ? "Couldn't get the update" : "Couldn't check for updates" }
     case 'up_to_date':
       return { tone: 'ok', text: 'Up to date' }
     default:

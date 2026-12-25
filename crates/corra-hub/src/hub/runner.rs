@@ -925,6 +925,10 @@ impl Hub {
     pub(super) async fn forget_live(&self, thread: ThreadId) {
         self.set_background(thread, Some(0), Some(0)).await;
         self.live_status.lock().unwrap().remove(&thread);
+        self.left_context
+            .lock()
+            .unwrap()
+            .retain(|(t, _), _| *t != thread);
         self.status_paces.lock().unwrap().remove(&thread);
         self.status_locks.lock().unwrap().remove(&thread);
     }

@@ -706,8 +706,7 @@ async fn a_runner_back_without_a_running_turn_still_says_it_stopped() {
     for t in [running, sent_to] {
         let seen = notices(&hub, t).await;
         assert!(
-            seen.iter()
-                .any(|n| n.contains("the agent stopped mid-turn")),
+            seen.iter().any(|n| n.contains("cut off mid-turn")),
             "{seen:?}"
         );
         assert_eq!(hub.db().open_turn(t).await.unwrap(), None);

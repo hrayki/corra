@@ -93,6 +93,7 @@ pub async fn status(hub: &Hub) -> PhoneStatus {
         holder,
         provider: PROVIDER.into(),
         sizes: corra_proto::app::phone_sizes(),
+        error: hub.phone_error.lock().unwrap().clone(),
     }
 }
 
@@ -479,13 +480,21 @@ async fn open_panel(hub: &HubRef, viewer: Option<u64>) -> PhoneStatus {
         });
     } else {
         let generation = hub.phone_generation();
+        hub.phone_error.lock().unwrap().take();
         tokio::spawn(async move {
             if let Err(e) = up_at(&hub, generation).await {
                 tracing::warn!("the phone didn't wake for its panel: {e:#}");
+                if still_starting(&hub, generation).is_ok() {
+                    *hub.phone_error.lock().unwrap() = Some(format!("{e:#}"));
+                    publish_status(&hub).await;
+                }
             }
         });
     }
-    current
+    PhoneStatus {
+        error: None,
+        ..current
+    }
 }
 
 async fn stop_panel(hub: &HubRef) {

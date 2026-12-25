@@ -3,10 +3,8 @@ import { paired } from './catalog'
 import { tokens } from './format'
 import { machineLook, machineState, threadMachine } from './machines'
 import { waitingWord } from './now'
-import { liveStatus, state } from './state'
-import { statusWord } from './status'
+import { liveStatus, state, threadWord } from './state'
 import { isCompactCommand } from './timeline'
-import { limitedNow } from './usage'
 
 export type CheckTone = 'ok' | 'bad' | 'warn' | 'mute'
 
@@ -30,8 +28,7 @@ export function threadFacts(id: string) {
   const word = () => {
     const t = thread()
     if (!t) return ''
-    const w = statusWord(liveStatus(t), {
-      limited: limitedNow(state.usage[t.agent]),
+    const w = threadWord(t, liveStatus(t), {
       compacting: compacting(),
       waited: liveStatus(t) === 'background' ? waitingWord(t) : undefined,
     })

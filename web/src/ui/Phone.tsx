@@ -407,10 +407,13 @@ export function PhonePanel() {
           text="Turn the Android phone on in Settings, under Machines. One phone is shared by every thread on the hub."
         />
       </Match>
-      <Match when={status() === 'failed'}>
+      <Match when={status() === 'failed' || (state.phone?.error && status() !== 'connected')}>
         <Notice
           title="The phone didn't start"
-          text={`Check that ${providerLabel(state.phone?.provider)} is connected in Settings, under Accounts, then try again.`}
+          text={
+            state.phone?.error ||
+            `Check that ${providerLabel(state.phone?.provider)} is connected in Settings, under Accounts, then try again.`
+          }
         >
           <Btn
             kind="primary"
@@ -490,13 +493,13 @@ export function PhonePanel() {
             </Show>
           </div>
           <div class="flex shrink-0 items-center justify-center gap-1 border-t border-line px-2 py-1.5">
-            <IconBtn label="Back" onClick={() => press('back')}>
+            <IconBtn label="Back" disabled={heldByThread()} onClick={() => press('back')}>
               <ChevronLeft size={17} />
             </IconBtn>
-            <IconBtn label="Home" onClick={() => press('home')}>
+            <IconBtn label="Home" disabled={heldByThread()} onClick={() => press('home')}>
               <Circle size={13} />
             </IconBtn>
-            <IconBtn label="Recent apps" onClick={() => press('recents')}>
+            <IconBtn label="Recent apps" disabled={heldByThread()} onClick={() => press('recents')}>
               <Square size={12} />
             </IconBtn>
           </div>

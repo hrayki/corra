@@ -156,10 +156,9 @@ export function SizePicker(props: SizeProps) {
               onBlur={(e) => {
                 const n = e.currentTarget.valueAsNumber
                 const fitted = fitDisk(props.limits, current(), Number.isFinite(n) ? n : undefined)
-                if (fitted !== undefined) {
-                  e.currentTarget.value = String(fitted)
-                  if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
-                }
+                if (fitted === undefined || n === disk()) return
+                e.currentTarget.value = String(fitted)
+                if (fitted !== props.diskGb) props.onDiskChange?.(fitted)
               }}
             />
             <span>GB</span>

@@ -15,7 +15,7 @@ import { Menu } from '../menus'
 import { Dot } from '../status'
 import { AgentAccounts } from './AgentAccounts'
 import { EnvVars } from './EnvVars'
-import { ExtLink, KeyRow, SignInCode, counted, hasSecret, panelText, refreshKeys } from './shared'
+import { CHECKING, ExtLink, KeyRow, SignInCode, counted, hasSecret, panelText, refreshKeys, secretsKnown } from './shared'
 
 export function AccountsPage() {
   return (
@@ -122,7 +122,9 @@ function GitHub() {
   )
 }
 
-const keyState = (saved: boolean) => <Dot tone={saved ? 'ok' : 'off'} text={saved ? 'Key saved' : 'Not set'} />
+const keyState = (saved: boolean) => (
+  <Dot {...(secretsKnown() || saved ? { tone: saved ? 'ok' : 'off', text: saved ? 'Key saved' : 'Not set' } : CHECKING)} />
+)
 
 function Exa() {
   const [open, setOpen] = createSignal(false)
@@ -238,8 +240,12 @@ function Provider(props: { p: ProviderInfo; adding: boolean; onRemove: () => voi
           )}
         </Show>
       </p>
-      <For each={props.p.credentials}>
-        {(c) => <KeyRow name={c.name} label={c.label} hint={c.hint} adding={props.adding && !c.optional} />}
+      <For each={props.p.credentials.map((c) => c.name)}>
+        {(name) => (
+          <Show when={props.p.credentials.find((c) => c.name === name)}>
+            {(c) => <KeyRow name={name} label={c().label} hint={c().hint} adding={props.adding && !c().optional} />}
+          </Show>
+        )}
       </For>
       <Show when={keys().length}>
         <Row indent title={`Remove ${props.p.label}`} detail={error() || undefined}>

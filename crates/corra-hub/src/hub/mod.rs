@@ -143,6 +143,7 @@ pub struct Hub {
     requests: requests::Requests,
     quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
+    left_context: Mutex<HashMap<(ThreadId, AgentKind), Value>>,
     compacting: Mutex<HashSet<ThreadId>>,
     runner_up: tokio::sync::Notify,
     activity: Mutex<HashMap<MachineId, i64>>,
@@ -152,6 +153,7 @@ pub struct Hub {
     phone_generation: watch::Sender<u64>,
     asked_choices: Mutex<HashMap<String, Instant>>,
     phone_panels: Mutex<PhonePanels>,
+    pub(crate) phone_error: Mutex<Option<String>>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     updates: updates::Updates,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -357,6 +359,7 @@ impl Hub {
             requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),
+            left_context: Mutex::new(HashMap::new()),
             compacting: Mutex::new(HashSet::new()),
             runner_up: tokio::sync::Notify::new(),
             activity: Mutex::new(HashMap::new()),
@@ -366,6 +369,7 @@ impl Hub {
             phone_generation: watch::channel(0).0,
             asked_choices: Mutex::default(),
             phone_panels: Mutex::new(PhonePanels::default()),
+            phone_error: Mutex::new(None),
             watching: Mutex::new(HashMap::new()),
             updates: updates::Updates::default(),
             next_id: AtomicU64::new(1),
@@ -1020,7 +1024,7 @@ impl Hub {
             accounts: self.accounts().await,
             servers: self.servers().await,
             choices: self.agent_choices().await,
-            phone: Some(crate::phone::status(self).await),
+            phone: Some(Box::new(crate::phone::status(self).await)),
         };
         Ok((snap, sent))
     }
@@ -1361,6 +1365,36 @@ impl Hub {
         }
     }
 
+    fn take_context(&self, thread: ThreadId) -> Option<Value> {
+        self.context_seen.lock().unwrap().remove(&thread);
+        self.live_status
+            .lock()
+            .unwrap()
+            .get_mut(&thread)
+            .and_then(|s| s.remove("context"))
+    }
+
+    pub(super) async fn forget_context(&self, thread: ThreadId) {
+        self.take_context(thread);
+        self.publish_live_status(thread).await;
+    }
+
+    pub(super) async fn swap_context(&self, thread: ThreadId, from: AgentKind, to: AgentKind) {
+        let left = self.take_context(thread);
+        let back = {
+            let mut all = self.left_context.lock().unwrap();
+            if let Some(left) = left {
+                all.insert((thread, from), left);
+            }
+            all.remove(&(thread, to))
+        };
+        if let Some(back) = back {
+            self.keep_live_status(thread, serde_json::json!({ "context": back }))
+                .await;
+        }
+        self.publish_live_status(thread).await;
+    }
+
     pub(super) async fn publish_live_status(&self, thread: ThreadId) {
         let _in_order = moving::lock_of(&self.status_locks, thread).await;
         let status = self.live_status(thread).await.unwrap_or_default();
@@ -1383,6 +1417,8 @@ impl Hub {
             vec![]
         });
         status.insert("access".into(), serde_json::json!(access));
+        let since = self.epoch(thread).await.map_or(0, |e| e.since);
+        status.insert("agent_since".into(), since.into());
         let continues = crate::schedule::planned_continue(self, thread).await;
         status.insert(
             "continue_at".into(),

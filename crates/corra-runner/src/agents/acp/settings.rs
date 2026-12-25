@@ -48,7 +48,11 @@ pub(super) async fn set_option_wait(
             } else {
                 ctx.out.event(Event::Notice {
                     level: NoticeLevel::Warning,
-                    text: format!("{} didn't change {config}: {m}", st.agent.kind().name()),
+                    text: format!(
+                        "{} didn't change its {}: {m}",
+                        st.agent.kind().name(),
+                        super::setting_name(Some(config))
+                    ),
                 });
             }
             Ok(false)

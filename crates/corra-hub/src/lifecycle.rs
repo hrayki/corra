@@ -343,7 +343,11 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");
-                    if let Err(e) = rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."), false).await {
+                    if let Err(e) = rest(hub, &m, waiting.then_some(if now - last > limit {
+                        "A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."
+                    } else {
+                        "This machine is near its provider's time limit, so Corra put it to sleep before you answered. Send a message to wake it."
+                    }), false).await {
                         tracing::warn!("couldn't put {} to sleep: {e:#}", m.name);
                     }
                 }

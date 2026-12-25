@@ -65,7 +65,7 @@ fn stand_in(child: &str) -> Subagent {
     Subagent {
         description: "Subagent".into(),
         prompt: String::new(),
-        kind: Some("spawnAgent".into()),
+        kind: None,
         model: None,
         effort: None,
         background: true,

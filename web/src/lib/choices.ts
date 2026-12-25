@@ -50,6 +50,14 @@ function closestMode(offered: Choice[], wanted: Choice, usual: string): Choice |
   return tied.find((m) => m.id === usual) ?? tied[0]
 }
 
+export function noModeAsCareful(from: HarnessInfo, mode: Choice, to: HarnessInfo): string | undefined {
+  if (!to.modes.length || from.kind === to.kind) return undefined
+  const known = from.modes.find((m) => m.id === mode.id)
+  if (to.modes.some((m) => m.access && accessOf(m) <= accessOf(known ?? mode))) return undefined
+  const usual = to.modes.find((m) => m.id === to.default_mode)
+  return `Runs in ${usual?.name ?? to.default_mode}: no mode here is as careful as ${mode.name}.`
+}
+
 export function closestEffort(wanted: string | undefined, offered: Choice[]): string | undefined {
   if (!wanted || !offered.length || offered.some((e) => e.id === wanted)) return wanted
   const order = Object.keys(EFFORTS)

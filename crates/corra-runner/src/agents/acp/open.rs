@@ -9,6 +9,7 @@ use super::login::Login;
 use super::settings::apply_settings;
 use super::turn::{drop_held, finish_turn, hold, start_turn, start_wake};
 use super::{Acp, Inject, State, absorb_choice_updates, announce};
+use crate::agents::child::GaveUp;
 use crate::agents::{Message, SessionCmd, SessionCtx, SessionLost};
 
 pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
@@ -239,12 +240,12 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
             } if r == request && !matches!(response, RequestResponse::Allow { .. }) => {
                 login.stop().await;
                 give_up_sign_in(ctx, st, request, response);
-                return Ok(false);
+                return Err(GaveUp.into());
             }
             SessionCmd::Interrupt | SessionCmd::Stop => {
                 login.stop().await;
                 give_up_sign_in(ctx, st, request, RequestResponse::CANCELLED);
-                return Ok(false);
+                return Err(GaveUp.into());
             }
             SessionCmd::Send {
                 id,

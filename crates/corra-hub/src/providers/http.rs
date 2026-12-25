@@ -19,6 +19,13 @@ impl std::fmt::Display for ApiError {
         if let Some(plain) = &self.plain {
             return f.write_str(plain);
         }
+        if self.status == 401 {
+            return write!(
+                f,
+                "{} refused its key. Put one that works in Settings › Accounts, then try again.",
+                self.provider
+            );
+        }
         write!(f, "{} answered {}", self.provider, self.status)?;
         if !self.message.is_empty() {
             write!(f, ": {}", self.message)?;
@@ -202,7 +209,10 @@ where
 pub async fn secret(hub: &Hub, name: &str) -> Result<String> {
     optional_secret(hub, name)
         .await?
-        .ok_or_else(|| anyhow!("add {name} in Settings → Accounts"))
+        .ok_or_else(|| match hub.providers().credential_label(name) {
+            Some(label) => anyhow!("Corra has no {label}. Add it in Settings › Accounts."),
+            None => anyhow!("Corra has no key for this. Add it in Settings › Accounts."),
+        })
 }
 
 pub async fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {

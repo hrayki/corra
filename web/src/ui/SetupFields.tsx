@@ -70,6 +70,13 @@ export function NamesInput(props: {
 
 const unsavedText = new Map<string, string>()
 
+export function moveUnsaved(from: string, to: string) {
+  const text = unsavedText.get(from)
+  if (text === undefined || from === to) return
+  unsavedText.delete(from)
+  unsavedText.set(to, text)
+}
+
 export const hasUnsaved = (scope: string) => unsavedText.has(scope)
 
 export function TextBox(props: {

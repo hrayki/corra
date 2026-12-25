@@ -27,6 +27,7 @@ import { addPending, dropPending, settlePending, stopThread, takeRestored } from
 import { Withdrawn } from '../lib/conn'
 import { call, waitsForHub, withdraw } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
+import { offers } from '../lib/harness'
 import { isLocalThread, textOf } from '../lib/model'
 import { hubNote, readNote } from '../lib/timeline'
 import { hubDown, state, threadHarness } from '../lib/state'
@@ -543,6 +544,25 @@ export function InputBox(props: {
   )
 }
 
+export function InputError(props: { text: string; onClose: () => void }) {
+  return (
+    <Show when={props.text}>
+      <div role="alert" class="mb-2 flex items-start gap-1 text-[12.5px] text-bad">
+        <span class="min-w-0 flex-1 py-1 wrap-anywhere">{props.text}</span>
+        <button
+          data-ui="button"
+          type="button"
+          aria-label="Dismiss"
+          class="flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-ink/5 max-md:size-9"
+          onClick={() => props.onClose()}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </Show>
+  )
+}
+
 export function SendButton(props: { disabled?: boolean; onClick: () => void; label?: string }) {
   return (
     <button
@@ -662,17 +682,24 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     get mode() {
       return current()?.permissionMode
     },
-    onChange: (s) =>
+    onChange: (s) => {
+      setError('')
       void call({ op: 'update_thread', thread: props.thread.id, settings: s })
         .then(() => rememberPick(props.thread.agent, s))
-        .catch((e) => setError(errorText(e))),
-    get busy() {
-      return holdsTurn(props.thread.status)
+        .catch((e) => setError(errorText(e)))
     },
-    onSwitch: (agent, s) =>
+    get busy() {
+      return holdsTurn(props.thread.status) || !!state.working[props.thread.id]
+    },
+    get offers() {
+      return offers(state.harnesses, props.thread.machine ? state.machines[props.thread.machine] : undefined)
+    },
+    onSwitch: (agent, s) => {
+      setError('')
       void call({ op: 'switch_agent', thread: props.thread.id, agent, settings: s })
         .then(() => rememberPick(agent, s))
-        .catch((e) => setError(errorText(e))),
+        .catch((e) => setError(errorText(e)))
+    },
   })
   const edit = (parts: InputPart[]) => {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
@@ -701,9 +728,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   return (
     <div class="px-4 pt-2 pb-3 max-md:pb-1.5 sm:px-6">
       <div class="mx-auto max-w-3xl">
-        <Show when={error()}>
-          <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
-        </Show>
+        <InputError text={error()} onClose={() => setError('')} />
         <Show when={away()}>
           <div class="mb-2 text-[12.5px] text-mute">{away()}</div>
         </Show>
@@ -725,7 +750,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                 : 'Ask anything, / for commands'
           }
           onSubmit={(now) => void send(now)}
-          commands={state.views[props.thread.id]?.slashCommands}
+          commands={current()?.slashCommands}
           left={
             <>
               {pickers.mode}
@@ -892,16 +917,18 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                       Send now
                     </button>
                   </Show>
-                  <button
-                    data-ui="button"
-                    class={`${trayBtn} w-7 max-md:w-9`}
-                    aria-label="Edit"
-                    title="Edit"
-                    disabled={busy() || outOfReach()}
-                    onClick={() => void act(q, false, () => props.onEdit(q.input))}
-                  >
-                    <Pencil size={13} />
-                  </button>
+                  <Show when={hubNote(q.input) === null}>
+                    <button
+                      data-ui="button"
+                      class={`${trayBtn} w-7 max-md:w-9`}
+                      aria-label="Edit"
+                      title="Edit"
+                      disabled={busy() || outOfReach()}
+                      onClick={() => void act(q, false, () => props.onEdit(q.input))}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  </Show>
                   <button
                     data-ui="button"
                     class={`${trayBtn} w-7 max-md:w-9`}

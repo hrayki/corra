@@ -41,6 +41,7 @@ export type ReminderItem = { id: string; at: number; message: string; created_at
 
 export type LiveStatus = {
   context?: { used_tokens: number; window_tokens?: number }
+  agent_since?: number
   background?: number
   agents?: string[]
   work?: BackgroundWork[]

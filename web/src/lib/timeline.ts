@@ -52,6 +52,7 @@ export type Entry =
 
 export type TurnView = {
   id: string
+  seq?: number
   input: InputPart[]
   cause?: string
   settings: AgentSettings
@@ -297,6 +298,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       break
     case 'turn_started': {
       const t = ensureTurn(v, e.turn, e.ts)
+      t.seq = e.seq
       t.input = e.input
       t.cause = e.cause
       t.settings = e.settings

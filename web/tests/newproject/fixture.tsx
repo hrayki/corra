@@ -16,6 +16,7 @@ const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'kinds'> & { creates_
   connected: true,
   billed: `${p.label} bills its own way.`,
   changes: '',
+  kinds_share_disk: false,
 })
 
 const providers = [

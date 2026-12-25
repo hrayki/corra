@@ -252,7 +252,9 @@ impl Hub {
             })
             .await?;
         drop(guard);
+        crate::schedule::cancel_continue(self, thread).await;
         self.publish_thread(thread).await;
+        self.swap_context(thread, from, agent).await;
         Ok(())
     }
 
@@ -349,7 +351,9 @@ impl Hub {
                     })?;
                 begin_epoch(tx, thread, last, Some(0))
             })
-            .await
+            .await?;
+        self.forget_context(thread).await;
+        Ok(())
     }
 
     pub(super) async fn hand_over_again(&self, thread: ThreadId) -> Result<()> {

@@ -258,6 +258,9 @@ pub struct HarnessInfo {
     pub modes: Vec<Choice>,
     #[serde(default)]
     pub default_mode: String,
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub sign_in_again: String,
     #[serde(default)]
     pub custom_modes: bool,
     #[serde(default)]
@@ -383,6 +386,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         models: vec![],
         modes: vec![],
         default_mode: String::new(),
+        sign_in_again: "Sign in again in Settings › Accounts.".into(),
         custom_modes: false,
         efforts: vec![],
         shared: SharedReach::default(),
@@ -469,6 +473,7 @@ impl HarnessInfo {
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
                 default_mode: "default".into(),
+                sign_in_again: "Sign in to it again on this machine, or check its Gemini API key in Settings › Accounts.".into(),
                 ..base
             },
             AgentKind::Codex => HarnessInfo {
@@ -520,6 +525,7 @@ impl HarnessInfo {
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
                 default_mode: "build".into(),
+                sign_in_again: "Check its key in Settings › Accounts.".into(),
                 custom_modes: true,
                 ..base
             },
@@ -1416,6 +1422,9 @@ pub struct PhoneStatus {
     pub provider: String,
     #[serde(default)]
     pub sizes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1434,6 +1443,8 @@ pub struct ProviderInfo {
     pub keys_url: Option<String>,
     pub billed: String,
     pub changes: String,
+    #[serde(default)]
+    pub kinds_share_disk: bool,
 }
 
 pub const EXISTING_PROVIDER: &str = "existing";
@@ -1454,6 +1465,7 @@ impl ProviderInfo {
             keys_url: None,
             billed: String::new(),
             changes: String::new(),
+            kinds_share_disk: false,
         }
     }
 }

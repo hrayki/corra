@@ -200,8 +200,7 @@ test('a project on a codex-only machine defaults a new thread to Codex', async (
     await page.goto(`${base}tests/newthread/index.html`)
     await loadDefault(page)
     await page.evaluate(() => window.newThreadFixture.setMachineAgents('p-alpha', ['codex']))
-    await page.waitForFunction(() => document.querySelector('button[aria-label="Agent"]')?.textContent?.includes('Codex'))
-    assert.match(await page.getByRole('button', { name: 'Agent', exact: true }).innerText(), /Codex/)
+    await page.waitForSelector('button[aria-label="Model and effort"] [title="Codex"]')
     await page.locator('[data-composer]').fill('ship it')
     await page.getByRole('button', { name: 'Start', exact: true }).click()
     await page.waitForFunction(() => window.newThreadCalls.some((c) => c.op === 'create_thread'))
@@ -296,11 +295,11 @@ test('every control of a new cloud thread fits a 320 px wide phone', async () =>
     await page.goto(`${base}tests/newthread/index.html`)
     await loadDefault(page)
     await page.evaluate(() => window.newThreadFixture.setMachineAgents('p-alpha', ['claude']))
-    for (const name of ['Project', 'Machine', 'Folder', 'Agent', 'Permissions', 'Model and effort', 'Start']) {
+    for (const name of ['Project', 'Machine', 'Folder', 'Permissions', 'Model and effort', 'Start']) {
       const box = await page.getByRole('button', { name, exact: true }).boundingBox()
       assert.ok(box && box.x >= 0 && box.x + box.width <= 320 && box.width >= 32, `${name} is cut off: ${JSON.stringify(box)}`)
     }
-    const model = page.getByRole('button', { name: 'Model and effort', exact: true }).locator('span').first()
+    const model = page.getByRole('button', { name: 'Model and effort', exact: true }).locator('.truncate').first()
     assert.ok((await model.boundingBox())!.width >= 24, 'the model’s name has no room')
   } finally {
     await context.close()

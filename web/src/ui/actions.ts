@@ -1,7 +1,7 @@
 import { call } from '../lib/transport'
 import type { Thread } from '../proto/Thread'
 import { markUnread, unread } from '../lib/seen'
-import { state, threadCaps } from '../lib/state'
+import { ranByThisAgent, state, threadCaps } from '../lib/state'
 import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
@@ -41,7 +41,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
       ? {
           label: 'Fork',
           hint: t.session_id ? '' : 'after the first reply',
-          disabled: !t.session_id,
+          disabled: !t.session_id || (!!state.live[t.id] && !ranByThisAgent(t.id, state.views[t.id]?.turns.at(-1)?.seq)),
           onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
         }
       : undefined,

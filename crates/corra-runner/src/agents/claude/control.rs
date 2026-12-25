@@ -124,6 +124,7 @@ pub(super) fn parse_questions(input: &Value) -> Vec<Question> {
                         })
                         .unwrap_or_default(),
                     multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                    options_only: false,
                 })
                 .collect()
         })
