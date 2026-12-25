@@ -2,12 +2,8 @@
 
 `mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, Go, Node, pnpm, shellcheck and actionlint, at the
 versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the git hooks once per clone with
-`git config core.hooksPath .githooks`. pre-commit checks what's staged without changing files: Rust and Go formatting;
-for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard; and `scripts/check scripts` when
-`scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push checks exactly the commits being pushed, with the
-parts of `scripts/check` their files can change (`scripts/affected` lists them), and everything for `main` or a tag.
-When the folder holds anything else it checks a copy in `~/.cache/corra/push`, so you can keep editing meanwhile, but it
-refuses a branch that got a new commit during the checks.
+`git config core.hooksPath .githooks`. pre-commit formats what's staged and checks its types and lint; pre-push runs the
+quick checks. GitHub runs the tests ([Checks](#checks)).
 
     scripts/build                                       # the hub, runner and Modal helper as static binaries
     scripts/release all DIR [desktop]                   # a release's files, built and sealed as CI does it
@@ -16,9 +12,9 @@ refuses a branch that got a new commit during the checks.
     cargo nextest run --workspace                       # the Rust tests, as scripts/check runs them
     rm -rf web/src/proto && cargo test -p corra-proto --features ts   # the app's types, after changing the protocol
 
-Format before committing. The pre-push hook runs the checks; these run them by hand:
+The hooks and CI run the checks; these run them by hand:
 
-    cargo fmt --all && (cd web && pnpm format) && (cd desktop && pnpm format)
+    scripts/check quick                                 # all but the tests, stopped at the first failure
     scripts/check                                       # everything CI checks, its parts side by side
     scripts/check web desktop                           # some of it: rust-lint, rust-test, modal, web, desktop, scripts
 
