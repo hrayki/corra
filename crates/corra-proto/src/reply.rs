@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::app::{Found, HubSettings, Searched, SkillDetails, UsageReport};
+use crate::files::SessionFile;
 use crate::{
-    AgentAccount, AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, FoldBlock,
-    GithubSignIn, HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, Server,
-    ServerLine, ServerOffers, SetupLog, StoredEvent, Thread, ThreadId,
+    AgentAccount, AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, Event, FoldBlock,
+    GithubSignIn, HubVersion, MachineId, Project, ProviderInfo, Queued, Server, ServerLine,
+    ServerOffers, SetupLog, StoredEvent, Thread,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -110,16 +111,13 @@ pub struct BranchPr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[cfg_attr(feature = "ts", ts(export))]
 pub struct FoundSession {
     pub agent: AgentKind,
     pub id: String,
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-    #[serde(default)]
-    pub project: Option<ProjectId>,
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,20 +139,19 @@ pub struct AgentSignIn {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[cfg_attr(feature = "ts", ts(export))]
 pub struct AgentSessions {
     pub sessions: Vec<FoundSession>,
     #[serde(default)]
     pub missed: Vec<Missed>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[cfg_attr(feature = "ts", ts(export))]
-pub struct Imported {
-    pub thread: ThreadId,
-    pub project: ProjectId,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Brought {
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub history: Vec<(i64, Event)>,
+    pub files: Vec<SessionFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,11 +419,12 @@ pub struct AppReplies {
     pub changes: Vec<RepoChanges>,
     pub thread_pr: Option<BranchPr>,
     pub list_folders: Folders,
-    pub agent_sessions: AgentSessions,
+    pub look_for_threads: (),
+    pub bring_threads: (),
+    pub leave_threads: (),
     pub agent_sign_in: AgentSignIn,
     pub agent_finish_sign_in: (),
     pub agent_cancel_sign_in: (),
-    pub import_session: Imported,
     pub term_open: TermOpened,
     pub term_attach: TermScreen,
     pub term_input: (),

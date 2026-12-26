@@ -14,7 +14,7 @@ use super::child::{EndedTurn, JsonlChild, stopped, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Places, Release};
-use super::{Brought, Listed, Titled, Wanted};
+use super::{Listed, Loaded, Titled, Wanted};
 use super::{Message, SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
 
@@ -78,7 +78,7 @@ impl Harness for Claude {
         Box::pin(async { Ok(tokio::task::spawn_blocking(import::found).await?) })
     }
 
-    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>> {
         Box::pin(
             async move { tokio::task::spawn_blocking(move || import::bring_in(wanted)).await? },
         )

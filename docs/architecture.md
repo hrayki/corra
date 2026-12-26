@@ -817,15 +817,24 @@ such a model.
 A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
 can fork from a turn or rewind to before one where its harness can, as its `HarnessInfo` says, updated by what an ACP
 session reports. The hub refuses the rest before it changes anything, and the thread menu and the timeline offer only
-what the hub accepts. Any agent's session already on a machine can come in as a thread with its whole history, and the
-thread's next message carries on that same session: Claude Code's are read from its session files, the other agents'
-through ACP's `session/list` and `session/load`. A session last used longer ago than the auto-settle setting arrives
-settled. Nothing comes in on its own; the app lists a machine's sessions and brings in the one picked. An agent that
-isn't signed in on the machine is listed with the reason, and one that signs in on the machine itself (Antigravity)
-offers that sign-in right there, in the same link-and-code form a thread shows. It lands in the project whose folder it
-ran in, else in the machine's own project (a paired computer's, keeping the session's folder as the thread's), unless
-the app picks another; the hub never makes a project for it, and keeps no second thread on a session that already has
-one. A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
+what the hub accepts.
+
+Threads an agent had on a paired computer before Corra come in through `import.rs`. When the computer first connects, the
+hub asks its runner for every agent's sessions, drops the ones in `known_sessions` (every session a thread ever had, kept
+when the thread is deleted) and keeps the count in `outside_threads`, which each app shows once as a card in the sidebar
+and always on the computer's page. It looks again when that page opens, when an agent that was signed out signs in, and a
+day later while one is still signed out. Bringing them in runs in the background, one session at a time for each agent,
+and carries on after a restart or a lost connection, since each session is known once it's in. The runner reads a
+session's history (Claude Code's from its files, Codex's through `thread/read`, the other agents' through ACP's
+`session/list` and `session/load`) and sends its session files to the hub before the thread exists, so every thread that
+comes in can be restored anywhere. A session goes to the project that runs on that computer in the same folder, else to
+the only project with its folder's GitHub repo, else to the computer's own project. It runs where its project runs: on
+another machine in the project's folder, on the same computer in the session's own folder, or the home folder when that
+is gone. A session last used longer ago than the auto-settle setting arrives settled. Sessions without a reply, and
+Claude Code sessions a program started (`entrypoint` starting with `sdk`), stay out. A history too big for one message
+loses its long outputs, then its oldest turns; the agent's own session keeps them.
+
+A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
 `session_info_update`, for the agents that name their sessions (Antigravity, Codex and OpenCode), or else one a
 throwaway session writes on the cheapest model of the thread's agent (`HarnessInfo.title_model`: Claude Haiku 5.5,
 Gemini 4 Hydrogen at low effort, GPT-6 Luna), when it has one. The hub waits 90 seconds for an agent's own title before

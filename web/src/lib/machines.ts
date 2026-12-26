@@ -74,17 +74,12 @@ export function projectMachine(p: Project): Machine | undefined {
 
 export const folders = (machine: string, path: string) => call({ op: 'list_folders', machine, path })
 
-export const agentSessions = (machine: string) => call({ op: 'agent_sessions', machine })
-
 export const agentSignIn = (machine: string, agent: AgentKind) => call({ op: 'agent_sign_in', machine, agent })
 
 export const finishAgentSignIn = (machine: string, attempt: string, code: string) =>
   call({ op: 'agent_finish_sign_in', machine, attempt, code })
 
 export const cancelAgentSignIn = (machine: string, attempt: string) => call({ op: 'agent_cancel_sign_in', machine, attempt })
-
-export const importSession = (machine: string, agent: AgentKind, session: string, project?: string) =>
-  call({ op: 'import_session', machine, agent, session, ...(project ? { project } : {}) })
 
 export const createPairingCode = (name?: string) => call({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
 

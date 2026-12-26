@@ -329,6 +329,11 @@ impl Hub {
         if let Ok(Some(t)) = self.db.thread(thread).await {
             if let Some(m) = t.machine {
                 self.touch_machine(m);
+                if matches!(event, Event::Session { .. })
+                    && let Some(hub) = self.me()
+                {
+                    crate::import::agent_ready(&hub, m, t.agent);
+                }
             }
             if let Some(seen) = Listed::of(&event, ts) {
                 self.saw_choices(t.agent, seen).await;
@@ -1439,6 +1444,7 @@ impl Hub {
             return Err(e);
         }
         self.learn_choices(machine);
+        crate::import::computer_connected(self, machine);
         if copy {
             self.copy_runner_connected(machine, conn_id, tx).await;
         }

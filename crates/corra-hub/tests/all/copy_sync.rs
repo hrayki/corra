@@ -632,7 +632,11 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
         matches!(m, HubMsg::Changed { .. }).then_some(())
     })
     .await;
-    assert_eq!(crate::heard_once_quiet(&mut ws).await, Vec::<String>::new());
+    let heard = crate::heard_once_quiet(&mut ws).await;
+    assert!(
+        !heard.iter().any(|m| m.contains(r#""t":"changed""#)),
+        "{heard:?}"
+    );
 }
 
 #[tokio::test]

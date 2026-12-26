@@ -1389,7 +1389,7 @@ impl Db {
     pub(crate) async fn insert_thread_with<T: Send + 'static>(
         &self,
         t: &Thread,
-        save: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T> + Send + 'static,
+        save: impl FnOnce(&mut rusqlite::Transaction) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let t = t.clone();
         let added = self
@@ -1401,7 +1401,7 @@ impl Db {
                     );
                 }
                 index::begin(c, t.id)?;
-                Ok(save(c)?)
+                save(c)
             })
             .await;
         match added {
@@ -1529,31 +1529,30 @@ impl Db {
         .await
     }
 
+    pub(crate) async fn insert_brought(
+        &self,
+        t: &Thread,
+        events: Vec<StoredEvent>,
+        files: Vec<corra_proto::files::SessionFile>,
+    ) -> Result<()> {
+        let (thread, agent) = (t.id, t.agent);
+        self.insert_thread_with(t, move |tx| {
+            import_events(tx, thread, events)?;
+            crate::session_files::save(tx, thread, Some(agent), &files, now_ms())?;
+            anyhow::Ok(())
+        })
+        .await?;
+        self.behind.notify_one();
+        Ok(())
+    }
+
     pub async fn insert_imported_events(
         &self,
         thread: ThreadId,
         events: Vec<StoredEvent>,
     ) -> Result<Vec<StoredEvent>> {
         let fresh = self
-            .write(move |tx| {
-                index::catch_up_from(tx, thread, events.first().map_or(0, |e| e.seq - 1))?;
-                let imported = corra_core::events::insert_imported_events(tx, thread, events)?;
-                let mut fresh = Vec::with_capacity(imported.len());
-                for item in imported {
-                    if item.inserted {
-                        link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
-                    }
-                    crate::usage_stats::record_usage(
-                        tx,
-                        thread,
-                        item.stored.seq,
-                        item.stored.ts,
-                        &item.stored.event,
-                    );
-                    fresh.push(item.stored);
-                }
-                anyhow::Ok(fresh)
-            })
+            .write(move |tx| import_events(tx, thread, events))
             .await?;
         self.behind.notify_one();
         Ok(fresh)
@@ -1977,6 +1976,30 @@ impl Db {
 
 const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb, size_chosen";
 
+fn import_events(
+    tx: &mut rusqlite::Transaction,
+    thread: ThreadId,
+    events: Vec<StoredEvent>,
+) -> Result<Vec<StoredEvent>> {
+    index::catch_up_from(tx, thread, events.first().map_or(0, |e| e.seq - 1))?;
+    let imported = corra_core::events::insert_imported_events(tx, thread, events)?;
+    let mut fresh = Vec::with_capacity(imported.len());
+    for item in imported {
+        if item.inserted {
+            link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
+        }
+        crate::usage_stats::record_usage(
+            tx,
+            thread,
+            item.stored.seq,
+            item.stored.ts,
+            &item.stored.event,
+        );
+        fresh.push(item.stored);
+    }
+    Ok(fresh)
+}
+
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup, disk_gb FROM machines";
 
 pub(crate) fn append_in(
@@ -2095,6 +2118,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         apply_setup: r.get(13)?,
         updating: None,
         agents_wanted: vec![],
+        outside: None,
         disk_gb: r.get(14)?,
     })
 }

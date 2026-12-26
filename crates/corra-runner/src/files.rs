@@ -97,21 +97,6 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::AgentSessions { agents } => {
             to_value(crate::agents::found_sessions(agents, tokens).await)
         }
-        RunnerRequest::ImportSession {
-            agent,
-            session,
-            cwd,
-            launch,
-        } => to_value(
-            crate::agents::harness(agent)
-                .bring_in(crate::agents::Wanted {
-                    session,
-                    cwd,
-                    launch,
-                    tokens,
-                })
-                .await?,
-        ),
         RunnerRequest::Secret { name, value } => save_secret(&name, &value),
         r @ (RunnerRequest::AgentSignIn { .. }
         | RunnerRequest::AgentSignInCode { .. }
@@ -127,6 +112,7 @@ pub async fn handle_with_git_proxy(
         | RunnerRequest::UpdateRunner
         | RunnerRequest::CheckAgents
         | RunnerRequest::UpdateAgent { .. }
+        | RunnerRequest::BringSession { .. }
         | RunnerRequest::Phone { .. } => {
             bail!("handled elsewhere")
         }

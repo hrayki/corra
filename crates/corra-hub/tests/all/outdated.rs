@@ -263,6 +263,14 @@ async fn prompted(ws: &mut Ws, rig: &Rig) -> Vec<LocalSession> {
             answer(ws, *id, json!({ "ok": true, "log": "" })).await;
             continue;
         }
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::AgentSessions { .. },
+        } = &m
+        {
+            answer(ws, *id, json!({ "sessions": [] })).await;
+            continue;
+        }
         let HubMsg::Prompt { spec, .. } = m else {
             panic!("the runner got {m:?}");
         };

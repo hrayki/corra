@@ -18,7 +18,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::updates::{Places, Release};
-use super::{Brought, Env, Harness, Listed, SessionCtx, Titled, Wanted};
+use super::{Env, Harness, Listed, Loaded, SessionCtx, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Codex;
@@ -70,7 +70,7 @@ impl Harness for Codex {
         Box::pin(found::list(launch, tokens))
     }
 
-    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>> {
         Box::pin(found::load(wanted))
     }
 

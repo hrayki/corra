@@ -23,6 +23,9 @@ async fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
     let Some(m) = machine_of(s, headers).await else {
         return false;
     };
+    if s.hub.outsiders().arriving_from(thread) == Some(m) {
+        return true;
+    }
     matches!(s.hub.db().thread(thread).await, Ok(Some(t)) if t.machine == Some(m))
 }
 

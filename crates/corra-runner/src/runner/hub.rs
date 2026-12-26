@@ -3,8 +3,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use corra_proto::runner::{
-    CopiedEvent, CopyItem, GhSignIn, HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg,
-    RunnerRequest, RunnerUpdateReply, RunningThread,
+    AgentLaunch, CopiedEvent, CopyItem, GhSignIn, HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE,
+    RunnerMsg, RunnerRequest, RunnerUpdateReply, RunningThread,
 };
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -18,7 +18,7 @@ use super::{Ending, Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 use crate::agents::updates::Ask;
 use crate::{agents, files};
-use corra_proto::reply::{TermOpened, TermScreen};
+use corra_proto::reply::{FoundSession, TermOpened, TermScreen};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -726,6 +726,12 @@ impl Runner {
                 crate::access::end(&crate::access::dir(), &file);
                 reply(out, id, Ok(serde_json::json!({})));
             }
+            RunnerRequest::BringSession {
+                thread,
+                session,
+                elsewhere,
+                launch,
+            } => self.bring_session(id, (thread, session, elsewhere, launch), out),
             RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
             RunnerRequest::UpdateRunner => self.update_on_request(id, out),
             RunnerRequest::CheckAgents => self.check_agents(id, out),
@@ -757,7 +763,6 @@ impl Runner {
             | RunnerRequest::WorkSummary { .. }
             | RunnerRequest::Folders { .. }
             | RunnerRequest::AgentSessions { .. }
-            | RunnerRequest::ImportSession { .. }
             | RunnerRequest::AgentUsage { .. }
             | RunnerRequest::Title { .. }
             | RunnerRequest::AgentModels { .. }
@@ -765,6 +770,25 @@ impl Runner {
             | RunnerRequest::AgentSignInCode { .. }
             | RunnerRequest::AgentSignInStop { .. }) => self.handle_in_background(id, other, out),
         }
+    }
+
+    fn bring_session(
+        &self,
+        id: u64,
+        (thread, session, elsewhere, launch): (ThreadId, FoundSession, bool, AgentLaunch),
+        out: &OutTx,
+    ) {
+        let (out, sync) = (out.clone(), self.sync.clone());
+        let tokens = Some(self.token_client.clone());
+        tokio::spawn(async move {
+            let keep = async |base: &std::path::Path, files| match &sync {
+                Some(sync) => sync.offer(thread, base, files).await,
+                None => Err(anyhow::anyhow!("this runner can't save session files yet")),
+            };
+            let brought = agents::bring(session, elsewhere, launch, tokens, keep).await;
+            let answer = brought.and_then(|b| Ok(serde_json::to_value(b)?));
+            reply(&out, id, answer.map_err(|e| format!("{e:#}")));
+        });
     }
 
     fn stop_and_answer(&mut self, id: u64, thread: ThreadId, out: &OutTx) {

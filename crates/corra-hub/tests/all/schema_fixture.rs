@@ -656,6 +656,13 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
+        r#"INSERT INTO outside_threads (machine, looked_at, count, asks, missed)
+           SELECT id, 1764000000000, 12, 1, '[{"agent":"antigravity","error":"Antigravity needs a sign-in","sign_in":true}]'
+             FROM machines WHERE name = 'laptop'"#,
+        [],
+    )
+    .unwrap();
+    c.execute(
         "INSERT INTO servers (id, name, token_hash, joined, created_at, facts, rented, rental)
            VALUES ('01a00000-0000-7000-8000-000000000001', 'Studio', 'hash', 1, 1764000000000, ?1, ?2, ?3)",
         [
@@ -691,6 +698,20 @@ async fn an_older_database_gets_the_limits_and_disks_it_had_no_columns_for() {
 async fn everything_the_current_fixture_stores_still_opens() {
     let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
     let hub = migrate(dir.path()).await;
+
+    let mut laptop = hub
+        .db()
+        .machines()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == "laptop")
+        .unwrap();
+    corra_hub::import::remember(&hub).await.unwrap();
+    hub.decorate_machine(&mut laptop);
+    let outside = laptop.outside.unwrap();
+    assert_eq!((outside.count, outside.asks), (12, true));
+    assert_eq!(outside.missed[0].agent, AgentKind::Antigravity);
 
     let servers = hub.servers().await;
     assert_eq!(servers[0].name, "Studio");

@@ -15,6 +15,7 @@ import { unread } from '../lib/seen'
 import { shownStatus, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
+import { computers, threadCount } from '../lib/outside'
 import { choice, putOn, setChoice, takeOffTheme, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
 import { threadActions } from './actions'
@@ -140,6 +141,18 @@ export function CommandPalette() {
           setChoice(order[(order.indexOf(choice()) + 1) % order.length])
         },
       })
+    }
+    if (q) {
+      for (const m of computers()) {
+        actions.push({
+          id: `act:bring:${m.id}`,
+          section: 'Actions',
+          label: `Bring in threads from ${m.name}`,
+          hint: m.outside?.count ? `Import ${threadCount(m.outside.count)}` : 'Import',
+          icon: 'settings',
+          run: () => go({ kind: 'settings', page: 'machines', machine: m.id }),
+        })
+      }
     }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 

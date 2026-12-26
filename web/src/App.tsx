@@ -34,10 +34,9 @@ const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) =>
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
 const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
-const ImportSession = lazy(lazyPart(() => import('./ui/ImportSession').then((m) => ({ default: m.ImportSession }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
-const SOON = [Settings, CommandPalette, ProjectPage, UsagePage, NewProject, ImportSession]
+const SOON = [Settings, CommandPalette, ProjectPage, UsagePage, NewProject]
 const SOON_MS = 2000
 
 const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
@@ -208,11 +207,6 @@ function Main() {
           <Match when={r().kind === 'new-project'}>
             <LazyPane what="New project" backHref={href({ kind: 'home' })}>
               <NewProject />
-            </LazyPane>
-          </Match>
-          <Match when={r().kind === 'import'}>
-            <LazyPane what="Import session" backHref={href({ kind: 'home' })}>
-              <ImportSession machine={(r() as { machine?: string }).machine} />
             </LazyPane>
           </Match>
           <Match when={r().kind === 'project' && (r() as { id: string }).id} keyed>

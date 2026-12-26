@@ -83,7 +83,7 @@ impl Hub {
             .is_some_and(|api| api != RUNNER_API)
     }
 
-    pub(super) fn runner_knows(&self, machine: MachineId, asked: &RunnerRequest) -> bool {
+    pub(crate) fn runner_knows(&self, machine: MachineId, asked: &RunnerRequest) -> bool {
         self.runner_api(machine)
             .is_some_and(|api| asked.since() <= api)
     }

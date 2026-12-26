@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::reply::FoundSession;
@@ -11,9 +11,7 @@ use super::login::Login;
 use super::open::{initialize_acp, is_replay_update};
 use super::turn::{NOT_THE_USER, finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
-use crate::agents::{AgentOut, Brought, SessionCtx, SignedOut, Wanted};
-
-const MOST: usize = 500;
+use crate::agents::{AgentOut, Loaded, SessionCtx, SignedOut, Wanted};
 
 pub(super) fn detached(
     agent: &'static dyn AcpAgent,
@@ -116,7 +114,7 @@ fn found(agent: &dyn AcpAgent, s: &Value) -> Option<FoundSession> {
             title.to_string()
         },
         updated_at: s["updatedAt"].as_str().and_then(ms_of).unwrap_or(0),
-        project: None,
+        repo: None,
     })
 }
 
@@ -140,13 +138,14 @@ async fn list_all(acp: &mut Acp, agent: &dyn AcpAgent) -> Result<Vec<FoundSessio
                 .flatten()
                 .filter_map(|s| found(agent, s)),
         );
-        cursor = page["nextCursor"]
+        let next = page["nextCursor"]
             .as_str()
             .filter(|c| !c.is_empty())
             .map(String::from);
-        if cursor.is_none() || out.len() >= MOST {
+        if next.is_none() || next == cursor {
             return Ok(out);
         }
+        cursor = next;
     }
 }
 
@@ -158,7 +157,7 @@ pub async fn list(agent: &'static dyn AcpAgent, launch: AgentLaunch) -> Result<V
     listed
 }
 
-pub async fn load(agent: &'static dyn AcpAgent, wanted: Wanted) -> Result<Brought> {
+pub async fn load(agent: &'static dyn AcpAgent, wanted: Wanted) -> Result<Loaded> {
     let (ctx, _seen) = detached(agent, crate::paths::home(), wanted.launch.clone());
     let mut acp = opened(agent, &ctx).await?;
     let loaded = load_in(&mut acp, agent, wanted).await;
@@ -170,27 +169,9 @@ pub(super) async fn load_in(
     acp: &mut Acp,
     agent: &'static dyn AcpAgent,
     wanted: Wanted,
-) -> Result<Brought> {
+) -> Result<Loaded> {
     let name = agent.kind().name();
-    let listed = list_all(acp, agent).await?;
-    let s = listed
-        .into_iter()
-        .find(|s| s.id == wanted.session)
-        .ok_or_else(|| {
-            anyhow!(
-                "there's no {name} session {} on this machine",
-                wanted.session
-            )
-        })?;
-    let cwd = match wanted.cwd {
-        Some(c) => c,
-        None if !s.cwd.is_empty() && Path::new(&s.cwd).is_dir() => s.cwd.clone(),
-        None => bail!(
-            "the session's folder {} isn't on this machine; pick a project",
-            s.cwd
-        ),
-    };
-    let dir = crate::paths::expand(&cwd);
+    let (s, dir) = (wanted.session, wanted.dir);
     acp.early.clear();
     acp.call(
         "session/load",
@@ -198,7 +179,7 @@ pub(super) async fn load_in(
     )
     .await?
     .map_err(|(_, m)| anyhow!("{name} couldn't open the session: {m}"))?;
-    let (ctx, mut seen) = detached(agent, dir, wanted.launch);
+    let (ctx, mut seen) = detached(agent, dir.clone(), wanted.launch);
     let mut st = State::new(&ctx, agent, &[]);
     st.session = s.id.clone();
     replay(&ctx, &mut st, acp.early.drain(..));
@@ -213,11 +194,11 @@ pub(super) async fn load_in(
     } else {
         s.title
     };
-    Ok(Brought {
-        cwd,
+    Ok(Loaded {
         title,
-        updated_at: s.updated_at,
         history,
+        base: agent.session_base(&dir),
+        files: agent.session_files(&dir, &s.id),
     })
 }
 

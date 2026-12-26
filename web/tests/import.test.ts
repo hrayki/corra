@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -42,11 +42,28 @@ after(async () => {
   await server?.close()
 })
 
-test('an agent signed out on the machine is offered a sign-in, and its sessions list once it is in', async () => {
+async function withPage(run: (page: Page, calls: () => Promise<{ op: string }[]>) => Promise<void>) {
   const context = await browser.newContext()
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/import/index.html`)
+    await page.getByText('Bring in threads').waitFor()
+    await run(page, () => page.evaluate(() => (window as unknown as { calls: { op: string }[] }).calls))
+  } finally {
+    await context.close()
+  }
+}
+
+test('an agent signed out on the computer is offered a sign-in', () =>
+  withPage(async (page, calls) => {
+    await page.evaluate(() =>
+      window.outside({
+        count: 0,
+        asks: false,
+        looking: false,
+        missed: [{ agent: 'antigravity', error: 'Antigravity needs a Google sign-in', sign_in: true }],
+      }),
+    )
     await page.getByRole('button', { name: 'Sign in' }).click()
     assert.equal(await page.getByRole('link', { name: 'Open the sign-in page' }).getAttribute('href'), 'https://example.test/sign-in')
     await page.getByPlaceholder('Paste the code here').fill('wrong')
@@ -55,11 +72,28 @@ test('an agent signed out on the machine is offered a sign-in, and its sessions 
     await page.getByRole('button', { name: 'Sign in' }).click()
     await page.getByPlaceholder('Paste the code here').fill('good-code')
     await page.getByRole('button', { name: 'Sign in' }).click()
-    await page.getByText('Fix the build').waitFor()
-    const calls = await page.evaluate(() => (window as unknown as { calls: { op: string }[] }).calls)
-    const finished = calls.filter((c) => c.op === 'agent_finish_sign_in')
+    await page.getByPlaceholder('Paste the code here').waitFor({ state: 'detached' })
+    const finished = (await calls()).filter((c) => c.op === 'agent_finish_sign_in')
     assert.deepEqual(finished.at(-1), { op: 'agent_finish_sign_in', machine: 'aa01', attempt: 'sign-in-1', code: 'good-code' })
-  } finally {
-    await context.close()
-  }
-})
+  }))
+
+test('threads found on a computer are offered once, brought in with one press and shown as they arrive', () =>
+  withPage(async (page, calls) => {
+    const card = page.getByRole('region', { name: 'Threads on your computer' })
+    assert.equal(await card.count(), 0)
+    await page.evaluate(() => window.outside({ count: 214, asks: true, looking: false, missed: [] }))
+    await card.getByRole('button', { name: 'Not now' }).click()
+    await card.getByRole('button').first().click()
+    assert.deepEqual(
+      (await calls()).filter((c) => c.op !== 'look_for_threads'),
+      [
+        { op: 'leave_threads', machine: 'aa01' },
+        { op: 'bring_threads', machine: 'aa01' },
+      ],
+    )
+    await page.evaluate(() => window.outside({ count: 174, asks: false, looking: false, missed: [], bringing: { done: 40, total: 214 } }))
+    const bar = card.getByRole('progressbar')
+    assert.equal(await bar.getAttribute('aria-valuenow'), '40')
+    await page.evaluate(() => window.outside({ count: 0, asks: false, looking: false, missed: [] }))
+    await card.waitFor({ state: 'detached' })
+  }))

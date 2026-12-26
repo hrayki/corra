@@ -158,6 +158,7 @@ pub struct Hub {
     pub(crate) phone_error: Mutex<Option<String>>,
     watching: Mutex<HashMap<ThreadId, usize>>,
     updates: updates::Updates,
+    outsiders: crate::import::Outsiders,
     quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     delivering: Mutex<HashMap<ThreadId, usize>>,
     stopping: Mutex<HashMap<ThreadId, threads::Pressed>>,
@@ -375,6 +376,7 @@ impl Hub {
             phone_error: Mutex::new(None),
             watching: Mutex::new(HashMap::new()),
             updates: updates::Updates::default(),
+            outsiders: Default::default(),
             next_id: AtomicU64::new(1),
         })
     }
@@ -535,11 +537,16 @@ impl Hub {
             && m.info.as_ref().and_then(|i| i.runner_build.as_deref()) != want
     }
 
+    pub(crate) fn outsiders(&self) -> &crate::import::Outsiders {
+        &self.outsiders
+    }
+
     pub fn decorate_machine(&self, m: &mut Machine) {
         let want = crate::files::runner_build();
         m.update_pending = Self::machine_update_pending(m, want.as_deref());
         m.sleeping = self.going_to_sleep(m.id);
         self.updates.decorate(m);
+        m.outside = self.outsiders.of(m.id);
         let prefs = Self::prefs_of(m);
         m.use_hub_logins = prefs.use_hub_logins;
         m.apply_setup = prefs.apply_setup;

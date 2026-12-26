@@ -27,9 +27,6 @@ fn asks(agent: &str, telemetry: bool) -> Vec<Value> {
     ];
     if agent != "claude" {
         asks.push(json!({ "op": "agent_sessions", "agents": [launch] }));
-        asks.push(with(
-            json!({ "op": "import_session", "session": "s", "cwd": "/tmp" }),
-        ));
     }
     if agent == "antigravity" {
         asks.push(with(json!({ "op": "agent_sign_in", "id": "one" })));

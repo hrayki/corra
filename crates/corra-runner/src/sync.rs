@@ -264,6 +264,16 @@ async fn remove_dirs(dirs: &[PathBuf]) {
     }
 }
 
+fn chunks_of(changed: &[Changed]) -> HashMap<&str, (&Source, usize)> {
+    let mut at: HashMap<&str, (&Source, usize)> = HashMap::new();
+    for c in changed {
+        for (i, sha) in c.hashed.chunks.iter().enumerate() {
+            at.entry(sha.as_str()).or_insert((&c.source, i));
+        }
+    }
+    at
+}
+
 impl Syncer {
     pub fn new(hub: &str, token: &str, transfers: Transfers) -> SyncRef {
         Arc::new(Syncer {
@@ -427,13 +437,34 @@ impl Syncer {
         self.push(agent, thread, &changed).await
     }
 
-    async fn push(&self, agent: AgentKind, thread: ThreadId, changed: &[Changed]) -> Result<()> {
-        let mut at: HashMap<&str, (&Source, usize)> = HashMap::new();
-        for c in changed {
-            for (i, sha) in c.hashed.chunks.iter().enumerate() {
-                at.entry(sha.as_str()).or_insert((&c.source, i));
+    pub async fn offer(
+        &self,
+        thread: ThreadId,
+        base: &Path,
+        files: Vec<PathBuf>,
+    ) -> Result<Vec<SessionFile>> {
+        let mut held = vec![];
+        for file in files {
+            let rel = file.strip_prefix(base)?.to_string_lossy().to_string();
+            if is_sqlite_shm(&rel) {
+                continue;
             }
+            let (source, hashed) = snapshot(file, vec![]).await?;
+            held.push(Changed {
+                rel,
+                source,
+                hashed,
+            });
         }
+        self.send_missing(thread, &chunks_of(&held)).await?;
+        Ok(held.iter().map(|c| c.hashed.file(&c.rel)).collect())
+    }
+
+    async fn send_missing(
+        &self,
+        thread: ThreadId,
+        at: &HashMap<&str, (&Source, usize)>,
+    ) -> Result<()> {
         let net = &self.net;
         let r = net
             .http
@@ -448,7 +479,13 @@ impl Syncer {
             bail!("hub answered {} for the chunks it lacks", r.status());
         }
         let missing: Missing = r.json().await?;
-        self.send_chunks(thread, &missing, &at).await?;
+        self.send_chunks(thread, &missing, at).await
+    }
+
+    async fn push(&self, agent: AgentKind, thread: ThreadId, changed: &[Changed]) -> Result<()> {
+        let at = chunks_of(changed);
+        self.send_missing(thread, &at).await?;
+        let net = &self.net;
         let files: Vec<SessionFile> = changed.iter().map(|c| c.hashed.file(&c.rel)).collect();
         for attempt in 0..2 {
             let r = net

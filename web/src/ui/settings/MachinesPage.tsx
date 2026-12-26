@@ -21,6 +21,7 @@ import { replaceRoute, route } from '../../lib/nav'
 import { useAction } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
 import { Servers } from './Servers'
+import { ThreadsOutside } from './ThreadsOutside'
 import { LinkBtn, code, counted, listed, panelText, wholeNumber, withCurrent } from './shared'
 
 type Entry =
@@ -122,6 +123,15 @@ function EntryIcon(props: { entry: Entry }) {
 
 function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
   const [open, setOpen] = createSignal(false)
+  let fold!: HTMLDivElement
+  createEffect(
+    on(route, (r) => {
+      if (r.kind !== 'settings' || !r.machine || r.machine !== props.entry.machine?.id) return
+      replaceRoute({ kind: 'settings', page: r.page })
+      setOpen(true)
+      requestAnimationFrame(() => fold.scrollIntoView({ block: 'nearest' }))
+    }),
+  )
   const facts = () => {
     const e = props.entry
     const own = e.machine ? machineFacts(e.machine) : []
@@ -130,25 +140,28 @@ function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
     return e.machine ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
   }
   return (
-    <Fold
-      icon={<EntryIcon entry={props.entry} />}
-      name={props.entry.name}
-      detail={where(props.entry)}
-      value={<MachineStanding machine={props.entry.machine} />}
-      open={open()}
-      onToggle={() => setOpen(!open())}
-    >
-      <Show when={props.entry.kind === 'computer' && hubAround()}>
-        <ComputerSettings m={props.entry.machine!} onError={props.onError} />
-      </Show>
-      <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
-        <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
-        <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
-          <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
+    <div ref={fold} class="[&>*]:rounded-[inherit]">
+      <Fold
+        icon={<EntryIcon entry={props.entry} />}
+        name={props.entry.name}
+        detail={where(props.entry)}
+        value={<MachineStanding machine={props.entry.machine} />}
+        open={open()}
+        onToggle={() => setOpen(!open())}
+      >
+        <Show when={props.entry.kind === 'computer' && hubAround()}>
+          <ThreadsOutside m={props.entry.machine!} />
+          <ComputerSettings m={props.entry.machine!} onError={props.onError} />
         </Show>
-        <Actions entry={props.entry} onError={props.onError} />
-      </div>
-    </Fold>
+        <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
+          <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
+          <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
+            <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
+          </Show>
+          <Actions entry={props.entry} onError={props.onError} />
+        </div>
+      </Fold>
+    </div>
   )
 }
 

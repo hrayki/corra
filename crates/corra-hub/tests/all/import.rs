@@ -1,354 +1,53 @@
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject};
-use corra_hub::import::Wanted;
-use corra_hub::providers::{Description, Provider};
 use corra_proto::app::AppCall;
-use corra_proto::reply::AgentSessions;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-struct Cloud;
-
-#[async_trait]
-impl Provider for Cloud {
-    fn name(&self) -> &'static str {
-        "importcloud"
-    }
-
-    fn describe(&self) -> Description {
-        Description {
-            label: "ImportCloud",
-            about: "test provider",
-            keys_url: None,
-            credentials: &[],
-            kinds: vec![],
-            listed: true,
-        }
-    }
-
-    fn creates_machines(&self) -> bool {
-        true
-    }
-}
-
 const DAY: i64 = 86_400_000;
 
+#[derive(Default)]
+struct Laptop {
+    sessions: Vec<Value>,
+    missed: Vec<Value>,
+    asked: Vec<RunnerRequest>,
+    drops_at: Option<String>,
+}
+
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     hub: HubRef,
-    project: Project,
-    machine: MachineId,
-    asked: Arc<Mutex<Vec<RunnerRequest>>>,
+    laptop: Machine,
+    own: Project,
+    on_it: Arc<Mutex<Laptop>>,
+    online: tokio::task::JoinHandle<()>,
 }
 
-fn answer(body: &RunnerRequest) -> Value {
-    if let RunnerRequest::ImportSession { session, .. } = body {
-        let at = if session == "old" {
-            now_ms() - 30 * DAY
-        } else {
-            now_ms() - 60_000
-        };
-        return json!({
-            "cwd": "/home/corra/projects/app",
-            "title": format!("Session {session}"),
-            "updated_at": at,
-            "history": [
-                [at, { "kind": "turn_started", "turn": "u1", "input": [{ "type": "text", "text": "hello" }], "settings": {} }],
-                [at, { "kind": "turn_completed", "turn": "u1", "outcome": "completed" }],
-            ],
-        });
-    }
-    assert!(
-        matches!(body, RunnerRequest::AgentSessions { .. }),
-        "unexpected request {body:?}"
-    );
-    json!({
-        "sessions": [
-            { "agent": "opencode", "id": "known", "cwd": "/home/corra/projects/app", "title": "Already a thread", "updated_at": now_ms() },
-            { "agent": "opencode", "id": "fresh", "cwd": "/home/corra/projects/app", "title": "Tidy the docs", "updated_at": now_ms() },
-            { "agent": "codex", "id": "known", "cwd": "/home/corra/projects/app", "title": "Same id, other agent", "updated_at": now_ms() },
-        ],
-        "missed": [{ "agent": "antigravity", "error": "Antigravity needs a Google sign-in on this machine" }],
-    })
+fn session(agent: &str, id: &str, cwd: &str, repo: Option<&str>, days: i64) -> Value {
+    json!({ "agent": agent, "id": id, "cwd": cwd, "title": format!("Session {id}"),
+            "updated_at": now_ms() - days * DAY - 60_000, "repo": repo })
 }
 
-async fn rig() -> Rig {
-    let dir = tempfile::tempdir().unwrap();
+async fn open(dir: &std::path::Path) -> HubRef {
     let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
+        data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
         storage: None,
     })
     .await
     .unwrap();
-    let hub = built.state.hub.clone();
-    hub.providers().add(Arc::new(Cloud));
-    let mut project = hub
-        .create_project(NewProject {
-            name: "app".into(),
-            provider: Some("importcloud".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let machine = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "app-box".into(),
-            provider: "importcloud".into(),
-            project: Some(project.id),
-            size: "4x8".into(),
-            disk_gb: None,
-            token_hash: "h".into(),
-            provider_ref: Some("ref".into()),
-            status: MachineStatus::Connected,
-            kind: None,
-        })
-        .await
-        .unwrap()
-        .id;
-    project.default_machine = Some(machine);
-    let row = project.clone();
-    hub.db()
-        .change_project(project.id, move |p| {
-            *p = row;
-            Ok(Some(()))
-        })
-        .await
-        .unwrap();
-    let asked: Arc<Mutex<Vec<RunnerRequest>>> = Arc::default();
-    attach(&hub, machine, asked.clone()).await;
-    Rig {
-        _dir: dir,
-        hub,
-        project,
-        machine,
-        asked,
-    }
+    built.state.hub.clone()
 }
 
-async fn attach(hub: &HubRef, machine: MachineId, asked: Arc<Mutex<Vec<RunnerRequest>>>) {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default()).await;
-    let h = hub.clone();
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if let HubMsg::Request { id, body } = msg {
-                h.resolve_pending(machine, id, Ok(answer(&body)));
-                asked.lock().unwrap().push(body);
-            }
-        }
-    });
-}
-
-async fn thread_on(hub: &HubRef, project: ProjectId, machine: MachineId, session: &str) {
-    let t = Thread {
-        id: new_id(),
-        project,
-        title: "t".into(),
-        agent: AgentKind::Opencode,
-        machine: Some(machine),
-        session_id: Some(session.into()),
-        cwd: "~".into(),
-        settings: AgentSettings::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: now_ms(),
-        updated_at: now_ms(),
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
-    hub.db().insert_thread(&t).await.unwrap();
-}
-
-#[tokio::test]
-async fn an_agents_short_runs_are_told_the_shared_telemetry_setting() {
-    let r = rig().await;
-    for telemetry in [false, true] {
-        r.hub
-            .change_setting(corra_proto::app::SettingChange::AgentTelemetry(telemetry))
-            .await
-            .unwrap();
-        r.asked.lock().unwrap().clear();
-        corra_hub::import::sessions(&r.hub, r.machine)
-            .await
-            .unwrap();
-        corra_hub::import::session(&r.hub, wanted(&r, &format!("with-{telemetry}")))
-            .await
-            .unwrap();
-        let asked = r.asked.lock().unwrap();
-        let [
-            RunnerRequest::AgentSessions { agents },
-            RunnerRequest::ImportSession { launch, .. },
-        ] = asked.as_slice()
-        else {
-            panic!("{asked:?}");
-        };
-        assert!(agents.iter().all(|a| a.launch.telemetry == telemetry));
-        assert_eq!(launch.telemetry, telemetry);
-    }
-}
-
-fn wanted(r: &Rig, session: &str) -> Wanted {
-    Wanted {
-        machine: r.machine,
-        agent: AgentKind::Opencode,
-        session: session.into(),
-        project: None,
-    }
-}
-
-#[tokio::test]
-async fn every_agents_sessions_are_listed_except_those_already_threads() {
-    let r = rig().await;
-    thread_on(&r.hub, r.project.id, r.machine, "known").await;
-    let listed: AgentSessions = serde_json::from_value(
-        corra_hub::calls::exec_call(&r.hub, AppCall::AgentSessions { machine: r.machine })
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let ids: Vec<(AgentKind, &str)> = listed
-        .sessions
-        .iter()
-        .map(|s| (s.agent, s.id.as_str()))
-        .collect();
-    assert_eq!(
-        ids,
-        [(AgentKind::Opencode, "fresh"), (AgentKind::Codex, "known")]
-    );
-    assert_eq!(listed.missed.len(), 1);
-}
-
-#[tokio::test]
-async fn a_session_comes_in_with_its_history_and_an_old_one_arrives_settled() {
-    let r = rig().await;
-    let recent = corra_hub::import::session(&r.hub, wanted(&r, "recent"))
-        .await
-        .unwrap();
-    let old = corra_hub::import::session(&r.hub, wanted(&r, "old"))
-        .await
-        .unwrap();
-    for (id, session, settled) in [(recent.thread, "recent", false), (old.thread, "old", true)] {
-        let t = r.hub.db().thread(id).await.unwrap().unwrap();
-        assert_eq!(
-            (
-                t.project,
-                t.agent,
-                t.session_id.as_deref(),
-                t.machine,
-                t.cwd.as_str(),
-                t.title.as_str(),
-                t.settled_at.is_some(),
-            ),
-            (
-                r.project.id,
-                AgentKind::Opencode,
-                Some(session),
-                Some(r.machine),
-                "/home/corra/projects/app",
-                format!("Session {session}").as_str(),
-                settled,
-            )
-        );
-        let events = r.hub.db().events_after(id, 0, 100).await.unwrap();
-        assert_eq!(events.len(), 3);
-        assert_eq!(t.last_seq, 3);
-    }
-}
-
-#[tokio::test]
-async fn imported_settings_keep_each_agents_own_defaults_instead_of_a_claudes_project_defaults() {
-    let r = rig().await;
-    let mut p = r.project.clone();
-    p.settings = AgentSettings {
-        model: Some("opus".into()),
-        effort: Some("high".into()),
-        permission_mode: Some("bypassPermissions".into()),
-        account: None,
-    };
-    let row = p.clone();
-    r.hub
-        .db()
-        .change_project(p.id, move |p| {
-            *p = row;
-            Ok(Some(()))
-        })
-        .await
-        .unwrap();
-    let other = corra_hub::import::session(&r.hub, wanted(&r, "recent"))
-        .await
-        .unwrap();
-    let t = r.hub.db().thread(other.thread).await.unwrap().unwrap();
-    assert_eq!(
-        t.settings,
-        AgentSettings {
-            permission_mode: Some("build".into()),
-            ..Default::default()
-        }
-    );
-    let claude = corra_hub::import::session(
-        &r.hub,
-        Wanted {
-            agent: AgentKind::Claude,
-            ..wanted(&r, "recent")
-        },
-    )
-    .await
-    .unwrap();
-    let t = r.hub.db().thread(claude.thread).await.unwrap().unwrap();
-    assert_eq!(t.settings.model.as_deref(), Some("opus"));
-    assert_eq!(t.settings.effort.as_deref(), Some("high"));
-    assert_eq!(t.settings.permission_mode.as_deref(), Some("default"));
-}
-
-#[tokio::test]
-async fn a_session_isnt_brought_in_beside_manager_threads() {
-    let r = rig().await;
-    let ops = r
-        .hub
-        .create_project(NewProject {
-            name: "ops".into(),
-            provider: Some("importcloud".into()),
-            trusted: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    thread_on(&r.hub, ops.id, r.machine, "ops-work").await;
-    let brought = corra_hub::import::session(&r.hub, wanted(&r, "recent")).await;
-    assert!(brought.is_err());
-    assert_eq!(r.hub.db().threads().await.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_session_brought_in_twice_at_once_becomes_one_thread() {
-    let r = rig().await;
-    let (a, b) = tokio::join!(
-        corra_hub::import::session(&r.hub, wanted(&r, "recent")),
-        corra_hub::import::session(&r.hub, wanted(&r, "recent")),
-    );
-    assert!(a.is_ok() != b.is_ok());
-    assert_eq!(r.hub.db().threads().await.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_session_from_a_paired_computer_lands_in_its_project_in_its_own_folder() {
-    let r = rig().await;
-    let laptop = r
-        .hub
+async fn rig(sessions: Vec<Value>) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path()).await;
+    let laptop = hub
         .db()
         .insert_machine(NewMachine {
             name: "laptop".into(),
@@ -363,68 +62,270 @@ async fn a_session_from_a_paired_computer_lands_in_its_project_in_its_own_folder
         })
         .await
         .unwrap();
-    let home = r.hub.computer_project(laptop.id).await.unwrap();
-    attach(&r.hub, laptop.id, Arc::default()).await;
-    let before = r.hub.db().projects().await.unwrap().len();
-    let brought = corra_hub::import::session(
-        &r.hub,
-        Wanted {
-            machine: laptop.id,
-            ..wanted(&r, "recent")
-        },
-    )
-    .await
-    .unwrap();
-    let t = r.hub.db().thread(brought.thread).await.unwrap().unwrap();
-    assert_eq!(
-        (t.project, t.machine, t.cwd.as_str()),
-        (home.id, Some(laptop.id), "/home/corra/projects/app")
+    let own = hub.computer_project(laptop.id).await.unwrap();
+    let on_it = Arc::new(Mutex::new(Laptop {
+        sessions,
+        ..Default::default()
+    }));
+    let online = connect(&hub, laptop.id, &on_it).await;
+    Rig {
+        dir,
+        hub,
+        laptop,
+        own,
+        on_it,
+        online,
+    }
+}
+
+fn answer(l: &mut Laptop, body: &RunnerRequest) -> Option<Value> {
+    if let RunnerRequest::BringSession { session, .. } = body {
+        if l.drops_at.take_if(|at| *at == session.id).is_some() {
+            return None;
+        }
+        let at = session.updated_at;
+        let silent = session.id.starts_with("silent");
+        let files = if silent {
+            json!([])
+        } else {
+            json!([{ "path": format!("{}.jsonl", session.id), "size": 0 }])
+        };
+        return Some(json!({
+            "cwd": session.cwd, "title": session.title, "updated_at": at, "files": files,
+            "history": [
+                [at, { "kind": "turn_started", "turn": "u1", "input": [{ "type": "text", "text": "hello" }], "settings": {} }],
+                [at, { "kind": "turn_completed", "turn": "u1", "outcome": "completed" }],
+            ],
+        }));
+    }
+    assert!(
+        matches!(body, RunnerRequest::AgentSessions { .. }),
+        "unexpected request {body:?}"
     );
-    assert_eq!(r.hub.db().projects().await.unwrap().len(), before);
+    Some(json!({ "sessions": l.sessions, "missed": l.missed }))
+}
+
+async fn connect(
+    hub: &HubRef,
+    machine: MachineId,
+    on_it: &Arc<Mutex<Laptop>>,
+) -> tokio::task::JoinHandle<()> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    let (hub, on_it) = (hub.clone(), on_it.clone());
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = msg {
+                let said = {
+                    let mut l = on_it.lock().unwrap();
+                    let said = answer(&mut l, &body);
+                    l.asked.push(body);
+                    said
+                };
+                match said {
+                    Some(v) => hub.resolve_pending(machine, id, Ok(v)),
+                    None => {
+                        hub.detach_runner(machine);
+                        return;
+                    }
+                }
+            }
+        }
+    })
+}
+
+async fn call(r: &Rig, op: fn(MachineId) -> AppCall) {
+    corra_hub::calls::exec_call(&r.hub, op(r.laptop.id))
+        .await
+        .unwrap();
+}
+
+async fn look(r: &Rig) -> Outside {
+    call(r, |machine| AppCall::LookForThreads { machine }).await;
+    outside(r)
+}
+
+fn outside(r: &Rig) -> Outside {
+    let mut m = r.laptop.clone();
+    r.hub.decorate_machine(&mut m);
+    m.outside.expect("nobody looked yet")
+}
+
+async fn until(r: &Rig, done: impl Fn(&Rig) -> bool) {
+    let mut told = r.hub.subscribe();
+    while !done(r) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), told.recv())
+            .await
+            .expect("it never happened")
+            .ok();
+    }
+}
+
+async fn bring(r: &Rig) {
+    call(r, |machine| AppCall::BringThreads { machine }).await;
+    until(r, |r| outside(r).bringing.is_none()).await;
+}
+
+async fn project(hub: &HubRef, name: &str, repo: &str) -> Project {
+    hub.create_project(NewProject {
+        name: name.into(),
+        repos: vec![repo.into()],
+        provider: Some("modal".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+async fn thread_of(r: &Rig, session: &str) -> Option<Thread> {
+    let all = r.hub.db().threads().await.unwrap();
+    all.into_iter()
+        .find(|t| t.session_id.as_deref() == Some(session))
 }
 
 #[tokio::test]
-async fn a_fork_isnt_made_beside_manager_threads() {
-    let r = rig().await;
-    let parent = corra_hub::import::session(
-        &r.hub,
-        Wanted {
-            agent: AgentKind::Claude,
-            ..wanted(&r, "recent")
-        },
-    )
-    .await
-    .unwrap()
-    .thread;
+async fn threads_go_to_the_project_of_their_repo_and_the_rest_to_the_computers_own() {
+    let r = rig(vec![
+        session("claude", "shop", "/home/me/code/shop", Some("Acme/Shop"), 0),
+        session("codex", "twice", "/home/me/code/lib", Some("acme/lib"), 0),
+        session("opencode", "notes", "/home/me/notes", None, 30),
+        session("claude", "silent", "/home/me/notes", None, 0),
+    ])
+    .await;
+    let shop = project(&r.hub, "shop", "acme/shop").await;
+    project(&r.hub, "lib", "acme/lib").await;
+    project(&r.hub, "lib-docs", "acme/lib").await;
     r.hub
-        .append(
-            parent,
-            None,
-            now_ms(),
-            Event::TurnCompleted {
-                turn: "t1".into(),
-                outcome: corra_proto::TurnOutcome::Completed,
-                usage: None,
-                error: None,
-                anchor: None,
-                resets_at: None,
-                summary: None,
-                session_lost: false,
-            },
-        )
-        .await
-        .unwrap();
-    let ops = r
-        .hub
-        .create_project(NewProject {
-            name: "ops".into(),
-            provider: Some("importcloud".into()),
-            trusted: true,
-            ..Default::default()
+        .db()
+        .change_project(r.own.id, |p| {
+            p.settings.model = Some("opus".into());
+            Ok(Some(()))
         })
         .await
         .unwrap();
-    thread_on(&r.hub, ops.id, r.machine, "ops-work").await;
-    assert!(r.hub.fork_thread(parent, None).await.is_err());
-    assert_eq!(r.hub.db().threads().await.unwrap().len(), 2);
+    let seen = look(&r).await;
+    assert_eq!((seen.count, seen.asks), (4, true));
+    bring(&r).await;
+
+    let t = thread_of(&r, "shop").await.unwrap();
+    assert_eq!(
+        (t.project, t.machine, t.cwd.as_str(), t.settled_at),
+        (shop.id, None, "~/projects/shop", None)
+    );
+    let files = r.hub.session_files(t.id, None).await.unwrap();
+    assert_eq!(files[0].path, "shop.jsonl");
+    let events = r.hub.db().events_after(t.id, 0, 100).await.unwrap();
+    assert_eq!((events.len(), t.last_seq), (2, 2));
+
+    for (id, folder, old) in [
+        ("twice", "/home/me/code/lib", false),
+        ("notes", "/home/me/notes", true),
+    ] {
+        let t = thread_of(&r, id).await.unwrap();
+        assert_eq!(
+            (t.project, t.machine, t.cwd.as_str(), t.settled_at.is_some()),
+            (r.own.id, Some(r.laptop.id), folder, old),
+            "{id}"
+        );
+        assert_eq!(t.settings.model, None, "Claude's model went to {id}");
+    }
+    assert!(thread_of(&r, "silent").await.is_none());
+    let after = look(&r).await;
+    assert_eq!((after.count, after.asks), (0, false));
+}
+
+#[tokio::test]
+async fn an_import_cut_off_halfway_carries_on_after_a_restart_without_doubles() {
+    let mut r = rig((0..6)
+        .map(|n| session("claude", &format!("s{n}"), "/home/me/notes", None, 0))
+        .collect())
+    .await;
+    look(&r).await;
+    r.on_it.lock().unwrap().drops_at = Some("s3".into());
+    call(&r, |machine| AppCall::BringThreads { machine }).await;
+    (&mut r.online).await.unwrap();
+    assert_eq!(r.hub.db().threads().await.unwrap().len(), 3);
+
+    let data = r.dir.path().to_path_buf();
+    r.hub = open(&data).await;
+    assert_eq!(outside(&r).bringing.map(|b| b.total), Some(6));
+    r.online = connect(&r.hub, r.laptop.id, &r.on_it).await;
+    corra_hub::import::computer_connected(&r.hub, r.laptop.id);
+    until(&r, |r| outside(r).bringing.is_none()).await;
+    let mut got: Vec<String> = r
+        .hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|t| t.session_id)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["s0", "s1", "s2", "s3", "s4", "s5"]);
+    assert_eq!(outside(&r), Outside::default());
+}
+
+#[tokio::test]
+async fn not_now_is_remembered_until_an_agent_that_was_signed_out_shows_its_threads() {
+    let r = rig(vec![session("claude", "one", "/home/me", None, 0)]).await;
+    r.on_it.lock().unwrap().missed =
+        vec![json!({ "agent": "antigravity", "error": "signed out", "sign_in": true })];
+    assert!(look(&r).await.asks);
+    call(&r, |machine| AppCall::LeaveThreads { machine }).await;
+    assert!(!look(&r).await.asks);
+    {
+        let mut l = r.on_it.lock().unwrap();
+        l.missed.clear();
+        l.sessions
+            .push(session("claude", "two", "/home/me", None, 0));
+    }
+    let still = look(&r).await;
+    assert_eq!((still.count, still.asks), (2, false));
+    r.on_it.lock().unwrap().missed =
+        vec![json!({ "agent": "antigravity", "error": "signed out", "sign_in": true })];
+    look(&r).await;
+    {
+        let mut l = r.on_it.lock().unwrap();
+        l.missed.clear();
+        l.sessions
+            .push(session("antigravity", "three", "/home/me", None, 0));
+    }
+    assert!(look(&r).await.asks);
+}
+
+#[tokio::test]
+async fn a_thread_deleted_in_corra_isnt_offered_again() {
+    let r = rig(vec![session("claude", "gone", "/home/me", None, 0)]).await;
+    look(&r).await;
+    bring(&r).await;
+    let t = thread_of(&r, "gone").await.unwrap();
+    let trash = json!({ "op": "update_thread", "thread": t.id, "hidden": true });
+    corra_hub::calls::exec_call(&r.hub, serde_json::from_value(trash).unwrap())
+        .await
+        .unwrap();
+    r.hub.delete_thread(t.id).await.unwrap();
+    assert_eq!(look(&r).await.count, 0);
+}
+
+#[tokio::test]
+async fn an_agents_short_runs_are_told_the_shared_telemetry_setting() {
+    let r = rig(vec![session("codex", "one", "/home/me", None, 0)]).await;
+    r.hub
+        .change_setting(corra_proto::app::SettingChange::AgentTelemetry(true))
+        .await
+        .unwrap();
+    look(&r).await;
+    bring(&r).await;
+    let mut told = 0;
+    for asked in &r.on_it.lock().unwrap().asked {
+        if let RunnerRequest::BringSession { launch, .. } = asked {
+            assert!(launch.telemetry);
+            told += 1;
+        } else if let RunnerRequest::AgentSessions { agents } = asked {
+            assert!(agents.iter().all(|a| a.launch.telemetry));
+            told += 1;
+        }
+    }
+    assert!(told >= 3);
 }

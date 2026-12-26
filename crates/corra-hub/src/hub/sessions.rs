@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 use corra_proto::files::{CHUNK, Links, Missing, SessionFile, Upload};
-use corra_proto::{AgentKind, ThreadId, now_ms};
+use corra_proto::{AgentKind, StoredEvent, Thread, ThreadId, now_ms};
 
 use super::Hub;
 use crate::blobs::{is_sha256, sha256_hex};
@@ -65,8 +65,39 @@ impl Hub {
         files: Vec<SessionFile>,
     ) -> Result<Result<(), Vec<String>>> {
         self.files_ready(thread).await?;
+        if let Err(missing) = self.chunks_here(&files).await? {
+            return Ok(Err(missing));
+        }
+        let _writing = self.files_lock(thread).await;
+        let now = now_ms();
+        self.db
+            .write(move |c| files::save(c, thread, agent, &files, now))
+            .await?;
+        Ok(Ok(()))
+    }
+
+    pub(crate) async fn keep_brought(
+        &self,
+        t: Thread,
+        events: Vec<StoredEvent>,
+        files: Vec<SessionFile>,
+    ) -> Result<()> {
+        if self.chunks_here(&files).await?.is_err() {
+            bail!("its session files didn't all reach the hub");
+        }
+        if t.is_open()
+            && let Some(machine) = t.machine
+        {
+            self.keep_thread_apart(&t, machine).await?;
+        }
+        self.db.insert_brought(&t, events, files).await?;
+        self.publish_thread(t.id).await;
+        Ok(())
+    }
+
+    async fn chunks_here(&self, files: &[SessionFile]) -> Result<Result<(), Vec<String>>> {
         let mut wanted = vec![];
-        for f in &files {
+        for f in files {
             let Some(sizes) = f.chunk_sizes() else {
                 bail!(
                     "{} lists {} chunks for {} bytes",
@@ -97,11 +128,6 @@ impl Hub {
             missing.dedup();
             return Ok(Err(missing));
         }
-        let _writing = self.files_lock(thread).await;
-        let now = now_ms();
-        self.db
-            .write(move |c| files::save(c, thread, agent, &files, now))
-            .await?;
         Ok(Ok(()))
     }
 

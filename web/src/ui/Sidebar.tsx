@@ -19,6 +19,7 @@ import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentMark, Doing } from './agentmark'
+import { OutsideCard } from './OutsideCard'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
@@ -705,6 +706,7 @@ export function Sidebar() {
       <Show when={settledShown()}>
         <SettledList />
       </Show>
+      <OutsideCard />
       <HubRow />
       <div class="grid h-[52px] shrink-0 grid-cols-[minmax(auto,1fr)_minmax(0,auto)_minmax(auto,1fr)] items-center border-t border-sidebar-border px-2.5">
         <div class="flex">

@@ -2,6 +2,7 @@
 import type { AgentKind } from "./AgentKind";
 import type { MachineInfo } from "./MachineInfo";
 import type { MachineStatus } from "./MachineStatus";
+import type { Outside } from "./Outside";
 import type { UpdateStep } from "./UpdateStep";
 
-export type Machine = { id: string, name: string, provider: string, kind?: string, status: MachineStatus, project?: string, size: string, disk_gb?: number, info?: MachineInfo, created_at: number, last_seen?: number, update_pending: boolean, sleeping: boolean, ephemeral: boolean, expires_at?: number, use_hub_logins: boolean, apply_setup: boolean, updating?: UpdateStep, agents_wanted?: Array<AgentKind>, };
+export type Machine = { id: string, name: string, provider: string, kind?: string, status: MachineStatus, project?: string, size: string, disk_gb?: number, info?: MachineInfo, created_at: number, last_seen?: number, update_pending: boolean, sleeping: boolean, ephemeral: boolean, expires_at?: number, use_hub_logins: boolean, apply_setup: boolean, updating?: UpdateStep, agents_wanted?: Array<AgentKind>, outside?: Outside, };

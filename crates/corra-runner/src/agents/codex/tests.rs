@@ -796,8 +796,9 @@ async fn sessions_are_listed_and_brought_in_from_thread_read() {
     assert_eq!(found[0].title, "First thread");
     assert_eq!(found[0].updated_at, 1_700_000_100_000);
     let brought = super::found::load(super::super::Wanted {
-        session: "thread-1".into(),
-        cwd: Some("/tmp".into()),
+        session: found[0].clone(),
+        dir: "/tmp".into(),
+        stays: true,
         launch,
         tokens,
     })

@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use corra_proto::InputPart;
 use corra_proto::reply::FoundSession;
 use corra_proto::runner::AgentLaunch;
@@ -8,12 +6,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::super::session::Out;
-use super::super::{AgentOut, Brought, SessionCtx, Wanted};
+use super::super::{AgentOut, Loaded, SessionCtx, Wanted};
 use super::client;
 use super::stream::{self, State};
 use crate::agents::session::Turns;
 
-const MOST: usize = 500;
+const PAGE: usize = 200;
 
 fn ms_of(n: f64) -> i64 {
     if n <= 0.0 {
@@ -45,7 +43,9 @@ fn found(s: &Value) -> Option<FoundSession> {
         cwd: s["cwd"].as_str().unwrap_or_default().to_string(),
         title,
         updated_at: s["updatedAt"].as_f64().map(ms_of).unwrap_or(0),
-        project: None,
+        repo: s["gitInfo"]["originUrl"]
+            .as_str()
+            .and_then(crate::git::repo_of_url),
     })
 }
 
@@ -63,7 +63,7 @@ async fn list_in(rpc: &mut client::Rpc) -> Result<Vec<FoundSession>> {
     let mut out = vec![];
     let mut cursor: Option<String> = None;
     loop {
-        let mut params = json!({ "limit": MOST });
+        let mut params = json!({ "limit": PAGE });
         if let Some(c) = &cursor {
             params["cursor"] = json!(c);
         }
@@ -78,53 +78,40 @@ async fn list_in(rpc: &mut client::Rpc) -> Result<Vec<FoundSession>> {
                 .flatten()
                 .filter_map(found),
         );
-        cursor = page["nextCursor"]
+        let next = page["nextCursor"]
             .as_str()
             .filter(|c| !c.is_empty())
             .map(String::from);
-        if cursor.is_none() || out.len() >= MOST {
+        if next.is_none() || next == cursor {
             return Ok(out);
         }
+        cursor = next;
     }
 }
 
-pub async fn load(wanted: Wanted) -> Result<Brought> {
+pub async fn load(wanted: Wanted) -> Result<Loaded> {
     let Wanted {
         session,
-        cwd,
         launch,
         tokens,
+        ..
     } = wanted;
     crate::agents::codex::install::ensure().await?;
     let mut rpc = client::open(&launch, tokens, &crate::paths::home()).await?;
-    let loaded = load_in(&mut rpc, session, cwd, &launch.env).await;
+    let loaded = load_in(&mut rpc, session, &launch.env).await;
     rpc.kill().await;
     loaded
 }
 
 async fn load_in(
     rpc: &mut client::Rpc,
-    session: String,
-    cwd: Option<String>,
+    s: FoundSession,
     env: &[(String, String)],
-) -> Result<Brought> {
-    let listed = list_in(rpc).await?;
-    let s = listed
-        .into_iter()
-        .find(|s| s.id == session)
-        .ok_or_else(|| anyhow!("there's no Codex session {session} on this machine"))?;
-    let cwd = match cwd {
-        Some(c) => c,
-        None if !s.cwd.is_empty() && Path::new(&s.cwd).is_dir() => s.cwd.clone(),
-        None => bail!(
-            "the session's folder {} isn't on this machine; pick a project",
-            s.cwd
-        ),
-    };
+) -> Result<Loaded> {
     let thread = rpc
         .call(
             "thread/read",
-            json!({ "threadId": session, "includeTurns": true }),
+            json!({ "threadId": s.id, "includeTurns": true }),
         )
         .await?
         .map_err(|(_, m)| anyhow!("Codex couldn't open the session: {m}"))?;
@@ -134,11 +121,11 @@ async fn load_in(
     } else {
         s.title.clone()
     };
-    Ok(Brought {
-        cwd,
+    Ok(Loaded {
         title,
-        updated_at: s.updated_at,
         history,
+        base: super::store_dir(),
+        files: super::session_files(&s.id),
     })
 }
 
@@ -204,6 +191,7 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
         initial: None,
     };
     let mut st = State::for_replay(&ctx);
+    let mut history = vec![];
     for turn in thread["turns"].as_array().into_iter().flatten() {
         let input = stream::input_of_turn(turn);
         let turn_id = turn["id"].as_str().unwrap_or_default().to_string();
@@ -237,11 +225,11 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
             None,
             None,
         );
-    }
-    let mut history = vec![];
-    while let Ok(o) = seen.try_recv() {
-        if let AgentOut::Event(e) = o {
-            history.push((at, without_usage(e)));
+        let at = turn["startedAt"].as_f64().map_or(at, ms_of);
+        while let Ok(o) = seen.try_recv() {
+            if let AgentOut::Event(e) = o {
+                history.push((at, without_usage(e)));
+            }
         }
     }
     history

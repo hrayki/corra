@@ -1,34 +1,23 @@
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use corra_proto::reply::FoundSession;
 use corra_proto::*;
-use serde::Serialize;
 use serde_json::Value;
 
-use super::files::{config_dir, session_base};
+use super::files::{config_dir, session_base, session_files_in};
 use crate::agents::session::after_note;
-use crate::agents::{Brought, Wanted};
+use crate::agents::{Loaded, Wanted};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ClaudeSession {
-    pub id: String,
-    pub cwd: String,
-    pub title: String,
-    pub updated_at: i64,
-    pub size: u64,
-    #[serde(skip)]
-    pub path: PathBuf,
-}
-
-fn read_head(path: &Path, n: u64) -> String {
-    let mut s = String::new();
-    if let Ok(f) = std::fs::File::open(path) {
-        let _ = f.take(n).read_to_string(&mut s);
-    }
-    s
+#[derive(Debug, Clone)]
+struct ClaudeSession {
+    id: String,
+    cwd: String,
+    title: String,
+    updated_at: i64,
+    path: PathBuf,
 }
 
 fn read_tail(path: &Path, n: u64) -> String {
@@ -77,16 +66,30 @@ fn short(s: &str) -> String {
     }
 }
 
-fn describe(path: &Path) -> Option<ClaudeSession> {
-    let id = path.file_stem()?.to_string_lossy().to_string();
-    uuid::Uuid::parse_str(&id).ok()?;
-    let meta = std::fs::metadata(path).ok()?;
+struct Opening {
+    cwd: String,
+    first: Option<String>,
+}
+
+fn opening(path: &Path) -> Option<Opening> {
+    let mut lines = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut line = vec![];
     let mut cwd = String::new();
     let mut first = None;
-    for line in read_head(path, 256 * 1024).lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+    loop {
+        line.clear();
+        if lines.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        if v["entrypoint"]
+            .as_str()
+            .is_some_and(|by| by.starts_with("sdk"))
+        {
+            return None;
+        }
         if cwd.is_empty()
             && let Some(c) = v["cwd"].as_str()
         {
@@ -95,10 +98,17 @@ fn describe(path: &Path) -> Option<ClaudeSession> {
         if first.is_none() {
             first = prompt_text(&v);
         }
-        if !cwd.is_empty() && first.is_some() {
-            break;
+        if v["type"] == "assistant" && v["isSidechain"] != true {
+            return Some(Opening { cwd, first });
         }
     }
+}
+
+fn describe(path: &Path) -> Option<ClaudeSession> {
+    let id = path.file_stem()?.to_string_lossy().to_string();
+    uuid::Uuid::parse_str(&id).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    let Opening { cwd, first } = opening(path)?;
     let mut title = None;
     for line in read_tail(path, 256 * 1024).lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -121,12 +131,11 @@ fn describe(path: &Path) -> Option<ClaudeSession> {
         cwd,
         title,
         updated_at,
-        size: meta.len(),
         path: path.to_path_buf(),
     })
 }
 
-pub fn list_sessions() -> Vec<ClaudeSession> {
+fn list_sessions() -> Vec<ClaudeSession> {
     let mut out = vec![];
     let Ok(dirs) = std::fs::read_dir(config_dir().join("projects")) else {
         return out;
@@ -148,8 +157,13 @@ pub fn list_sessions() -> Vec<ClaudeSession> {
     out
 }
 
-pub fn find_session(id: &str) -> Option<ClaudeSession> {
-    list_sessions().into_iter().find(|s| s.id == id)
+fn find_session(id: &str) -> Option<ClaudeSession> {
+    std::fs::read_dir(config_dir().join("projects"))
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(format!("{id}.jsonl")))
+        .filter(|p| p.is_file())
+        .find_map(|p| describe(&p))
 }
 
 pub fn found() -> Vec<FoundSession> {
@@ -161,55 +175,43 @@ pub fn found() -> Vec<FoundSession> {
             cwd: s.cwd,
             title: s.title,
             updated_at: s.updated_at,
-            project: None,
+            repo: None,
         })
         .collect()
 }
 
-pub fn bring_in(wanted: Wanted) -> Result<Brought> {
-    let found = find_session(&wanted.session).ok_or_else(|| {
-        anyhow!(
-            "there's no Claude Code session {} on this machine",
-            wanted.session
-        )
-    })?;
-    let cwd = match wanted.cwd {
-        Some(c) => c,
-        None if !found.cwd.is_empty() && Path::new(&found.cwd).is_dir() => found.cwd.clone(),
-        None => bail!(
-            "the session's folder {} isn't on this machine; pick a project",
-            found.cwd
-        ),
-    };
-    copy_into(&found, &crate::files::expand(&cwd))?;
-    Ok(Brought {
+pub fn bring_in(wanted: Wanted) -> Result<Loaded> {
+    let id = &wanted.session.id;
+    let found = find_session(id)
+        .ok_or_else(|| anyhow!("there's no Claude Code session {id} on this machine"))?;
+    if wanted.stays {
+        copy_into(&found, &wanted.dir)?;
+    }
+    let base = found
+        .path
+        .parent()
+        .context("no session folder")?
+        .to_path_buf();
+    Ok(Loaded {
         history: history(&found)?,
-        cwd,
         title: found.title,
-        updated_at: found.updated_at,
+        files: session_files_in(&base, id),
+        base,
     })
 }
 
-pub fn copy_into(s: &ClaudeSession, cwd: &Path) -> Result<()> {
+fn copy_into(s: &ClaudeSession, cwd: &Path) -> Result<()> {
     let from = s.path.parent().context("no session folder")?;
     let to = session_base(cwd);
     if from == to {
         return Ok(());
     }
-    std::fs::create_dir_all(&to)?;
-    std::fs::copy(&s.path, to.join(format!("{}.jsonl", s.id)))?;
-    let extra = from.join(&s.id);
-    if extra.is_dir() {
-        let mut files = vec![];
-        crate::sync::walk(&extra, &mut files);
-        for f in files {
-            let rel = f.strip_prefix(from)?;
-            let dest = to.join(rel);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::copy(&f, dest)?;
+    for f in session_files_in(from, &s.id) {
+        let dest = to.join(f.strip_prefix(from)?);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        std::fs::copy(&f, dest)?;
     }
     Ok(())
 }
@@ -238,7 +240,7 @@ fn utc_ms(t: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
-pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
+fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
     let text = std::fs::read_to_string(&s.path)?;
     let lines: Vec<Value> = text
         .lines()
@@ -463,5 +465,33 @@ mod tests {
         }
         assert_eq!(thoughts, ["Look at the log."]);
         assert_eq!(anchors, [Some("a2".into()), Some("a3".into())]);
+    }
+
+    #[test]
+    fn only_answered_sessions_a_person_had_are_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let offered = |by: &str, answered: bool| {
+            let path = dir
+                .path()
+                .join("0b9d3f7a-4a54-4c57-9d3a-2f1a6f0c7e11.jsonl");
+            let mut lines = vec![
+                json!({ "type": "file-history-snapshot" }).to_string(),
+                json!({ "type": "user", "entrypoint": by, "cwd": "/work", "message": { "content": "Fix it" } }).to_string(),
+            ];
+            if answered {
+                lines.push(
+                    json!({ "type": "assistant", "entrypoint": by, "message": { "content": [] } })
+                        .to_string(),
+                );
+            }
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            describe(&path).map(|s| (s.cwd, s.title))
+        };
+        assert_eq!(
+            offered("cli", true),
+            Some(("/work".into(), "Fix it".into()))
+        );
+        assert_eq!(offered("cli", false), None);
+        assert_eq!(offered("sdk-ts", true), None);
     }
 }

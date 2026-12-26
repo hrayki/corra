@@ -293,13 +293,18 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
             })
         }
         AppCall::RemoveServer { server } => to(hub.remove_server(server), |r| r.remove_server),
-        AppCall::AgentSessions { machine } => {
-            to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
+        AppCall::LookForThreads { machine } => {
+            to(crate::import::look(hub, machine), |r| r.look_for_threads)
+        }
+        AppCall::BringThreads { machine } => {
+            to(crate::import::bring(hub, machine), |r| r.bring_threads)
+        }
+        AppCall::LeaveThreads { machine } => {
+            to(crate::import::leave(hub, machine), |r| r.leave_threads)
         }
         c @ (AppCall::AgentSignIn { .. }
         | AppCall::AgentFinishSignIn { .. }
         | AppCall::AgentCancelSignIn { .. }) => agent_sign_in(hub, c),
-        call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
         call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
         AppCall::CreatePairingCode { name } => create_pairing_code_call(hub, name),
         call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
@@ -904,28 +909,6 @@ async fn change_account(hub: &HubRef, call: AppCall) -> Result<()> {
     };
     hub.change_account(&account, name.as_deref(), value.as_deref())
         .await
-}
-
-async fn import_session(hub: &HubRef, call: AppCall) -> Result<Imported> {
-    let AppCall::ImportSession {
-        machine,
-        agent,
-        session,
-        project,
-    } = call
-    else {
-        return Err(misrouted());
-    };
-    crate::import::session(
-        hub,
-        crate::import::Wanted {
-            machine,
-            agent,
-            session,
-            project,
-        },
-    )
-    .await
 }
 
 async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {

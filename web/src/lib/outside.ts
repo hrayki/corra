@@ -1,0 +1,38 @@
+import type { Machine } from '../proto/Machine'
+import { paired } from './catalog'
+import { isAwake } from './machines'
+import { pushToast } from './toast'
+import { errorText } from './action'
+import { call } from './transport'
+import { state } from './state'
+
+const pick = (n: number, one: string, many: string) => (n === 1 ? one : many)
+
+export const threadCount = (n: number) => `${n.toLocaleString('en-US')} ${pick(n, 'thread', 'threads')}`
+
+export const bringWords = (n: number) => pick(n, 'Bring it in', 'Bring them in')
+
+export const areNotIn = (n: number) => pick(n, "isn't in Corra yet", "aren't in Corra yet")
+
+export const computers = () =>
+  Object.values(state.machines)
+    .filter((m) => paired(m.provider) && m.status !== 'destroyed' && m.status !== 'destroying')
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+export const progress = (m: Machine) => {
+  const b = m.outside?.bringing
+  return b && `${Math.min(b.done + 1, b.total).toLocaleString('en-US')} of ${b.total.toLocaleString('en-US')}`
+}
+
+export const toOffer = () => computers().find((m) => m.outside?.bringing || (m.outside?.asks && isAwake(m)))
+
+const tell = (e: unknown) => pushToast(errorText(e))
+
+export const bringThreads = (m: Machine) => void call({ op: 'bring_threads', machine: m.id }).catch(tell)
+
+export const leaveThreads = (m: Machine) =>
+  void call({ op: 'leave_threads', machine: m.id })
+    .then(() => pushToast(`They stay on ${m.name}. Bring them in any time from Settings › Machines.`, 'info'))
+    .catch(tell)
+
+export const lookForThreads = (m: Machine) => void call({ op: 'look_for_threads', machine: m.id }).catch(tell)

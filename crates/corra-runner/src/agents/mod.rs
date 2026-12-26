@@ -12,35 +12,39 @@ pub mod session;
 pub mod title;
 pub mod updates;
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_core::notes::NOTE;
 use corra_proto::*;
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::pull::Pulls;
-use corra_proto::reply::{AgentSessions, FoundSession, Missed};
-use corra_proto::runner::{AgentEnv, AgentLaunch};
+use corra_proto::files::SessionFile;
+use corra_proto::reply::{AgentSessions, Brought, FoundSession, Missed};
+use corra_proto::runner::{AgentEnv, AgentLaunch, MAX_MESSAGE};
 use updates::{Found, Places, Release};
 
 pub type Env = Vec<(String, String)>;
 
 pub struct Wanted {
-    pub session: String,
-    pub cwd: Option<String>,
+    pub session: FoundSession,
+    pub dir: PathBuf,
+    pub stays: bool,
     pub launch: AgentLaunch,
     pub tokens: Option<crate::agent_token::Client>,
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct Brought {
-    pub cwd: String,
+#[derive(Debug)]
+pub struct Loaded {
     pub title: String,
-    pub updated_at: i64,
     pub history: Vec<(i64, Event)>,
+    pub base: PathBuf,
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -112,9 +116,120 @@ pub async fn found_sessions(
         }
     }
     out.sessions.retain(|s| !title::is_folder(&s.cwd));
+    name_repos(&mut out.sessions).await;
     out.sessions
         .sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     out
+}
+
+async fn name_repos(sessions: &mut [FoundSession]) {
+    let folders: BTreeSet<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
+    let repos: HashMap<String, String> = futures_util::stream::iter(folders)
+        .map(|cwd| async move {
+            let repo = crate::git::github_repo(Path::new(&cwd)).await?;
+            Some((cwd, repo))
+        })
+        .buffer_unordered(8)
+        .filter_map(|r| async { r })
+        .collect()
+        .await;
+    for s in sessions {
+        if let Some(repo) = repos.get(&s.cwd) {
+            s.repo = Some(repo.clone());
+        }
+    }
+}
+
+const HISTORY_ROOM: usize = MAX_MESSAGE / 3;
+const OUTPUT_KEPT: usize = 2_000;
+
+fn replied(history: &[(i64, Event)]) -> bool {
+    history.iter().any(|(_, e)| {
+        matches!(e, Event::ItemCompleted { item, .. }
+            if matches!(item.body, ItemBody::AgentMessage { .. } | ItemBody::ToolCall { .. }))
+    })
+}
+
+fn weight(e: &(i64, Event)) -> usize {
+    serde_json::to_vec(e).map_or(0, |v| v.len() + 1)
+}
+
+fn fit(mut history: Vec<(i64, Event)>, room: usize) -> Vec<(i64, Event)> {
+    if history.iter().map(weight).sum::<usize>() <= room {
+        return history;
+    }
+    for (_, e) in &mut history {
+        if let Event::ItemCompleted { item, .. } = e
+            && let ItemBody::ToolCall {
+                output: Some(out), ..
+            } = &mut item.body
+            && let Some((cut, _)) = out.text.char_indices().nth(OUTPUT_KEPT)
+        {
+            out.text.truncate(cut);
+            out.text.push('…');
+        }
+    }
+    let mut left = room;
+    let mut from = history.len();
+    for (i, e) in history.iter().enumerate().rev() {
+        let Some(rest) = left.checked_sub(weight(e)) else {
+            break;
+        };
+        left = rest;
+        if matches!(e.1, Event::TurnStarted { .. }) {
+            from = i;
+        }
+    }
+    history.split_off(from)
+}
+
+pub async fn bring(
+    session: FoundSession,
+    elsewhere: bool,
+    launch: AgentLaunch,
+    tokens: Option<crate::agent_token::Client>,
+    keep: impl AsyncFnOnce(&Path, Vec<PathBuf>) -> Result<Vec<SessionFile>>,
+) -> Result<Brought> {
+    let h = harness(session.agent);
+    if !valid_session_id(&session.id) {
+        bail!("that isn't a valid session id");
+    }
+    let cwd = if !session.cwd.is_empty() && Path::new(&session.cwd).is_dir() {
+        session.cwd.clone()
+    } else {
+        "~".to_string()
+    };
+    let dir = crate::paths::expand(&cwd);
+    let loaded = h
+        .bring_in(Wanted {
+            session: session.clone(),
+            dir: dir.clone(),
+            stays: !elsewhere,
+            launch,
+            tokens,
+        })
+        .await?;
+    if loaded.history.is_empty() && !session.title.is_empty() {
+        bail!("\"{}\" couldn't be read", session.title);
+    }
+    let files = if replied(&loaded.history) {
+        let files = h
+            .export_session(dir, session.id.clone(), loaded.files)
+            .await?;
+        if files.is_empty() {
+            bail!("its session files are gone");
+        }
+        keep(&loaded.base, files).await?
+    } else {
+        vec![]
+    };
+    Ok(Brought {
+        cwd,
+        title: loaded.title,
+        updated_at: session.updated_at,
+        history: fit(loaded.history, HISTORY_ROOM),
+        files,
+    })
 }
 
 pub trait Harness: Sync {
@@ -149,7 +264,7 @@ pub trait Harness: Sync {
         tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
 
-    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>>;
 
     fn signs_in_here(&self) -> bool {
         false
@@ -956,5 +1071,55 @@ mod tests {
                 .is_ok(),
             "upstream command channel stayed open after the session exited"
         );
+    }
+
+    #[test]
+    fn a_history_too_big_to_send_loses_long_outputs_first_and_then_its_oldest_turns() {
+        let turn = |n: usize, said: usize, printed: usize| {
+            let item = |body| Event::ItemCompleted {
+                turn: n.to_string(),
+                item: Item {
+                    id: format!("{n}"),
+                    parent: None,
+                    body,
+                },
+            };
+            [
+                Event::TurnStarted {
+                    turn: n.to_string(),
+                    input: vec![],
+                    settings: Default::default(),
+                    cause: None,
+                },
+                item(ItemBody::AgentMessage {
+                    text: "é".repeat(said),
+                }),
+                item(ItemBody::ToolCall {
+                    name: "Bash".into(),
+                    input: Default::default(),
+                    output: Some(ToolOutput {
+                        text: "é".repeat(printed),
+                        is_error: false,
+                        images: vec![],
+                        deferred: None,
+                    }),
+                    status: ToolStatus::Completed,
+                    subagent: None,
+                }),
+            ]
+            .map(|e| (0, e))
+        };
+        let turns = |h: &[(i64, Event)]| {
+            h.iter()
+                .filter(|(_, e)| matches!(e, Event::TurnStarted { .. }))
+                .count()
+        };
+        let printed: Vec<_> = (0..4).flat_map(|n| turn(n, 10, 50_000)).collect();
+        let sent = fit(printed, 40_000);
+        assert_eq!((turns(&sent), sent.len()), (4, 12));
+        let said: Vec<_> = (0..4).flat_map(|n| turn(n, 8_000, 10)).collect();
+        let sent = fit(said, 40_000);
+        assert_eq!((turns(&sent), sent.len()), (2, 6));
+        assert!(matches!(&sent[0].1, Event::TurnStarted { turn, .. } if turn == "2"));
     }
 }

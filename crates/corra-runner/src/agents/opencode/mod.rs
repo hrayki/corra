@@ -14,7 +14,7 @@ use super::updates::{
     MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, musl, npm_download,
     npm_latest, try_binary, unpack_one,
 };
-use super::{Brought, Listed, Titled, Wanted};
+use super::{Listed, Loaded, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 mod saved;
@@ -76,7 +76,7 @@ impl Harness for Opencode {
         Box::pin(super::acp::found::list(self, launch))
     }
 
-    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>> {
         Box::pin(super::acp::found::load(self, wanted))
     }
 

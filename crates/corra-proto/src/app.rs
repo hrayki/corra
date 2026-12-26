@@ -506,7 +506,13 @@ pub enum AppCall {
         #[serde(default)]
         path: String,
     },
-    AgentSessions {
+    LookForThreads {
+        machine: MachineId,
+    },
+    BringThreads {
+        machine: MachineId,
+    },
+    LeaveThreads {
         machine: MachineId,
     },
     AgentSignIn {
@@ -521,14 +527,6 @@ pub enum AppCall {
     AgentCancelSignIn {
         machine: MachineId,
         attempt: String,
-    },
-    ImportSession {
-        machine: MachineId,
-        agent: AgentKind,
-        session: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        project: Option<ProjectId>,
     },
     TermOpen {
         thread: ThreadId,

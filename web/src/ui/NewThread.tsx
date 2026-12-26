@@ -262,7 +262,6 @@ export function NewThread(props: { project?: string }) {
     }
   }
 
-  const awake = createMemo(() => Object.values(state.machines).filter((m) => m.status === 'connected' && !m.ephemeral))
   const projectItems = createMemo<MenuItem[]>(() => {
     const items: MenuItem[] = projects().map((p) => ({
       label: p.name,
@@ -278,15 +277,7 @@ export function NewThread(props: { project?: string }) {
         setPinned(true)
       },
     }))
-    if (awake().length)
-      items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
-        label: 'Bring in a session…',
-        onSelect: () => {
-          const m = machine()
-          go({ kind: 'import', machine: m && m.status === 'connected' ? m.id : undefined })
-        },
-      })
-    items.push({ label: 'New project…', onSelect: () => go({ kind: 'new-project' }) })
+    items.push(...(items.length ? (['sep'] as MenuItem[]) : []), { label: 'New project…', onSelect: () => go({ kind: 'new-project' }) })
     return items
   })
   const pickers = SettingsPickers({

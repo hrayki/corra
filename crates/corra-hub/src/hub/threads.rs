@@ -684,6 +684,7 @@ impl Hub {
                         d.accept(tx, Some(id), false, waits_for.is_some(), waits_for)
                     })
                     .transpose()
+                    .map_err(Into::into)
             })
             .await;
         let saved = match saved {

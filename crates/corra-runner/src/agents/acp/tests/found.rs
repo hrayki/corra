@@ -1,6 +1,7 @@
 use super::*;
 use crate::agents::Wanted;
 use crate::agents::acp::found::load_in;
+use corra_proto::reply::FoundSession;
 
 fn said(e: &Event) -> Option<String> {
     if let Event::TurnStarted { input, .. } = e {
@@ -50,18 +51,6 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
     let cwd = dir.path().to_string_lossy().to_string();
     let there = cwd.clone();
     let fake = tokio::spawn(async move {
-        let first = agy.expect("session/list").await;
-        agy.answer(&first, json!({
-            "sessions": [{ "sessionId": "other", "cwd": there, "updatedAt": "2026-12-02T10:00:00Z" }],
-            "nextCursor": "page-2"
-        }))
-        .await;
-        let second = agy.expect("session/list").await;
-        assert_eq!(second["params"]["cursor"], "page-2");
-        agy.answer(&second, json!({
-            "sessions": [{ "sessionId": "s1", "cwd": there, "updatedAt": "2026-12-01T10:00:00Z" }]
-        }))
-        .await;
         let load = agy.expect("session/load").await;
         assert_eq!(load["params"]["sessionId"], "s1");
         assert_eq!(load["params"]["cwd"], there.as_str());
@@ -86,8 +75,16 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
         &mut acp,
         &Antigravity,
         Wanted {
-            session: "s1".into(),
-            cwd: None,
+            session: FoundSession {
+                agent: AgentKind::Antigravity,
+                id: "s1".into(),
+                cwd: cwd.clone(),
+                title: String::new(),
+                updated_at: 1_796_119_200_000,
+                repo: None,
+            },
+            dir: dir.path().to_path_buf(),
+            stays: true,
             launch: Default::default(),
             tokens: None,
         },
@@ -95,11 +92,8 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
     .await
     .unwrap();
     fake.await.unwrap();
-    assert_eq!(
-        (b.cwd.as_str(), b.title.as_str(), b.updated_at),
-        (cwd.as_str(), "Fix the build", 1_796_119_200_000)
-    );
-    assert!(b.history.iter().all(|(ts, _)| *ts == b.updated_at));
+    assert_eq!(b.title, "Fix the build");
+    assert!(b.history.iter().all(|(ts, _)| *ts == 1_796_119_200_000));
     let shown: Vec<String> = b.history.iter().filter_map(|(_, e)| said(e)).collect();
     assert_eq!(
         shown,

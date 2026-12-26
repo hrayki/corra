@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::reply::FoundSession;
 use crate::settings::BYPASS_EVERYTHING;
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
@@ -547,11 +548,10 @@ pub enum RunnerRequest {
     AgentSessions {
         agents: Vec<AgentEnv>,
     },
-    ImportSession {
-        agent: AgentKind,
-        session: String,
-        #[serde(default)]
-        cwd: Option<String>,
+    BringSession {
+        thread: ThreadId,
+        session: FoundSession,
+        elsewhere: bool,
         #[serde(flatten)]
         launch: AgentLaunch,
     },
@@ -673,7 +673,6 @@ impl RunnerRequest {
             | RunnerRequest::Secret { .. }
             | RunnerRequest::Changes { .. }
             | RunnerRequest::Folders { .. }
-            | RunnerRequest::ImportSession { .. }
             | RunnerRequest::UpdateRunner => 1,
             RunnerRequest::StatFile { .. }
             | RunnerRequest::StreamFile { .. }
@@ -684,7 +683,6 @@ impl RunnerRequest {
             | RunnerRequest::Stop { .. }
             | RunnerRequest::AgentUsage { .. }
             | RunnerRequest::Title { .. } => 2,
-            RunnerRequest::AgentSessions { .. } => 3,
             RunnerRequest::AgentSignIn { .. }
             | RunnerRequest::AgentSignInCode { .. }
             | RunnerRequest::AgentSignInStop { .. } => 4,
@@ -693,6 +691,7 @@ impl RunnerRequest {
             | RunnerRequest::UpdateAgent { .. }
             | RunnerRequest::AgentModels { .. } => 6,
             RunnerRequest::GiveAccess { .. } | RunnerRequest::EndAccess { .. } => 7,
+            RunnerRequest::AgentSessions { .. } | RunnerRequest::BringSession { .. } => 9,
         }
     }
 }

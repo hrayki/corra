@@ -189,6 +189,7 @@ const MIGRATIONS: &[Migration] = &[
     accounts_and_switches,
     servers,
     unsaid,
+    threads_from_outside,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2440,6 +2441,38 @@ fn nothing_lost_on_the_way(tx: &Transaction) -> Result<()> {
            PRIMARY KEY (thread, seq)
          ) WITHOUT ROWID;
          ALTER TABLE deliveries ADD COLUMN machines_lost INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn threads_from_outside(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE known_sessions (
+           agent TEXT NOT NULL,
+           session TEXT NOT NULL,
+           PRIMARY KEY (agent, session)
+         ) WITHOUT ROWID;
+         INSERT OR IGNORE INTO known_sessions
+           SELECT agent, session_id FROM threads WHERE session_id IS NOT NULL;
+         INSERT OR IGNORE INTO known_sessions SELECT agent, session FROM parked_sessions WHERE session IS NOT NULL;
+         INSERT OR IGNORE INTO known_sessions
+           SELECT t.agent, json_extract(e.data, '$.session_id') FROM threads t
+             CROSS JOIN events e INDEXED BY events_by_kind ON e.thread = t.id AND e.kind = 'session'
+            WHERE json_extract(e.data, '$.session_id') IS NOT NULL;
+         CREATE TRIGGER session_known_new AFTER INSERT ON threads WHEN NEW.session_id IS NOT NULL
+         BEGIN INSERT OR IGNORE INTO known_sessions VALUES (NEW.agent, NEW.session_id); END;
+         CREATE TRIGGER session_known_change AFTER UPDATE OF session_id ON threads WHEN NEW.session_id IS NOT NULL
+         BEGIN INSERT OR IGNORE INTO known_sessions VALUES (NEW.agent, NEW.session_id); END;
+         CREATE TABLE outside_threads (
+           machine TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+           looked_at INTEGER NOT NULL,
+           count INTEGER NOT NULL,
+           asks INTEGER NOT NULL,
+           done INTEGER,
+           total INTEGER,
+           failed TEXT,
+           missed TEXT NOT NULL
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

@@ -495,7 +495,7 @@ const look: Act = async (w, r, app, step) => {
     await app.call({ op: "mark_seen", thread, seq: t.last_seq });
   if (choice === 7) await app.call({ op: "mark_unread", thread });
   if (choice === 8 && t.machine)
-    await app.call({ op: "agent_sessions", machine: t.machine });
+    await app.call({ op: "look_for_threads", machine: t.machine });
   return `looked, ${choice}`;
 };
 

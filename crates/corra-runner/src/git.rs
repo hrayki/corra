@@ -429,6 +429,32 @@ pub fn apply_git_env(
     }
 }
 
+pub fn repo_of_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, rest)| rest);
+    let (host, path) = rest.split_once(['/', ':'])?;
+    let path = path.trim_start_matches('/');
+    let path = path.strip_prefix("443/").unwrap_or(path);
+    if !["github.com", "www.github.com", "ssh.github.com"]
+        .iter()
+        .any(|h| host.eq_ignore_ascii_case(h))
+    {
+        return None;
+    }
+    let (owner, name) = path.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then(|| path.to_string())
+}
+
+pub async fn github_repo(dir: &Path) -> Option<String> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let url = git(dir, &["config", "--get", "remote.origin.url"], &[]).await;
+    repo_of_url(&url.ok()?)
+}
+
 fn hub_remote_base<'a>(remote: &'a str, gh: &str) -> Option<&'a str> {
     let gh = gh.trim().trim_matches('/').trim_end_matches(".git");
     if !gh.contains('/') {
@@ -912,6 +938,27 @@ mod tests {
                     case.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_folders_github_repo_is_read_from_every_kind_of_address() {
+        for url in [
+            "https://github.com/acme/shop.git",
+            "https://me:token@github.com/acme/shop",
+            "git@github.com:acme/shop.git",
+            "ssh://git@github.com/acme/shop.git",
+            "ssh://git@ssh.github.com:443/acme/shop.git",
+        ] {
+            assert_eq!(repo_of_url(url).as_deref(), Some("acme/shop"), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/acme/shop",
+            "/srv/git/shop.git",
+            "https://github.com/acme",
+            "https://notgithub.com/acme/shop",
+        ] {
+            assert_eq!(repo_of_url(url), None, "{url}");
         }
     }
 }
