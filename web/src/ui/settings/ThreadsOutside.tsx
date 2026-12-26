@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
 import { harnessOf } from '../../lib/state'
 import { agentSignIn, cancelAgentSignIn, finishAgentSignIn, isAwake } from '../../lib/machines'
 import { areNotIn, bringThreads, bringWords, lookForThreads, progress, threadCount } from '../../lib/outside'
@@ -15,12 +15,8 @@ import { panelText } from './shared'
 export function ThreadsOutside(props: { m: Machine }) {
   const outside = () => props.m.outside
   const count = () => outside()?.count ?? 0
-  createEffect(
-    on(
-      () => isAwake(props.m) && !outside()?.bringing,
-      (free) => free && lookForThreads(props.m),
-    ),
-  )
+  const free = createMemo(() => isAwake(props.m) && !outside()?.bringing)
+  createEffect(on(free, (now) => now && lookForThreads(props.m)))
   const detail = () => {
     if (outside()?.bringing) return isAwake(props.m) ? `Bringing in ${progress(props.m)}.` : `Carries on once ${props.m.name} is back.`
     if (count()) return `${threadCount(count())} here ${areNotIn(count())}.`

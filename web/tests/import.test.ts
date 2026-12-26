@@ -81,7 +81,10 @@ test('threads found on a computer are offered once, brought in with one press an
   withPage(async (page, calls) => {
     const card = page.getByRole('region', { name: 'Threads on your computer' })
     assert.equal(await card.count(), 0)
+    await page.evaluate(() => window.outside({ count: 0, asks: false, looking: true, missed: [] }))
     await page.evaluate(() => window.outside({ count: 214, asks: true, looking: false, missed: [] }))
+    const looks = (await calls()).filter((c) => c.op === 'look_for_threads')
+    assert.equal(looks.length, 1, 'an answer set off another search')
     await card.getByRole('button', { name: 'Not now' }).click()
     await card.getByRole('button').first().click()
     assert.deepEqual(
