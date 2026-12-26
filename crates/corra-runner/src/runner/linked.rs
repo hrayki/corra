@@ -280,6 +280,7 @@ impl Runner {
         }
         HubToApp::Snapshot {
             projects,
+            deleted_projects: vec![],
             machines,
             threads,
             build: None,

@@ -191,6 +191,7 @@ const MIGRATIONS: &[Migration] = &[
     unsaid,
     threads_from_outside,
     one_setup_script,
+    deleted_projects_keep_their_threads,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2548,6 +2549,43 @@ fn one_setup_script(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE projects DROP COLUMN tools;
          ALTER TABLE projects DROP COLUMN packages;",
+    )?;
+    Ok(())
+}
+
+fn deleted_projects_keep_their_threads(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE new_projects (
+             id TEXT PRIMARY KEY,
+             name TEXT NOT NULL,
+             icon TEXT,
+             repos TEXT NOT NULL DEFAULT '[]',
+             default_machine TEXT,
+             computer TEXT UNIQUE REFERENCES machines(id) ON DELETE SET NULL,
+             provider TEXT NOT NULL,
+             kind TEXT,
+             size TEXT NOT NULL,
+             size_chosen INTEGER NOT NULL DEFAULT 0,
+             disk_gb INTEGER,
+             settings TEXT NOT NULL DEFAULT '{}',
+             path TEXT,
+             rules TEXT NOT NULL DEFAULT '',
+             script TEXT NOT NULL DEFAULT '',
+             script_by_agent INTEGER NOT NULL DEFAULT 0,
+             env TEXT NOT NULL DEFAULT '[]',
+             allow_main INTEGER NOT NULL DEFAULT 0,
+             trusted INTEGER NOT NULL DEFAULT 0,
+             created_at INTEGER NOT NULL,
+             deleted_at INTEGER
+         );
+         INSERT INTO new_projects (id, name, icon, repos, default_machine, computer, provider, kind, size, size_chosen,
+             disk_gb, settings, path, rules, script, script_by_agent, env, allow_main, trusted, created_at)
+           SELECT id, name, icon, repos, default_machine, computer, provider, kind, size, size_chosen,
+             disk_gb, settings, path, rules, script, script_by_agent, env, allow_main, trusted, created_at
+           FROM projects;
+         DROP TABLE projects;
+         ALTER TABLE new_projects RENAME TO projects;
+         CREATE UNIQUE INDEX projects_by_name ON projects(name) WHERE deleted_at IS NULL;",
     )?;
     Ok(())
 }

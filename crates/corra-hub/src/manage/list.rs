@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, drop_nulls, find_project, find_thread_scoped, readable, when};
+use super::{Reach, deleted_names, drop_nulls, find_project, find_thread_scoped, readable, when};
 use crate::hub::{Hub, HubRef};
 
 const THREADS_PER_PAGE: usize = 30;
@@ -58,6 +58,7 @@ async fn repos(hub: &Hub) -> Result<HashMap<String, String>> {
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
     let projects = hub.db().projects().await?;
+    let deleted = deleted_names(hub).await?;
     let machines = hub.db().machines().await?;
     let only = match input["project"].as_str() {
         Some(n) => Some(find_project(hub, n).await?.id),
@@ -118,7 +119,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             "id": t.id,
             "title": t.title,
             "agent": t.agent,
-            "project": project.map(|p| p.name.clone()),
+            "project": project.map(|p| p.name.clone()).or_else(|| deleted.get(&t.project).cloned()),
             "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
             "folder": folder.then_some(&t.cwd),
             "repo": repos.get(&t.id.to_string()),

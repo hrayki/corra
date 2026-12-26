@@ -46,11 +46,7 @@ impl Hub {
                 self.wait_for_sleep(m).await;
             }
             if !self.runner_connected(m) && self.makes_machine(m).await {
-                let p = self
-                    .db
-                    .project(t.project)
-                    .await?
-                    .ok_or_else(|| anyhow!("no such project"))?;
+                let p = self.project_of(&t).await?;
                 match self.landing(Some(m)).await? {
                     Landing::Fresh(id) => {
                         self.providers.ensure_ephemeral(self, &p, id).await?;

@@ -7,7 +7,8 @@ import { lazyPart } from '../lib/version'
 import { panel, panelCovers, panelForAnotherThread, setPanel } from '../lib/panel'
 import { backCloses } from '../lib/nav'
 import { threadCwd, threadFacts } from '../lib/threadFacts'
-import { isAwake } from '../lib/machines'
+import { setMoving } from '../lib/dialogs'
+import { isAwake, nowhereToRun } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -15,7 +16,8 @@ import type { Pending } from '../lib/model'
 import { accessAsk, openRequest, unanswered, type TurnView } from '../lib/timeline'
 import { RequestsOutOfView, askedFor } from './Requests'
 import { cardsOutOfView } from '../lib/access'
-import { LazyPane } from './controls'
+import { canMove } from './actions'
+import { Btn, LazyPane } from './controls'
 import { Gutter } from './Gutter'
 import { PhoneHeader, ThreadCorners, clearsCorners } from './ThreadHeader'
 import { RunningTasks } from './Agents'
@@ -561,7 +563,18 @@ export function ThreadPane(props: { id: string }) {
             </div>
           </Show>
           <div class="relative">
-            <Composer thread={thread()!} waiting={waiting()} />
+            <Show when={nowhereToRun(thread()!)} fallback={<Composer thread={thread()!} waiting={waiting()} />}>
+              {(why) => (
+                <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 pt-2 pb-5 text-[13px] text-mute sm:px-6">
+                  <p class="min-w-0 flex-1 basis-64">{why()}</p>
+                  <Show when={canMove(thread()!)}>
+                    <Btn class="max-md:h-10" onClick={() => setMoving(thread()!)}>
+                      Move to project
+                    </Btn>
+                  </Show>
+                </div>
+              )}
+            </Show>
             <Gutter side="left" onScroll={scrollBy} />
             <Gutter side="right" onScroll={scrollBy} />
           </div>

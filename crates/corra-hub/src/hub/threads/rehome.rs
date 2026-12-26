@@ -98,7 +98,7 @@ impl Hub {
     }
 
     async fn move_family(self: &Arc<Self>, t: Thread, to: &Project) -> Result<()> {
-        if t.nested {
+        if t.nested && self.project_of(&t).await.is_ok() {
             bail!("a sub-thread moves with the thread that started it");
         }
         if t.project == to.id {
@@ -145,6 +145,7 @@ impl Hub {
                     )?;
                     changes::note(tx, ChangeKind::Thread, id)?;
                 }
+                crate::db::forget_empty_projects(tx)?;
                 Ok(())
             })
             .await?;

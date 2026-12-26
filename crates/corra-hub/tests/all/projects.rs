@@ -1,6 +1,6 @@
 use corra_hub::calls::exec_call;
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{HubRef, NewProject, Outbound};
+use corra_hub::hub::{HubRef, NewProject, Outbound, ThreadChange};
 use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::*;
 
@@ -86,23 +86,25 @@ async fn removing_a_repo_or_a_project_takes_only_what_is_its_own() {
         .await
         .unwrap();
     assert!(hub.db().project(p.id).await.unwrap().is_none());
-    assert!(hub.db().thread(t.id).await.unwrap().is_none());
+    let kept = hub.db().thread(t.id).await.unwrap().unwrap();
+    assert!(kept.settled_at.is_some());
 
-    let mut saw_thread_removed = false;
+    let mut saw_thread_settled = false;
     let mut saw_project_removed = false;
     while let Ok(msg) = rx.try_recv() {
-        if let Outbound::All(HubToApp::ThreadRemoved { thread }) = &*msg
-            && *thread == t.id
+        if let Outbound::All(HubToApp::Thread { thread }) = &*msg
+            && thread.id == t.id
+            && thread.settled_at.is_some()
         {
-            saw_thread_removed = true;
+            saw_thread_settled = true;
         }
-        if let Outbound::All(HubToApp::ProjectRemoved { project }) = &*msg
+        if let Outbound::All(HubToApp::ProjectRemoved { project, kept }) = &*msg
             && *project == p.id
         {
-            saw_project_removed = true;
+            saw_project_removed = kept.as_ref().is_some_and(|k| k.name == p.name);
         }
     }
-    assert!(saw_thread_removed);
+    assert!(saw_thread_settled);
     assert!(saw_project_removed);
 }
 
@@ -205,4 +207,107 @@ async fn static_manage_actions_match_defs() {
             d.action
         );
     }
+}
+
+#[tokio::test]
+async fn a_deleted_projects_threads_stay_and_carry_on_in_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let make = async |name: &str| {
+        hub.create_project(NewProject {
+            name: name.into(),
+            provider: Some("modal".into()),
+            rules: "Be brief.".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+    };
+    let (alpha, beta) = (make("alpha").await, make("beta").await);
+    let machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "alpha-1".into(),
+            provider: "modal".into(),
+            project: Some(alpha.id),
+            size: "4x8".into(),
+            disk_gb: None,
+            token_hash: "alpha-token-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Asleep,
+            kind: Some("vm".into()),
+        })
+        .await
+        .unwrap()
+        .id;
+    let add = async |project: ProjectId, status: ThreadStatus, parent: Option<ThreadId>| {
+        let t = Thread {
+            id: new_id(),
+            project,
+            title: "t".into(),
+            agent: AgentKind::Claude,
+            machine: (project == alpha.id).then_some(machine),
+            session_id: None,
+            cwd: "~/projects/alpha".into(),
+            settings: Default::default(),
+            status,
+            last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
+            created_at: now_ms(),
+            updated_at: now_ms(),
+            pinned_at: None,
+            settled_at: None,
+            hidden_at: None,
+            started_by: parent,
+            nested: parent.is_some(),
+            worktree: None,
+        };
+        hub.db().insert_thread(&t).await.unwrap();
+        t.id
+    };
+    let running = add(alpha.id, ThreadStatus::Running, None).await;
+    let trashed = add(alpha.id, ThreadStatus::Idle, None).await;
+    let elsewhere = add(beta.id, ThreadStatus::Idle, Some(running)).await;
+    let bystander = add(beta.id, ThreadStatus::Idle, None).await;
+    let under_beta = add(alpha.id, ThreadStatus::Idle, Some(bystander)).await;
+    let change = |thread: ThreadId, c: ThreadChange| hub.change_thread(thread, c);
+    let hide = |hidden: bool| ThreadChange {
+        hidden: Some(hidden),
+        ..Default::default()
+    };
+    change(trashed, hide(true)).await.unwrap();
+
+    hub.delete_project(alpha.id).await.unwrap();
+    let now = async |id: ThreadId| hub.db().thread(id).await.unwrap().unwrap();
+    for id in [running, trashed, elsewhere, under_beta] {
+        assert!(now(id).await.settled_at.is_some());
+    }
+    assert_eq!(now(running).await.status, ThreadStatus::Idle);
+    let machine = hub.db().machine(machine).await.unwrap().unwrap();
+    assert_eq!(machine.status, MachineStatus::Destroyed);
+    assert!(now(trashed).await.hidden_at.is_some());
+    assert!(now(bystander).await.settled_at.is_none());
+    let again = make("alpha").await;
+    assert_ne!(again.id, alpha.id);
+    let gone = hub.db().deleted_projects().await.unwrap();
+    assert_eq!((gone.len(), gone[0].name.as_str()), (1, "alpha"));
+
+    let hello = || vec![InputPart::Text { text: "hi".into() }];
+    assert!(hub.send(running, hello(), None, false).await.is_err());
+    let reopen = ThreadChange {
+        settled: Some(false),
+        ..Default::default()
+    };
+    assert!(change(running, reopen.clone()).await.is_err());
+    assert!(now(running).await.settled_at.is_some());
+
+    hub.move_thread(running, again.id, false).await.unwrap();
+    assert_eq!(now(elsewhere).await.project, again.id);
+    change(running, reopen).await.unwrap();
+    hub.move_thread(under_beta, again.id, false).await.unwrap();
+    assert_eq!(hub.db().deleted_projects().await.unwrap().len(), 1);
+    hub.delete_thread(trashed).await.unwrap();
+    assert!(hub.db().deleted_projects().await.unwrap().is_empty());
+    assert!(hub.db().thread(running).await.unwrap().is_some());
 }

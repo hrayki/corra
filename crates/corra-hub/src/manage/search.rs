@@ -61,6 +61,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         bail!("query is required: a few words about what was said");
     }
     let projects = hub.db().projects().await?;
+    let deleted = super::deleted_names(hub).await?;
     let mut among = readable(hub, caller, from).await?;
     if let Some(name) = input["project"].as_str() {
         let only = find_project(hub, name).await?.id;
@@ -97,7 +98,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         let mut v = json!({
             "id": t.id,
             "title": t.title,
-            "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
+            "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()).or_else(|| deleted.get(&t.project).cloned()),
             "last_activity": when(t.updated_at),
             "matches": matches,
         });

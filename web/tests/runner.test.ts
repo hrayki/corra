@@ -54,7 +54,16 @@ function fakePipe() {
   }
 }
 
-const snapshotLine = JSON.stringify({ t: 'snapshot', projects: [], machines: [], threads: [], providers: [], picks: [], harnesses: [] })
+const snapshotLine = JSON.stringify({
+  t: 'snapshot',
+  deleted_projects: [],
+  projects: [],
+  machines: [],
+  threads: [],
+  providers: [],
+  picks: [],
+  harnesses: [],
+})
 
 test('use_hub goes first on every pipe open and other calls wait for its answer', async () => {
   mock.timers.enable({ apis: ['setTimeout'] })

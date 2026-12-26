@@ -143,11 +143,7 @@ async fn result(hub: &HubRef, w: &Wait, now: i64) -> Result<Option<String>> {
     let Some(t) = hub.db().thread(w.thread).await? else {
         return Ok(None);
     };
-    let p = hub
-        .db()
-        .project(t.project)
-        .await?
-        .ok_or_else(|| anyhow!("no such project"))?;
+    let p = hub.project_of(&t).await?;
     let repos = crate::tools::repos_of(hub, &t, &p).await?;
     let gh = Gh::new(hub, &repos, &json!({ "repo": w.repo })).await?;
     let place = place(&w.repo, &w.sha, &w.of);

@@ -176,7 +176,7 @@ async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
 }
 
 #[tokio::test]
-async fn a_project_row_takes_its_threads_and_all_they_kept_with_it() {
+async fn a_deleted_project_goes_with_the_last_of_its_threads_and_all_they_kept() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let p = project(&hub).await;
@@ -185,7 +185,10 @@ async fn a_project_row_takes_its_threads_and_all_they_kept_with_it() {
     let other = project_named(&hub, "q").await;
     let kept = thread(&hub, other, None, now).await;
     hub.db().delete_project(p).await.unwrap();
+    assert_eq!(hub.queued(t).await.len(), 1);
+    hub.db().delete_thread(t).await.unwrap();
     assert!(gone(&hub, t).await);
+    assert!(hub.db().deleted_projects().await.unwrap().is_empty());
     assert!(hub.db().thread(kept).await.unwrap().is_some());
     assert_eq!(hub.queued(kept).await.len(), 1);
 }

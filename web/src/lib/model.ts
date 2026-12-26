@@ -14,6 +14,7 @@ import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
 import type { Machine } from '../proto/Machine'
 import type { PhoneStatus } from '../proto/PhoneStatus'
+import type { DeletedProject } from '../proto/DeletedProject'
 import type { Project } from '../proto/Project'
 import type { ProviderInfo } from '../proto/ProviderInfo'
 import type { Queued } from '../proto/Queued'
@@ -68,6 +69,7 @@ export type State = {
   hubFailed: boolean
   local: LocalRunner
   projects: Record<string, Project>
+  deletedProjects: Record<string, DeletedProject>
   projectStatus: Record<string, { stage?: string; setups?: SetupLog[] }>
   machines: Record<string, Machine>
   threads: Record<string, Thread>
@@ -110,6 +112,7 @@ export function initialState(): State {
     hubFailed: false,
     local: { connected: false, hubConnected: false, unsynced: 0, hubUrl: '', machine: null, project: null, recentFolders: [] },
     projects: {},
+    deletedProjects: {},
     projectStatus: {},
     machines: {},
     threads: {},
@@ -295,6 +298,7 @@ export function hydrateSnapshot(
 
 function forgetAllBut(s: State, m: Extract<HubToApp, { t: 'snapshot' }>) {
   for (const k of Object.keys(s.projects)) delete s.projects[k]
+  for (const k of Object.keys(s.deletedProjects)) delete s.deletedProjects[k]
   for (const k of Object.keys(s.projectStatus)) delete s.projectStatus[k]
   for (const k of Object.keys(s.machines)) delete s.machines[k]
   for (const k of Object.keys(s.threads)) delete s.threads[k]
@@ -322,6 +326,7 @@ export function reduce(s: State, m: StateMessage) {
       }
       if (!known) forgetAllBut(s, m)
       for (const p of m.projects) s.projects[p.id] = cleanProject(p)
+      for (const p of m.deleted_projects ?? []) s.deletedProjects[p.id] = p
       for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
       for (const t of m.threads) putThread(s, t)
       s.hubLoaded = true
@@ -343,6 +348,7 @@ export function reduce(s: State, m: StateMessage) {
     case 'project_removed':
       delete s.projects[m.project]
       delete s.projectStatus[m.project]
+      if (m.kept) s.deletedProjects[m.project] = m.kept
       return
     case 'project_status':
       merge(s.projectStatus, m.project, { stage: m.stage, setups: m.setups })

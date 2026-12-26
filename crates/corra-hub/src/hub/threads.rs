@@ -649,11 +649,7 @@ impl Hub {
         key: Option<String>,
         locked: bool,
     ) -> Result<Thread> {
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
+        let p = self.project_of(&t).await?;
         let _reserving = self
             .assign_machine_for_admit(&mut t, &p, fresh, locked)
             .await?;
@@ -874,7 +870,7 @@ impl Hub {
             return Ok(taken.is_some());
         }
         let _guard = lock_of(&self.sends, thread).await;
-        self.refuse_removed_computer(thread).await?;
+        self.refuse_nowhere_to_run(thread).await?;
         let waits = self.offline_computer(thread).await?.is_some();
         if waits || self.holds_messages(thread, false).await? {
             return Ok(self.queued(thread).await.iter().any(|q| q.id == id));
@@ -890,7 +886,10 @@ impl Hub {
         Ok(true)
     }
 
-    async fn refuse_removed_computer(&self, thread: ThreadId) -> Result<()> {
+    async fn refuse_nowhere_to_run(&self, thread: ThreadId) -> Result<()> {
+        if let Some(t) = self.db.thread(thread).await? {
+            self.project_of(&t).await?;
+        }
         if let Some(m) = self.removed_computer(thread).await? {
             bail!(
                 "{} was removed from Corra, so this thread has nowhere to run",
@@ -1003,7 +1002,7 @@ impl Hub {
             {
                 self.used_beyond_compacting(m);
             }
-            self.refuse_removed_computer(thread).await?;
+            self.refuse_nowhere_to_run(thread).await?;
             if let Some(s) = settings {
                 self.save_settings(thread, &s, None).await?;
             }
@@ -1273,11 +1272,7 @@ impl Hub {
         machine: MachineId,
         t: &Thread,
     ) -> Result<StartSpec> {
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
+        let p = self.project_of(t).await?;
         let tools = crate::tools::defs_for_async(self, &p).await;
         let given = self.project_env(&p).await;
         let context = self.runtime_context(&p, &given);
@@ -1518,6 +1513,9 @@ impl Hub {
                 .thread(thread)
                 .await?
                 .ok_or_else(|| anyhow!("no such thread"))?;
+            if c.settled == Some(false) {
+                self.project_of(&t).await?;
+            }
             if let Some(m) = t.machine {
                 self.keep_thread_apart(&t, m).await?;
             }
@@ -1898,10 +1896,14 @@ impl Hub {
         self.remove_thread_at(thread, None).await
     }
 
-    async fn remove_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
-        self.tell_deleted(thread).await;
+    pub(super) async fn release_phone(&self, thread: ThreadId) {
         crate::phone::turn_ended(self, thread).await;
         self.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
+    }
+
+    async fn remove_thread_at(&self, thread: ThreadId, at: Option<Hlc>) -> Result<()> {
+        self.tell_deleted(thread).await;
+        self.release_phone(thread).await;
         self.clear_stopping(thread);
         self.requests.forget_answers(thread);
         let guard = lock_of(&self.sends, thread).await;

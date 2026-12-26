@@ -868,6 +868,14 @@ where they were. The hub refuses while it works or while its last turn isn't sav
 was given. `brought_from` keeps the repo of each thread brought in from a computer, so the others from it can move at the
 same time.
 
+Deleting a project deletes its settings and its cloud machine, never a thread. The hub stops what works, settles every
+thread of the project and what's nested under it, and saves their sessions before the machine goes, as with Delete
+machine. The project's row stays with only its name and icon (`deleted_at`) for as long as a thread names it, so the
+threads keep saying where they were, stay in search, and can be read; nothing else sees the row, and a new project can
+take the name. Such a thread has nowhere to run: the hub refuses its messages and won't reopen it, and the app shows
+**Move to project** in place of the message box. Once moved it carries on like any other. A paired computer's files and
+sessions stay on it.
+
 A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
 `session_info_update`, for the agents that name their sessions (Antigravity, Codex and OpenCode), or else one a
 throwaway session writes on the cheapest model of the thread's agent (`HarnessInfo.title_model`: Claude Haiku 5.5,

@@ -10,6 +10,7 @@ import { useAction } from '../../lib/action'
 import type { AutoCompact } from '../../proto/AutoCompact'
 import type { HubSettings } from '../../proto/HubSettings'
 import type { Thread } from '../../proto/Thread'
+import { projectLabel } from '../../lib/machines'
 import { Btn, InlineConfirm, Pick, Toggle } from '../controls'
 import { Card, Fold, Line, Page, Problem, Section, Setting } from '../kit'
 import { ThreadsOutside } from './ThreadsOutside'
@@ -230,7 +231,7 @@ function Trashed(props: { t: Thread; onError: (e: string) => void }) {
           {props.t.title}
         </div>
         <div class="truncate text-[12px] text-mute">
-          {state.projects[props.t.project]?.name ?? 'No project'} · {agoText(props.t.hidden_at ?? 0)}
+          {projectLabel(props.t.project) ?? 'No project'} · {agoText(props.t.hidden_at ?? 0)}
         </div>
       </div>
       <div class="flex items-center gap-1">

@@ -99,6 +99,7 @@ function scheduleSnapshotSave(immediate = false) {
       const snapshot: SnapshotMessage = plain({
         t: 'snapshot',
         projects: Object.values(state.projects),
+        deleted_projects: Object.values(state.deletedProjects),
         machines: Object.values(state.machines),
         threads: Object.values(state.threads),
         settings: state.settings ?? undefined,

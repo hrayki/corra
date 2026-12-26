@@ -164,11 +164,7 @@ impl Hub {
         t: &mut Thread,
         approved: Option<&Approved>,
     ) -> Result<MachineId> {
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
+        let p = self.project_of(t).await?;
         match self.landing(t.machine).await? {
             Landing::Fresh(m) => {
                 self.may_land(approved, m).await?;

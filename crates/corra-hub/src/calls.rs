@@ -668,11 +668,7 @@ async fn thread_pr(hub: &HubRef, call: AppCall) -> Result<Option<BranchPr>> {
             .thread(thread)
             .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        let p = hub
-            .db()
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
+        let p = hub.project_of(&t).await?;
         crate::github::branch_pr(hub, &p, repo.as_deref(), &branch).await?
     })
 }

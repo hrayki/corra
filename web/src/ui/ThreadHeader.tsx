@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import { closes } from '../lib/nav'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
-import { projectOf } from '../lib/machines'
+import { projectLabel, projectOf } from '../lib/machines'
 import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
@@ -64,7 +64,10 @@ export function ThreadCorners(props: HeaderProps) {
       <Show when={alone()} fallback={<h1 class="sr-only">{f().thread()!.title}</h1>}>
         <div class="pointer-events-auto flex max-w-[calc((100%-48rem)/2-0.25rem)] min-w-0 items-center @max-[1200px]/thread:max-w-[calc(100%-2.75rem)]">
           <Status facts={f()} />
-          <Show when={projectOf(f().thread()!.id)}>
+          <Show
+            when={projectOf(f().thread()!.id)}
+            fallback={<span class="max-w-[min(12rem,40%)] truncate px-0.5">{projectLabel(f().thread()!.project)}</span>}
+          >
             {(p) => (
               <a
                 href={href({ kind: 'project', id: p().id })}

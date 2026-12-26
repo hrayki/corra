@@ -416,11 +416,7 @@ pub async fn call_routed(
         .thread(thread)
         .await?
         .ok_or_else(|| anyhow!("no such thread"))?;
-    let p = hub
-        .db()
-        .project(t.project)
-        .await?
-        .ok_or_else(|| anyhow!("no such project"))?;
+    let p = hub.project_of(&t).await?;
     if crate::phone::is_tool(action) {
         return crate::phone::run(hub, machine, thread, action, input).await;
     }
@@ -540,11 +536,7 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
                 .thread(a.thread)
                 .await?
                 .ok_or_else(|| anyhow!("no such thread"))?;
-            let p = hub
-                .db()
-                .project(t.project)
-                .await?
-                .ok_or_else(|| anyhow!("no such project"))?;
+            let p = hub.project_of(&t).await?;
             let repos = repos_of(hub, &t, &p).await?;
             crate::github::merge_allowed(hub, &repos, &serde_json::from_value(a.input)?).await
         }

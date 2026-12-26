@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::SettingChange;
 use corra_proto::runner::RunnerRequest;
@@ -256,6 +258,14 @@ pub enum Reach<'a> {
     ControlOrLent(&'a Thread),
 }
 
+async fn deleted_names(hub: &HubRef) -> Result<HashMap<ProjectId, String>> {
+    let gone = hub.db().deleted_projects().await?;
+    Ok(gone
+        .into_iter()
+        .map(|p| (p.id, format!("{} (deleted)", p.name)))
+        .collect())
+}
+
 pub(crate) async fn readable(hub: &HubRef, reader: &Thread, from: &Project) -> Result<Vec<Thread>> {
     let mut threads = hub.db().threads().await?;
     if !from.trusted {
@@ -300,11 +310,7 @@ async fn find_checked(
     if from.trusted {
         return Ok((t, None));
     }
-    let p = hub
-        .db()
-        .project(t.project)
-        .await?
-        .ok_or_else(|| anyhow!("no such project"))?;
+    let p = hub.project_of(&t).await?;
     if p.trusted {
         bail!(
             "{} is a manager project's thread, which only manager threads can control",

@@ -49,6 +49,18 @@ export function projectOf(thread: string): Project | undefined {
   return t ? state.projects[t.project] : undefined
 }
 
+export const projectLabel = (id: string): string | undefined => (state.projects[id] ?? state.deletedProjects[id])?.name
+
+export function nowhereToRun(t: Thread): string | undefined {
+  if (state.projects[t.project]) {
+    const m = t.machine ? state.machines[t.machine] : undefined
+    const removed = m && paired(m.provider) && (m.status === 'destroyed' || m.status === 'destroying')
+    return removed ? `${m.name} was removed from Corra, so this thread has nowhere to run.` : undefined
+  }
+  const gone = state.deletedProjects[t.project]
+  return gone && `${gone.name} was deleted, so this thread has nowhere to run.`
+}
+
 export function threadMachine(thread: string): Machine | undefined {
   const t = state.threads[thread]
   if (!t) return undefined
@@ -110,7 +122,7 @@ export function ownFolder(t: Thread): string | undefined {
 }
 
 export function threadPlace(t: Thread): string {
-  const name = state.projects[t.project]?.name ?? 'Other'
+  const name = projectLabel(t.project) ?? 'Other'
   const folder = ownFolder(t)
   return folder ? `${name} · ${folder}` : name
 }

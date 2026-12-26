@@ -680,22 +680,60 @@ impl Hub {
             .project(project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        for t in self.db.threads_in_project(project).await? {
-            if self.db.thread(t.id).await?.is_some() {
-                self.delete_with_nested(&t).await?;
-            }
-        }
+        self.settle_project(project).await?;
         crate::lifecycle::reset_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
         self.forget_setup_locks_for_project(project);
-        self.db.delete_project(project).await?;
-        if let Some(icon) = before.icon {
+        let kept = self.db.delete_project(project).await?;
+        if let (None, Some(icon)) = (&kept, before.icon) {
             self.release_icon(icon).await;
         }
-        self.publish_gone(HubToApp::ProjectRemoved { project })
+        self.publish_gone(HubToApp::ProjectRemoved { project, kept })
             .await;
+        self.settle_project(project).await?;
         self.github_recheck().await;
         Ok(())
+    }
+
+    async fn settle_project(self: &Arc<Self>, project: ProjectId) -> Result<()> {
+        for t in self.db.threads_in_project(project).await? {
+            if self.busy(t.id).await
+                && let Err(e) = self.interrupt(t.id).await
+            {
+                tracing::warn!(thread = %t.id, "a thread of a deleted project couldn't be stopped: {e:#}");
+            }
+            if t.settled_at.is_none() {
+                let settled = super::ThreadChange {
+                    settled: Some(true),
+                    ..Default::default()
+                };
+                if let Err(e) = self.change_thread(t.id, settled).await {
+                    if self.db.thread(t.id).await?.is_some() {
+                        return Err(e);
+                    }
+                    continue;
+                }
+            }
+            crate::reminders::clear_thread(self, t.id).await;
+            self.release_phone(t.id).await;
+            self.stop_live(&t);
+            crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
+        }
+        Ok(())
+    }
+
+    pub async fn project_of(&self, t: &Thread) -> Result<Project> {
+        if let Some(p) = self.db.project(t.project).await? {
+            return Ok(p);
+        }
+        let gone = self.db.deleted_projects().await?;
+        match gone.iter().find(|p| p.id == t.project) {
+            Some(p) => bail!(
+                "{} was deleted. Move this thread to another project to carry on",
+                p.name
+            ),
+            None => bail!("no such project"),
+        }
     }
 
     pub async fn set_project_icon(&self, project: ProjectId, png: Vec<u8>) -> Result<Project> {

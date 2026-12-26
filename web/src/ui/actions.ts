@@ -2,6 +2,7 @@ import { call } from '../lib/transport'
 import type { Thread } from '../proto/Thread'
 import { markUnread, unread } from '../lib/seen'
 import { ranByThisAgent, state, threadCaps } from '../lib/state'
+import { nowhereToRun } from '../lib/machines'
 import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
@@ -17,6 +18,9 @@ const childrenAtWork = (t: Thread) =>
 
 export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; move?: Act; trash: Act }
 
+export const canMove = (t: Thread) =>
+  (!t.nested || !state.projects[t.project]) && Object.keys(state.projects).some((id) => id !== t.project)
+
 export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
   const set = (body: Omit<CallOf<'update_thread'>, 'op' | 'thread'>) => run(call({ op: 'update_thread', thread: t.id, ...body }))
@@ -24,7 +28,8 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
     pin: { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },
     settle: {
       label: t.settled_at ? 'Reopen' : 'Settle',
-      hint: t.settled_at ? '' : 'done for now',
+      hint: !t.settled_at ? 'done for now' : nowhereToRun(t) ? 'move it first' : '',
+      disabled: !!t.settled_at && !!nowhereToRun(t),
       onSelect: () => {
         const working = t.settled_at ? 0 : childrenAtWork(t)
         if (working) setSettling({ thread: t, working })
@@ -41,19 +46,19 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
       ? {
           label: 'Fork',
           hint: t.session_id ? '' : 'after the first reply',
-          disabled: !t.session_id || (!!state.live[t.id] && !ranByThisAgent(t.id, state.views[t.id]?.turns.at(-1)?.seq)),
+          disabled:
+            !t.session_id || !!nowhereToRun(t) || (!!state.live[t.id] && !ranByThisAgent(t.id, state.views[t.id]?.turns.at(-1)?.seq)),
           onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
         }
       : undefined,
-    move:
-      !t.nested && Object.keys(state.projects).length > 1
-        ? {
-            label: 'Move to project…',
-            hint: holdsTurn(t.status) ? "once it's done" : '',
-            disabled: holdsTurn(t.status),
-            onSelect: () => setMoving(t),
-          }
-        : undefined,
+    move: canMove(t)
+      ? {
+          label: 'Move to project…',
+          hint: holdsTurn(t.status) ? "once it's done" : '',
+          disabled: holdsTurn(t.status),
+          onSelect: () => setMoving(t),
+        }
+      : undefined,
     trash: {
       label: 'Move to trash',
       danger: true,

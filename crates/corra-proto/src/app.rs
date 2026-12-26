@@ -1106,6 +1106,8 @@ pub enum HubToApp {
     },
     Snapshot {
         projects: Vec<Project>,
+        #[serde(default)]
+        deleted_projects: Vec<crate::DeletedProject>,
         machines: Vec<Machine>,
         threads: Vec<Thread>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1158,6 +1160,9 @@ pub enum HubToApp {
     },
     ProjectRemoved {
         project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        kept: Option<crate::DeletedProject>,
     },
     ProjectStatus {
         project: ProjectId,

@@ -607,9 +607,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     if (!m || !paired(m.provider) || m.status === 'connected') return null
-    return m.status === 'destroyed' || m.status === 'destroying'
-      ? `${m.name} was removed from Corra, so this thread has nowhere to run.`
-      : `${m.name} isn't answering. Messages send when it's back.`
+    return `${m.name} isn't answering. Messages send when it's back.`
   }
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return

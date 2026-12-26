@@ -1019,6 +1019,7 @@ impl Hub {
             .collect();
         let snap = HubToApp::Snapshot {
             projects,
+            deleted_projects: self.db.deleted_projects().await?,
             machines,
             threads,
             build: crate::web::build(),

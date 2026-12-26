@@ -10,6 +10,7 @@ import PanelLeft from '~glyph/sidebar-simple'
 import Trash from '~glyph/trash'
 import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
+import { projectLabel } from '../lib/machines'
 import { closes, go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, type Shown } from '../lib/status'
@@ -199,7 +200,7 @@ export function CommandPalette() {
       .filter((t) => !t.hidden_at)
       .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting') || b.updated_at - a.updated_at)
     for (const t of threads) {
-      const proj = state.projects[t.project]?.name ?? ''
+      const proj = projectLabel(t.project) ?? ''
       if (!matches(t.title, proj, t.agent)) continue
       const shown = shownStatus(liveStatus(t), unread(t), t.id === cur, !!t.settled_at)
       const word = threadWord(t, shown)
@@ -395,7 +396,7 @@ export function CommandPalette() {
             <span dir="auto" class="min-w-0 flex-1 truncate text-start font-medium">
               {thread().title}
             </span>
-            <span class="max-w-2/5 shrink-0 truncate text-[12px] text-mute">{state.projects[thread().project]?.name}</span>
+            <span class="max-w-2/5 shrink-0 truncate text-[12px] text-mute">{projectLabel(thread().project)}</span>
           </span>
         </Show>
         <span class="flex w-full items-baseline gap-2.5 pl-6 text-[12.5px] leading-[1.45] text-mute">

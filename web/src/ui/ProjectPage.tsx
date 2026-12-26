@@ -69,7 +69,6 @@ export function ProjectPage(props: { id: string }) {
       keepProject(await call({ op: 'remove_project_icon', project: props.id }))
     })
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
-  const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
   const stage = () => liveStatus()?.stage ?? runtime.value()?.stage
   const setupLog = () => (liveStatus()?.setups ?? runtime.value()?.setups)?.[0]
@@ -87,6 +86,10 @@ export function ProjectPage(props: { id: string }) {
       .sort((a, b) => b.updated_at - a.updated_at),
   )
   const settledCount = createMemo(() => kin().settled.filter((t) => t.project === props.id).length)
+  const stay = () => {
+    const n = openThreads().length + settledCount()
+    return n ? ` ${n === 1 ? 'Its thread stays' : `Its ${n} threads stay`} in Settled.` : ''
+  }
   const [all, setAll] = createSignal(false)
   const listed = () => (all() || openThreads().length <= NEWEST + 1 ? openThreads() : openThreads().slice(0, NEWEST))
 
@@ -206,11 +209,7 @@ export function ProjectPage(props: { id: string }) {
                   kind="danger-ghost"
                   class="-ml-1.5 max-md:h-10"
                   disabled={busy()}
-                  detail={`Deletes ${project().name}${makes() ? ', its cloud machine' : ''} and ${
-                    threadCount() === 1 ? 'its 1 thread' : `all ${threadCount()} threads`
-                  } for good. ${
-                    makes() ? 'Anything not pushed from the machine is lost.' : `The files on ${machine()?.name ?? 'its machine'} stay.`
-                  }`}
+                  detail={`Deletes ${project().name}${makes() ? ' and its cloud machine. Anything not pushed from it is lost' : `. The files on ${machine()?.name ?? 'its machine'} stay`}.${stay()}`}
                   onConfirm={deleteProject}
                 />
               </div>

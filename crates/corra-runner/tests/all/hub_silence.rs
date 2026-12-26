@@ -155,6 +155,7 @@ async fn silent_hub(
         .unwrap();
     let snapshot = HubToApp::Snapshot {
         projects: vec![],
+        deleted_projects: vec![],
         machines: vec![],
         threads: vec![],
         build: None,

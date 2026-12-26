@@ -68,6 +68,7 @@ const thread = (id: string, project: string, machine: string | undefined, status
 
 const snapshot = (projects: Project[], machines: Machine[], threads: Thread[], local?: LocalState): StateMessage => ({
   t: 'snapshot',
+  deleted_projects: [],
   projects,
   machines,
   threads,
@@ -288,6 +289,7 @@ test('losing the hub keeps the order, the settled threads and the settings the a
   const local = (hub_connected: boolean): LocalState => ({ hub_url: 'h', hub_connected, unsynced_events: 0, recent_folders: [] })
   const base = {
     t: 'snapshot' as const,
+    deleted_projects: [],
     harnesses: [],
     choices: [],
     projects: [project('p')],

@@ -863,7 +863,7 @@ async fn a_settled_threads_worktree_is_cleaned_once_its_machine_is_there_unless_
 }
 
 #[tokio::test(start_paused = true)]
-async fn deleting_a_project_removes_its_worktrees_reminders_and_fresh_machines() {
+async fn deleting_a_project_drops_its_reminders_and_fresh_machines_but_no_work() {
     let mut s = setup().await;
     let mut seen = fake_runner(&mut s);
     let out = tool(
@@ -931,21 +931,15 @@ async fn deleting_a_project_removes_its_worktrees_reminders_and_fresh_machines()
     .await
     .unwrap();
 
-    let mut removed = vec![];
     while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
         if let HubMsg::Request {
             body: RunnerRequest::WorktreeRemove { dest, .. },
             ..
         } = msg
         {
-            removed.push(dest);
+            panic!("{dest} went with its project, and with it what wasn't pushed");
         }
     }
-    assert_eq!(
-        removed,
-        [path],
-        "the nested thread's worktree was left behind"
-    );
     assert!(
         corra_hub::reminders::all(&s.hub).await.unwrap().is_empty(),
         "the lead's reminder outlived its project"
@@ -959,11 +953,11 @@ async fn deleting_a_project_removes_its_worktrees_reminders_and_fresh_machines()
         MachineStatus::Destroyed
     );
     for t in [api, solo.id, s.lead.id] {
-        assert!(
-            s.hub.db().thread(t).await.unwrap().is_none(),
-            "{t} is still there"
-        );
+        let t = s.hub.db().thread(t).await.unwrap().unwrap();
+        assert!(t.settled_at.is_some(), "{} is still open", t.title);
     }
+    let api = s.hub.db().thread(api).await.unwrap().unwrap();
+    assert_eq!(api.worktree.map(|w| w.path), Some(path));
 }
 
 async fn reopen(

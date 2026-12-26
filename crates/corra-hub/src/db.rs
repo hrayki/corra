@@ -574,7 +574,7 @@ impl Db {
         self.write(move |c| {
             let Some(mut p) = c
                 .query_row(
-                    &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
+                    &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1 AND deleted_at IS NULL"),
                     [id.to_string()],
                     row_project,
                 )
@@ -595,7 +595,9 @@ impl Db {
         let name = name.to_string();
         self.read(move |c| {
             c.query_row(
-                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE name = ?1"),
+                &format!(
+                    "SELECT {PROJECT_COLUMNS} FROM projects WHERE name = ?1 AND deleted_at IS NULL"
+                ),
                 [name],
                 row_project,
             )
@@ -607,7 +609,7 @@ impl Db {
     pub async fn project_of_computer(&self, machine: MachineId) -> Result<Option<Project>> {
         self.read(move |c| {
             c.query_row(
-                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE computer = ?1"),
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE computer = ?1 AND deleted_at IS NULL"),
                 [machine.to_string()],
                 row_project,
             )
@@ -616,20 +618,38 @@ impl Db {
         .await
     }
 
-    pub async fn delete_project(&self, id: ProjectId) -> Result<()> {
+    pub async fn delete_project(&self, id: ProjectId) -> Result<Option<DeletedProject>> {
         let now = now_ms();
-        let at = self.clock.now(now);
-        self.write(move |c| -> rusqlite::Result<()> {
-            let threads: Vec<ThreadId> = c
-                .prepare("SELECT id FROM threads WHERE project = ?1")?
-                .query_map([id.to_string()], |r| Ok(uuid(r.get(0)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            for thread in threads {
-                corra_core::threads::delete_thread(c, thread, &at, now)?;
-            }
-            c.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])?;
-            changes::note(c, ChangeKind::Project, id)?;
-            Ok(())
+        self.write(move |c| -> rusqlite::Result<_> {
+            let id = id.to_string();
+            c.execute(
+                "UPDATE projects SET deleted_at = ?2, repos = '[]', default_machine = NULL, settings = '{}',
+                        path = NULL, rules = '', env = '[]', script = '', script_by_agent = 0, allow_main = 0,
+                        trusted = 0, computer = NULL
+                  WHERE id = ?1",
+                params![id, now],
+            )?;
+            c.execute("DELETE FROM setups WHERE project = ?1", [&id])?;
+            c.execute("DELETE FROM access_refusals WHERE project = ?1", [&id])?;
+            forget_empty_projects(c)?;
+            changes::note(c, ChangeKind::Project, &id)?;
+            c.query_row(
+                "SELECT id, name, icon FROM projects WHERE id = ?1",
+                [&id],
+                row_deleted_project,
+            )
+            .optional()
+        })
+        .await
+    }
+
+    pub async fn deleted_projects(&self) -> Result<Vec<DeletedProject>> {
+        self.read(|c| -> rusqlite::Result<_> {
+            c.prepare(
+                "SELECT id, name, icon FROM projects WHERE deleted_at IS NOT NULL ORDER BY name",
+            )?
+            .query_map([], row_deleted_project)?
+            .collect()
         })
         .await
     }
@@ -1741,8 +1761,12 @@ impl Db {
     ) -> Result<Vec<ThreadId>> {
         let now = now_ms();
         let at = at.unwrap_or_else(|| self.clock.now(now));
-        self.write(move |c| corra_core::threads::delete_thread(c, thread, &at, now))
-            .await
+        self.write(move |c| {
+            let started = corra_core::threads::delete_thread(c, thread, &at, now)?;
+            forget_empty_projects(c)?;
+            Ok::<_, rusqlite::Error>(started)
+        })
+        .await
     }
 
     pub async fn events_tail(&self, thread: ThreadId, limit: i64) -> Result<Vec<StoredEvent>> {
@@ -2059,7 +2083,7 @@ pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::
 
 pub(crate) fn project_by_id(c: &Connection, id: ProjectId) -> rusqlite::Result<Option<Project>> {
     c.query_row(
-        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1 AND deleted_at IS NULL"),
         [id.to_string()],
         row_project,
     )
@@ -2073,6 +2097,23 @@ pub(crate) fn machine_by_id(c: &Connection, id: MachineId) -> rusqlite::Result<O
         row_machine,
     )
     .optional()
+}
+
+pub(crate) fn forget_empty_projects(c: &Connection) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM projects WHERE deleted_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM threads WHERE project = projects.id)",
+        [],
+    )
+    .map(drop)
+}
+
+fn row_deleted_project(r: &rusqlite::Row) -> rusqlite::Result<DeletedProject> {
+    Ok(DeletedProject {
+        id: uuid(r.get(0)?),
+        name: r.get(1)?,
+        icon: r.get(2)?,
+    })
 }
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
@@ -2139,7 +2180,8 @@ fn select_all<T>(
 }
 
 pub(crate) fn select_projects(c: &Connection) -> rusqlite::Result<Vec<Project>> {
-    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name");
+    let sql =
+        format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE deleted_at IS NULL ORDER BY name");
     select_all(c, &sql, row_project)
 }
 
