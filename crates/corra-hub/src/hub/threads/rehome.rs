@@ -133,9 +133,11 @@ impl Hub {
         let ids: Vec<String> = family.iter().map(|t| t.id.to_string()).collect();
         let (project, machine) = (to.id.to_string(), to.default_machine.map(|m| m.to_string()));
         let cwd = Hub::project_cwd(to);
+        let now = now_ms();
         self.db
             .write(move |tx| -> rusqlite::Result<()> {
                 for id in &ids {
+                    crate::worktrees::clean_later(tx, id, now)?;
                     tx.execute(
                         "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL
                           WHERE id = ?1",

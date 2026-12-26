@@ -760,6 +760,7 @@ impl Runner {
             | RunnerRequest::Changes { .. }
             | RunnerRequest::WorktreeAdd { .. }
             | RunnerRequest::WorktreeRemove { .. }
+            | RunnerRequest::WorktreeClean { .. }
             | RunnerRequest::WorkSummary { .. }
             | RunnerRequest::Folders { .. }
             | RunnerRequest::AgentSessions { .. }

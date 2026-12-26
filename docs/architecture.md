@@ -1082,8 +1082,14 @@ before it ends counts as ended, and one the caller stops counts as stopped only 
 compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't notify
 you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh machine also
 shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub stops them
-and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its branch. A
-worktree on a machine that can't be reached then stays there; nothing removes it later.
+and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its branch.
+
+What's left of a worktree is cleaned up by a job per worktree in `worktree_chores` (`worktrees.rs`), which the hub does
+once its machine is connected, so a sleeping or offline machine is cleaned when it's back. Ten minutes after a thread
+with a worktree is settled or moved, the runner deletes the `target`, `node_modules` and `dist` folders that git
+ignores in it, and leaves the code, uncommitted changes and other ignored files, so a reopened thread carries on after a
+rebuild. A deleted thread's worktree is removed the same way; one with uncommitted changes stays, without those folders.
+A folder an open thread works in is left alone and looked at again later.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.

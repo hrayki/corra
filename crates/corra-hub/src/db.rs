@@ -1724,6 +1724,7 @@ impl Db {
                     [thread.to_string()],
                 )?;
                 crate::hub::notes::thread_settled(tx, thread)?;
+                crate::worktrees::clean_later(tx, &thread.to_string(), now)?;
             }
             rusqlite::Result::Ok(applied)
         })

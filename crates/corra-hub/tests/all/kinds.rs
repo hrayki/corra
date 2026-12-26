@@ -363,6 +363,47 @@ async fn woken_after_a_change(fixed: bool) -> (String, String) {
     (calls, format!("{} {}", after.kind.unwrap(), after.size))
 }
 
+#[tokio::test]
+async fn a_machine_that_died_starts_at_the_size_its_project_has_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("big".into()),
+            size: Some("8x64".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            disk_gb: None,
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: Some("big".into()),
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("snap"))
+        .await
+        .unwrap();
+    let woken = hub.providers().wake_own(&hub, &p, &m).await;
+    assert!(woken.is_err(), "the pretend machine never connects");
+    assert_eq!(
+        fake.calls.lock().unwrap().first().map(String::as_str),
+        Some("wake snap big 8x64")
+    );
+}
+
 async fn old_machine(hub: &HubRef, p: ProjectId, name: &str) -> MachineId {
     let m = hub
         .db()

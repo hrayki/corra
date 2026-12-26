@@ -1420,22 +1420,35 @@ impl Providers {
                 Turn::Ready(id) => return Ok(id),
                 Turn::Follow(n) => self.project_starts.follow(key, n).await,
                 Turn::Lead(_leading) => {
-                    if self.get(&m.provider).is_some_and(|p| p.resizes_on_wake())
-                        && let Some(owner) = hub.db().project(key).await?
-                        && self.ours(&owner, m)
-                        && matches!(m.status, MachineStatus::Asleep | MachineStatus::Failed)
-                    {
-                        let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
-                        let disk_gb = effective_wake_disk(m.disk_gb, owner.disk_gb);
-                        hub.db()
-                            .set_machine_kind_size(m.id, &kind, &owner.size, disk_gb)
-                            .await?;
-                    }
                     return self.boot_or_wake(hub, Some(p), m.id, "").await;
                 }
             }
         }
         up().ok_or_else(|| anyhow!("{} didn't wake", m.name))
+    }
+
+    async fn at_its_projects_size(&self, hub: &Hub, m: Machine) -> Result<Machine> {
+        let resizes = self.get(&m.provider).is_some_and(|p| p.resizes_on_wake());
+        let Some(project) = m.project.filter(|_| resizes) else {
+            return Ok(m);
+        };
+        let Some(owner) = hub.db().project(project).await? else {
+            return Ok(m);
+        };
+        if m.status == MachineStatus::Creating || !self.ours(&owner, &m) {
+            return Ok(m);
+        }
+        let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
+        let disk_gb = effective_wake_disk(m.disk_gb, owner.disk_gb);
+        hub.db()
+            .set_machine_kind_size(m.id, &kind, &owner.size, disk_gb)
+            .await?;
+        Ok(Machine {
+            kind: Some(kind),
+            size: owner.size,
+            disk_gb,
+            ..m
+        })
     }
 
     async fn boot_or_wake(
@@ -1466,6 +1479,7 @@ impl Providers {
                 MachineStatus::Creating | MachineStatus::Asleep | MachineStatus::Failed => {
                     let woke = m.status == MachineStatus::Asleep
                         || hub.db().machine_sleep_ref(m.id).await?.is_some();
+                    let m = self.at_its_projects_size(hub, m).await?;
                     return self.start(hub, p, &m, woke, what).await;
                 }
                 MachineStatus::Destroyed | MachineStatus::Destroying => return Err(gone()),

@@ -668,6 +668,11 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
+        "INSERT OR REPLACE INTO worktree_chores (machine, path, branch, root, remove, at) SELECT id, '/work/shop', 'corra/shop', '~/projects/shop', 1, 1764000000000 FROM machines LIMIT 1",
+        [],
+    )
+    .unwrap();
+    c.execute(
         "INSERT INTO ci_waits (reminder, repo, sha, ref, next_at) SELECT id, 'acme/shop', 'abc1234', 'main', 1764000000000 FROM reminders LIMIT 1",
         [],
     )

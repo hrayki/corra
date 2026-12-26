@@ -2485,7 +2485,20 @@ fn threads_from_outside(tx: &Transaction) -> Result<()> {
            ref TEXT NOT NULL,
            next_at INTEGER NOT NULL,
            said TEXT
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE worktree_chores (
+           machine TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+           path TEXT NOT NULL,
+           branch TEXT NOT NULL,
+           root TEXT NOT NULL,
+           remove INTEGER NOT NULL,
+           at INTEGER NOT NULL,
+           PRIMARY KEY (machine, path)
+         ) WITHOUT ROWID;
+         INSERT OR IGNORE INTO worktree_chores (machine, path, branch, root, remove, at)
+           SELECT t.machine, t.worktree, COALESCE(t.branch, ''), t.cwd, 0, 0
+             FROM threads t JOIN machines m ON m.id = t.machine
+            WHERE t.settled_at IS NOT NULL AND t.worktree IS NOT NULL;",
     )?;
     Ok(())
 }

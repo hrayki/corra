@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::git::{git, repos, standing};
 
+const COMMON_DIR: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+const BUILT: [&str; 3] = ["target", "node_modules", "dist"];
+
 fn place(dest: &Path, repo: &str) -> PathBuf {
     if repo == "." {
         dest.to_path_buf()
@@ -82,16 +85,24 @@ pub async fn remove(
     let mut removed = vec![];
     let mut kept = vec![];
     let mut deleted = vec![];
-    for (name, repo) in repos(root) {
-        let wt = place(dest, &name);
-        if wt.exists() {
-            let wt = text(&wt);
+    let mut found = repos(root);
+    for (name, wt) in repos(dest) {
+        if let Ok(home) = git(&wt, &COMMON_DIR, &[]).await {
+            found.retain(|(n, _)| *n != name);
+            found.push((name, PathBuf::from(home)));
+        }
+    }
+    for (name, repo) in found {
+        let place = place(dest, &name);
+        if place.exists() {
+            let wt = text(&place);
             let mut args = vec!["worktree", "remove"];
             if force {
                 args.push("--force");
             }
             args.push(&wt);
             if let Err(e) = git(&repo, &args, &[]).await {
+                clean_one(&place).await?;
                 kept.push(json!({ "repo": name, "reason": e.to_string() }));
                 continue;
             }
@@ -115,6 +126,42 @@ pub async fn remove(
         }
     }
     Ok(json!({ "removed": removed, "kept": kept, "branches_deleted": deleted }))
+}
+
+async fn clean_one(wt: &Path) -> Result<Vec<String>> {
+    if !wt.join(".git").is_file() {
+        bail!("{} isn't a worktree", wt.display());
+    }
+    let ignored = git(
+        wt,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        &[],
+    )
+    .await?;
+    let mut cleaned = vec![];
+    for dir in ignored.split('\0').filter_map(|p| p.strip_suffix('/')) {
+        let name = dir.rsplit('/').next().unwrap_or(dir);
+        if BUILT.contains(&name) {
+            tokio::fs::remove_dir_all(wt.join(dir)).await?;
+            cleaned.push(dir.to_string());
+        }
+    }
+    Ok(cleaned)
+}
+
+pub async fn clean(dest: &Path) -> Result<Value> {
+    let mut cleaned = vec![];
+    for (name, wt) in repos(dest) {
+        cleaned.push(json!({ "repo": name, "folders": clean_one(&wt).await? }));
+    }
+    Ok(json!({ "cleaned": cleaned }))
 }
 
 const MAX_COMMITS: &str = "30";
@@ -337,6 +384,77 @@ mod tests {
         assert!(!left.contains(&"swarm/s3/docs".to_string()));
         assert!(sh(&root, &["config", "--get-regexp", "corrabase"]).contains("swarm/s3/other"),);
         assert!(!sh(&root, &["config", "--get-regexp", "corrabase"]).contains("swarm/s3/docs"));
+    }
+
+    #[tokio::test]
+    async fn cleaning_takes_build_folders_git_ignores_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let app = root.join("app");
+        repo(&app, "a.txt");
+        std::fs::write(
+            app.join(".gitignore"),
+            "target/\nnode_modules/\n.env\ndata/\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(app.join("lib/dist")).unwrap();
+        std::fs::write(app.join("lib/dist/kept.js"), "x\n").unwrap();
+        sh(&app, &["add", "-A"]);
+        sh(&app, &["commit", "-qm", "rules"]);
+        let dest = tmp.path().join("worktrees/w1");
+        add(&root, &dest, "corra/w1").await.unwrap();
+        let fill = |at: &Path| {
+            for dir in ["target/debug", "web/node_modules/x", "data"] {
+                std::fs::create_dir_all(at.join(dir)).unwrap();
+                std::fs::write(at.join(dir).join("f"), "x").unwrap();
+            }
+            std::fs::write(at.join(".env"), "KEY=1\n").unwrap();
+        };
+        let wt = dest.join("app");
+        fill(&wt);
+        fill(&app);
+        std::fs::write(wt.join("web/new.ts"), "x\n").unwrap();
+        std::fs::write(wt.join("a.txt"), "half done\n").unwrap();
+
+        clean(&dest).await.unwrap();
+        assert!(!wt.join("target").exists() && !wt.join("web/node_modules").exists());
+        for kept in [".env", "data/f", "web/new.ts", "lib/dist/kept.js"] {
+            assert!(wt.join(kept).exists(), "{kept} is gone");
+        }
+        assert_eq!(
+            std::fs::read_to_string(wt.join("a.txt")).unwrap(),
+            "half done\n"
+        );
+        assert!(clean(&root).await.is_err());
+        assert!(app.join("target/debug/f").exists());
+
+        fill(&wt);
+        let refused = remove(&root, &dest, "corra/w1", false, false)
+            .await
+            .unwrap();
+        assert_eq!(refused["kept"].as_array().unwrap().len(), 1);
+        assert!(wt.join("a.txt").exists() && !wt.join("target").exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_goes_even_when_the_folder_it_was_made_from_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        repo(&root.join("app"), "a.txt");
+        let (first, second) = (tmp.path().join("w/one"), tmp.path().join("w/two"));
+        add(&root, &first, "corra/one").await.unwrap();
+        add(&first, &second, "corra/two").await.unwrap();
+        remove(&root, &first, "corra/one", false, false)
+            .await
+            .unwrap();
+        remove(&first, &second, "corra/two", false, false)
+            .await
+            .unwrap();
+        assert!(!second.exists());
+        assert_eq!(
+            sh(&root.join("app"), &["worktree", "list"]).lines().count(),
+            1
+        );
     }
 
     #[tokio::test]

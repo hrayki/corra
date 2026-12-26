@@ -49,6 +49,7 @@ pub mod usage;
 pub mod usage_stats;
 pub mod web;
 pub mod webpush;
+pub mod worktrees;
 pub mod ws;
 
 use std::path::PathBuf;

@@ -539,6 +539,9 @@ pub enum RunnerRequest {
         delete_branch: bool,
         force: bool,
     },
+    WorktreeClean {
+        dest: String,
+    },
     WorkSummary {
         cwd: String,
     },
@@ -691,7 +694,9 @@ impl RunnerRequest {
             | RunnerRequest::UpdateAgent { .. }
             | RunnerRequest::AgentModels { .. } => 6,
             RunnerRequest::GiveAccess { .. } | RunnerRequest::EndAccess { .. } => 7,
-            RunnerRequest::AgentSessions { .. } | RunnerRequest::BringSession { .. } => 9,
+            RunnerRequest::AgentSessions { .. }
+            | RunnerRequest::BringSession { .. }
+            | RunnerRequest::WorktreeClean { .. } => 9,
         }
     }
 }

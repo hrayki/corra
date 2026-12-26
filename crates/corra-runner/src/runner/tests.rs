@@ -94,7 +94,7 @@ fn runner_with(log: EventLog) -> Runner {
         linked: HashMap::new(),
         link_tx,
         unsaved: Default::default(),
-        start_saves: Arc::new(tokio::sync::Semaphore::new(1)),
+        saves: Arc::new(tokio::sync::Semaphore::new(1)),
         hub_counts_saves: Default::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(None, mpsc::unbounded_channel().0),

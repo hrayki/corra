@@ -68,6 +68,11 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = crate::worktrees::tidy(&hub, now_ms()).await {
+            tracing::warn!("cleaning up worktrees failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
         if let Err(e) = hub.settle_strays(now_ms()).await {
             tracing::warn!("settling stray threads failed: {e:#}");
         }

@@ -1783,28 +1783,23 @@ impl Hub {
             Some(s) => self.db.thread(s).await?.map(|s| s.cwd),
             None => None,
         };
-        let removals = gone.iter().map(|n| {
+        let mut worktrees = vec![];
+        for n in &gone {
+            self.stop_live(n);
             let root = if n.id == t.id {
                 own_root.clone()
             } else {
                 Some(t.cwd.clone())
             };
-            async move {
-                self.stop_live(n);
-                let (Some(w), Some(root)) = (&n.worktree, root) else {
-                    return;
-                };
-                let Some(machine) = n.machine.filter(|m| self.runner_connected(*m)) else {
-                    return;
-                };
-                if let Err(e) = self.remove_worktree(machine, &root, w, false).await {
-                    tracing::info!(thread = %n.id, "kept a deleted thread's worktree: {e:#}");
-                }
-            }
-        });
-        futures_util::future::join_all(removals).await;
+            worktrees.push((n.clone(), root.unwrap_or_else(|| n.cwd.clone())));
+        }
+        let now = now_ms();
+        crate::worktrees::remove_later(self, worktrees, now).await?;
         for n in &gone {
             self.discard_thread_at(n, at.clone()).await?;
+        }
+        if gone.iter().any(|n| n.worktree.is_some()) {
+            crate::worktrees::tidy(self, now).await?;
         }
         Ok(())
     }

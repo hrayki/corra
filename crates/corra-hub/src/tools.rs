@@ -156,7 +156,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.change",
-            "Settle, move, rename or pin threads, up to 200 in one call. Settling is for work that's done: it stops following the thread and deletes its fresh machine. A moved thread takes its sub-threads along and continues where the new project runs, with the code that was pushed; one that's working can't move.",
+            "Settle, move, rename or pin threads, up to 200 in one call. Settling is for work that's done: it stops following the thread and deletes its fresh machine, or the build folders in its worktree. A moved thread takes its sub-threads along and continues where the new project runs, with the code that was pushed; one that's working can't move.",
             json!({
                 "threads": { "type": "array", "items": { "type": "string" }, "description": "Their ids, or the last 6 or more characters of each." },
                 "settled": { "type": "boolean", "description": "True to settle, false to reopen." },

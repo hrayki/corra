@@ -771,6 +771,95 @@ async fn a_thread_on_an_offline_machine_still_deletes_with_its_nested_threads() 
         .unwrap();
     assert!(s.hub.db().thread(api).await.unwrap().is_none());
     assert!(s.hub.db().thread(s.lead.id).await.unwrap().is_none());
+
+    let mut seen = back(&mut s).await;
+    corra_hub::worktrees::tidy(&s.hub, now_ms()).await.unwrap();
+    assert_eq!(tidied(&mut seen).await, ["remove"]);
+    corra_hub::worktrees::tidy(&s.hub, now_ms() + 24 * 3600 * 1000)
+        .await
+        .unwrap();
+    assert!(tidied(&mut seen).await.is_empty(), "it was removed twice");
+}
+
+async fn back(s: &mut Setup) -> mpsc::UnboundedReceiver<HubMsg> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    s.hub.attach_runner(s.machine, tx, Default::default()).await;
+    s.rx = rx;
+    fake_runner(s)
+}
+
+async fn tidied(seen: &mut mpsc::UnboundedReceiver<HubMsg>) -> Vec<&'static str> {
+    let mut asked = vec![];
+    while let Ok(msg) = seen.try_recv() {
+        if let HubMsg::Request { body, .. } = msg {
+            if matches!(body, RunnerRequest::WorktreeRemove { .. }) {
+                asked.push("remove");
+            } else if matches!(body, RunnerRequest::WorktreeClean { .. }) {
+                asked.push("clean");
+            }
+        }
+    }
+    asked
+}
+
+#[tokio::test]
+async fn a_settled_threads_worktree_is_cleaned_once_its_machine_is_there_unless_reopened() {
+    let mut s = setup().await;
+    let mut seen = fake_runner(&mut s);
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "Add the endpoint", "workspace": "worktree" }),
+    )
+    .await
+    .unwrap();
+    let [api] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    let settle = |settled: bool| {
+        let hub = s.hub.clone();
+        async move {
+            let change = corra_hub::hub::ThreadChange {
+                settled: Some(settled),
+                ..Default::default()
+            };
+            hub.change_thread(api, change).await.unwrap();
+        }
+    };
+    let hub = s.hub.clone();
+    let later = |hours: i64| {
+        let hub = hub.clone();
+        async move {
+            corra_hub::worktrees::tidy(&hub, now_ms() + hours * 3600 * 1000)
+                .await
+                .unwrap();
+        }
+    };
+    finish_turn(&s.hub, api, "t1", "Done", TurnOutcome::Completed).await;
+    s.hub
+        .change_status_from(api, ThreadStatus::Running, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    s.hub
+        .change_status_from(api, ThreadStatus::Starting, ThreadStatus::Idle)
+        .await
+        .unwrap();
+
+    settle(true).await;
+    later(0).await;
+    assert!(tidied(&mut seen).await.is_empty(), "no time to undo it");
+    settle(false).await;
+    later(1).await;
+    assert!(tidied(&mut seen).await.is_empty(), "it was in use again");
+
+    settle(true).await;
+    s.hub.detach_runner(s.machine);
+    later(3).await;
+    let mut seen = back(&mut s).await;
+    later(3).await;
+    assert_eq!(tidied(&mut seen).await, ["clean"]);
+    later(9).await;
+    assert!(tidied(&mut seen).await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
