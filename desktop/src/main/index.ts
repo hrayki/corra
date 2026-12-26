@@ -171,7 +171,7 @@ function hubsChanged(reload: boolean): void {
 
 function registerIpc(): void {
   handle("corra:info", () => ({
-    version: currentVersion,
+    version: updater.state().currentVersion,
     platform: process.platform,
   }));
 
@@ -248,6 +248,7 @@ function registerIpc(): void {
   handle("corra:updates:state", () => updater.state());
   handle("corra:updates:check", () => updater.check());
   handle("corra:updates:install", () => updater.install());
+  handle("corra:updates:follow", (_e, version) => updater.follow(version));
 
   const found = (file: FileHere): string | null => {
     if ("id" in file) return downloads.file(file.id);
@@ -389,6 +390,9 @@ if (gotLock) {
     runnerReady = checkRunner();
     registerIpc();
     updater.on("state", (st) => windows.broadcast("corra:updates:state", st));
+    updater.on("swapped", () =>
+      windows.broadcast("corra:updates:swapped", null),
+    );
     runnerStartup = runnerReady
       .then(connectLocal)
       .catch((e) => console.warn("couldn't start the local runner", e));

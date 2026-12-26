@@ -5,12 +5,17 @@ import { desktop, type UpdateState } from './bridge'
 import { initAutoPair } from './pair'
 import { liveStatus, hubConnected, localConnected, state } from './state'
 import { working } from './status'
+import { call } from './transport'
+import { appSwapped } from './version'
 
 const [desktopUpdate, setDesktopUpdate] = createSignal<UpdateState | null>(null)
 
 export { desktopUpdate }
 
+export const followsHub = (u: UpdateState | null) => !!u?.appOnly && hubConnected()
+
 export function desktopUpdateReady(u: UpdateState | null): boolean {
+  if (followsHub(u)) return false
   return !!u && (u.status === 'available' || u.status === 'downloading' || u.status === 'verifying' || u.status === 'restarting')
 }
 
@@ -27,6 +32,13 @@ export function initDesktopBridge(): void {
     .then(setDesktopUpdate)
     .catch(() => undefined)
   d.updates.onState(setDesktopUpdate)
+  d.updates.onSwapped(appSwapped)
+  createEffect(() => {
+    if (!hubConnected()) return
+    void call({ op: 'hub_version', check: false })
+      .then((hub) => d.updates.follow(hub.version))
+      .catch((e) => console.warn("couldn't follow the hub's version", e))
+  })
 
   initAutoPair(d)
 

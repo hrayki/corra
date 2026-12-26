@@ -19,6 +19,7 @@ export type UpdateState = {
   currentVersion: string;
   availableVersion?: string;
   changesUrl?: string;
+  appOnly?: boolean;
   progressPct?: number;
   error?: string;
 };
@@ -98,6 +99,7 @@ export type Invokes = {
   "corra:updates:state": () => UpdateState;
   "corra:updates:check": () => UpdateState;
   "corra:updates:install": () => UpdateState;
+  "corra:updates:follow": (hubVersion: string) => UpdateState;
   "corra:downloads:list": () => Downloading[];
   "corra:downloads:start": (wanted: DownloadStart) => void;
   "corra:downloads:cancel": (id: string) => void;
@@ -116,6 +118,7 @@ export type Events = {
   "corra:local:connected": { pipe: number; up: boolean };
   "corra:local:changed": LocalState | null;
   "corra:updates:state": UpdateState;
+  "corra:updates:swapped": null;
   "corra:downloads:changed": Downloading;
   "corra:navigate": string;
   "corra:omarchy:theme": OmarchyTheme | null;
@@ -162,7 +165,9 @@ export type CorraDesktopApi = {
     state: Invoke<"corra:updates:state">;
     check: Invoke<"corra:updates:check">;
     install: Invoke<"corra:updates:install">;
+    follow: Invoke<"corra:updates:follow">;
     onState: Listen<"corra:updates:state">;
+    onSwapped: Listen<"corra:updates:swapped">;
   };
   downloads: {
     list: Invoke<"corra:downloads:list">;

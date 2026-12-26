@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
 target=x86_64-unknown-linux-musl
-files=(corra-hub corra-runner corra-modal litestream corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION)
+files=(corra-hub corra-runner corra-modal litestream corra-desktop-linux-x64.tar.gz corra-web.tar.gz DESKTOP install-desktop.sh VERSION)
 litestream_version=0.5.20
 litestream_sha256=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424f6
 
@@ -61,6 +61,15 @@ dictionaries() {
   rm "$zip"
 }
 
+packed() {
+  local to=$1 from=$2
+  if command -v pigz >/dev/null 2>&1; then
+    tar --use-compress-program=pigz -cf "$to" -C "$from" .
+  else
+    tar -czf "$to" -C "$from" .
+  fi
+}
+
 desktop() {
   local out=$1 stage
   web
@@ -92,11 +101,11 @@ export CORRA_DESKTOP_DIR="$DIR"
 exec "$DIR/electron/electron" "$DIR" "$@"
 EOF
   chmod +x "$stage/corra-desktop"
-  if command -v pigz >/dev/null 2>&1; then
-    tar --use-compress-program=pigz -cf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
-  else
-    tar -czf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
-  fi
+  (cd "$stage" && LC_ALL=C sha256sum corra-desktop dist/main/index.cjs dist/preload/index.cjs electron/version package.json) |
+    sha256sum | cut -d' ' -f1 > "$stage/DESKTOP"
+  cp "$stage/DESKTOP" "$out/DESKTOP"
+  packed "$out/corra-desktop-linux-x64.tar.gz" "$stage"
+  packed "$out/corra-web.tar.gz" web/dist
   rm -rf "$stage"
   install -m 0755 scripts/install-desktop.sh "$out/install-desktop.sh"
 }

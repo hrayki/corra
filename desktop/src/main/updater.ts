@@ -146,6 +146,8 @@ export function compareUrl(
 }
 
 export const ASSET = "corra-desktop-linux-x64.tar.gz";
+export const WEB_ASSET = "corra-web.tar.gz";
+export const SHELL_FILE = "DESKTOP";
 
 export function defaultInstallDir(
   env: NodeJS.ProcessEnv = process.env,
@@ -164,6 +166,28 @@ export function readInstalledVersion(installDir: string): string {
     if (validVersion(raw)) return raw;
   } catch {}
   return "dev";
+}
+
+function readShell(installDir: string): string | null {
+  try {
+    const id = fs.readFileSync(path.join(installDir, SHELL_FILE), "utf8");
+    return id.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function swapIn(next: string, into: string): void {
+  const prev = `${into}.prev`;
+  fs.rmSync(prev, { recursive: true, force: true });
+  const hadExisting = fs.existsSync(into);
+  if (hadExisting) fs.renameSync(into, prev);
+  try {
+    fs.renameSync(next, into);
+  } catch (e) {
+    if (hadExisting) fs.renameSync(prev, into);
+    throw e;
+  }
 }
 
 export function relaunchOptions(
@@ -389,32 +413,87 @@ export class DesktopUpdater extends EventEmitter {
     return latest;
   }
 
-  private found(latest: string): UpdateState {
-    if (isNewer(latest, this.current.currentVersion)) {
+  private async found(latest: string): Promise<UpdateState> {
+    if (!isNewer(latest, this.current.currentVersion)) {
       return this.patch({
-        status: "available",
-        availableVersion: latest,
-        changesUrl: compareUrl(
-          this.current.currentVersion,
-          latest,
-          this.repoUrl,
-        ),
+        status: "up_to_date",
+        availableVersion: undefined,
+        changesUrl: undefined,
+        appOnly: undefined,
         error: undefined,
       });
     }
+    const appOnly = await this.sameShell(latest);
+    if (this.installing) return this.state();
     return this.patch({
-      status: "up_to_date",
-      availableVersion: undefined,
-      changesUrl: undefined,
+      status: "available",
+      availableVersion: latest,
+      changesUrl: compareUrl(this.current.currentVersion, latest, this.repoUrl),
+      appOnly,
       error: undefined,
     });
+  }
+
+  private base(version: string): string {
+    return `${this.releasesUrl}/download/${encodeURIComponent(version)}`;
+  }
+
+  private sums(version: string): Promise<string> {
+    return fetchSignedSums(
+      this.fetchImpl,
+      this.base(version),
+      version,
+      this.pubKeyJson,
+    );
+  }
+
+  private async sameShell(version: string): Promise<boolean> {
+    const own = readShell(this.installDir);
+    if (!own) return false;
+    try {
+      const res = await this.fetchImpl(`${this.base(version)}/${SHELL_FILE}`);
+      if (!res.ok) return false;
+      const theirs = Buffer.from(await res.arrayBuffer());
+      if (theirs.toString("utf8").trim() !== own) return false;
+      verifySha256Sums(
+        await this.sums(version),
+        SHELL_FILE,
+        crypto.createHash("sha256").update(theirs).digest("hex"),
+      );
+      return true;
+    } catch (e) {
+      console.warn(`couldn't tell what ${version} changes`, e);
+      return false;
+    }
+  }
+
+  follow(version: string): Promise<UpdateState> {
+    if (
+      !validVersion(version) ||
+      this.current.currentVersion === "dev" ||
+      !isNewer(version, this.current.currentVersion)
+    ) {
+      return Promise.resolve(this.state());
+    }
+    this.installing ??= this.followTo(version).finally(() => {
+      this.installing = null;
+    });
+    return this.installing;
+  }
+
+  private async followTo(version: string): Promise<UpdateState> {
+    if (!(await this.sameShell(version))) return this.state();
+    const done = await this.replaceApp(version);
+    if (done.status !== "error") return done;
+    console.warn(`couldn't follow the hub to ${version}: ${done.error}`);
+    return this.patch({ status: "idle", error: undefined });
   }
 
   private async findUpdate(): Promise<UpdateState> {
     this.patch({ status: "checking", error: undefined });
     try {
       const latest = await this.latest();
-      return this.installing ? this.state() : this.found(latest);
+      return this.installing ? this.state() : await this.found(latest);
     } catch (e) {
       if (this.installing) return this.state();
       return this.patch({ status: "error", error: (e as Error).message });
@@ -422,121 +501,118 @@ export class DesktopUpdater extends EventEmitter {
   }
 
   private async download(): Promise<UpdateState> {
-    let targetVersion = this.current.availableVersion;
-    if (!targetVersion) {
-      try {
-        const checked = this.found(await this.latest());
-        if (checked.status !== "available" || !checked.availableVersion) {
-          return checked;
-        }
-        targetVersion = checked.availableVersion;
-      } catch (e) {
-        return this.patch({ status: "error", error: (e as Error).message });
-      }
-    }
-    if (!validVersion(targetVersion)) {
-      return this.patch({
-        status: "error",
-        error: `Invalid target version: ${targetVersion}`,
-      });
-    }
-
-    const asset = ASSET;
-    const base = `${this.releasesUrl}/download/${encodeURIComponent(targetVersion)}`;
-    const parentDir = path.dirname(this.installDir);
-    const tmpArchive = path.join(
-      parentDir,
-      `.corra-desktop-update-${process.pid}-${Date.now()}.tar.gz`,
-    );
-    const nextDir = `${this.installDir}.next`;
-    const prevDir = `${this.installDir}.prev`;
-
+    let version = this.current.availableVersion;
     try {
-      fs.mkdirSync(parentDir, { recursive: true });
-      this.patch({ status: "downloading", progressPct: 0, error: undefined });
+      version ??= await this.latest();
+    } catch (e) {
+      return this.patch({ status: "error", error: (e as Error).message });
+    }
+    if (!isNewer(version, this.current.currentVersion)) {
+      return this.patch({ status: "up_to_date", availableVersion: undefined });
+    }
+    this.patch({ status: "downloading", progressPct: 0, error: undefined });
+    return (await this.sameShell(version))
+      ? this.replaceApp(version)
+      : this.replaceAll(version);
+  }
 
-      const sumsText = await fetchSignedSums(
-        this.fetchImpl,
-        base,
-        targetVersion,
-        this.pubKeyJson,
-      );
-
-      const tarRes = await this.fetchImpl(`${base}/${asset}`);
-      if (!tarRes.ok) {
-        throw new Error(`Failed to download ${asset} (${tarRes.status})`);
+  private async replaceApp(version: string): Promise<UpdateState> {
+    const web = path.join(this.installDir, "web");
+    return this.replace(version, WEB_ASSET, `${web}.next`, () => {
+      if (!fs.existsSync(path.join(`${web}.next`, "index.html"))) {
+        throw new Error(`${WEB_ASSET} has no app in it`);
       }
-      const total = Number(tarRes.headers.get("content-length") ?? 0);
-      const hash = crypto.createHash("sha256");
-      const out = fs.createWriteStream(tmpArchive);
-      let received = 0;
-      let lastPct = 0;
-
-      if (tarRes.body) {
-        const reader = tarRes.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = Buffer.from(value);
-          hash.update(chunk);
-          received += chunk.length;
-          if (!out.write(chunk)) {
-            await new Promise<void>((resolve) => out.once("drain", resolve));
-          }
-          if (total > 0) {
-            const pct = Math.min(99, Math.round((received / total) * 100));
-            if (pct > lastPct) {
-              lastPct = pct;
-              this.patch({ status: "downloading", progressPct: pct });
-            }
-          }
-        }
-      } else {
-        const buf = Buffer.from(await tarRes.arrayBuffer());
-        hash.update(buf);
-        out.write(buf);
-      }
-      await new Promise<void>((resolve, reject) => {
-        out.on("error", reject);
-        out.end(() => resolve());
+      swapIn(`${web}.next`, web);
+      const named = path.join(this.installDir, "VERSION");
+      fs.writeFileSync(`${named}.next`, `${version}\n`);
+      fs.renameSync(`${named}.next`, named);
+      this.patch({
+        status: "up_to_date",
+        currentVersion: version,
+        availableVersion: undefined,
+        changesUrl: undefined,
+        appOnly: undefined,
+        progressPct: undefined,
+        error: undefined,
       });
+      this.emit("swapped");
+    });
+  }
 
-      this.patch({ status: "verifying", progressPct: 100 });
-      verifySha256Sums(sumsText, asset, hash.digest("hex"));
-
-      fs.rmSync(nextDir, { recursive: true, force: true });
-      fs.mkdirSync(nextDir, { recursive: true });
-      await execFileAsync("tar", ["-xzf", tmpArchive, "-C", nextDir]);
-      fs.writeFileSync(path.join(nextDir, "VERSION"), `${targetVersion}\n`);
-
-      fs.rmSync(prevDir, { recursive: true, force: true });
-      const hadExisting = fs.existsSync(this.installDir);
-      if (hadExisting) {
-        fs.renameSync(this.installDir, prevDir);
-      }
-      try {
-        fs.renameSync(nextDir, this.installDir);
-      } catch (swapErr) {
-        if (hadExisting && fs.existsSync(prevDir)) {
-          fs.renameSync(prevDir, this.installDir);
-        }
-        throw swapErr;
-      }
-
-      fs.rmSync(tmpArchive, { force: true });
+  private async replaceAll(version: string): Promise<UpdateState> {
+    const next = `${this.installDir}.next`;
+    return this.replace(version, ASSET, next, () => {
+      fs.writeFileSync(path.join(next, "VERSION"), `${version}\n`);
+      swapIn(next, this.installDir);
       this.patch({
         status: "restarting",
-        currentVersion: targetVersion,
+        currentVersion: version,
         availableVersion: undefined,
         progressPct: 100,
         error: undefined,
       });
       this.onRelaunch();
-      return this.state();
+    });
+  }
+
+  private async replace(
+    version: string,
+    asset: string,
+    next: string,
+    swap: () => void,
+  ): Promise<UpdateState> {
+    const parent = path.dirname(this.installDir);
+    const archive = path.join(
+      parent,
+      `.corra-desktop-update-${process.pid}-${Date.now()}.tar.gz`,
+    );
+    try {
+      fs.mkdirSync(parent, { recursive: true });
+      const sums = await this.sums(version);
+      const sha256 = await this.save(`${this.base(version)}/${asset}`, archive);
+      this.patch({ status: "verifying", progressPct: 100 });
+      verifySha256Sums(sums, asset, sha256);
+      fs.rmSync(next, { recursive: true, force: true });
+      fs.mkdirSync(next, { recursive: true });
+      await execFileAsync("tar", ["-xzf", archive, "-C", next]);
+      swap();
     } catch (e) {
-      fs.rmSync(tmpArchive, { force: true });
-      fs.rmSync(nextDir, { recursive: true, force: true });
-      return this.patch({ status: "error", error: (e as Error).message });
+      this.patch({ status: "error", error: (e as Error).message });
     }
+    fs.rmSync(archive, { force: true });
+    fs.rmSync(next, { recursive: true, force: true });
+    return this.state();
+  }
+
+  private async save(url: string, to: string): Promise<string> {
+    const res = await this.fetchImpl(url);
+    if (!res.ok || !res.body) {
+      throw new Error(`Failed to download ${url} (${res.status})`);
+    }
+    const total = Number(res.headers.get("content-length") ?? 0);
+    const hash = crypto.createHash("sha256");
+    const out = fs.createWriteStream(to);
+    let received = 0;
+    let shown = 0;
+    for await (const part of res.body) {
+      const chunk = Buffer.from(part);
+      hash.update(chunk);
+      received += chunk.length;
+      if (!out.write(chunk)) {
+        await new Promise<void>((resolve) => out.once("drain", resolve));
+      }
+      const pct = total
+        ? Math.min(99, Math.round((received / total) * 100))
+        : 0;
+      if (pct > shown) {
+        shown = pct;
+        this.patch({ status: "downloading", progressPct: pct });
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.on("error", reject);
+      out.end(() => resolve());
+    });
+    return hash.digest("hex");
   }
 }

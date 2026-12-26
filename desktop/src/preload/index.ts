@@ -50,7 +50,9 @@ const api: CorraDesktopApi = {
     state: invoke("corra:updates:state"),
     check: invoke("corra:updates:check"),
     install: invoke("corra:updates:install"),
+    follow: invoke("corra:updates:follow"),
     onState: listen("corra:updates:state"),
+    onSwapped: listen("corra:updates:swapped"),
   },
   downloads: {
     list: invoke("corra:downloads:list"),

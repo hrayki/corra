@@ -86,7 +86,9 @@ const installDesktopBridge = () => {
         window.appInstalls = (window.appInstalls ?? 0) + 1
         return move('downloading')
       },
+      follow: async () => update,
       onState: (heard) => ((tell = heard), () => {}),
+      onSwapped: listen,
     },
     downloads: {
       list: async () => [],

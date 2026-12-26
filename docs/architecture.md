@@ -729,12 +729,13 @@ migration's. On SIGTERM it stops renewing, has Litestream copy its last changes,
 A release is cut by running the Release workflow with a bump (`patch`, `minor` or `major`, from the newest SemVer tag)
 or an exact version like `v0.13.0`. It runs CI on main's head, creates a draft GitHub release of that version holding
 the hub with the app built in, the runner, the Modal helper, Litestream, `corra-desktop-linux-x64.tar.gz`,
-`install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`, and pushes the launcher's image, built from base
-images pinned by digest (the Rust one at the toolchain's version), to `ghcr.io/hrayki/corra` tagged with the version.
-Nothing reaches a hub until the draft is published. Publishing a final version that is the newest SemVer one makes it
-GitHub's latest release and tags its image `latest`; a pre-release like `v0.14.0-rc.1` is published as a pre-release
-and never becomes latest. A push to main only runs CI. Releases before `v0.13.0` were published from each push to main
-and named for its commit time and short hash, like `2026.11.26-143205-6793d3e`.
+`corra-web.tar.gz`, `DESKTOP`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`, and pushes the
+launcher's image, built from base images pinned by digest (the Rust one at the toolchain's version), to
+`ghcr.io/hrayki/corra` tagged with the version. Nothing reaches a hub until the draft is published. Publishing a final
+version that is the newest SemVer one makes it GitHub's latest release and tags its image `latest`; a pre-release like
+`v0.14.0-rc.1` is published as a pre-release and never becomes latest. A push to main only runs CI. Releases before
+`v0.13.0` were published from each push to main and named for its commit time and short hash, like
+`2026.11.26-143205-6793d3e`.
 
 Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher, the desktop
 updater and Desktop's runner install check the SHA-256 checksums and the signature against the built-in public key (or
@@ -783,8 +784,15 @@ shell doesn't hold a runner's update back. A command in the foreground does, unt
 terminal for a day. When a runner connects it lists its open terminals: the hub closes those whose thread is no longer
 open and tells apps about those that ended.
 
-Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-linux-x64.tar.gz` into `desktop.next`,
-swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.
+Desktop checks the same `VERSION` file. Most releases change only the app, so each release also has the app alone
+(`corra-web.tar.gz`) and `DESKTOP`, a hash of Desktop's own code, launcher and Electron version, which an installed
+Desktop has too. When both hashes match, Desktop downloads the app alone, swaps it into its `web` folder and tells its
+windows, which reload like a browser's do once nothing is being sent; a window that hasn't yet still gets its old parts
+from `web.prev`. It does that by itself when it connects to a hub on a newer version than its own, and offers it only
+when it has no hub. When the hashes differ, it offers the whole `corra-desktop-linux-x64.tar.gz`, which goes into
+`desktop.next`, is swapped into place (keeping `desktop.prev` for rollback) and relaunches Desktop while `corra-runner`
+keeps running. Every download is checked against the signed `SHA256SUMS`, and Desktop never goes back to an older
+version. The whole Desktop always has the newest app in it, so a new install starts with it.
 
 Every hour, busy or not, a runner checks for newer versions of its agents and installs them for the agents it installed
 itself. Running sessions keep their version: a new one takes effect when a session starts. A version that failed to

@@ -1121,6 +1121,118 @@ test("checking for updates while one downloads leaves the download alone", async
   }
 });
 
+function writeAll(root: string, files: Record<string, string>) {
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  }
+}
+
+const PACKS = Object.fromEntries(
+  Object.entries<Record<string, string>>({
+    app2: { "index.html": "app 2", "assets/new.js": "new part" },
+    app3: { "index.html": "app 3", "assets/new.js": "new part" },
+    whole3: { "main.txt": "main 3", "web/index.html": "app 3" },
+  }).map(([name, files]) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "corra-pack-"));
+    writeAll(root, files);
+    const tar = execFileSync("tar", ["-cz", "-C", root, "."]);
+    fs.rmSync(root, { recursive: true });
+    return [name, tar];
+  }),
+);
+
+test("a release that changes only the app replaces the app alone, by itself once the hub has it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-app-"));
+  const installDir = path.join(dir, "desktop");
+  const shell = "a".repeat(64);
+  const here = (name: string) =>
+    fs.readFileSync(path.join(installDir, name), "utf8").trim();
+  writeAll(installDir, {
+    VERSION: "v0.1.0\n",
+    DESKTOP: `${shell}\n`,
+    "main.txt": "main 1",
+    "web/index.html": "app 1",
+    "web/assets/old.js": "old part",
+  });
+  const releases: Record<string, Record<string, Buffer>> = {
+    "v0.2.0": {
+      "corra-web.tar.gz": PACKS.app2,
+      DESKTOP: Buffer.from(`${shell}\n`),
+    },
+    "v0.3.0": {
+      "corra-web.tar.gz": PACKS.app3,
+      DESKTOP: Buffer.from(`${"b".repeat(64)}\n`),
+      "corra-desktop-linux-x64.tar.gz": PACKS.whole3,
+    },
+  };
+  const { pubKeyJson, sign } = makeTestReleaseKeys();
+  for (const [version, files] of Object.entries(releases)) {
+    files.VERSION = Buffer.from(`${version}\n`);
+    files.SHA256SUMS = Buffer.from(
+      Object.entries(files)
+        .map(([name, bytes]) => `${sha256(bytes)}  ${name}\n`)
+        .join(""),
+    );
+    files["SHA256SUMS.sig"] = sign(files.SHA256SUMS);
+  }
+  let latest = "v0.2.0";
+  const asked: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const [version, name] = String(input).split("/").slice(-2);
+    asked.push(name);
+    if (version === "download") return new Response(`${latest}\n`);
+    const file = releases[version]?.[name];
+    return file
+      ? new Response(new Uint8Array(file))
+      : new Response("", { status: 404 });
+  }) as typeof fetch;
+  let relaunched = 0;
+  let swapped = 0;
+  const updater = new DesktopUpdater({
+    installDir,
+    releasesUrl: "https://releases.example.test",
+    pubKeyJson,
+    fetchImpl,
+    onRelaunch: () => relaunched++,
+  });
+  updater.on("swapped", () => swapped++);
+  try {
+    assert.equal((await updater.check()).appOnly, true);
+
+    const good = releases["v0.2.0"]["corra-web.tar.gz"];
+    releases["v0.2.0"]["corra-web.tar.gz"] = Buffer.from("tampered");
+    assert.equal((await updater.follow("v0.2.0")).currentVersion, "v0.1.0");
+    assert.equal(here("web/index.html"), "app 1");
+    releases["v0.2.0"]["corra-web.tar.gz"] = good;
+
+    assert.equal((await updater.follow("v0.1.0")).currentVersion, "v0.1.0");
+    assert.equal((await updater.follow("v0.2.0")).currentVersion, "v0.2.0");
+    assert.deepEqual(
+      [here("web/index.html"), here("VERSION"), here("main.txt")],
+      ["app 2", "v0.2.0", "main 1"],
+    );
+    assert.deepEqual([swapped, relaunched], [1, 0]);
+    assert.equal(asked.includes("corra-desktop-linux-x64.tar.gz"), false);
+    const part = await handleCorraAppRequest(
+      new Request("corra-app://local/assets/old.js"),
+      { webDir: () => path.join(installDir, "web"), activeHubUrl: () => null },
+    );
+    assert.equal(await part.text(), "old part");
+
+    latest = "v0.3.0";
+    assert.equal((await updater.follow("v0.3.0")).currentVersion, "v0.2.0");
+    assert.equal((await updater.check()).appOnly, false);
+    assert.equal((await updater.install()).status, "restarting");
+    assert.deepEqual(
+      [here("web/index.html"), here("main.txt"), relaunched],
+      ["app 3", "main 3", 1],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("desktop updater refuses unsigned releases and a VERSION the signed SHA256SUMS doesn't name", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sig-"));
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);

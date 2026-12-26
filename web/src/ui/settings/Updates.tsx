@@ -5,7 +5,7 @@ import Server from '~glyph/hard-drives'
 import TriangleAlert from '~glyph/warning'
 import { useAction } from '../../lib/action'
 import { desktop } from '../../lib/bridge'
-import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
+import { desktopUpdate, desktopUpdateReady, followsHub } from '../../lib/desktop'
 import { bytes } from '../../lib/format'
 import { appStanding, failedUpdate, hubStanding, isNewer, named, versionName, when } from '../../lib/hubversion'
 import { hubConnected, state } from '../../lib/state'
@@ -84,9 +84,16 @@ export function Updates() {
           <Line
             icon={<MonitorSmartphone size={16} />}
             name={`App ${named(desktopUpdate()?.currentVersion ?? '')}`.trim()}
-            detail={<Dot {...appStanding(desktopUpdate())} />}
+            detail={
+              <Dot
+                {...(followsHub(desktopUpdate()) ? { tone: 'ok' as const, text: 'Updates with the hub' } : appStanding(desktopUpdate()))}
+              />
+            }
           >
-            <Show when={desktopUpdate()?.status === 'available'} fallback={hub() && !hubUpdate() ? undefined : check()}>
+            <Show
+              when={desktopUpdate()?.status === 'available' && desktopUpdateReady(desktopUpdate())}
+              fallback={hub() && !hubUpdate() ? undefined : check()}
+            >
               <span class="text-[12.5px]">
                 <Show when={desktopUpdate()?.changesUrl}>{(url) => <ExtLink href={url()} label="What's new" />}</Show>
               </span>

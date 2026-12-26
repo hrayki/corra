@@ -54,6 +54,8 @@ export function resolveStartTarget(opts: {
   return `${CORRA_APP_ORIGIN}/${query}${hash}`;
 }
 
+export const previousWebDir = (webDir: string) => `${webDir}.prev`;
+
 export function resolveStaticAsset(
   webDir: string,
   pathname: string,
@@ -399,7 +401,12 @@ export async function handleCorraAppRequest(
     }
   }
 
-  const asset = resolveStaticAsset(opts.webDir(), u.pathname);
+  const webDir = opts.webDir();
+  const asset =
+    (u.pathname.startsWith("/assets/") &&
+      !fs.existsSync(path.join(webDir, u.pathname)) &&
+      resolveStaticAsset(previousWebDir(webDir), u.pathname)) ||
+    resolveStaticAsset(webDir, u.pathname);
   if (!asset) {
     return new Response("Not found", { status: 404 });
   }

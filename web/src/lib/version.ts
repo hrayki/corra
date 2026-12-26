@@ -9,7 +9,7 @@ import { hasUnsentCalls } from './transport'
 const [updateAvailable, setUpdateAvailable] = createSignal(false)
 
 export function canReloadForUpdate(): boolean {
-  return !desktop() && state.conn === 'open' && updateAvailable() && !hasUnsentCalls() && !isSending()
+  return state.conn === 'open' && updateAvailable() && !hasUnsentCalls() && !isSending()
 }
 
 export function reloadForUpdate(): boolean {
@@ -35,6 +35,8 @@ export function checkBuild(theirs: string | undefined) {
     if (!hasUnsentCalls() && !isSending()) reloadForUpdate()
   }
 }
+
+export const appSwapped = () => setUpdateAvailable(true)
 
 export function lazyPart<T>(load: () => Promise<T>): () => Promise<T> {
   return () =>

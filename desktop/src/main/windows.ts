@@ -19,6 +19,7 @@ import {
   isAllowedExternalUrl,
   resolveStartTarget,
   type LocalDirs,
+  previousWebDir,
 } from "./protocol.ts";
 import { send } from "./ipc.ts";
 import { checkSpellingOffline } from "./spelling.ts";
@@ -106,6 +107,7 @@ export class WindowManager {
     const appPath = app.getAppPath();
     const candidates = [
       path.join(appPath, "web"),
+      previousWebDir(path.join(appPath, "web")),
       path.join(process.resourcesPath, "web"),
       path.resolve(appPath, "..", "web", "dist"),
       path.join(path.dirname(appPath), "web"),
