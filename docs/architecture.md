@@ -514,11 +514,11 @@ was already allowed to another thread stays until it ends.
 **What is allowed** is a row in `access_grants`, tied to the thread that asked. The hub reads that row, its end and
 whether the thread is settled at every use. Forks and threads the thread starts don't have it.
 
-|          | The thread can                                                                                                                                         | It can't                                                                                               |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| Env var  | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )`                                                                     |                                                                                                        |
-| Repo     | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that        |
-| Computer | start threads there, and message, stop and read the ones it started there under this access                                                            | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
+| | The thread can | It can't |
+| --- | --- | --- |
+| Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
+| Repo | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that |
+| Computer | start threads there, and message, stop and read the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
 
 The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
 they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
