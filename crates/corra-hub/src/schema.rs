@@ -2523,7 +2523,8 @@ fn one_setup_script(tx: &Transaction) -> Result<()> {
         let packages = list(&packages);
         if !packages.is_empty() {
             let root = if provider == corra_proto::EXISTING_PROVIDER {
-                "sudo -n "
+                lines.push_str("[ \"$(id -u)\" = 0 ] || sudo=\"sudo -n\"\n");
+                "$sudo "
             } else {
                 ""
             };

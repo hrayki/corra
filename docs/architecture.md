@@ -792,11 +792,12 @@ Everything else has its own version, `RUNNER_API`, which a runner sends when it 
    raise it only when a turn or a setup needs something older runners lack.
 
 A runner between `WORK_API` and `RUNNER_API` keeps working while the hub asks it to update once its threads and their
-background work are done. One outside that range gets no work: a start, a resume or a setup waits, the thread shows why,
-and if the update fails, the message fails with its reason. A runner reports each save of a thread's session files, and
-the hub retires or deletes no machine whose runner is outside that range or whose last save failed, unless the provider
-has already lost it or its time limit is up. When a runner process starts, it saves the sessions that ran since their
-last save, a few at a time, as many as the machine's memory allows.
+background work are done. A message whose shape changed since goes to it in the shape it knows (`to_wire` in
+`runner.rs`). One outside that range gets no work: a start, a resume or a setup waits, the thread shows why, and if the
+update fails, the message fails with its reason. A runner reports each save of a thread's session files, and the hub
+retires or deletes no machine whose runner is outside that range or whose last save failed, unless the provider has
+already lost it or its time limit is up. When a runner process starts, it saves the sessions that ran since their last
+save, a few at a time, as many as the machine's memory allows.
 
 A thread has one terminal, named after it (`terminal_of`), so every app and device finds the same shell, also after the
 hub restarts. It ends when its shell exits, its thread is settled, trashed or deleted, or its machine sleeps. An idle

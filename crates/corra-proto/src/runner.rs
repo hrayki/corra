@@ -643,11 +643,18 @@ impl HubMsg {
             }
         };
         if let HubMsg::Request {
-            body: RunnerRequest::Prepare { .. },
+            body: RunnerRequest::Prepare { setup, .. },
             ..
         } = self
         {
             add("/body/setup");
+            if !setup.script.trim().is_empty() {
+                let tools = crate::paths::project_tools_in_shell(setup.project);
+                msg["body"]["setup"]["script"] = Value::String(format!(
+                    "set -e\nexport MISE_GLOBAL_CONFIG_FILE=\"{tools}\"\n{}",
+                    setup.script
+                ));
+            }
         } else if let HubMsg::Pulled { items, .. } = self {
             for (i, item) in items.iter().enumerate() {
                 if matches!(item, CopyItem::Project { .. }) {
@@ -774,7 +781,9 @@ mod tests {
         for (api, lists) in [(9, true), (10, false)] {
             let sent: Value = serde_json::from_str(&prepare.to_wire(api).unwrap()).unwrap();
             let setup = &sent["body"]["setup"];
-            assert_eq!(setup["script"], "make deps");
+            let script = setup["script"].as_str().unwrap();
+            assert!(script.ends_with("make deps"));
+            assert_eq!(script.contains("MISE_GLOBAL_CONFIG_FILE"), lists, "{api}");
             assert_eq!(setup["tools"].is_array(), lists, "{api}");
             assert_eq!(setup["packages"].is_array(), lists, "{api}");
         }

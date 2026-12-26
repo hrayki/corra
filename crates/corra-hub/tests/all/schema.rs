@@ -2032,7 +2032,8 @@ async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
     );
     assert_eq!(
         script("fixture-disk").await,
-        "sudo -n apt-get update -qq\n\
-         sudo -n apt-get install -y -qq --no-install-recommends ripgrep\n"
+        "[ \"$(id -u)\" = 0 ] || sudo=\"sudo -n\"\n\
+         $sudo apt-get update -qq\n\
+         $sudo apt-get install -y -qq --no-install-recommends ripgrep\n"
     );
 }
