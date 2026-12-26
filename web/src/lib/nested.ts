@@ -23,6 +23,13 @@ export function nestUnder(list: Thread[]) {
 
 export const familySettled = (t: Thread, kids: Thread[]) => !!t.settled_at && kids.every((k) => k.settled_at)
 
+export function families(list: Thread[]) {
+  const { children, nested } = nestUnder(list)
+  const top = list.filter((t) => !nested.has(t.id))
+  const done = (t: Thread) => familySettled(t, children.get(t.id) ?? [])
+  return { open: top.filter((t) => !done(t)), settled: top.filter(done) }
+}
+
 export function startedBy(threads: Thread[], parent: string) {
   return threads.filter((t) => t.started_by === parent && t.id !== parent && !t.hidden_at).sort(byAge)
 }

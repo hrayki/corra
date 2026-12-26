@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nestUnder, nestedMark } from '../src/lib/nested.ts'
+import { families, nestUnder, nestedMark } from '../src/lib/nested.ts'
 import type { Thread } from '../src/proto/Thread'
 
 const thread = (id: string, extra: Partial<Thread> = {}): Thread =>
@@ -36,4 +36,16 @@ test('nested threads go under a listed parent and stay top level when it is not 
 test('a folded group of threads shows that one of them waits for you', () => {
   assert.equal(nestedMark(['running', 'waiting', 'error']), 'waiting')
   assert.equal(nestedMark(['running', 'error', 'idle']), 'error')
+})
+
+test('sub-threads count with the thread that started them, which is open while one of them is', () => {
+  const settled = { settled_at: 1 }
+  const { open, settled: done } = families([
+    thread('lead1', settled),
+    { ...under('w2', 'lead1'), settled_at: 1 },
+    thread('lead3', settled),
+    under('w4', 'lead3'),
+    thread('alone5'),
+  ] as Thread[])
+  assert.deepEqual([open.map((t) => t.id), done.map((t) => t.id)], [['lead3', 'alone5'], ['lead1']])
 })

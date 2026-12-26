@@ -7,7 +7,9 @@ import Square from 'lucide-solid/icons/square'
 import { b64bytes, listenPhone } from '../lib/connect'
 import { hubConnected, setState, state } from '../lib/state'
 import { call } from '../lib/transport'
-import { providerLabel } from '../lib/catalog'
+import { providerLabel, providerOf } from '../lib/catalog'
+import { updateSettings } from '../lib/hub'
+import { go } from '../lib/nav'
 import { errorText, useAction } from '../lib/action'
 import { href } from '../lib/route'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
@@ -65,6 +67,7 @@ export function PhonePanel() {
   let canvas!: HTMLCanvasElement
   let box!: HTMLDivElement
   const enabled = () => state.settings?.phone ?? false
+  const keyless = () => providerOf(state.phone?.provider)?.connected === false
   const phone = createMemo(() => {
     const id = state.phone?.machine
     const m = id ? state.machines[id] : undefined
@@ -261,9 +264,9 @@ export function PhonePanel() {
   )
   createEffect(
     on(
-      () => [status(), phone()?.id] as const,
-      ([s]) => {
-        if (s === 'connected') void open()
+      () => [status(), phone()?.id, enabled()] as const,
+      ([s, , on]) => {
+        if (s === 'connected' && on) void open()
         else close()
       },
     ),
@@ -404,8 +407,25 @@ export function PhonePanel() {
       <Match when={!enabled()}>
         <Notice
           title="The phone is off"
-          text="Turn the Android phone on in Settings, under Machines. One phone is shared by every thread on the hub."
-        />
+          text={
+            keyless()
+              ? `It runs on ${providerLabel(state.phone?.provider)}, which needs its key first.`
+              : 'One Android phone, shared by every thread on the hub.'
+          }
+        >
+          <Show
+            when={keyless()}
+            fallback={
+              <Btn kind="primary" disabled={busy()} onClick={() => void run(() => updateSettings({ phone: true }))}>
+                Turn it on
+              </Btn>
+            }
+          >
+            <Btn kind="primary" onClick={() => go({ kind: 'settings', page: 'accounts' })}>
+              Add the key
+            </Btn>
+          </Show>
+        </Notice>
       </Match>
       <Match when={status() === 'failed' || (state.phone?.error && status() !== 'connected')}>
         <Notice

@@ -1,4 +1,5 @@
 import { Show, createMemo, createSignal } from 'solid-js'
+import { go } from '../lib/nav'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
@@ -75,9 +76,14 @@ export function SettingsPickers(props: {
   const otherItems = (): MenuItem[] => {
     const to = shown()
     const place = offer(to.agent)
-    const why = !to.ready
-      ? 'Sign in under Settings › Accounts first.'
-      : place && !place.ready
+    if (!to.ready) {
+      return [
+        { heading: to.label, note: 'Not signed in yet.' },
+        { label: 'Sign in…', onSelect: () => go({ kind: 'settings', page: 'accounts' }) },
+      ]
+    }
+    const why =
+      place && !place.ready
         ? `${place.note}.`
         : props.busy && to.agent !== agent()
           ? `You can switch once ${harnessOf(agent()).name} is done.`

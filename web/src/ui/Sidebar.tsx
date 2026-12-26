@@ -755,6 +755,10 @@ export function Sidebar() {
 
 const block = 'overflow-hidden rounded-xl border border-sidebar-border bg-raised'
 
+const letGo = (e: MouseEvent & { currentTarget: HTMLElement }) => {
+  if (e.detail) e.currentTarget.blur()
+}
+
 const hoverBtn =
   'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/[0.06] hover:text-sidebar-text max-md:size-11'
 
@@ -788,12 +792,24 @@ function BlockHeader(props: {
   const buttons = () => (
     <>
       <Show when={props.settingsHref}>
-        <a href={props.settingsHref} aria-label={`${props.title}'s settings`} title={`${props.title}'s settings`} class={hoverBtn}>
+        <a
+          href={props.settingsHref}
+          aria-label={`${props.title}'s settings`}
+          title={`${props.title}'s settings`}
+          class={hoverBtn}
+          onClick={letGo}
+        >
           <SlidersHorizontal size={13} />
         </a>
       </Show>
       <Show when={props.newHref}>
-        <a href={props.newHref} aria-label={`New thread in ${props.title}`} title={`New thread in ${props.title}`} class={hoverBtn}>
+        <a
+          href={props.newHref}
+          aria-label={`New thread in ${props.title}`}
+          title={`New thread in ${props.title}`}
+          class={hoverBtn}
+          onClick={letGo}
+        >
           <Plus size={14} />
         </a>
       </Show>

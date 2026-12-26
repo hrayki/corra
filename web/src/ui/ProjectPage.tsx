@@ -29,7 +29,10 @@ import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from
 import { RepoPicker } from './RepoPicker'
 import { MainLine, SetupLines } from './SetupLines'
 import { Dot } from './status'
+import { families } from '../lib/nested'
 import { ThreadLine } from './ThreadLine'
+
+const NEWEST = 5
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
@@ -77,14 +80,15 @@ export function ProjectPage(props: { id: string }) {
       goUp({ kind: 'home' })
     })
   const makes = () => !!providerOf(p()?.provider)?.creates_machines
+  const kin = createMemo(() => families(Object.values(state.threads).filter((t) => !t.hidden_at)))
   const openThreads = createMemo(() =>
-    Object.values(state.threads)
-      .filter((t) => t.project === props.id && !t.hidden_at && !t.settled_at)
+    kin()
+      .open.filter((t) => t.project === props.id)
       .sort((a, b) => b.updated_at - a.updated_at),
   )
-  const settledCount = createMemo(
-    () => Object.values(state.threads).filter((t) => t.project === props.id && !t.hidden_at && t.settled_at).length,
-  )
+  const settledCount = createMemo(() => kin().settled.filter((t) => t.project === props.id).length)
+  const [all, setAll] = createSignal(false)
+  const listed = () => (all() || openThreads().length <= NEWEST + 1 ? openThreads() : openThreads().slice(0, NEWEST))
 
   return (
     <div class="min-h-0 flex-1 overflow-y-auto">
@@ -132,7 +136,17 @@ export function ProjectPage(props: { id: string }) {
                   <Section title="Threads" hint={`${openThreads().length} open · ${settledCount()} settled`}>
                     <Show when={openThreads().length}>
                       <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                        <For each={openThreads()}>{(t) => <ThreadLine t={t} />}</For>
+                        <For each={listed()}>{(t) => <ThreadLine t={t} />}</For>
+                        <Show when={openThreads().length > NEWEST + 1}>
+                          <button
+                            data-ui="button"
+                            type="button"
+                            class="flex h-9 w-full items-center border-t border-line/60 px-3.5 text-[12.5px] text-mute hover:text-ink max-md:h-11"
+                            onClick={() => setAll(!all())}
+                          >
+                            {all() ? 'Show fewer' : `Show all ${openThreads().length}`}
+                          </button>
+                        </Show>
                       </div>
                     </Show>
                   </Section>
