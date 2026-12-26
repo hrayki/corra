@@ -78,7 +78,6 @@ test('switching provider or kind refits the new project size to a whole shape it
     await page.getByRole('heading', { name: 'New project' }).waitFor()
     await choose(page, 'CPUs up to', '8 CPUs')
     await choose(page, 'Memory up to', '16 GB')
-    await page.getByRole('button', { name: 'Runs on', expanded: false }).first().click()
     await choose(page, 'Runs on', 'Agent37')
     const size = page.getByRole('button', { name: 'Size', exact: true })
     await size.waitFor()

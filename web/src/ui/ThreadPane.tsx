@@ -106,6 +106,7 @@ export function ThreadPane(props: { id: string }) {
     scroller.scrollTop += by
   }
   const fromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+  const atEnd = () => fromBottom() < 2
   let held: { card: HTMLElement; top: number; at: number } | undefined
   const fromTop = (card: HTMLElement) => card.getBoundingClientRect().top - scroller.getBoundingClientRect().top
   const seesCard = (card: HTMLElement) => {
@@ -129,7 +130,7 @@ export function ThreadPane(props: { id: string }) {
     const kept = Math.abs(fromTop(card) - top) < 2
     held = { card, top: kept ? top : fromTop(card), at: scroller.scrollTop }
     holdCard()
-    if (held) setStick(fromBottom() < 1)
+    if (held) setStick(atEnd())
     return !!held
   }
   const follow = () => {
@@ -204,7 +205,7 @@ export function ThreadPane(props: { id: string }) {
       height = content.offsetHeight
       if (!grew) held = undefined
       if (!keepCard()) {
-        if (!pending && fromBottom() < 1) setStick(true)
+        if (!pending && atEnd()) setStick(true)
         follow()
         holdCard()
       }
@@ -297,7 +298,7 @@ export function ThreadPane(props: { id: string }) {
     const top = scroller.scrollTop
     const hand = Date.now() - byHand < 400
     const near = fromBottom() < 8
-    if (top < lastTop) setStick(!hand && fromBottom() < 1)
+    if (top < lastTop) setStick(!hand && atEnd())
     else if (top > lastTop && near) setStick(true)
     else if (hand && !near) setStick(false)
     lastTop = top

@@ -9,6 +9,7 @@ import type { Browser, Page } from 'playwright'
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
 let browser: Browser
+let scaled: Browser
 let base: string
 
 before(async () => {
@@ -23,6 +24,7 @@ before(async () => {
   base = server.resolvedUrls!.local[0]
   try {
     browser = await chromium.launch({ args: ['--enable-blink-features=MiddleClickAutoscroll'] })
+    scaled = await chromium.launch({ args: ['--force-device-scale-factor=1.25', '--window-size=1326,700'] })
   } catch (e) {
     throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
   }
@@ -30,6 +32,7 @@ before(async () => {
 
 after(async () => {
   await browser?.close()
+  await scaled?.close()
   await server?.close()
 })
 
@@ -198,3 +201,44 @@ test('a thread follows its newest line again once the waiting card is out of vie
     await page.waitForFunction((n) => window.threadFixture.wrote > n + 60, wrote)
     assert.ok((await fromBottom(page)) < 40, 'the thread stopped following')
   }))
+
+test('on a screen scaled by a fraction, steps folding at the end leave no way to jump to the end', async () => {
+  const context = await scaled.newContext({ viewport: null })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html`)
+    await page.getByText('Reply a 1', { exact: true }).waitFor()
+    const strays = await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>('.overflow-y-auto')!
+      const steps = document.createElement('div')
+      scroller.querySelector('[data-ui="content"]')!.append(steps)
+      const frame = () => new Promise((done) => requestAnimationFrame(done))
+      const betweenFrames = () =>
+        new Promise((done) => {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = done
+          port2.postMessage(0)
+        })
+      let strays = 0
+      for (let i = 0; i < 60; i++) {
+        scroller.parentElement!.style.marginBottom = `${(i * 0.137) % 2}px`
+        steps.style.height = `${100 + i * 0.37}px`
+        await frame()
+        await betweenFrames()
+        steps.style.height = '10px'
+        scroller.getBoundingClientRect()
+        steps.style.height = `${50 + i * 0.13}px`
+        await frame()
+        await frame()
+        await frame()
+        const jump = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Jump to latest'))
+        if (jump) strays++
+        jump?.click()
+      }
+      return strays
+    })
+    assert.equal(strays, 0, `the button showed ${strays} times`)
+  } finally {
+    await context.close()
+  }
+})
