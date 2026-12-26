@@ -123,7 +123,7 @@ function OneServer(props: { server: Server }) {
       open={open()}
       onToggle={() => setOpen(!open())}
     >
-      <Show when={props.server.problem}>{(p) => <p class={`${panelText} text-bad`}>{p()}</p>}</Show>
+      <Show when={props.server.problem}>{(p) => <p class={`${panelText} text-bad!`}>{p()}</p>}</Show>
       <Show when={low()}>
         <p class={`${panelText} text-warn`}>
           Its disk is almost full. Delete old build files in a project, or a machine you no longer need.
@@ -169,7 +169,7 @@ function OneServer(props: { server: Server }) {
           onConfirm={() => remove.run(() => call({ op: 'remove_server', server: props.server.id }))}
         />
       </Row>
-      <Problem text={rename.error() || remove.error()} />
+      <Show when={rename.error() || remove.error()}>{(text) => <p class={`${panelText} text-bad!`}>{text()}</p>}</Show>
     </Fold>
   )
 }
@@ -236,6 +236,7 @@ function Rent(props: { done: () => void }) {
   const [name, setName] = createSignal('')
   const { run, busy, error } = useAction()
   const ready = offers.value
+  const failed = () => error() || (offers.error() ? errorText(offers.error()) : '')
   const plans = () => (ready()?.plans ?? []).filter((p) => p.regions.includes(region()))
   const chosen = () => plans().find((p) => p.id === plan())
   createEffect(() => {
@@ -323,7 +324,7 @@ function Rent(props: { done: () => void }) {
           </Show>
         </Show>
       </div>
-      <Problem text={error() || (offers.error ? errorText(offers.error) : '')} />
+      <Show when={failed()}>{(text) => <p class={`${panelText} text-bad!`}>{text()}</p>}</Show>
     </div>
   )
 }
