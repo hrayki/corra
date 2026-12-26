@@ -1534,11 +1534,16 @@ impl Db {
         t: &Thread,
         events: Vec<StoredEvent>,
         files: Vec<corra_proto::files::SessionFile>,
+        repo: Option<String>,
     ) -> Result<()> {
         let (thread, agent) = (t.id, t.agent);
         self.insert_thread_with(t, move |tx| {
             import_events(tx, thread, events)?;
             crate::session_files::save(tx, thread, Some(agent), &files, now_ms())?;
+            tx.execute(
+                "INSERT INTO brought_from (thread, repo) SELECT ?1, ?2 WHERE ?2 IS NOT NULL",
+                params![thread.to_string(), repo],
+            )?;
             anyhow::Ok(())
         })
         .await?;

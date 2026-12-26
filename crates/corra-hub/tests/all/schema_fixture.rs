@@ -663,6 +663,11 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
+        "INSERT INTO brought_from (thread, repo) SELECT id, 'acme/shop' FROM threads WHERE title = 'lead the fixture work'",
+        [],
+    )
+    .unwrap();
+    c.execute(
         "INSERT INTO servers (id, name, token_hash, joined, created_at, facts, rented, rental)
            VALUES ('01a00000-0000-7000-8000-000000000001', 'Studio', 'hash', 1, 1764000000000, ?1, ?2, ?3)",
         [

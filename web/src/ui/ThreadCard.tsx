@@ -8,6 +8,7 @@ import Pin from '~glyph/push-pin'
 import PinOff from '~glyph/push-pin-slash'
 import RotateCcw from '~glyph/arrow-counter-clockwise'
 import Search from '~glyph/magnifying-glass'
+import MoveTo from '~glyph/arrow-square-right'
 import Trash from '~glyph/trash'
 import { paired, providerLabel } from '../lib/catalog'
 import { clock } from '../lib/format'
@@ -102,6 +103,7 @@ export function ThreadCard(props: {
       { label: a.pin.label, icon: thread().pinned_at ? PinOff : Pin, act: a.pin },
       { label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle },
       ...(a.fork ? [{ label: 'Fork', icon: GitFork, act: a.fork }] : []),
+      ...(a.move ? [{ label: 'Move', icon: MoveTo, act: { ...a.move, onSelect: leaving(a.move.onSelect) } }] : []),
       { label: 'Trash', icon: Trash, act: a.trash },
     ]
   }

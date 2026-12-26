@@ -2472,7 +2472,12 @@ fn threads_from_outside(tx: &Transaction) -> Result<()> {
            total INTEGER,
            failed TEXT,
            missed TEXT NOT NULL
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE brought_from (
+           thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+           repo TEXT NOT NULL COLLATE NOCASE
+         ) WITHOUT ROWID;
+         CREATE INDEX brought_from_by_repo ON brought_from(repo);",
     )?;
     Ok(())
 }

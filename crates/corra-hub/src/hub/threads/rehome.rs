@@ -1,0 +1,192 @@
+use std::sync::Arc;
+
+use anyhow::{Result, anyhow, bail};
+use corra_core::changes::{self, ChangeKind};
+use corra_proto::reply::{Alike, Moved};
+use corra_proto::*;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::lock_of;
+use crate::hub::{Background, Hub};
+
+fn alike(c: &Connection, t: &Thread) -> rusqlite::Result<Option<(String, Vec<ThreadId>)>> {
+    let repo: Option<String> = c
+        .query_row(
+            "SELECT repo FROM brought_from WHERE thread = ?1",
+            [t.id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(repo) = repo else {
+        return Ok(None);
+    };
+    let others = c
+        .prepare(
+            "SELECT t.id FROM brought_from b JOIN threads t ON t.id = b.thread
+              WHERE b.repo = ?1 AND t.project = ?2 AND t.id != ?3 AND t.hidden_at IS NULL",
+        )?
+        .query_map(
+            params![repo, t.project.to_string(), t.id.to_string()],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let others = others.iter().filter_map(|id| id.parse().ok()).collect();
+    Ok(Some((repo, others)))
+}
+
+impl Hub {
+    pub async fn threads_alike(&self, thread: ThreadId) -> Result<Option<Alike>> {
+        let t = self.moving_thread(thread).await?;
+        Ok(self
+            .db
+            .read(move |c| alike(c, &t))
+            .await?
+            .filter(|(_, others)| !others.is_empty())
+            .map(|(repo, others)| Alike {
+                repo,
+                others: u32::try_from(others.len()).unwrap_or(u32::MAX),
+            }))
+    }
+
+    async fn moving_thread(&self, thread: ThreadId) -> Result<Thread> {
+        self.db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))
+    }
+
+    pub async fn move_thread(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        project: ProjectId,
+        with_alike: bool,
+    ) -> Result<Moved> {
+        let to = self
+            .db
+            .project(project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let t = self.moving_thread(thread).await?;
+        let others = if with_alike {
+            let t = t.clone();
+            let found = self.db.read(move |c| alike(c, &t)).await?;
+            found.map_or_else(Vec::new, |(_, others)| others)
+        } else {
+            vec![]
+        };
+        self.move_family(t, &to).await?;
+        let mut done = Moved {
+            moved: 1,
+            stayed: 0,
+            why: None,
+        };
+        for id in others {
+            let went = match self.moving_thread(id).await {
+                Ok(t) => self.move_family(t, &to).await,
+                Err(e) => Err(e),
+            };
+            match went {
+                Ok(()) => done.moved += 1,
+                Err(e) => {
+                    done.stayed += 1;
+                    done.why.get_or_insert(format!("{e:#}"));
+                }
+            }
+        }
+        self.github_recheck().await;
+        Ok(done)
+    }
+
+    async fn move_family(self: &Arc<Self>, t: Thread, to: &Project) -> Result<()> {
+        if t.nested {
+            bail!("a sub-thread moves with the thread that started it");
+        }
+        if t.project == to.id {
+            bail!("{} is already in {}", t.title, to.name);
+        }
+        let mut family: Vec<Thread> = self
+            .db
+            .threads()
+            .await?
+            .into_iter()
+            .filter(|n| n.nested && n.started_by == Some(t.id))
+            .collect();
+        family.push(t);
+        family.sort_by_key(|t| t.id);
+        let mut held = vec![];
+        for t in &family {
+            held.push(lock_of(&self.sends, t.id).await);
+        }
+        for t in &family {
+            self.may_leave(t).await?;
+        }
+        if let Some(machine) = to.default_machine
+            && family.iter().any(Thread::is_open)
+        {
+            self.keep_apart(to.id, to.trusted, machine).await?;
+        }
+        for t in &family {
+            self.drop_access(t.id).await?;
+            self.stop_live(t);
+            self.close_term(t);
+        }
+        let ids: Vec<String> = family.iter().map(|t| t.id.to_string()).collect();
+        let (project, machine) = (to.id.to_string(), to.default_machine.map(|m| m.to_string()));
+        let cwd = Hub::project_cwd(to);
+        self.db
+            .write(move |tx| -> rusqlite::Result<()> {
+                for id in &ids {
+                    tx.execute(
+                        "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL
+                          WHERE id = ?1",
+                        params![id, project, machine, cwd],
+                    )?;
+                    changes::note(tx, ChangeKind::Thread, id)?;
+                }
+                Ok(())
+            })
+            .await?;
+        drop(held);
+        for t in &family {
+            crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
+            self.publish_thread(t.id).await;
+        }
+        Ok(())
+    }
+
+    async fn may_leave(&self, t: &Thread) -> Result<()> {
+        self.refuse_while_busy(t.id).await?;
+        if self.background(t.id) != Background::default() {
+            bail!(
+                "{} still has work running in the background; stop it or let it finish, then move it",
+                t.title
+            );
+        }
+        let (Some(id), Some(_)) = (t.machine, &t.session_id) else {
+            return Ok(());
+        };
+        let Some(m) = self.db.machine(id).await? else {
+            return Ok(());
+        };
+        if self.machine_gone(&m).await?
+            || self
+                .db
+                .sessions_saved_since_their_turn(id)
+                .await?
+                .contains(&t.id)
+        {
+            return Ok(());
+        }
+        if self.runner_connected(id) {
+            bail!(
+                "{} is still being saved to the hub; try again in a moment",
+                t.title
+            );
+        }
+        bail!(
+            "the newest part of {} is only on {}; move it once that machine is back",
+            t.title,
+            m.name
+        );
+    }
+}

@@ -20,6 +20,7 @@ use messages::{By, Take};
 mod fitting;
 mod landing;
 mod messages;
+mod rehome;
 mod stopping;
 mod titles;
 mod window;

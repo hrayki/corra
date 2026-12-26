@@ -3,10 +3,11 @@ import type { Thread } from '../proto/Thread'
 
 const [renaming, setRenaming] = createSignal<Thread | null>(null)
 const [settling, setSettling] = createSignal<{ thread: Thread; working: number } | null>(null)
+const [moving, setMoving] = createSignal<Thread | null>(null)
 const [paletteOpen, setPaletteOpen] = createSignal(false)
 let handedOver = ''
 
-export { renaming, settling, setSettling, paletteOpen, setPaletteOpen }
+export { renaming, settling, setSettling, moving, setMoving, paletteOpen, setPaletteOpen }
 
 export function openPaletteWith(query: string) {
   handedOver = query

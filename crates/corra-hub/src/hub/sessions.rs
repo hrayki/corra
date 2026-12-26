@@ -81,6 +81,7 @@ impl Hub {
         t: Thread,
         events: Vec<StoredEvent>,
         files: Vec<SessionFile>,
+        repo: Option<String>,
     ) -> Result<()> {
         if self.chunks_here(&files).await?.is_err() {
             bail!("its session files didn't all reach the hub");
@@ -90,7 +91,7 @@ impl Hub {
         {
             self.keep_thread_apart(&t, machine).await?;
         }
-        self.db.insert_brought(&t, events, files).await?;
+        self.db.insert_brought(&t, events, files, repo).await?;
         self.publish_thread(t.id).await;
         Ok(())
     }

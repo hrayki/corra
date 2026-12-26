@@ -5,7 +5,7 @@ import { ranByThisAgent, state, threadCaps } from '../lib/state'
 import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
-import { openRename, setSettling } from '../lib/dialogs'
+import { openRename, setMoving, setSettling } from '../lib/dialogs'
 import { go, goUp, route } from '../lib/nav'
 import { errorText } from '../lib/action'
 import type { CallOf } from '../lib/reply'
@@ -15,7 +15,7 @@ type Act = Exclude<MenuItem, string | { heading: string }>
 const childrenAtWork = (t: Thread) =>
   startedBy(Object.values(state.threads), t.id).filter((k) => k.nested && !k.settled_at && holdsTurn(k.status)).length
 
-export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; trash: Act }
+export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; move?: Act; trash: Act }
 
 export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
@@ -45,6 +45,15 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
           onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
         }
       : undefined,
+    move:
+      !t.nested && Object.keys(state.projects).length > 1
+        ? {
+            label: 'Move to project…',
+            hint: holdsTurn(t.status) ? "once it's done" : '',
+            disabled: holdsTurn(t.status),
+            onSelect: () => setMoving(t),
+          }
+        : undefined,
     trash: {
       label: 'Move to trash',
       danger: true,
@@ -60,6 +69,6 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
 }
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
-  const { pin, settle, rename, unread, fork, trash } = threadActs(t, onError)
-  return [pin, settle, rename, unread, ...(fork ? [fork] : []), 'sep', trash]
+  const { pin, settle, rename, unread, fork, move, trash } = threadActs(t, onError)
+  return [pin, settle, rename, unread, ...(fork ? [fork] : []), ...(move ? [move] : []), 'sep', trash]
 }

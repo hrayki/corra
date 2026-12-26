@@ -293,6 +293,15 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
             })
         }
         AppCall::RemoveServer { server } => to(hub.remove_server(server), |r| r.remove_server),
+        AppCall::MoveThread {
+            thread,
+            project,
+            alike,
+        } => to(
+            async move { hub.move_thread(thread, project, alike).await },
+            |r| r.move_thread,
+        ),
+        AppCall::ThreadsAlike { thread } => to(hub.threads_alike(thread), |r| r.threads_alike),
         AppCall::LookForThreads { machine } => {
             to(crate::import::look(hub, machine), |r| r.look_for_threads)
         }

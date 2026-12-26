@@ -506,6 +506,15 @@ pub enum AppCall {
         #[serde(default)]
         path: String,
     },
+    MoveThread {
+        thread: ThreadId,
+        project: ProjectId,
+        #[serde(default)]
+        alike: bool,
+    },
+    ThreadsAlike {
+        thread: ThreadId,
+    },
     LookForThreads {
         machine: MachineId,
     },

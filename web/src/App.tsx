@@ -15,7 +15,7 @@ import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
-import { settling } from './lib/dialogs'
+import { moving, settling } from './lib/dialogs'
 import { lazyPart } from './lib/version'
 import { takeOffTheme, theme } from './lib/theme'
 import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './lib/layout'
@@ -26,6 +26,7 @@ import './lib/notify'
 import { href } from './lib/route'
 import { pressed, useKeys } from './lib/keymap'
 
+const MoveDialog = lazy(lazyPart(() => import('./ui/MoveDialog').then((m) => ({ default: m.MoveDialog }))))
 const SettleDialog = lazy(lazyPart(() => import('./ui/SettleDialog').then((m) => ({ default: m.SettleDialog }))))
 const Scene = lazy(lazyPart(() => import('./ui/Scene')))
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
@@ -126,6 +127,9 @@ function Main() {
       <ContextMenuHost />
       <ToastHost />
       <RenameDialog />
+      <Show when={moving()}>
+        <MoveDialog />
+      </Show>
       <Show when={settling()}>
         <SettleDialog />
       </Show>

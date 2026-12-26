@@ -842,6 +842,12 @@ is gone. A session last used longer ago than the auto-settle setting arrives set
 Claude Code sessions a program started (`entrypoint` starting with `sdk`), stay out. A history too big for one message
 loses its long outputs, then its oldest turns; the agent's own session keeps them.
 
+A thread can move to another project (`hub/threads/rehome.rs`), and its sub-threads go along. From its next message it runs
+where that project runs, in the project's folder, with its session restored from the hub; files that weren't pushed stay
+where they were. The hub refuses while it works or while its last turn isn't saved to the hub yet, and ends the access it
+was given. `brought_from` keeps the repo of each thread brought in from a computer, so the others from it can move at the
+same time.
+
 A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
 `session_info_update`, for the agents that name their sessions (Antigravity, Codex and OpenCode), or else one a
 throwaway session writes on the cheapest model of the thread's agent (`HarnessInfo.title_model`: Claude Haiku 5.5,

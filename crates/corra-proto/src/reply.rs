@@ -145,6 +145,25 @@ pub struct AgentSessions {
     pub missed: Vec<Missed>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Moved {
+    pub moved: u32,
+    pub stayed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Alike {
+    pub repo: String,
+    pub others: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Brought {
     pub cwd: String,
@@ -419,6 +438,8 @@ pub struct AppReplies {
     pub changes: Vec<RepoChanges>,
     pub thread_pr: Option<BranchPr>,
     pub list_folders: Folders,
+    pub move_thread: Moved,
+    pub threads_alike: Option<Alike>,
     pub look_for_threads: (),
     pub bring_threads: (),
     pub leave_threads: (),

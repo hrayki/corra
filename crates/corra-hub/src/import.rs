@@ -469,7 +469,7 @@ async fn bring_one(hub: &HubRef, machine: MachineId, s: FoundSession) -> Result<
     let stays = p.default_machine == Some(machine);
     let thread = new_id();
     let _arriving = hub.outsiders().arrives(thread, machine);
-    let (agent, session) = (s.agent, s.id.clone());
+    let (agent, session, repo) = (s.agent, s.id.clone(), s.repo.clone());
     let answer = hub
         .runner_request_timeout(
             machine,
@@ -533,7 +533,7 @@ async fn bring_one(hub: &HubRef, machine: MachineId, s: FoundSession) -> Result<
         nested: false,
         worktree: None,
     };
-    hub.keep_brought(t, events, b.files).await
+    hub.keep_brought(t, events, b.files, repo).await
 }
 
 fn stored(history: Vec<(i64, Event)>, now: i64) -> Vec<StoredEvent> {

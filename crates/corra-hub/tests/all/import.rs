@@ -329,3 +329,91 @@ async fn an_agents_short_runs_are_told_the_shared_telemetry_setting() {
     }
     assert!(told >= 3);
 }
+
+#[tokio::test]
+async fn a_thread_moves_with_the_others_from_its_repo_and_runs_where_its_new_project_does() {
+    let r = rig(vec![
+        session("claude", "one", "/home/me/lib", Some("acme/lib"), 0),
+        session("claude", "two", "/home/me/lib", Some("Acme/lib"), 30),
+        session("claude", "other", "/home/me/notes", None, 0),
+    ])
+    .await;
+    look(&r).await;
+    bring(&r).await;
+    let one = thread_of(&r, "one").await.unwrap();
+    let other = thread_of(&r, "other").await.unwrap();
+    assert_eq!(
+        r.hub.threads_alike(one.id).await.unwrap().unwrap().others,
+        1
+    );
+    assert_eq!(r.hub.threads_alike(other.id).await.unwrap(), None);
+
+    let mut child = one.clone();
+    child.id = new_id();
+    child.session_id = None;
+    child.nested = true;
+    child.started_by = Some(one.id);
+    r.hub.db().insert_thread(&child).await.unwrap();
+    let lib = project(&r.hub, "lib", "acme/lib").await;
+    assert!(r.hub.move_thread(child.id, lib.id, false).await.is_err());
+
+    let done = r.hub.move_thread(one.id, lib.id, true).await.unwrap();
+    assert_eq!((done.moved, done.stayed), (2, 0));
+    for id in [one.id, child.id, thread_of(&r, "two").await.unwrap().id] {
+        let t = r.hub.db().thread(id).await.unwrap().unwrap();
+        assert_eq!(
+            (t.project, t.machine, t.cwd.as_str()),
+            (lib.id, None, "~/projects/lib")
+        );
+    }
+    let stays = r.hub.db().thread(other.id).await.unwrap().unwrap();
+    assert_eq!(stays.project, r.own.id);
+    let session = r.hub.session_files(one.id, None).await.unwrap();
+    assert_eq!(session[0].path, "one.jsonl");
+}
+
+#[tokio::test]
+async fn a_thread_that_works_or_isnt_saved_yet_stays_where_it_is() {
+    let r = rig(vec![session("claude", "one", "/home/me", None, 0)]).await;
+    look(&r).await;
+    bring(&r).await;
+    let t = thread_of(&r, "one").await.unwrap();
+    let to = project(&r.hub, "lib", "acme/lib").await;
+    let status = async |s: ThreadStatus| {
+        let change = move |t: &mut Thread| {
+            t.status = s;
+            true
+        };
+        r.hub.db().modify_thread(t.id, change).await.unwrap();
+    };
+    status(ThreadStatus::Running).await;
+    assert!(r.hub.move_thread(t.id, to.id, false).await.is_err());
+    status(ThreadStatus::Idle).await;
+    let turn = "u2".to_string();
+    let started = Event::TurnStarted {
+        turn: turn.clone(),
+        input: vec![],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    let ended = Event::TurnCompleted {
+        turn,
+        outcome: TurnOutcome::Completed,
+        usage: None,
+        error: None,
+        anchor: None,
+        resets_at: None,
+        summary: None,
+        session_lost: false,
+    };
+    for e in [started, ended] {
+        r.hub.append(t.id, None, now_ms() + 1_000, e).await.unwrap();
+    }
+    let why = r.hub.move_thread(t.id, to.id, false).await.unwrap_err();
+    assert!(why.to_string().contains("saved"), "{why}");
+    let still = r.hub.db().thread(t.id).await.unwrap().unwrap();
+    assert_eq!(
+        (still.project, still.machine),
+        (r.own.id, Some(r.laptop.id))
+    );
+}
