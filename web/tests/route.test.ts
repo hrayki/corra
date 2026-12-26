@@ -14,7 +14,6 @@ test('every app link opens the page it was built for', () => {
     { kind: 'new' },
     { kind: 'new', project: 'my app/v2 #1' },
     { kind: 'new-project' },
-    { kind: 'settings', page: 'machines', machine: id },
     { kind: 'usage' },
     { kind: 'pair', code: 'AB12-CD34' },
   ]

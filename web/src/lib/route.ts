@@ -4,7 +4,7 @@ export type Route =
   | { kind: 'new-project' }
   | { kind: 'project'; id: string }
   | { kind: 'thread'; id: string }
-  | { kind: 'settings'; page?: string; skill?: string; file?: string; pair?: boolean; machine?: string }
+  | { kind: 'settings'; page?: string; skill?: string; file?: string; pair?: boolean }
   | { kind: 'usage' }
   | { kind: 'pair'; code: string }
 
@@ -16,14 +16,12 @@ export function parse(h: string): Route {
     const params = new URLSearchParams(m[2] ?? '')
     const skill = params.get('skill') || undefined
     const file = params.get('file') || undefined
-    const machine = params.get('machine') || undefined
     return {
       kind: 'settings',
       ...(m[1] ? { page: m[1] } : {}),
       ...(skill ? { skill } : {}),
       ...(file ? { file } : {}),
       ...(params.has('pair') ? { pair: true } : {}),
-      ...(machine ? { machine } : {}),
     }
   }
   if (h.startsWith('#/new-project')) return { kind: 'new-project' }
@@ -49,7 +47,6 @@ export function href(r: Route): string {
       if (r.skill) params.set('skill', r.skill)
       if (r.file) params.set('file', r.file)
       if (r.pair) params.set('pair', '')
-      if (r.machine) params.set('machine', r.machine)
       const query = params.toString()
       return query ? `${base}?${query}` : base
     }

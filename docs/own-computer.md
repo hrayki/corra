@@ -47,8 +47,8 @@ Pairing makes a project named after the computer, whose folder is your home fold
 computer under **Runs on** when you make another project. That project's folder is `~/projects/<name>`.
 
 If you used agents on it before, Corra offers to bring those threads in. Each goes to the project with its repo, where it
-continues on that project's machine with the code you've pushed, or to the computer's own project. **Bring in threads**
-in **Settings › Machines**, under the computer's name, does the same later.
+continues on that project's machine with the code you've pushed, or to the computer's own project. **Settings ›
+Threads** does the same later.
 
 Corra never starts the computer, stops it or puts it to sleep. While it's off or offline, **Settings › Machines** says
 **Not answering**, and messages to its threads wait until it's back.

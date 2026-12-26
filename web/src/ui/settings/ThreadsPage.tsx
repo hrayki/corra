@@ -12,11 +12,13 @@ import type { HubSettings } from '../../proto/HubSettings'
 import type { Thread } from '../../proto/Thread'
 import { Btn, InlineConfirm, Pick, Toggle } from '../controls'
 import { Card, Fold, Line, Page, Problem, Section, Setting } from '../kit'
+import { ThreadsOutside } from './ThreadsOutside'
 import { counted, wholeNumber, withCurrent } from './shared'
 
 export function ThreadsPage() {
   return (
     <Page title="Threads">
+      <ThreadsOutside />
       <Show when={state.settings}>
         {(settings) => (
           <>

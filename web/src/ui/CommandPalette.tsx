@@ -142,17 +142,16 @@ export function CommandPalette() {
         },
       })
     }
-    if (q) {
-      for (const m of computers()) {
-        actions.push({
-          id: `act:bring:${m.id}`,
-          section: 'Actions',
-          label: `Bring in threads from ${m.name}`,
-          hint: m.outside?.count ? `Import ${threadCount(m.outside.count)}` : 'Import',
-          icon: 'settings',
-          run: () => go({ kind: 'settings', page: 'machines', machine: m.id }),
-        })
-      }
+    if (q && computers().length) {
+      const waiting = computers().reduce((n, m) => n + (m.outside?.count ?? 0), 0)
+      actions.push({
+        id: 'act:bring',
+        section: 'Actions',
+        label: 'Bring in threads',
+        hint: waiting ? `Import ${threadCount(waiting)}` : 'Import',
+        icon: 'settings',
+        run: () => go({ kind: 'settings', page: 'threads' }),
+      })
     }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 

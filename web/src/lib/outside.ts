@@ -32,7 +32,7 @@ export const bringThreads = (m: Machine) => void call({ op: 'bring_threads', mac
 
 export const leaveThreads = (m: Machine) =>
   void call({ op: 'leave_threads', machine: m.id })
-    .then(() => pushToast(`They stay on ${m.name}. Bring them in any time from Settings › Machines.`, 'info'))
+    .then(() => pushToast(`They stay on ${m.name}. Bring them in any time from Settings › Threads.`, 'info'))
     .catch(tell)
 
 export const lookForThreads = (m: Machine) => void call({ op: 'look_for_threads', machine: m.id }).catch(tell)

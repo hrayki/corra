@@ -1,37 +1,55 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
-import { harnessOf } from '../../lib/state'
+import { harnessOf, hubConnected, state } from '../../lib/state'
 import { agentSignIn, cancelAgentSignIn, finishAgentSignIn, isAwake } from '../../lib/machines'
-import { areNotIn, bringThreads, bringWords, lookForThreads, progress, threadCount } from '../../lib/outside'
+import { areNotIn, bringThreads, bringWords, computers, lookForThreads, progress, threadCount } from '../../lib/outside'
 import type { Machine } from '../../proto/Machine'
 import type { Missed } from '../../proto/Missed'
 import type { AgentSignIn } from '../../proto/AgentSignIn'
 import { SignInForm } from '../SignInForm'
 import { Btn } from '../controls'
-import { AgentIcon } from '../icons'
-import { Row } from '../kit'
+import { AgentIcon, ProviderIcon } from '../icons'
+import { Card, Section } from '../kit'
 import { errorText } from '../../lib/action'
 import { panelText } from './shared'
 
-export function ThreadsOutside(props: { m: Machine }) {
+export function ThreadsOutside() {
+  const ids = createMemo(() => computers().map((m) => m.id))
+  return (
+    <Show when={ids().length}>
+      <Section title="Bring in threads" hint="From before you used Corra on a computer">
+        <Card>
+          <For each={ids()}>{(id) => <Show when={state.machines[id]}>{(m) => <Computer m={m()} />}</Show>}</For>
+        </Card>
+      </Section>
+    </Show>
+  )
+}
+
+function Computer(props: { m: Machine }) {
   const outside = () => props.m.outside
   const count = () => outside()?.count ?? 0
-  const free = createMemo(() => isAwake(props.m) && !outside()?.bringing)
+  const free = createMemo(() => hubConnected() && isAwake(props.m) && !outside()?.bringing)
   createEffect(on(free, (now) => now && lookForThreads(props.m)))
   const detail = () => {
-    if (outside()?.bringing) return isAwake(props.m) ? `Bringing in ${progress(props.m)}.` : `Carries on once ${props.m.name} is back.`
-    if (count()) return `${threadCount(count())} here ${areNotIn(count())}.`
-    if (!isAwake(props.m)) return `Corra looks once ${props.m.name} is back.`
-    return !outside() || outside()!.looking ? 'Looking for threads…' : 'All the threads here are in Corra.'
+    if (outside()?.bringing) return isAwake(props.m) ? `Bringing in ${progress(props.m)}` : `Carries on once ${props.m.name} is back`
+    if (count()) return `${threadCount(count())} ${areNotIn(count())}`
+    if (!isAwake(props.m)) return `Corra looks once ${props.m.name} is back`
+    return !outside() || outside()!.looking ? 'Looking for threads…' : 'All its threads are in Corra'
   }
   return (
-    <>
-      <Row title="Bring in threads" detail={detail()} indent>
+    <div class="divide-y divide-line sm:[--indent:45px]">
+      <div class="flex min-h-14 items-center gap-3 px-4 py-2.5">
+        <ProviderIcon provider={props.m.provider} size={17} />
+        <div class="min-w-0 flex-1">
+          <div class="text-[13.5px] font-medium [overflow-wrap:anywhere]">{props.m.name}</div>
+          <div class="text-[12.5px] text-mute">{detail()}</div>
+        </div>
         <Show when={count() && !outside()?.bringing}>
-          <Btn small class="max-md:h-10" disabled={!isAwake(props.m)} onClick={() => bringThreads(props.m)}>
+          <Btn small class="max-md:h-10" disabled={!free()} onClick={() => bringThreads(props.m)}>
             {outside()?.failed ? 'Try again' : bringWords(count())}
           </Btn>
         </Show>
-      </Row>
+      </div>
       <Show when={!outside()?.bringing && outside()?.failed}>
         {(why) => (
           <p class={panelText}>
@@ -54,7 +72,7 @@ export function ThreadsOutside(props: { m: Machine }) {
           </Show>
         )}
       </For>
-    </>
+    </div>
   )
 }
 

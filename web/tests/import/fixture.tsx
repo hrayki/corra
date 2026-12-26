@@ -3,7 +3,7 @@ import { render } from 'solid-js/web'
 import { reconcile } from 'solid-js/store'
 import { OutsideCard } from '../../src/ui/OutsideCard'
 import { ThreadsOutside } from '../../src/ui/settings/ThreadsOutside'
-import { setState, state } from '../../src/lib/state'
+import { setState } from '../../src/lib/state'
 import type { Machine } from '../../src/proto/Machine'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 import type { Outside } from '../../src/proto/Outside'
@@ -49,7 +49,7 @@ render(
   () => (
     <>
       <OutsideCard />
-      <ThreadsOutside m={state.machines[laptop.id]} />
+      <ThreadsOutside />
     </>
   ),
   document.getElementById('root')!,

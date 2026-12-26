@@ -830,7 +830,7 @@ what the hub accepts.
 Threads an agent had on a paired computer before Corra come in through `import.rs`. When the computer first connects, the
 hub asks its runner for every agent's sessions, drops the ones in `known_sessions` (every session a thread ever had, kept
 when the thread is deleted) and keeps the count in `outside_threads`, which each app shows once as a card in the sidebar
-and always on the computer's page. It looks again when that page opens, when an agent that was signed out signs in, and a
+and always in Settings › Threads. It looks again when that page opens, when an agent that was signed out signs in, and a
 day later while one is still signed out. Bringing them in runs in the background, one session at a time for each agent,
 and carries on after a restart or a lost connection, since each session is known once it's in. The runner reads a
 session's history (Claude Code's from its files, Codex's through `thread/read`, the other agents' through ACP's
