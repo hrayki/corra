@@ -131,8 +131,11 @@ literals outside a `src/paths.rs`, real waits (a sleep, a polling tick, a short 
 versions. It holds the Modal helper's Go to the same count for comments. A count can only go down; lower the Rust ones
 with `scripts/check tighten` when the guard says yours did.
 
-`scripts/check rust-test` runs the Rust tests and fails when `web/src/proto` doesn't match the protocol. Dependencies
-are built with `opt-level = 1` even in dev builds, because the tests spend much of their time in them.
+`scripts/check rust-test` runs the Rust tests and fails when `web/src/proto` doesn't match the protocol. The few
+dependencies the tests spend their time in (SQLite, crypto, certificates, JSON, pictures) are built with `opt-level = 1`
+in dev builds too, and `Cargo.toml` names them. Optimising every dependency makes a cold build half as long again and the
+tests only a few seconds faster. A change to `web/` alone doesn't run the Rust tests, unless it touches what the hub
+reads from there: the protocol types, `index.html`, `public/` and the policy files.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
@@ -185,32 +188,32 @@ A change to how `crates/corra-hub/src/search/words.rs` splits text needs a migra
 The hub and the Modal helper share `helpers/modal/testdata/contract.json`; a request or reply change updates it and both
 sides together.
 
-| Rule | Enforced by |
-| --- | --- |
-| No code comments in Rust, Go or TypeScript | `scripts/guard` (comment, landmines/no-comments) |
-| Provider-kind checks live in `crates/corra-hub/src/providers/` | `scripts/guard` (existing-literal) |
-| Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart | `scripts/guard` (agent-check) |
-| Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
-| Tests check what happened, never the words Corra says it in | `scripts/guard` (own-words) |
-| No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
-| No doc attributes, so no doc test that never runs | `scripts/guard` (doc-attribute) |
-| Every commit on `next` and `main` passes the tests once, and a release only from one that did | `scripts/ci-plan`, `.github/workflows/release.yml` |
-| One version of each dependency | `scripts/guard` (dependency-split) |
-| Search never slices, indexes or unwraps, so no message can bring the hub down | `deny` in `crates/corra-hub/src/search/mod.rs` |
-| The hub never sleeps on a tokio thread | `crates/corra-hub/clippy.toml` |
-| The runner makes HTTP clients only in `tls.rs` | `crates/corra-runner/clippy.toml` |
-| Every schema version keeps a database fixture | `schema.rs` tests |
-| Hub and Modal helper agree on the wire format | `helpers/modal/testdata/contract.json` |
-| Stored settings go through `web/src/lib/prefs.ts` | `scripts/guard` (local-storage) |
-| App links are built in `web/src/lib/route.ts` | `scripts/guard` (hash-route) |
-| Keyboard shortcuts go through `web/src/lib/keymap.ts` | `scripts/guard` (keydown-listener) |
-| No casts that switch off the type checker | `scripts/guard` (unsafe-cast) |
-| Failures aren't swallowed | `scripts/guard` (empty-catch, landmines/no-silent-catch) |
-| `web/src/lib` never imports `web/src/ui`, and no new import cycles | `scripts/guard` (lib-imports-ui, import-cycle) |
-| Tests use real code, not doubles | `scripts/guard` (landmines/no-test-doubles) |
-| The app's first load and hub wire payloads stay within budget | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs` |
-| Shell scripts and workflows are sound | `scripts/check scripts` |
-| CI and `mise install` use the same tool versions | `scripts/ci-tools`, version checks in `scripts/guard` and `scripts/check` |
+| Rule                                                                                          | Enforced by                                                                                                           |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| No code comments in Rust, Go or TypeScript                                                    | `scripts/guard` (comment, landmines/no-comments)                                                                      |
+| Provider-kind checks live in `crates/corra-hub/src/providers/`                                | `scripts/guard` (existing-literal)                                                                                    |
+| Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart            | `scripts/guard` (agent-check)                                                                                         |
+| Tests wait on events, not the clock                                                           | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
+| Tests check what happened, never the words Corra says it in                                   | `scripts/guard` (own-words)                                                                                           |
+| No test-only hooks in production code                                                         | `scripts/guard` (cfg-test-hook)                                                                                       |
+| No doc attributes, so no doc test that never runs                                             | `scripts/guard` (doc-attribute)                                                                                       |
+| Every commit on `next` and `main` passes the tests once, and a release only from one that did | `scripts/ci-plan`, `.github/workflows/release.yml`                                                                    |
+| One version of each dependency                                                                | `scripts/guard` (dependency-split)                                                                                    |
+| Search never slices, indexes or unwraps, so no message can bring the hub down                 | `deny` in `crates/corra-hub/src/search/mod.rs`                                                                        |
+| The hub never sleeps on a tokio thread                                                        | `crates/corra-hub/clippy.toml`                                                                                        |
+| The runner makes HTTP clients only in `tls.rs`                                                | `crates/corra-runner/clippy.toml`                                                                                     |
+| Every schema version keeps a database fixture                                                 | `schema.rs` tests                                                                                                     |
+| Hub and Modal helper agree on the wire format                                                 | `helpers/modal/testdata/contract.json`                                                                                |
+| Stored settings go through `web/src/lib/prefs.ts`                                             | `scripts/guard` (local-storage)                                                                                       |
+| App links are built in `web/src/lib/route.ts`                                                 | `scripts/guard` (hash-route)                                                                                          |
+| Keyboard shortcuts go through `web/src/lib/keymap.ts`                                         | `scripts/guard` (keydown-listener)                                                                                    |
+| No casts that switch off the type checker                                                     | `scripts/guard` (unsafe-cast)                                                                                         |
+| Failures aren't swallowed                                                                     | `scripts/guard` (empty-catch, landmines/no-silent-catch)                                                              |
+| `web/src/lib` never imports `web/src/ui`, and no new import cycles                            | `scripts/guard` (lib-imports-ui, import-cycle)                                                                        |
+| Tests use real code, not doubles                                                              | `scripts/guard` (landmines/no-test-doubles)                                                                           |
+| The app's first load and hub wire payloads stay within budget                                 | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs`                                                 |
+| Shell scripts and workflows are sound                                                         | `scripts/check scripts`                                                                                               |
+| CI and `mise install` use the same tool versions                                              | `scripts/ci-tools`, version checks in `scripts/guard` and `scripts/check`                                             |
 
 ## Branches and releases
 
