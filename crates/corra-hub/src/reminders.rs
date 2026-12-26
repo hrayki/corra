@@ -19,9 +19,13 @@ pub struct Reminder {
     pub at: i64,
     pub message: String,
     pub created_at: i64,
+    pub ci: bool,
+    #[serde(skip)]
+    pub said: Option<String>,
 }
 
-const COLUMNS: &str = "SELECT id, thread, at, message, created_at FROM reminders";
+const COLUMNS: &str = "SELECT id, thread, at, message, created_at, w.reminder IS NOT NULL, w.said
+   FROM reminders LEFT JOIN ci_waits w ON w.reminder = id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
     Ok(Reminder {
@@ -30,6 +34,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
         at: r.get(2)?,
         message: r.get(3)?,
         created_at: r.get(4)?,
+        ci: r.get(5)?,
+        said: r.get(6)?,
     })
 }
 
@@ -110,6 +116,8 @@ pub async fn schedule(
         at,
         message: message.to_string(),
         created_at: now,
+        ci: false,
+        said: None,
     };
     let row = reminder.clone();
     hub.db().write(move |c| {
@@ -230,7 +238,15 @@ async fn fire(hub: &HubRef, r: &Reminder) -> Result<bool> {
         drop_reminder(hub, r).await?;
         return Ok(false);
     }
-    let text = format!("[corra] Reminder: {}", r.message);
+    if r.ci && t.settled_at.is_some() {
+        drop_reminder(hub, r).await?;
+        return Ok(false);
+    }
+    let text = match (&r.said, r.ci) {
+        (Some(said), _) => format!("[corra] {said}"),
+        (None, true) => format!("[corra] {}: it still isn't done after 3 hours.", r.message),
+        (None, false) => format!("[corra] Reminder: {}", r.message),
+    };
     let queue = hub.busy(r.thread).await;
     tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
     hub.send_reminder(r.thread, text, queue, r.id.clone())

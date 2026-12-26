@@ -1003,15 +1003,17 @@ function RemindersTray(props: { thread: string }) {
           {(r) => (
             <div class="flex min-w-0 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 text-[12.5px]">
               <Bell size={13} class="shrink-0 text-accent" />
-              <span class="num shrink-0 font-medium text-ink">{clock(r.at)}</span>
+              <Show when={!r.ci}>
+                <span class="num shrink-0 font-medium text-ink">{clock(r.at)}</span>
+              </Show>
               <span class="min-w-0 flex-1 truncate text-mute" title={r.message}>
                 {r.message}
               </span>
               <button
                 data-ui="button"
                 type="button"
-                aria-label="Cancel reminder"
-                title="Cancel reminder"
+                aria-label={r.ci ? 'Stop waiting' : 'Cancel reminder'}
+                title={r.ci ? 'Stop waiting' : 'Cancel reminder'}
                 disabled={cancelling() === r.id}
                 onClick={() => void cancel(r.id)}
                 class={`${trayBtn} w-6 max-md:w-8`}

@@ -612,7 +612,7 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
     }
 }
 
-fn path_part(s: &str) -> String {
+pub(crate) fn path_part(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -623,7 +623,7 @@ fn path_part(s: &str) -> String {
         .collect()
 }
 
-async fn checks_summary(gh: &Gh<'_>, r: &str) -> Result<Value> {
+pub(crate) async fn checks_summary(gh: &Gh<'_>, r: &str) -> Result<Value> {
     if r.is_empty() || r.split('/').any(|p| p == ".." || p == ".") {
         bail!("that isn't a branch, tag or commit");
     }

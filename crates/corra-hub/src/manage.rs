@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use crate::hub::{Approved, HubRef};
 
+mod change;
 pub mod files;
+mod list;
 pub mod machines;
 pub mod read;
 pub mod search;
@@ -86,8 +88,8 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let all = vec![
         tool(
             "projects.list",
-            "List projects with where they run and all their settings.",
-            json!({}),
+            "List projects with where they run, their repos and access. With project, one project's settings in full: rules, tools, packages, script, env vars and temporary machines.",
+            json!({ "project": { "type": "string", "description": "Only this project, with all its settings." } }),
             &[],
         ),
         tool(
@@ -454,42 +456,6 @@ async fn follow_thread(
     }
 }
 
-async fn settle_thread(
-    hub: &HubRef,
-    caller: &Thread,
-    from: &Project,
-    key: &str,
-    settled: bool,
-) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
-    if t.id == caller.id {
-        bail!("that's this thread");
-    }
-    if t.hidden_at.is_some() {
-        bail!("that thread is in the trash");
-    }
-    if settled {
-        for nested in hub.open_nested(t.id).await? {
-            if hub.busy(nested.id).await {
-                bail!(
-                    "\"{}\", nested under it, is still working; stop it first",
-                    nested.title
-                );
-            }
-        }
-        hub.unfollow(t.id, caller.id).await;
-    }
-    hub.change_thread(
-        t.id,
-        crate::hub::ThreadChange {
-            settled: Some(settled),
-            ..Default::default()
-        },
-    )
-    .await?;
-    Ok(json!({ "thread": t.id, "title": t.title, "settled": settled }))
-}
-
 async fn send_thread(
     hub: &HubRef,
     caller: &Thread,
@@ -563,7 +529,7 @@ pub async fn run_thread_tool(
 ) -> Result<Value> {
     let key = || text(input, "thread");
     match action {
-        "threads.list" => list_threads(hub, caller, from, input).await,
+        "threads.list" => list::run(hub, caller, from, input).await,
         "threads.read" => read::run(hub, caller, from, input).await,
         "threads.search" => search::run(hub, caller, from, input).await,
         "threads.start" => start::run(hub, caller, from, input).await,
@@ -576,17 +542,14 @@ pub async fn run_thread_tool(
             let follow = input["follow"].as_bool().unwrap_or(true);
             follow_thread(hub, caller, from, &key()?, follow).await
         }
-        "threads.settle" => {
-            let settled = input["settled"].as_bool().unwrap_or(true);
-            settle_thread(hub, caller, from, &key()?, settled).await
-        }
+        "threads.change" => change::run(hub, caller, from, input).await,
         _ => bail!("unknown tool {action}"),
     }
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> Result<Value> {
     match action {
-        "projects.list" => list_projects(hub).await,
+        "projects.list" => list_projects(hub, &input).await,
         "projects.save" if input["create"].as_bool().unwrap_or(false) => {
             create_project(hub, caller, &input).await
         }
@@ -676,76 +639,6 @@ pub(crate) fn drop_nulls(v: &mut Value) {
     }
 }
 
-const THREADS_PER_PAGE: usize = 30;
-
-async fn list_threads(
-    hub: &HubRef,
-    caller: &Thread,
-    from: &Project,
-    input: &Value,
-) -> Result<Value> {
-    let projects = hub.db().projects().await?;
-    let machines = hub.db().machines().await?;
-    let want_project = match input["project"].as_str() {
-        Some(n) => Some(find_project(hub, n).await?.id),
-        None => None,
-    };
-    let want_status = input["status"].as_str();
-    let settled = input["settled"].as_bool().unwrap_or(false);
-    let mut shown: Vec<Thread> = readable(hub, caller, from)
-        .await?
-        .into_iter()
-        .filter(|t| t.hidden_at.is_none())
-        .filter(|t| t.settled_at.is_some() == settled)
-        .filter(|t| want_project.is_none_or(|p| t.project == p))
-        .filter(|t| want_status.is_none_or(|s| t.status.as_str() == s))
-        .collect();
-    shown.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
-    let limit = input["limit"]
-        .as_u64()
-        .map_or(THREADS_PER_PAGE, |n| n.clamp(1, 200) as usize);
-    let pages = shown.len().div_ceil(limit).max(1);
-    let page = input["page"].as_u64().map_or(1, |p| p.max(1) as usize);
-    if page > pages {
-        bail!("there are {pages} pages of {limit}");
-    }
-    let mut list: Vec<Value> = Vec::with_capacity(limit);
-    for t in shown.into_iter().skip((page - 1) * limit).take(limit) {
-        let mut v = json!({
-            "id": t.id,
-            "title": t.title,
-            "agent": t.agent,
-            "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
-            "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
-            "status": t.status,
-            "last_activity": when(t.updated_at),
-            "model": t.settings.model,
-            "effort": t.settings.effort,
-            "permission_mode": t.settings.permission_mode,
-        });
-        drop_nulls(&mut v);
-        let flags = [
-            ("settled", t.settled_at.is_some()),
-            ("this_thread", t.id == caller.id),
-            ("following", hub.follower(t.id).await == Some(caller.id)),
-            ("nested", t.nested),
-        ];
-        for (key, on) in flags {
-            if on {
-                v[key] = json!(true);
-            }
-        }
-        if let Some(by) = t.started_by {
-            v["started_by"] = json!(by);
-        }
-        if let Some(w) = &t.worktree {
-            v["branch"] = json!(w.branch);
-        }
-        list.push(v);
-    }
-    Ok(json!({ "threads": list, "page": page, "pages": pages }))
-}
-
 pub(crate) async fn may_start(
     hub: &HubRef,
     caller: &Thread,
@@ -781,45 +674,62 @@ pub(crate) async fn may_start(
     Ok(access)
 }
 
-async fn list_projects(hub: &HubRef) -> Result<Value> {
+async fn list_projects(hub: &HubRef, input: &Value) -> Result<Value> {
+    let only = match input["project"].as_str() {
+        Some(name) => Some(find_project(hub, name).await?.id),
+        None => None,
+    };
     let machines = hub.db().machines().await?;
     let settings = hub.settings();
     let temporary: Vec<&Machine> = machines
         .iter()
         .filter(|m| crate::providers::counts_toward_temporary_limit(m))
         .collect();
-    let in_use_total = temporary.len();
     let mut list = Vec::new();
     for p in hub.projects().await? {
-        let env = env_of(hub, &p).await;
-        let in_use = temporary.iter().filter(|m| m.project == Some(p.id)).count();
-        list.push(json!({
-                "name": p.name,
+        if only.is_some_and(|id| id != p.id) {
+            continue;
+        }
+        let makes = hub
+            .providers()
+            .get(&p.provider)
+            .is_some_and(|x| x.creates_machines());
+        let computer = p
+            .default_machine
+            .filter(|_| !makes)
+            .and_then(|m| machines.iter().find(|x| x.id == m))
+            .map(|m| m.name.clone());
+        let mut v = json!({
+            "name": p.name,
+            "runs_on": computer.unwrap_or_else(|| p.provider.clone()),
+            "folder": crate::hub::Hub::project_cwd(&p),
+            "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
+            "allow_main": p.allow_main,
+            "manager": p.trusted,
+        });
+        if only.is_some() {
+            let more = json!({
                 "icon": p.icon,
-                "temporary_machines": {
-                    "in_use": in_use,
-                    "limit": settings.max_temporary_machines_per_project,
-                    "in_use_total": in_use_total,
-                    "limit_total": settings.max_temporary_machines_total,
-                },
-                "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
-                    p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
-                } else {
-                    p.provider.clone()
-                },
                 "kind": p.kind,
                 "size": p.size,
                 "disk_gb": p.disk_gb,
-                "folder": p.path,
-                "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
                 "rules": p.rules,
                 "tools": p.tools,
                 "packages": p.packages,
                 "script": p.script,
-                "env": env,
-                "allow_main": p.allow_main,
-                "manager": p.trusted,
-            }));
+                "env": env_of(hub, &p).await,
+                "temporary_machines": {
+                    "in_use": temporary.iter().filter(|m| m.project == Some(p.id)).count(),
+                    "limit": settings.max_temporary_machines_per_project,
+                    "in_use_total": temporary.len(),
+                    "limit_total": settings.max_temporary_machines_total,
+                },
+            });
+            if let (Some(all), Some(more)) = (v.as_object_mut(), more.as_object()) {
+                all.extend(more.clone());
+            }
+        }
+        list.push(v);
     }
     Ok(json!(list))
 }

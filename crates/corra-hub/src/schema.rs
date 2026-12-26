@@ -2477,7 +2477,15 @@ fn threads_from_outside(tx: &Transaction) -> Result<()> {
            thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
            repo TEXT NOT NULL COLLATE NOCASE
          ) WITHOUT ROWID;
-         CREATE INDEX brought_from_by_repo ON brought_from(repo);",
+         CREATE INDEX brought_from_by_repo ON brought_from(repo);
+         CREATE TABLE ci_waits (
+           reminder TEXT PRIMARY KEY REFERENCES reminders(id) ON DELETE CASCADE,
+           repo TEXT NOT NULL,
+           sha TEXT NOT NULL,
+           ref TEXT NOT NULL,
+           next_at INTEGER NOT NULL,
+           said TEXT
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

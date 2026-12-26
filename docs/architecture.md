@@ -514,11 +514,11 @@ was already allowed to another thread stays until it ends.
 **What is allowed** is a row in `access_grants`, tied to the thread that asked. The hub reads that row, its end and
 whether the thread is settled at every use. Forks and threads the thread starts don't have it.
 
-| | The thread can | It can't |
-| --- | --- | --- |
-| Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
-| Repo | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that |
-| Computer | start threads there, and message, stop and read the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
+|          | The thread can                                                                                                                                         | It can't                                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Env var  | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )`                                                                     |                                                                                                        |
+| Repo     | fetch it through the git proxy, which goes by the `X-Corra-Thread` header, and use it in the GitHub tools; push branches if the hub's account can push | change the default branch or a tag, or merge, without a yes, even where the project allows that        |
+| Computer | start threads there, and message, stop and read the ones it started there under this access                                                            | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
 
 The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
 they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
@@ -767,9 +767,10 @@ nothing runs in the background, or on demand as soon as no turn and no terminal 
 its agent, even one that crashed, so it can't hold an update back. `PROTOCOL_VERSION` in
 `crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.
 Everything else has its own version, `RUNNER_API`, which a runner sends when it connects; one that sends none counts as
+
 1. Each hub message names the `RUNNER_API` that brought it (`since` in `runner.rs`), and the hub refuses to send a
-runner one it doesn't know. A new message raises `RUNNER_API`. `WORK_API` is the oldest version that still takes work;
-raise it only when a turn or a setup needs something older runners lack.
+   runner one it doesn't know. A new message raises `RUNNER_API`. `WORK_API` is the oldest version that still takes work;
+   raise it only when a turn or a setup needs something older runners lack.
 
 A runner between `WORK_API` and `RUNNER_API` keeps working while the hub asks it to update once its threads and their
 background work are done. One outside that range gets no work: a start, a resume or a setup waits, the thread shows why,
@@ -1026,20 +1027,23 @@ setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one
 follower, and following can't go in a circle. A turn that ends with subagents still running is reported once they
-finish, even across a hub restart. `threads.settle` settles a thread or reopens it, like Settle in the app: settling
-deletes its fresh machine, and the caller stops hearing from it.
+finish, even across a hub restart. `threads.change` settles, reopens, moves, renames or pins up to 200 threads in one
+call, like the app does: settling deletes a thread's fresh machine, and the caller stops hearing from it. It changes what
+it can and names each thread it couldn't change with the reason; a call for one thread fails with that reason instead.
 
 A note that a thread finished carries its last message up to 2,000 characters; a longer one ends with a line saying
 where it was cut and how to read the rest. A turn that ran the agent's compact command sends no note. `threads.read`
 reads one turn at a time, counting back from the latest and skipping turns that ran the compact command: what was
-asked, its messages and tool calls without their output 40 to a page, how it ended and its final message in full, or
-with `final` that message alone. `final` without a turn reads the latest turn that finished, and says so when a newer
+asked, how it ended and its final message in full, or with `final` that message alone. Its messages and tool calls,
+without their output and 40 to a page, come with `page`, and by themselves for a turn that is running or failed. `final` without a turn reads the latest turn that finished, and says so when a newer
 one is still running. A turn that never recorded its end, because its machine stopped mid-turn, reads as unfinished
 once the thread is idle.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
-settle threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
-threads, or settled ones on request, latest activity first and 30 to a page. Every form of `threads.start` passes the
+change threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
+threads, or settled ones on request, latest activity first and 30 to a page. A nested thread isn't listed: the thread
+that started it carries how many it has and how many work, wait or failed, and `started_by` lists them. `projects.list`
+names each project and where it runs, and gives all its settings when asked for one. Every form of `threads.start` passes the
 same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps manager threads
 and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork pass `admit_thread`
 too. `threads.search` finds what was said in any thread the caller may read. `readable` in `manage.rs` lists those
@@ -1066,7 +1070,7 @@ stays as it was, or run on a fresh temporary machine. The runner fetches first, 
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
 is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and
 stays there whichever of them is settled; the family moves to Settled once all of it is settled. Settling a thread
-settles what's nested under it, stopping what still works: the app asks first, and `threads.settle` refuses. A thread
+settles what's nested under it, stopping what still works: the app asks first, and `threads.change` refuses. A thread
 nested under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
 thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
 the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
@@ -1083,6 +1087,12 @@ worktree on a machine that can't be reached then stays there; nothing removes it
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.
+
+`github.checks` with `wake` tells a thread when CI on a commit is done, so it can end its turn and its machine can
+sleep. The wait (`ci.rs`) is a reminder with a row in `ci_waits`, which is why it shows in the thread and can be
+cancelled like one. The hub asks GitHub every 20 seconds, counts a workflow run with jobs still to come as unfinished,
+and sends the thread one message with the result. It also sends one when no check starts within 3 minutes or CI isn't
+done after 3 hours. Settling the thread ends the wait.
 
 When a thread waits on me, finishes or fails, the hub notifies me unless an app is open and focused: Web Push, signed
 with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't

@@ -96,7 +96,7 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
         "threads.send",
         "threads.stop",
         "threads.follow",
-        "threads.settle",
+        "threads.change",
     ] {
         assert!(actions.contains(&expected), "missing {expected}");
     }
@@ -174,7 +174,10 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
         ),
         ("threads.stop", json!({ "thread": managed_id })),
         ("threads.follow", json!({ "thread": managed_id })),
-        ("threads.settle", json!({ "thread": managed_id })),
+        (
+            "threads.change",
+            json!({ "threads": [managed_id], "settled": true }),
+        ),
         ("projects.list", json!({})),
         ("env.list", json!({})),
     ] {
@@ -317,7 +320,7 @@ async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_hold
             json!({ "thread": parked_id, "message": "hi" }),
         ),
         (
-            "threads.settle",
+            "threads.change",
             json!({ "thread": parked_id, "settled": false }),
         ),
         (

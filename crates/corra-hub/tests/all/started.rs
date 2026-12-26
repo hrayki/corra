@@ -304,9 +304,13 @@ async fn after_the_batch(s: &mut Setup, review: ThreadId, docs: ThreadId) {
         "{again}"
     );
 
-    tool(s, "threads.settle", json!({ "thread": review.to_string() }))
-        .await
-        .unwrap();
+    tool(
+        s,
+        "threads.change",
+        json!({ "threads": [review.to_string()], "settled": true }),
+    )
+    .await
+    .unwrap();
     finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed).await;
     assert_eq!(
         next_for(&mut s.rx, s.lead.id, Duration::from_millis(300)).await,

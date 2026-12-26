@@ -151,7 +151,7 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     );
     assert_eq!(latest["asked"], "ask 4");
     assert_eq!(
-        (latest["page"].as_i64(), latest["pages"].as_i64()),
+        (latest["page"].as_i64(), latest["step_pages"].as_i64()),
         (Some(1), Some(10))
     );
     assert_eq!(latest["steps"].as_array().unwrap().len(), 40);
@@ -183,6 +183,8 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     assert_eq!(before["outcome"], "completed");
     assert_eq!(before["final"], "working");
     assert_eq!(before["steps"].as_array().unwrap().len(), 40);
+    let outcome = read(&hub, &t, json!({ "turn": 2 })).await.unwrap();
+    assert!(outcome.get("steps").is_none() && outcome["final"] == "working");
     assert!(
         read(&hub, &t, json!({ "turn": 2, "page": 11 }))
             .await

@@ -50,6 +50,9 @@ pub async fn spawn(hub: Arc<Hub>) {
         Duration::ZERO,
         Duration::from_secs(10),
         |hub| async move {
+            if let Err(e) = crate::ci::watch(&hub, now_ms()).await {
+                tracing::warn!("looking at CI for waiting threads failed: {e:#}");
+            }
             if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
                 tracing::warn!("firing reminders failed: {e:#}");
             }

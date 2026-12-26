@@ -948,10 +948,11 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
         .await
         .unwrap();
 
+    let settles = json!({ "threads": [local.id.to_string()], "settled": true });
     let on_ops = json!({ "project": "ops", "on": "laptop", "prompt": "x" });
     for (from, action, input) in [
         (&r.asker, "threads.follow", to(&local)),
-        (&r.asker, "threads.settle", to(&local)),
+        (&r.asker, "threads.change", settles),
         (&r.asker, "files.list", to(&local)),
         (&r.asker, "files.fetch", to(&local)),
         (&r.asker, "threads.send", to(&local)),

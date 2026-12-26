@@ -190,7 +190,8 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     v["asked"] = json!(asked(ask));
     let total = hub.db().steps_between(t.id, start.seq, before).await?;
     let pages = ((total + STEPS_PER_PAGE - 1) / STEPS_PER_PAGE).max(1);
-    let page = input["page"].as_i64().unwrap_or(1).max(1);
+    let asked_page = input["page"].as_i64();
+    let page = asked_page.unwrap_or(1).max(1);
     if page > pages {
         bail!("turn {back} of {} has {pages} pages of steps", t.title);
     }
@@ -208,9 +209,18 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             }
         })
         .collect();
-    v["steps"] = json!(steps);
-    v["page"] = json!(page);
-    v["pages"] = json!(pages);
+    let completed = matches!(
+        ended.as_ref().map(|e| &e.event),
+        Some(Event::TurnCompleted {
+            outcome: TurnOutcome::Completed,
+            ..
+        })
+    );
+    if !completed || asked_page.is_some() {
+        v["steps"] = json!(steps);
+        v["page"] = json!(page);
+    }
+    v["step_pages"] = json!(pages);
     if let Some(Event::TurnCompleted { outcome, error, .. }) = ended.map(|e| e.event) {
         v["outcome"] = json!(outcome);
         if let Some(e) = error {

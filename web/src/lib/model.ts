@@ -38,7 +38,7 @@ export type LocalRunner = {
   recentFolders: string[]
 }
 
-export type ReminderItem = { id: string; at: number; message: string; created_at: number }
+export type ReminderItem = { id: string; at: number; message: string; created_at: number; ci?: boolean }
 
 export type LiveStatus = {
   context?: { used_tokens: number; window_tokens?: number }

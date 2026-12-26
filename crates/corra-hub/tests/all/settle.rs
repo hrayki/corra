@@ -126,18 +126,24 @@ async fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &st
     t
 }
 
+async fn change(
+    hub: &HubRef,
+    machine: MachineId,
+    caller: ThreadId,
+    input: Value,
+) -> anyhow::Result<Value> {
+    corra_hub::tools::call(hub, machine, caller, "turn", "threads.change", input).await
+}
+
 async fn settle(
     hub: &HubRef,
     machine: MachineId,
     caller: ThreadId,
     target: ThreadId,
-    settled: Option<bool>,
+    settled: bool,
 ) -> anyhow::Result<Value> {
-    let mut input = json!({ "thread": target.to_string() });
-    if let Some(s) = settled {
-        input["settled"] = json!(s);
-    }
-    corra_hub::tools::call(hub, machine, caller, "turn", "threads.settle", input).await
+    let input = json!({ "threads": [target.to_string()], "settled": settled });
+    change(hub, machine, caller, input).await
 }
 
 async fn settled_at(hub: &HubRef, t: ThreadId) -> Option<i64> {
@@ -163,7 +169,7 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
     .unwrap();
     hub.set_follower(peer.id, Some(caller.id)).await;
 
-    settle(&hub, m_alpha, caller.id, peer.id, None)
+    settle(&hub, m_alpha, caller.id, peer.id, true)
         .await
         .unwrap();
     assert!(settled_at(&hub, peer.id).await.is_some());
@@ -181,12 +187,12 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
         MachineStatus::Connected
     );
 
-    settle(&hub, m_alpha, caller.id, peer.id, Some(false))
+    settle(&hub, m_alpha, caller.id, peer.id, false)
         .await
         .unwrap();
     assert!(settled_at(&hub, peer.id).await.is_none());
 
-    let own = settle(&hub, m_alpha, caller.id, caller.id, None).await;
+    let own = settle(&hub, m_alpha, caller.id, caller.id, true).await;
     assert!(own.is_err());
     assert!(settled_at(&hub, caller.id).await.is_none());
 }
@@ -207,22 +213,116 @@ async fn a_thread_settles_threads_in_other_projects_but_not_a_managers() {
     let helper = thread(&hub, boss.id, m_boss, "helper").await;
     hub.set_follower(foreign.id, Some(watcher.id)).await;
 
-    settle(&hub, m_alpha, outsider.id, foreign.id, None)
+    settle(&hub, m_alpha, outsider.id, foreign.id, true)
         .await
         .unwrap();
     assert!(settled_at(&hub, foreign.id).await.is_some());
     assert_eq!(hub.follower(foreign.id).await, Some(watcher.id));
 
-    let refused = settle(&hub, m_alpha, outsider.id, helper.id, None).await;
+    let refused = settle(&hub, m_alpha, outsider.id, helper.id, true).await;
     assert!(refused.is_err());
     assert!(settled_at(&hub, helper.id).await.is_none());
 
-    settle(&hub, m_boss, manager.id, helper.id, None)
+    settle(&hub, m_boss, manager.id, helper.id, true)
         .await
         .unwrap();
     assert!(settled_at(&hub, helper.id).await.is_some());
-    settle(&hub, m_boss, manager.id, foreign.id, Some(false))
+    settle(&hub, m_boss, manager.id, foreign.id, false)
         .await
         .unwrap();
     assert!(settled_at(&hub, foreign.id).await.is_none());
+}
+
+#[tokio::test]
+async fn one_call_changes_many_threads_and_says_which_it_couldnt() {
+    let (_dir, hub, _cloud) = test_hub().await;
+    let alpha = project(&hub, "alpha", false).await;
+    let beta = project(&hub, "beta", false).await;
+    let boss = project(&hub, "boss", true).await;
+    let m = machine(&hub, "m-alpha", alpha.id, None).await;
+    let m_boss = machine(&hub, "m-boss", boss.id, None).await;
+    let caller = thread(&hub, alpha.id, m, "caller").await;
+    let one = thread(&hub, alpha.id, m, "one").await;
+    let two = thread(&hub, alpha.id, m, "two").await;
+    let secret = thread(&hub, boss.id, m_boss, "secret").await;
+    let ids = [one.id, two.id, secret.id].map(|id| id.to_string());
+
+    let done = json!({ "threads": ids, "project": "beta", "settled": true });
+    let done = change(&hub, m, caller.id, done).await.unwrap();
+    assert_eq!(done["changed"], 2);
+    assert_eq!(done["failed"][0]["thread"], json!(secret.id.to_string()));
+    for t in [one.id, two.id] {
+        let t = hub.db().thread(t).await.unwrap().unwrap();
+        assert_eq!((t.project, t.settled_at.is_some()), (beta.id, true));
+    }
+    assert!(settled_at(&hub, secret.id).await.is_none());
+
+    let into_boss = json!({ "threads": [ids[0]], "project": "boss" });
+    assert!(change(&hub, m, caller.id, into_boss).await.is_err());
+    let both = json!({ "threads": [ids[0], ids[1]], "title": "Same" });
+    assert!(change(&hub, m, caller.id, both).await.is_err());
+    let name = json!({ "threads": [ids[0]], "title": "Better name", "pinned": true });
+    change(&hub, m, caller.id, name).await.unwrap();
+    let t = hub.db().thread(one.id).await.unwrap().unwrap();
+    assert_eq!(
+        (t.title.as_str(), t.pinned_at.is_some()),
+        ("Better name", true)
+    );
+}
+
+#[tokio::test]
+async fn sub_threads_are_counted_with_the_thread_that_started_them() {
+    let (_dir, hub, _cloud) = test_hub().await;
+    let alpha = project(&hub, "alpha", false).await;
+    let m = machine(&hub, "m-alpha", alpha.id, None).await;
+    let lead = thread(&hub, alpha.id, m, "lead").await;
+    for (title, status, settled) in [
+        ("works", ThreadStatus::Running, false),
+        ("done", ThreadStatus::Idle, true),
+    ] {
+        let mut t = lead.clone();
+        t.id = new_id();
+        t.title = title.into();
+        t.status = status;
+        t.session_id = None;
+        t.nested = true;
+        t.started_by = Some(lead.id);
+        t.settled_at = settled.then_some(1);
+        hub.db().insert_thread(&t).await.unwrap();
+    }
+    let list = async |input: Value| {
+        let v = corra_hub::tools::call(&hub, m, lead.id, "turn", "threads.list", input)
+            .await
+            .unwrap();
+        let titles: Vec<String> = v["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap().to_string())
+            .collect();
+        (titles, v)
+    };
+    let (titles, v) = list(json!({})).await;
+    assert_eq!(titles, ["lead"]);
+    assert_eq!(
+        v["threads"][0]["sub_threads"],
+        json!({ "total": 2, "working": 1, "settled": 1 })
+    );
+    assert_eq!(
+        list(json!({ "settled": true })).await.0,
+        Vec::<String>::new()
+    );
+    assert_eq!(list(json!({ "status": "running" })).await.0, ["lead"]);
+    let mut mine = list(json!({ "started_by": "me" })).await.0;
+    mine.sort();
+    assert_eq!(mine, ["done", "works"]);
+    let open = json!({ "started_by": lead.id.to_string(), "settled": false });
+    assert_eq!(list(open).await.0, ["works"]);
+
+    let quiet = |t: &mut Thread| {
+        t.settled_at = Some(1);
+        true
+    };
+    hub.db().modify_thread(lead.id, quiet).await.unwrap();
+    assert_eq!(list(json!({})).await.0, ["lead"]);
 }

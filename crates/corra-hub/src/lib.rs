@@ -4,6 +4,7 @@ pub mod batch;
 pub mod blobs;
 pub mod calls;
 pub mod chatgpt;
+pub mod ci;
 pub mod context;
 pub mod db;
 pub mod downloads;

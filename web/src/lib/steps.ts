@@ -59,6 +59,7 @@ const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
   reminders_list: ['Listed reminders'],
   reminders_set: ['Set reminder', 'message'],
   secret_request: ['Asked you for', 'name'],
+  threads_change: ['Changed threads'],
   threads_follow: ['Followed thread'],
   threads_list: ['Listed threads'],
   threads_read: ['Read a thread'],
@@ -68,6 +69,22 @@ const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
   threads_start: ['Started threads'],
   threads_stop: ['Stopped a thread'],
   usage_limits: ['Checked usage limits'],
+}
+
+function threadVerb(tool: string, i: Record<string, any>): string | undefined {
+  if (tool === 'threads_settle' && i.settled === false) return 'Reopened a thread'
+  if (tool === 'threads_follow' && i.follow === false) return 'Stopped following a thread'
+  if (tool !== 'threads_change') return undefined
+  const asked = [
+    i.settled === true && 'Settled',
+    i.settled === false && 'Reopened',
+    i.project && 'Moved',
+    i.title && 'Renamed',
+    i.pinned === true && 'Pinned',
+    i.pinned === false && 'Unpinned',
+  ].filter(Boolean)
+  const many = Array.isArray(i.threads) ? i.threads.length : 1
+  return `${asked.length === 1 ? asked[0] : 'Changed'} ${many === 1 ? 'a thread' : `${many} threads`}`
 }
 
 export function toolSummary(name: string, input: JsonValue | null | undefined, live?: string, cwd?: string): Summary {
@@ -185,13 +202,8 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
             detail: first ? first.split('\n')[0].slice(0, 120) : '',
           }
         }
-        const undone =
-          m[2] === 'threads_settle' && i.settled === false
-            ? 'Reopened a thread'
-            : m[2] === 'threads_follow' && i.follow === false
-              ? 'Stopped following a thread'
-              : undefined
-        if (m[1] === 'corra' && undone) return { verb: undone, detail: '', plain: true }
+        const said = m[1] === 'corra' ? threadVerb(m[2], i) : undefined
+        if (said) return { verb: said, detail: '', plain: true }
         const own = m[1] === 'corra' ? CORRA_TOOLS[m[2]] : undefined
         if (own) {
           const [verb, key] = own

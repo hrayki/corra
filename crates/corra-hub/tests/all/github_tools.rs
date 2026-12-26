@@ -1,10 +1,11 @@
 use axum::Json;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::routing::get;
 use corra_hub::hub::HubRef;
 use corra_proto::*;
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 async fn pull() -> Json<Value> {
     Json(json!({
@@ -33,8 +34,37 @@ async fn issue(Path(n): Path<u64>) -> Json<Value> {
     Json(i)
 }
 
-async fn check_runs() -> Json<Value> {
-    Json(json!({ "check_runs": [] }))
+type Ci = Arc<Mutex<(Vec<(&'static str, Option<&'static str>)>, bool)>>;
+
+async fn check_runs(State(ci): State<Ci>) -> Json<Value> {
+    let runs: Vec<Value> = ci
+        .lock()
+        .unwrap()
+        .0
+        .iter()
+        .map(|(name, conclusion)| {
+            json!({
+                "name": name,
+                "status": if conclusion.is_some() { "completed" } else { "in_progress" },
+                "conclusion": conclusion,
+                "details_url": "https://github.com/o/r/actions/runs/42/job/1",
+            })
+        })
+        .collect();
+    Json(json!({ "check_runs": runs }))
+}
+
+async fn workflow_runs(State(ci): State<Ci>) -> Json<Value> {
+    let status = if ci.lock().unwrap().1 {
+        "completed"
+    } else {
+        "in_progress"
+    };
+    Json(json!({ "workflow_runs": [{ "status": status }] }))
+}
+
+async fn commit() -> Json<Value> {
+    Json(json!({ "sha": "b".repeat(40) }))
 }
 
 async fn reviews() -> Json<Value> {
@@ -73,13 +103,22 @@ async fn review_comments() -> Json<Value> {
 }
 
 async fn setup() -> (tempfile::TempDir, HubRef, Thread) {
+    let (dir, hub, t, _) = setup_with_ci().await;
+    (dir, hub, t)
+}
+
+async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci) {
+    let ci = Ci::default();
     let app = Router::new()
         .route("/repos/o/r/pulls/7", get(pull))
         .route("/repos/o/r/pulls/7/reviews", get(reviews))
         .route("/repos/o/r/pulls/7/comments", get(review_comments))
         .route("/repos/o/r/issues/{n}", get(issue))
         .route("/repos/o/r/issues/{n}/comments", get(issue_comments))
-        .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs));
+        .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
+        .route("/repos/o/r/commits/{sha}", get(commit))
+        .route("/repos/o/r/actions/runs", get(workflow_runs))
+        .with_state(ci.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -128,7 +167,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Thread) {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    (dir, hub, t)
+    (dir, hub, t, ci)
 }
 
 async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::Result<Value> {
@@ -167,4 +206,72 @@ async fn viewing_a_number_shows_an_issue_as_an_issue_and_a_pull_request_with_its
         .await
         .unwrap();
     assert_eq!(pr["head_sha"], "a".repeat(40));
+}
+
+async fn woken(hub: &HubRef, t: &Thread, now: i64) -> Option<String> {
+    corra_hub::ci::watch(hub, now).await.unwrap();
+    corra_hub::reminders::fire_due(hub, now).await.unwrap();
+    let queued = hub.queued(t.id).await;
+    let InputPart::Text { text } = &queued.last()?.input[0] else {
+        panic!("{queued:?}");
+    };
+    Some(text.clone())
+}
+
+#[tokio::test]
+async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
+    let (_dir, hub, t, ci) = setup_with_ci().await;
+    let ask = || {
+        call(
+            &hub,
+            &t,
+            "github.checks",
+            json!({ "ref": "next", "wake": true }),
+        )
+    };
+    let waits = async || corra_hub::reminders::list(&hub, t.id).await.unwrap().len();
+    let minute = |n: i64| now_ms() + n * 60_000;
+
+    *ci.lock().unwrap() = (vec![("lint", Some("success"))], false);
+    assert!(ask().await.unwrap().get("wakes_you").is_some());
+    ask().await.unwrap();
+    assert_eq!(waits().await, 1, "asking twice waits twice");
+    assert_eq!(woken(&hub, &t, minute(1)).await, None);
+
+    *ci.lock().unwrap() = (
+        vec![("lint", Some("success")), ("web", Some("failure"))],
+        true,
+    );
+    let said = woken(&hub, &t, minute(2)).await.unwrap();
+    assert!(said.contains("web") && said.contains("42"), "{said}");
+    assert!(!said.contains("lint"), "{said}");
+    assert_eq!(waits().await, 0);
+
+    let done = ask().await.unwrap();
+    assert!(done.get("wakes_you").is_none());
+    assert_eq!((done["failing"].as_u64(), waits().await), (Some(1), 0));
+}
+
+#[tokio::test]
+async fn a_wait_for_ci_that_never_starts_or_ends_still_wakes_the_thread() {
+    let (_dir, hub, t, ci) = setup_with_ci().await;
+    let ask = || {
+        call(
+            &hub,
+            &t,
+            "github.checks",
+            json!({ "ref": "next", "wake": true }),
+        )
+    };
+    let minute = |n: i64| now_ms() + n * 60_000;
+    ci.lock().unwrap().1 = true;
+    ask().await.unwrap();
+    assert_eq!(woken(&hub, &t, minute(1)).await, None);
+    let said = woken(&hub, &t, minute(4)).await.unwrap();
+    assert!(said.contains("o/r"), "{said}");
+
+    *ci.lock().unwrap() = (vec![("slow", None)], false);
+    ask().await.unwrap();
+    let said = woken(&hub, &t, minute(181)).await.unwrap();
+    assert!(said.contains("o/r"), "{said}");
 }

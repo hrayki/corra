@@ -15,7 +15,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.send",
     "threads.stop",
     "threads.follow",
-    "threads.settle",
+    "threads.change",
     "reminders.set",
     "reminders.list",
     "reminders.cancel",
@@ -57,10 +57,11 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
     vec![
         tool(
             "threads.list",
-            "List threads in every project, latest activity first, with their agent, machine, status and settings.",
+            "List threads in every project, latest activity first. Sub-threads are counted in sub_threads of the thread that started them; started_by lists them. repo is where a thread brought in from a computer was working.",
             json!({
                 "project": { "type": "string", "description": "Only this project's threads." },
-                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] },
+                "started_by": { "type": "string", "description": "Only the threads this one started, sub-threads included: a thread's id, or me. Open and settled, unless settled says." },
+                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"], "description": "The thread's own, or one of its sub-threads'." },
                 "settled": { "type": "boolean", "description": "True for settled threads instead of open ones." },
                 "limit": { "type": "integer", "description": "Threads a page, 1 to 200. Defaults to 30." },
                 "page": { "type": "integer", "description": "Which page, from 1." }
@@ -69,12 +70,12 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.read",
-            "Read one turn of a thread: what was asked, its steps (messages and tool calls, no tool output) a page at a time, how it ended and its final message in full. /compact turns don't count.",
+            "Read one turn of a thread: what was asked, how it ended and its final message in full, and with page its steps (messages and tool calls, no tool output). One that's running or failed shows its last steps. /compact turns don't count.",
             json!({
                 "thread": thread,
                 "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
                 "final": { "type": "boolean", "description": "True for only the turn's final message, in full. Without turn, the latest finished turn's." },
-                "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1, the default, is the last." }
+                "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1 is the last. A completed turn's steps come only with a page." }
             }),
             &["thread"],
         ),
@@ -154,13 +155,16 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             &["thread"],
         ),
         tool(
-            "threads.settle",
-            "Settle a thread, or reopen it. Settling stops following it and deletes its fresh machine.",
+            "threads.change",
+            "Settle, move, rename or pin threads, up to 200 in one call. Settling is for work that's done: it stops following the thread and deletes its fresh machine. A moved thread takes its sub-threads along and continues where the new project runs, with the code that was pushed; one that's working can't move.",
             json!({
-                "thread": thread,
-                "settled": { "type": "boolean", "description": "False to reopen it." }
+                "threads": { "type": "array", "items": { "type": "string" }, "description": "Their ids, or the last 6 or more characters of each." },
+                "settled": { "type": "boolean", "description": "True to settle, false to reopen." },
+                "project": { "type": "string", "description": "The name of the project to move them to." },
+                "title": { "type": "string", "description": "A new name, with one thread only." },
+                "pinned": { "type": "boolean" }
             }),
-            &["thread"],
+            &["threads"],
         ),
         tool(
             "reminders.set",
@@ -297,7 +301,11 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         tool(
             "github.checks",
             "Show the CI check runs of a branch, tag or commit, with how many fail or are pending.",
-            json!({ "repo": repo, "ref": { "type": "string" } }),
+            json!({
+                "repo": repo,
+                "ref": { "type": "string" },
+                "wake": { "type": "boolean", "description": "True to be woken with the result once every check is done. End your turn meanwhile instead of asking again or waiting in a command, so the machine can sleep." }
+            }),
             &["ref"],
         ),
         tool(
@@ -464,7 +472,7 @@ pub async fn call_routed(
     run(hub, &t, &p, action, input).await
 }
 
-async fn repos_of<'a>(hub: &HubRef, t: &Thread, p: &'a Project) -> Result<Repos<'a>> {
+pub(crate) async fn repos_of<'a>(hub: &HubRef, t: &Thread, p: &'a Project) -> Result<Repos<'a>> {
     let lent = hub.lent_repos(t.id).await?;
     Ok(Repos::of(
         p,
@@ -754,6 +762,11 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
                 bail!("no pending reminder {id}");
             }
             Ok(json!({ "cancelled": true, "id": id }))
+        }
+        "github.checks" if input["wake"].as_bool().unwrap_or(false) => {
+            let repos = repos_of(hub, t, p).await?;
+            let gh = crate::github::Gh::new(hub, &repos, &input).await?;
+            crate::ci::wake_when_done(hub, t.id, &gh, &req_str("ref")?).await
         }
         "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
         a if a.starts_with("github.") => {
