@@ -160,6 +160,8 @@ jobs:
           name: corra-desktop
           path: |
             dist/corra-desktop-linux-x64.tar.gz
+            dist/corra-web.tar.gz
+            dist/DESKTOP
             dist/install-desktop.sh
           compression-level: 0
           retention-days: 1

@@ -136,6 +136,10 @@ seal() {
   for f in "${files[@]}"; do
     [[ -f "$out/$f" ]] && present+=("$f")
   done
+  if [[ -n "${CORRA_RELEASE_KEY_MLDSA87:-}" ]] && ((${#present[@]} != ${#files[@]})); then
+    echo "a signed release needs all of: ${files[*]}; there are only: ${present[*]}" >&2
+    exit 1
+  fi
   (cd "$out" && LC_ALL=C sha256sum "${present[@]}" > SHA256SUMS)
   if [[ -z "${CORRA_RELEASE_KEY_MLDSA87:-}" && -z "${CORRA_RELEASE_KEY_P384:-}" ]]; then
     return
