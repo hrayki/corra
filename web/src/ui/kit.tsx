@@ -1,7 +1,7 @@
-import { Show, createSignal, createUniqueId, type JSX } from 'solid-js'
+import { Show, createUniqueId, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import Info from '~glyph/info'
+import { About } from './about'
 
 export function Page(props: { title: string; subtitle?: string; action?: JSX.Element; children: JSX.Element }) {
   return (
@@ -217,28 +217,14 @@ export function Fold(props: {
 }
 
 export function Setting(props: { name: string; about?: JSX.Element; note?: JSX.Element; children: JSX.Element }) {
-  const [open, setOpen] = createSignal(false)
-  const id = createUniqueId()
   return (
     <div class="px-4 py-2 max-md:py-1 sm:pl-[var(--indent,1rem)]">
       <div class="flex min-h-8 max-md:min-h-10 flex-wrap items-center justify-end gap-x-2 gap-y-1 sm:gap-x-4">
         <div class="min-w-0 flex-auto">
           <Show when={props.about} fallback={<span class="text-[13.5px] font-medium">{props.name}</span>}>
-            <button
-              data-ui="button"
-              type="button"
-              class="group inline-flex items-center gap-1.5 text-left text-[13.5px] font-medium max-md:min-h-10"
-              aria-expanded={open()}
-              aria-controls={open() ? id : undefined}
-              onClick={() => setOpen(!open())}
-            >
-              {props.name}
-              <Info
-                size={13}
-                class="shrink-0 transition-colors"
-                classList={{ 'text-ink': open(), 'text-faint group-hover:text-ink': !open() }}
-              />
-            </button>
+            <About name={props.name} class="text-[13.5px] font-medium max-md:min-h-10">
+              {props.about}
+            </About>
           </Show>
           <Show when={props.note}>
             <div class="text-[12.5px] text-mute">{props.note}</div>
@@ -246,11 +232,6 @@ export function Setting(props: { name: string; about?: JSX.Element; note?: JSX.E
         </div>
         <div class="flex shrink-0 flex-wrap items-center gap-1 text-[13px]">{props.children}</div>
       </div>
-      <Show when={open()}>
-        <div id={id} class="max-w-prose pt-0.5 pb-1.5 text-[12.5px] text-mute">
-          {props.about}
-        </div>
-      </Show>
     </div>
   )
 }

@@ -1,10 +1,10 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import Info from '~glyph/info'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'
 import { USUAL_SIZE, fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
+import { About } from './about'
 import { Btn, inputClass } from './controls'
 import { Card, Problem } from './kit'
 import { isPhone, machineLook, projectMachine } from '../lib/machines'
@@ -61,7 +61,6 @@ export function NewProject() {
   const [allowMain, setAllowMain] = createSignal(false)
   const [name, setName] = createSignal<string | null>(null)
   const [setup, setSetup] = createSignal<Setup>({ rules: '', env: [], tools: [], packages: [], script: '' })
-  const [aboutPlace, setAboutPlace] = createSignal(false)
   const { run, busy, error } = useAction()
 
   const machineFor = (key?: string) => (key?.startsWith('machine:') ? state.machines[key.slice(8)] : undefined)
@@ -208,20 +207,7 @@ export function NewProject() {
             <div class={row}>
               <span class={label}>
                 <Show when={placeText()} fallback="Runs on">
-                  <button
-                    data-ui="button"
-                    type="button"
-                    class="group inline-flex items-center gap-1.5"
-                    aria-expanded={aboutPlace()}
-                    onClick={() => setAboutPlace(!aboutPlace())}
-                  >
-                    Runs on
-                    <Info
-                      size={13}
-                      class="shrink-0"
-                      classList={{ 'text-ink': aboutPlace(), 'text-faint group-hover:text-ink': !aboutPlace() }}
-                    />
-                  </button>
+                  <About name="Runs on">{placeText()}</About>
                 </Show>
               </span>
               <div>
@@ -262,9 +248,6 @@ export function NewProject() {
                       )}
                     </Show>
                   </div>
-                  <Show when={aboutPlace()}>
-                    <p class="mt-2 text-[12.5px] text-mute">{placeText()}</p>
-                  </Show>
                 </Show>
               </div>
             </div>

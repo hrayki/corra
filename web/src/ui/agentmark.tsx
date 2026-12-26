@@ -23,10 +23,12 @@ export function AgentMark(props: { agent: AgentKind; status: Shown; size?: numbe
       style={{ width: `${size()}px`, height: `${size()}px` }}
       aria-hidden="true"
     >
-      <svg class="agent-ring" viewBox="0 0 30 30">
-        <circle cx="15" cy="15" r="13.4" />
-        <circle class="arc" cx="15" cy="15" r="13.4" />
-      </svg>
+      <Show when={props.status !== 'idle'}>
+        <svg class="agent-ring" viewBox="0 0 30 30">
+          <circle cx="15" cy="15" r="13.4" />
+          <circle class="arc" cx="15" cy="15" r="13.4" />
+        </svg>
+      </Show>
       <AgentIcon agent={props.agent} size={Math.round(size() * 0.54)} class="agent-logo" />
       <Show when={asks()}>
         <span class="agent-badge">!</span>

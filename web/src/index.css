@@ -706,6 +706,12 @@ input:focus-visible,
 .agent-ring .arc {
   stroke: none;
 }
+.agent-logo {
+  transition: scale 0.2s ease;
+}
+.agent-mark[data-status='idle'] .agent-logo {
+  scale: 1.28;
+}
 .agent-mark:is([data-status='running'], [data-status='starting'], [data-status='background']) .arc {
   stroke: var(--accent);
   stroke-linecap: round;
@@ -798,6 +804,9 @@ input:focus-visible,
   .agent-badge,
   .agent-mark::before {
     animation: none !important;
+  }
+  .agent-logo {
+    transition: none;
   }
 }
 

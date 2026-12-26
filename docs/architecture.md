@@ -142,7 +142,7 @@ What an agent is doing shows as it happens in the sidebar and the chat. The app 
 screen, so the hub (`hub/doing.rs`) also sends every app the latest step of each working thread in `doing`: the tool and
 a short form of its input without file contents. It reads it from the thread's history after a restart. `steps.ts` turns
 a tool call of any harness into words, a kind (reading, searching, editing, running, testing and so on) and its line
-count. `step.tsx` draws a step, `agentmark.tsx` an agent with the ring that shows its status. A folded run of steps
+count. `step.tsx` draws a step, `agentmark.tsx` an agent with a ring that shows its status, and none when it is idle. A folded run of steps
 carries the names of its tools, for its icons.
 
 Icons come from Phosphor's duotone set: import `~glyph/NAME` and `web/glyphs.ts` puts that one drawing in the bundle.
