@@ -506,8 +506,6 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         size,
         disk_gb,
         rules,
-        tools,
-        packages,
         script,
         env,
         permission_mode,
@@ -528,8 +526,6 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         size,
         disk_gb,
         rules,
-        tools,
-        packages,
         script,
         env,
         permission_mode,
@@ -544,7 +540,7 @@ async fn add_repo(hub: &HubRef, call: AppCall) -> Result<()> {
         return Err(misrouted());
     };
     hub.attach_repo(project, &github).await?;
-    hub.reapply_setup(project).await;
+    hub.reapply_setup(project, None).await;
     Ok(())
 }
 
@@ -602,10 +598,10 @@ async fn sleep_project(hub: &HubRef, call: AppCall) -> Result<()> {
 }
 
 async fn rerun_setup(hub: &HubRef, call: AppCall) -> Result<SetupLog> {
-    let AppCall::RerunSetup { project } = call else {
+    let AppCall::RerunSetup { project, machine } = call else {
         return Err(misrouted());
     };
-    hub.rerun_setup(project).await
+    hub.rerun_setup(project, machine).await
 }
 
 async fn reset_machine(hub: &HubRef, call: AppCall) -> Result<()> {
@@ -627,8 +623,6 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         disk_gb,
         settings,
         rules,
-        tools,
-        packages,
         script,
         env,
         allow_main,
@@ -648,11 +642,10 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
             disk_gb,
             settings,
             rules,
-            tools,
-            packages,
             script,
             env,
             env_by_name: false,
+            by_agent_on: None,
             allow_main,
             trusted,
         },

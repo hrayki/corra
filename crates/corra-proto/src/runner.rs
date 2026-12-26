@@ -21,9 +21,9 @@ pub struct MachineSetup {
     pub name: String,
     pub cwd: String,
     pub repos: Vec<crate::Repo>,
-    pub tools: Vec<String>,
-    pub packages: Vec<String>,
     pub script: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script_held: bool,
     pub env: Vec<(String, String)>,
     pub skills: Option<Vec<Skill>>,
 }
@@ -631,6 +631,33 @@ impl HubMsg {
         }
     }
 
+    pub fn to_wire(&self, api: u32) -> serde_json::Result<String> {
+        if api >= 10 {
+            return serde_json::to_string(self);
+        }
+        let mut msg = serde_json::to_value(self)?;
+        let mut add = |at: &str| {
+            if let Some(Value::Object(o)) = msg.pointer_mut(at) {
+                o.insert("tools".into(), Value::Array(vec![]));
+                o.insert("packages".into(), Value::Array(vec![]));
+            }
+        };
+        if let HubMsg::Request {
+            body: RunnerRequest::Prepare { .. },
+            ..
+        } = self
+        {
+            add("/body/setup");
+        } else if let HubMsg::Pulled { items, .. } = self {
+            for (i, item) in items.iter().enumerate() {
+                if matches!(item, CopyItem::Project { .. }) {
+                    add(&format!("/items/{i}/project"));
+                }
+            }
+        }
+        serde_json::to_string(&msg)
+    }
+
     pub fn since(&self) -> u32 {
         match self {
             HubMsg::TunnelOpen { .. }
@@ -723,6 +750,33 @@ mod tests {
             msg.fit_runner(api);
             let sent = serde_json::to_value(&msg).unwrap();
             assert_eq!(sent["settings"]["permission_mode"], told, "{api} {mode}");
+        }
+    }
+
+    #[test]
+    fn a_runner_from_before_the_one_script_still_reads_a_setup() {
+        let prepare = HubMsg::Request {
+            id: 1,
+            body: RunnerRequest::Prepare {
+                setup: Box::new(MachineSetup {
+                    project: crate::new_id(),
+                    name: "p".into(),
+                    cwd: "~".into(),
+                    repos: vec![],
+                    script: "make deps".into(),
+                    script_held: false,
+                    env: vec![],
+                    skills: None,
+                }),
+                force: false,
+            },
+        };
+        for (api, lists) in [(9, true), (10, false)] {
+            let sent: Value = serde_json::from_str(&prepare.to_wire(api).unwrap()).unwrap();
+            let setup = &sent["body"]["setup"];
+            assert_eq!(setup["script"], "make deps");
+            assert_eq!(setup["tools"].is_array(), lists, "{api}");
+            assert_eq!(setup["packages"].is_array(), lists, "{api}");
         }
     }
 

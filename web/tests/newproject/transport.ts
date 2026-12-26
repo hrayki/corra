@@ -8,7 +8,7 @@ export type Call = {
   size?: string
   machine?: string
   rules?: string
-  tools?: string[]
+  script?: string
   env?: string[]
   allow_main?: boolean
 }
@@ -34,8 +34,6 @@ export function call(c: Call): Promise<unknown> {
       size: c.size ?? '4x8',
       settings: {},
       rules: '',
-      tools: [],
-      packages: [],
       script: '',
       env: [],
       allow_main: false,

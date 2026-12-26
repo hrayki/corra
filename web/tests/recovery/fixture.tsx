@@ -14,8 +14,6 @@ const project: Project = {
   size: '4x8',
   settings: {},
   rules: '',
-  tools: [],
-  packages: [],
   script: '',
   env: [],
   allow_main: false,

@@ -537,7 +537,7 @@ impl Db {
         let id = p.id;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -554,12 +554,11 @@ impl Db {
                     p.allow_main,
                     p.trusted,
                     p.kind,
-                    json(&p.tools),
-                    json(&p.packages),
                     p.script,
                     p.computer.map(|m| m.to_string()),
                     p.disk_gb,
-                    p.size_chosen
+                    p.size_chosen,
+                    !p.script_by.is_user()
                 ],
             )?;
             changes::note(c, ChangeKind::Project, id)?;
@@ -1980,7 +1979,7 @@ impl Db {
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer, disk_gb, size_chosen";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, script, computer, disk_gb, size_chosen, script_by_agent";
 
 fn import_events(
     tx: &mut rusqlite::Transaction,
@@ -2033,7 +2032,7 @@ pub(crate) fn append_in(
 
 pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17, disk_gb = ?18, size_chosen = ?19 WHERE id = ?1",
+        "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, script = ?14, icon = ?15, disk_gb = ?16, size_chosen = ?17, script_by_agent = ?18 WHERE id = ?1",
         params![
             p.id.to_string(),
             p.name,
@@ -2048,12 +2047,11 @@ pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::
             p.allow_main,
             p.trusted,
             p.kind,
-            json(&p.tools),
-            json(&p.packages),
             p.script,
             p.icon,
             p.disk_gb,
-            p.size_chosen
+            p.size_chosen,
+            !p.script_by.is_user()
         ],
     )?;
     changes::note(c, ChangeKind::Project, p.id).map(drop)
@@ -2089,17 +2087,20 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         settings: parse(r.get(7)?),
         path: r.get(9)?,
         rules: r.get(10)?,
-        tools: parse(r.get(15)?),
-        packages: parse(r.get(16)?),
-        script: r.get(17)?,
-        computer: opt_uuid(r.get(18)?),
+        script: r.get(15)?,
+        computer: opt_uuid(r.get(16)?),
         env: parse(r.get(11)?),
         allow_main: r.get(12)?,
         trusted: r.get(13)?,
         kind: r.get(14)?,
         created_at: r.get(8)?,
-        disk_gb: r.get(19)?,
-        size_chosen: r.get(20)?,
+        disk_gb: r.get(17)?,
+        size_chosen: r.get(18)?,
+        script_by: if r.get(19)? {
+            ScriptBy::Agent
+        } else {
+            ScriptBy::User
+        },
     })
 }
 

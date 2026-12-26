@@ -258,8 +258,8 @@ and replaces its token; one removed in Settings › Machines is destroyed, so pa
 Desktop starts on it while the hub is away join its own project. Agents use that computer's own installs and logins
 unless "Use the hub's agent logins" is on for it in Settings. With "Apply Corra's setup on this computer" off, Corra
 clones the repos of the projects that run there and, when the computer has mise, installs the tools those repos' own
-mise files name; a project's own tools, packages and script and the shared skills wait until it's on. The shared rules
-and the settings an agent takes per session reach Corra's threads either way.
+mise files name; a project's setup script and the shared skills wait until it's on. The shared rules and the settings an
+agent takes per session reach Corra's threads either way.
 
 ### A server split into machines
 
@@ -308,25 +308,32 @@ Files and Terminal, shows the live screen, takes taps and typing, names the hold
 
 ## A project's setup
 
-A project names its repos, its rules (what its agents read first), the tools Corra installs with mise (by mise name,
-like `node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The
-hub keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
+A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub
+keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
 the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
 waits until it's done. A paired computer applies a project's setup the first time a thread of that project starts after
 it connects: its repos and the tools their own mise files name always, and the rest only while "Apply Corra's setup on
 this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
-as it is, saying so in the log. It writes the tools into `~/.corra/setup/<project id>/mise.toml` and installs them,
-installs the packages apt doesn't have yet, trusts each repo's own mise config files by name and installs their tools,
-then runs the script with bash in the project folder. The project's tools reach only Corra's own processes for that
-project (its threads' agents, their terminals and its setup script) through `MISE_SYSTEM_CONFIG_FILE` and mise's shims
-first on `PATH`, so nobody's own mise config changes. mise reads that file as its system config: a repo's own mise
-config, and on a paired computer the user's global one, win where they name the same tool. The script gets the project's
-env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR` too. Tools install again when they change, and the script runs again
-when it changes or on **Run again**, so it has to be safe to run twice. The hub keeps the last result for each machine
-(`setups`). The project page shows the one of the project's own machine, and a thread shows a failure on the machine it
-runs on until you dismiss it or a later setup there works.
+as it is, saying so in the log. It trusts each repo's own mise config files by name and installs their tools, then runs
+the script with `bash -e` in the project folder, with the project's env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`.
+The script runs again when it changes, on **Run again**, and at the next setup after it failed, so it has to be safe to
+run twice. In the script, `MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it
+installs with `mise use -g` or sets with `mise set -g` lands there and never in the user's own mise config. When the
+script works, that file becomes `mise.toml`, so a tool the script no longer names is gone; when it fails, the last one
+that worked stays, or what it got done if none has. It reaches only Corra's own processes for that project, its threads'
+agents and their terminals, through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on `PATH`. mise reads it as its
+system config: a repo's own mise config, and on a paired computer the user's global one, win where they name the same
+tool.
+
+Every agent can read, change and run its own project's script with `projects.setup`, which runs it on the machine the
+agent is on. That gives it nothing new on a cloud machine, where it is root already. A paired computer runs as the user,
+so a script an agent changed (`script_by`) isn't run there until someone presses **Run it**, in the thread or on the
+project's page, or saves the script in the app; a manager's change doesn't wait.
+
+The hub keeps the last result for each machine (`setups`). The project page shows the one of the project's own machine,
+and a thread shows a failure on the machine it runs on until you dismiss it or a later setup there works.
 
 The runner keeps those clones up to date by itself (`crates/corra-runner/src/pull.rs`). Before a turn that a message
 starts, it runs `git fetch origin` in each of the project's repos in the thread's folder, side by side with the rest of
@@ -567,18 +574,30 @@ has it. On one machine every thread runs as the same user, so any of them, a for
 thread in the header. A branch pushed to a lent repo can run workflows with that repo's secrets. Replace a key you no
 longer trust an agent with.
 
+### Env vars an agent saves
+
+A normal agent keeps an env var for its own project with `env.set`: a name and a file on its machine, such as the one
+`secret.request` returned, never the value (`crates/corra-hub/src/own.rs`). It already has the value, so nobody is
+asked; the thread shows a line. If the project has that variable and no other project uses it, its value changes.
+Otherwise Corra saves a new one for this project, in place of one it shares, so another project's value never changes.
+`env.remove` deletes one that no other project uses. A project's env vars also reach its threads on a paired computer,
+so a name that decides which programs start, what they load or where they connect (`PATH`, `LD_PRELOAD`,
+`GIT_SSH_COMMAND`, a proxy) is refused, and so is a login of one of the agents, like `ANTHROPIC_API_KEY`, which would
+change the account every agent in the project uses.
+
 ### Manager projects
 
 A manager project is trusted with nearly everything the hub holds: its threads get the tools that manage Corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
 hub's GitHub account, and its machine every repo; its own pushes and merges go through without asking. Its cloud machine
 gets the agent logins like any other project's, but never a cloud key or the Exa key. Its `env.*` tools never show a
-value, but a session gets the values of the env vars attached to its project, so a manager can read any saved env var by
-attaching it to a project. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it
-on. Its `machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and
-`machines.list` adds what the hub saw of each machine in the last hour: when its runner connected, how often the
-connection dropped and the last error, which the hub keeps in memory only. `machines.list` and `projects.list` also
-report the temporary-machine limits and how many temporary machines are in use, per project and in total.
+value and take a new one only from a file on the machine, so no key is written in a thread. A session gets the values of
+the env vars attached to its project, so a manager can read any saved env var by attaching it to a project. Threads of
+other projects get neither these tools nor `gh`'s sign-in. Only the app can turn it on. Its `machines.sleep` and
+`machines.wake` call the hub functions behind Sleep now and Wake on the project page, and `machines.list` adds what the
+hub saw of each machine in the last hour: when its runner connected, how often the connection dropped and the last
+error, which the hub keeps in memory only. `machines.list` and `projects.list` also report the temporary-machine limits
+and how many temporary machines are in use, per project and in total.
 
 The boundary is the machine: every agent on a machine runs as the same Unix user, so any process there can read what
 another can, including each session's MCP socket in `~/.corra/mcp/` and the git proxy's address and secret in a
@@ -623,8 +642,8 @@ The runner writes the sign-in to `~/.corra/gh/hosts.yml`, never to the user's ow
 doesn't hold it, deletes that file and writes why to `~/.corra/gh/withheld`. Manager threads' agents and terminals get
 `GH_CONFIG_DIR` pointing there, `gh auth git-credential` as git's credential helper for github.com, so a long session
 always uses the current token, and `~/.corra/gh/bin` first on `PATH`, where a small `gh` prints that reason and fails
-while the machine doesn't hold the sign-in. A manager project's setup installs `gh` with mise unless its tools already
-name it.
+while the machine doesn't hold the sign-in. The hub puts a line in front of a manager project's setup script that
+installs `gh` with mise.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address. The policy is `web/csp.json`, which the hub builds in and Desktop

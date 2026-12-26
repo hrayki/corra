@@ -90,12 +90,12 @@ with `CORRA_HUB` and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
 Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra
-install projects' tools, packages and setup scripts and the shared skills there. Either way it clones the repos of the
-projects that run there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner
-as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass
-`--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code
-process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings ›
-Machines removes a paired machine and revokes its token.
+run projects' setup scripts and install the shared skills there. Either way it clones the repos of the projects that run
+there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner as a user service
+with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass `--local-socket PATH`,
+or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process with nothing
+running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings › Machines removes a
+paired machine and revokes its token.
 
 ## A server split into machines
 
@@ -119,7 +119,13 @@ connected, run `/usr/local/libexec/corra/corra-runner server leave` on it. Delet
 
 ## Projects
 
-A project is a name, where it runs, and what its machine needs: its repos, its rules, tools Corra installs with mise
-(like `node@22`), system packages it installs with apt, and a setup script for the rest, which has to be safe to run
-twice. A repo's own `mise.toml` is installed too. Make one from New project; its page changes it, and an awake machine
-applies a change at once. Its page also takes an icon, a PNG of up to 2 MB, shown wherever the project is.
+A project is a name, where it runs, and what its machine needs: its repos, its rules, its env vars and a setup script.
+Corra clones the repos and installs the tools their own `mise.toml` names. The setup script is bash for the rest, like
+`apt-get install -y ffmpeg` or `mise use -g node@22`; it runs on every new machine and again when it changes, so it has
+to be safe to run twice, and it stops at the first command that fails. Make a project from New project; its page changes
+it, and an awake machine applies a change at once. Its page also takes an icon, a PNG of up to 2 MB, shown wherever the
+project is.
+
+You rarely need to write any of that. Every agent can see its own project's settings, change and run its setup script,
+and save an env var for it from a file, so a key you type into a card once is there for the next thread too. A manager
+can change everything else as well.

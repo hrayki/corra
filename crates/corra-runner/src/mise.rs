@@ -30,10 +30,7 @@ pub fn session_env(project: Option<corra_proto::ProjectId>) -> Vec<(String, Stri
     env
 }
 
-pub fn install_env(
-    env: &[(String, String)],
-    extra: &[(&str, &Path)],
-) -> Result<Vec<(String, String)>> {
+pub fn install_env(env: &[(String, String)], ceiling: &Path) -> Result<Vec<(String, String)>> {
     let none = crate::paths::no_mise_config();
     if !none.is_file() {
         if let Some(dir) = none.parent() {
@@ -41,30 +38,64 @@ pub fn install_env(
         }
         std::fs::write(&none, "")?;
     }
-    let mut out: Vec<(String, String)> = env
-        .iter()
-        .filter(|(k, _)| k != SYSTEM_CONFIG && k != GLOBAL_CONFIG)
-        .cloned()
-        .collect();
+    let mut out = without_configs(env);
     out.push((SYSTEM_CONFIG.into(), none.to_string_lossy().to_string()));
     out.push((GLOBAL_CONFIG.into(), none.to_string_lossy().to_string()));
-    for (k, v) in extra {
-        out.retain(|(name, _)| name != k);
-        out.push((k.to_string(), v.to_string_lossy().to_string()));
-    }
+    out.push((
+        "MISE_CEILING_PATHS".into(),
+        ceiling.to_string_lossy().to_string(),
+    ));
     Ok(out)
 }
 
-pub fn config(tools: &[String]) -> String {
-    let mut out = String::from("[tools]\n");
-    for t in tools {
-        let (name, version) = match t.rfind('@') {
-            Some(i) if i > 0 && !t[..i].ends_with(':') && i + 1 < t.len() => (&t[..i], &t[i + 1..]),
-            Some(_) | None => (t.as_str(), "latest"),
-        };
-        out.push_str(&format!("\"{name}\" = \"{version}\"\n"));
+fn without_configs(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter()
+        .filter(|(k, _)| k != SYSTEM_CONFIG && k != GLOBAL_CONFIG)
+        .cloned()
+        .collect()
+}
+
+pub struct ProjectTools {
+    now: PathBuf,
+    next: PathBuf,
+}
+
+impl ProjectTools {
+    pub fn begin(project: corra_proto::ProjectId) -> Result<Self> {
+        let now = crate::paths::project_tools(project);
+        let next = now.with_file_name("mise.next.toml");
+        if next.exists() {
+            std::fs::remove_file(&next)?;
+        }
+        Ok(Self { now, next })
     }
-    out
+
+    pub fn env(&self, env: &[(String, String)]) -> Vec<(String, String)> {
+        let mut out = without_configs(env);
+        out.push((
+            GLOBAL_CONFIG.into(),
+            self.next.to_string_lossy().to_string(),
+        ));
+        let own = std::env::var_os(GLOBAL_CONFIG).map_or_else(
+            || crate::paths::home().join(".config/mise/config.toml"),
+            PathBuf::from,
+        );
+        if own.is_file() {
+            out.push((SYSTEM_CONFIG.into(), own.to_string_lossy().to_string()));
+        }
+        out
+    }
+
+    pub fn end(self, ok: bool) -> Result<()> {
+        if self.next.is_file() && (ok || !self.now.is_file()) {
+            std::fs::rename(&self.next, &self.now)?;
+        } else if self.next.is_file() {
+            std::fs::remove_file(&self.next)?;
+        } else if ok && self.now.is_file() {
+            std::fs::remove_file(&self.now)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn configs_in(dir: &Path) -> Vec<PathBuf> {
@@ -73,28 +104,4 @@ pub fn configs_in(dir: &Path) -> Vec<PathBuf> {
         .map(|f| dir.join(f))
         .filter(|f| f.is_file())
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tools_become_mise_entries_with_their_versions() {
-        let tools: Vec<String> = [
-            "go@latest",
-            "node",
-            "java@temurin-11",
-            "github:rust-cross/cargo-zigbuild@latest",
-            "npm:@scope/pkg",
-            "npm:@other/pkg@1.2",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        assert_eq!(
-            config(&tools),
-            "[tools]\n\"go\" = \"latest\"\n\"node\" = \"latest\"\n\"java\" = \"temurin-11\"\n\"github:rust-cross/cargo-zigbuild\" = \"latest\"\n\"npm:@scope/pkg\" = \"latest\"\n\"npm:@other/pkg\" = \"1.2\"\n"
-        );
-    }
 }

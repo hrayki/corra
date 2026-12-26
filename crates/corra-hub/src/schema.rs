@@ -190,6 +190,7 @@ const MIGRATIONS: &[Migration] = &[
     servers,
     unsaid,
     threads_from_outside,
+    one_setup_script,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2499,6 +2500,54 @@ fn threads_from_outside(tx: &Transaction) -> Result<()> {
            SELECT t.machine, t.worktree, COALESCE(t.branch, ''), t.cwd, 0, 0
              FROM threads t JOIN machines m ON m.id = t.machine
             WHERE t.settled_at IS NOT NULL AND t.worktree IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+fn one_setup_script(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE projects ADD COLUMN script_by_agent INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    let rows: Vec<(String, String, String, String, String)> = tx
+        .prepare(
+            "SELECT id, provider, tools, packages, script FROM projects WHERE tools != '[]' OR packages != '[]'",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, provider, tools, packages, script) in rows {
+        let list = |raw: &str| serde_json::from_str::<Vec<String>>(raw).unwrap_or_default();
+        let mut lines = String::new();
+        let packages = list(&packages);
+        if !packages.is_empty() {
+            let root = if provider == corra_proto::EXISTING_PROVIDER {
+                "sudo -n "
+            } else {
+                ""
+            };
+            lines.push_str(&format!(
+                "{root}apt-get update -qq\n{root}apt-get install -y -qq --no-install-recommends {}\n",
+                packages.join(" ")
+            ));
+        }
+        let tools = list(&tools);
+        if !tools.is_empty() {
+            lines.push_str(&format!("mise use -g {}\n", tools.join(" ")));
+        }
+        tx.execute(
+            "UPDATE projects SET script = ?2 WHERE id = ?1",
+            params![id, lines + &script],
+        )?;
+        tx.execute(
+            "INSERT INTO changes(kind, id, n) VALUES ('project', ?1, (SELECT COALESCE(MAX(n), 0) + 1 FROM changes))
+             ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+            [&id],
+        )?;
+    }
+    tx.execute_batch(
+        "ALTER TABLE projects DROP COLUMN tools;
+         ALTER TABLE projects DROP COLUMN packages;",
     )?;
     Ok(())
 }

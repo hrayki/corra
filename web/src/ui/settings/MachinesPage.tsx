@@ -236,7 +236,7 @@ function ComputerSettings(props: { m: Machine; onError: (e: string) => void }) {
       )}
       {row(
         "Apply Corra's setup on this computer",
-        "Projects' packages and setup scripts, their tools, and the shared skills. Off, Corra still clones a project's repos with the tools they name themselves, and downloads an agent you start here that's missing.",
+        "Projects' setup scripts and the shared skills. A script an agent changed waits here until you run it. Off, Corra still clones a project's repos with the tools they name themselves, and downloads an agent you start here that's missing.",
         () => props.m.apply_setup,
         (v) => set({ apply_setup: v }),
       )}

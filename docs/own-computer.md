@@ -94,15 +94,16 @@ the logins on the computer.
 
 **Apply Corra's setup on this computer** lets Corra:
 
-- install each project's tools with `mise`, which you must have installed;
-- install its system packages with `apt-get`, which needs root or `sudo` without a password;
-- run its setup script as your user;
+- run each project's setup script as your user;
 - put the hub's shared skills in `~/.corra/agents/`, with links in `~/.agents/skills` and `~/.gemini/skills`.
+
+An agent can change its own project's setup script. Such a change waits on your computer until you've read it and pressed
+**Run it**, in the thread or on the project's page.
 
 While it's off, Corra still clones a project's repos. If you have `mise`, it also trusts each repo's own mise config,
 such as `mise.toml`, and installs the tools it names.
 
-Turning it off removes the shared skills. Tools, packages and anything a setup script did stay.
+Turning it off removes the shared skills. Anything a setup script did stays.
 
 ## Pair again, or with another hub
 

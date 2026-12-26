@@ -260,7 +260,7 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
         .unwrap();
 
     let first_hub = hub.clone();
-    let first = tokio::spawn(async move { first_hub.rerun_setup(p.id).await });
+    let first = tokio::spawn(async move { first_hub.rerun_setup(p.id, None).await });
     let _first_id = next_prepare(&mut rx).await;
 
     hub.detach_runner(m.id);
@@ -278,7 +278,7 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
         .await
         .unwrap();
     let second_hub = hub.clone();
-    let second = tokio::spawn(async move { second_hub.rerun_setup(p.id).await });
+    let second = tokio::spawn(async move { second_hub.rerun_setup(p.id, None).await });
     let second_id = next_prepare(&mut rx2).await;
     hub.resolve_pending(
         m.id,

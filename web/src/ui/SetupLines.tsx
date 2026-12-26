@@ -5,19 +5,17 @@ import { AddLabel, Pick, addRowClass } from './controls'
 import { Fold, Setting } from './kit'
 import { Menu } from './menus'
 import { MAIN_POLICY, formPill } from './ProjectForm'
-import { NamesInput, SETUP_HINTS, TextBox, hasUnsaved } from './SetupFields'
+import { SETUP_HINTS, TextBox, hasUnsaved } from './SetupFields'
 
-export type Setup = { rules: string; env: string[]; tools: string[]; packages: string[]; script: string }
+export type Setup = { rules: string; env: string[]; script: string }
 
 type Part = keyof Setup
 
-const PARTS: Part[] = ['rules', 'env', 'tools', 'packages', 'script']
+const PARTS: Part[] = ['rules', 'env', 'script']
 
 const NAMES: Record<Part, string> = {
   rules: 'Rules',
   env: 'Env vars',
-  tools: 'Tools',
-  packages: 'Packages',
   script: 'Setup script',
 }
 
@@ -29,9 +27,7 @@ const HINTS: Record<Part, string> = {
 const ADDS: Record<Part, string> = {
   rules: 'What every agent here reads first.',
   env: 'Keys and values you saved in Accounts.',
-  tools: 'Installed with mise, like node@22.',
-  packages: 'Installed with apt, like ffmpeg.',
-  script: "For what tools and packages can't do.",
+  script: 'What a new machine needs, like ffmpeg or Node 22.',
 }
 
 type Saving = { scope: string; busy: boolean; save: (change: Partial<Setup>) => Promise<boolean> }
@@ -109,8 +105,6 @@ function summary(part: Part, setup: Setup): JSX.Element {
       return envSecrets()
         ? setup.env.map((k) => savedEnv(k)?.label ?? 'A removed one').join(', ')
         : `${setup.env.length} ${setup.env.length === 1 ? 'variable' : 'variables'}`
-    default:
-      return mono(setup[part].join(' '))
   }
 }
 
@@ -131,25 +125,7 @@ function Field(props: Lines & { part: Part }) {
     case 'rules':
       return <TextBox {...text('rules')} placeholder="# How to work on this project" />
     case 'script':
-      return <TextBox {...text('script')} code placeholder="pnpm install" />
-    case 'tools':
-      return (
-        <NamesInput
-          label="Tools"
-          names={props.setup.tools}
-          placeholder="node@22 go@latest"
-          onChange={(tools) => props.onChange({ tools })}
-        />
-      )
-    case 'packages':
-      return (
-        <NamesInput
-          label="System packages"
-          names={props.setup.packages}
-          placeholder="ffmpeg sqlite3"
-          onChange={(packages) => props.onChange({ packages })}
-        />
-      )
+      return <TextBox {...text('script')} code placeholder={'apt-get install -y ffmpeg\nmise use -g node@22'} />
     case 'env':
       return <EnvField env={props.setup.env} onChange={(env) => props.onChange({ env })} />
   }

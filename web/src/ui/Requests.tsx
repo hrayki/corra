@@ -521,7 +521,7 @@ function SecretForm(props: {
         onInput={(e) => setValue(e.currentTarget.value)}
       />
       <p class="mt-2 text-[12.5px] text-faint">
-        It goes to a file on the thread's machine that only the agent reads, for a day. It isn't kept in the conversation.
+        It goes to a file on the thread's machine for a day, and stays out of the conversation. The agent can save it for this project.
       </p>
       <div class="mt-3 flex gap-2">
         <Btn kind="primary" type="submit" disabled={!value() || busy() || props.disabled}>

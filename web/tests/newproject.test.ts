@@ -97,7 +97,7 @@ test('switching provider or kind refits the new project size to a whole shape it
   }
 })
 
-test('rules, tools and env vars added to a new project are created with it', async () => {
+test('rules, a setup script and env vars added to a new project are created with it', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   const page = await context.newPage()
   try {
@@ -111,9 +111,7 @@ test('rules, tools and env vars added to a new project are created with it', asy
     await (await add('Rules')).getByRole('textbox').fill('# Keep it small')
     await page.getByRole('button', { name: 'Rules', exact: true }).click()
     await page.getByText('Keep it small', { exact: true }).waitFor()
-    const tools = (await add('Tools')).getByRole('textbox')
-    await tools.fill('node@22')
-    await tools.press('Enter')
+    await (await add('Setup script')).getByRole('textbox').fill('make')
     await add('Env vars')
     await choose(page, 'Attach an env var', 'Radar RADAR_TOKEN')
     await choose(page, 'Main and tags', 'On its own It pushes to the default branch and tags, and merges, on its own.')
@@ -121,7 +119,7 @@ test('rules, tools and env vars added to a new project are created with it', asy
     await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
     const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
     assert.equal(made?.rules, '# Keep it small')
-    assert.deepEqual(made?.tools, ['node@22'])
+    assert.equal(made?.script, 'make')
     assert.deepEqual(made?.env, ['e1'])
     assert.equal(made?.allow_main, true)
   } finally {

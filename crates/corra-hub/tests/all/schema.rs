@@ -1397,15 +1397,7 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
     assert_eq!(named.as_deref(), Some("corra"));
     let hub = migrate(dir.path()).await;
     let p = hub.db().project_by_name("fixture").await.unwrap().unwrap();
-    assert_eq!(
-        (
-            p.rules.as_str(),
-            p.tools.len(),
-            p.packages.len(),
-            p.script.as_str()
-        ),
-        ("", 0, 0, "")
-    );
+    assert_eq!((p.rules.as_str(), p.script.as_str()), ("", ""));
     assert_eq!(p.env, ["FOO"]);
     assert!(hub.project_setups(p.id).await.first().is_some_and(|l| l.ok));
     let c = rusqlite::Connection::open(&path).unwrap();
@@ -2013,5 +2005,34 @@ async fn threads_that_never_asked_in_the_cloud_still_dont_after_bypass_was_split
     assert!(
         seen.contains(&("claude", true)) && seen.contains(&("claude", false)),
         "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
+    let dir = fixture_of("corra-v77.db");
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE projects SET packages = '[\"ripgrep\"]', script = '', provider = 'existing' WHERE name = 'fixture-disk';",
+        )
+        .unwrap();
+    let hub = migrate(dir.path()).await;
+    let script = async |name: &str| {
+        let p = hub.db().project_by_name(name).await.unwrap().unwrap();
+        assert_eq!(p.script_by, ScriptBy::User);
+        p.script
+    };
+    assert_eq!(
+        script("fixture").await,
+        "apt-get update -qq\n\
+         apt-get install -y -qq --no-install-recommends ffmpeg\n\
+         mise use -g node@22 go@latest\n\
+         cargo fetch\n"
+    );
+    assert_eq!(
+        script("fixture-disk").await,
+        "sudo -n apt-get update -qq\n\
+         sudo -n apt-get install -y -qq --no-install-recommends ripgrep\n"
     );
 }

@@ -101,6 +101,9 @@ GitHub Actions may run it with the repo's secrets or let it write to main.
 - **Cloud machine:** everything on it, the internet, and every thread in every project. Without asking you, it can also
   start agents in other projects, except managers, and copy files from their cloud machines. Projects don't isolate
   agents from each other.
+- **Its own project:** it can change the setup script, and save, change or delete env vars that no other project uses, so
+  a hijacked agent can leave something behind for the project's next threads and machines. A changed script waits for you
+  on your own computers.
 - **What you allow it for a while:** an agent can ask for an env var, a repo or a paired computer. The card is about
   what no project the agent can reach has. It isn't a wall between projects: without a card, an agent can still start a
   thread in another ordinary project, which has that project's keys. Any agent on the same machine can read an env var

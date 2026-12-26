@@ -174,6 +174,7 @@ export function ProjectPage(props: { id: string }) {
                       <SetupRun
                         log={setupLog()}
                         stage={stage()}
+                        held={project().script_by === 'agent' && !makes()}
                         busy={busy()}
                         onRun={() => run(() => call({ op: 'rerun_setup', project: props.id }))}
                       />
@@ -507,13 +508,14 @@ function Repos(props: { p: Project; busy: boolean; run: Run }) {
   )
 }
 
-function SetupRun(props: { log?: SetupLog; stage?: string; busy: boolean; onRun: () => Promise<boolean> }) {
+function SetupRun(props: { log?: SetupLog; stage?: string; held: boolean; busy: boolean; onRun: () => Promise<boolean> }) {
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
     if (props.log?.ok === false) setOpen(true)
   })
   const standing = () => {
     const log = props.log
+    if (props.held) return <Dot tone="warn" text="An agent changed the script" />
     if (!log) return <Dot tone="off" text="Not run yet" />
     return <Dot tone={log.ok ? 'ok' : 'bad'} text={`${log.ok ? 'Worked' : 'Failed'} ${agoText(log.at)}`} />
   }
@@ -523,7 +525,7 @@ function SetupRun(props: { log?: SetupLog; stage?: string; busy: boolean; onRun:
       detail={standing()}
       action={
         <Btn small kind="ghost" class="max-md:h-10" disabled={props.busy || !!props.stage} onClick={() => void props.onRun()}>
-          {props.log ? 'Run again' : 'Run it'}
+          {props.log && !props.held ? 'Run again' : 'Run it'}
         </Btn>
       }
       open={open()}
@@ -531,9 +533,11 @@ function SetupRun(props: { log?: SetupLog; stage?: string; busy: boolean; onRun:
     >
       <div class="px-4 py-3">
         <p class="text-[12.5px] text-mute">
-          Installs the tools and packages, then runs the setup script. A change applies at once on an awake machine, or at its next wake.
+          {props.held
+            ? 'This is your own computer, so the new script waits for you. Read it above, then run it.'
+            : 'Clones the repos, installs the tools they name and runs the setup script. A change applies at once on an awake machine, or at its next wake.'}
         </p>
-        <Show when={props.log}>
+        <Show when={!props.held && props.log}>
           {(log) => (
             <pre class="mt-2.5 max-h-64 overflow-auto rounded-lg border border-line bg-raised px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-mute">
               {log().log.trim() || 'No output recorded.'}

@@ -88,7 +88,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let all = vec![
         tool(
             "projects.list",
-            "List projects with where they run, their repos and access. With project, one project's settings in full: rules, tools, packages, script, env vars and temporary machines.",
+            "List projects with where they run, their repos and access. With project, one project's settings in full: rules, setup script, env vars and temporary machines.",
             json!({ "project": { "type": "string", "description": "Only this project, with all its settings." } }),
             &[],
         ),
@@ -104,9 +104,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
                 "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name." },
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
-                "tools": { "type": "array", "items": { "type": "string" }, "description": "mise names, like node@22 or npm:prettier. A repo's own mise.toml is installed anyway." },
-                "packages": { "type": "array", "items": { "type": "string" }, "description": "apt packages, like ffmpeg." },
-                "script": { "type": "string", "description": "Bash for what tools and packages can't do, run in the project folder after them and again when it changes." },
+                "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, or mise use -g node@22. A repo's own mise.toml is installed anyway." },
                 "env": { "type": "array", "items": env_ref },
                 "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." },
                 "icon": { "type": "string", "description": "Path to an image file on the caller's machine (PNG, JPEG, WebP, or GIF, up to 2 MB, resized to 128×128 PNG), or empty string to remove the icon." }
@@ -205,7 +203,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "env": env_ref,
                 "label": { "type": "string", "description": "Its name in Settings, like Railway — corra." },
                 "var": { "type": "string", "description": "Like RAILWAY_TOKEN." },
-                "value": { "type": "string", "description": "Required for a new one." }
+                "file": { "type": "string", "description": "A file on this machine that holds the value, like the one secret.request returns; required for a new one. Never write the value in the chat." }
             }),
             &["label", "var"],
         ),
@@ -571,7 +569,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             Ok(json!({ "destroyed": m.name }))
         }
         "env.list" => list_env(hub).await,
-        "env.set" => set_env(hub, &input).await,
+        "env.set" => set_env(hub, caller, &input).await,
         "env.attach" => attach_env(hub, &input).await,
         "env.remove" => {
             let e = find_env(hub, &text(&input, "env")?).await?;
@@ -623,7 +621,7 @@ async fn create_project(hub: &HubRef, caller: &Thread, input: &Value) -> Result<
 async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
     let p = find_project(hub, &text(input, "project")?).await?;
     let log = if input["run"].as_bool().unwrap_or(false) {
-        Some(hub.rerun_setup(p.id).await?)
+        Some(hub.rerun_setup(p.id, None).await?)
     } else {
         hub.project_setups(p.id).await.into_iter().next()
     };
@@ -714,8 +712,6 @@ async fn list_projects(hub: &HubRef, input: &Value) -> Result<Value> {
                 "size": p.size,
                 "disk_gb": p.disk_gb,
                 "rules": p.rules,
-                "tools": p.tools,
-                "packages": p.packages,
                 "script": p.script,
                 "env": env_of(hub, &p).await,
                 "temporary_machines": {
@@ -829,9 +825,13 @@ async fn list_env(hub: &HubRef) -> Result<Value> {
     ))
 }
 
-async fn set_env(hub: &HubRef, input: &Value) -> Result<Value> {
+async fn set_env(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
     let key = match input["env"].as_str() {
         Some(name) => Some(find_env(hub, name).await?.key),
+        None => None,
+    };
+    let value = match input["file"].as_str() {
+        Some(file) => Some(crate::own::value_in_file(hub, caller, file).await?),
         None => None,
     };
     let e = hub
@@ -839,7 +839,7 @@ async fn set_env(hub: &HubRef, input: &Value) -> Result<Value> {
             key.as_deref(),
             &text(input, "label")?,
             &text(input, "var")?,
-            input["value"].as_str(),
+            value.as_deref(),
         )
         .await?;
     Ok(json!({ "saved": e.label, "var": e.var }))
@@ -979,8 +979,6 @@ async fn update_project_with_icon(
                 size: opt("size"),
                 disk_gb,
                 rules: opt("rules"),
-                tools: list("tools"),
-                packages: list("packages"),
                 script: opt("script"),
                 env: list("env"),
                 env_by_name: true,
@@ -1004,8 +1002,6 @@ async fn update_project_with_icon(
         "disk_gb": p.disk_gb,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
         "rules": p.rules,
-        "tools": p.tools,
-        "packages": p.packages,
         "script": p.script,
         "env": env,
         "allow_main": p.allow_main,

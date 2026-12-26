@@ -60,7 +60,7 @@ export function NewProject() {
   const [where, setWhere] = createSignal<string>('')
   const [allowMain, setAllowMain] = createSignal(false)
   const [name, setName] = createSignal<string | null>(null)
-  const [setup, setSetup] = createSignal<Setup>({ rules: '', env: [], tools: [], packages: [], script: '' })
+  const [setup, setSetup] = createSignal<Setup>({ rules: '', env: [], script: '' })
   const { run, busy, error } = useAction()
 
   const machineFor = (key?: string) => (key?.startsWith('machine:') ? state.machines[key.slice(8)] : undefined)

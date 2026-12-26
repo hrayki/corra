@@ -27,7 +27,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 9;
+pub const RUNNER_API: u32 = 10;
 
 pub const WORK_API: u32 = 5;
 
@@ -795,6 +795,22 @@ pub struct AgentPick {
     pub settings: AgentSettings,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptBy {
+    #[default]
+    User,
+    Agent,
+}
+
+impl ScriptBy {
+    pub fn is_user(&self) -> bool {
+        *self == ScriptBy::User
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -827,9 +843,10 @@ pub struct Project {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub path: Option<String>,
     pub rules: String,
-    pub tools: Vec<String>,
-    pub packages: Vec<String>,
     pub script: String,
+    #[serde(default, skip_serializing_if = "ScriptBy::is_user")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
+    pub script_by: ScriptBy,
     pub env: Vec<String>,
     pub allow_main: bool,
     pub trusted: bool,
@@ -1596,8 +1613,6 @@ mod tests {
             "size": "",
             "settings": {},
             "rules": "",
-            "tools": [],
-            "packages": [],
             "script": "",
             "env": [],
             "allow_main": false,

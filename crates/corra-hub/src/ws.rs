@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -51,13 +52,15 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let (tx, mut rx) = mpsc::unbounded_channel::<HubMsg>();
     let conn_id = hub.next_id();
 
+    let api = Arc::new(AtomicU32::new(RUNNER_API));
+    let speaks = api.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
         loop {
             tokio::select! {
                 msg = rx.recv() => {
                     let Some(msg) = msg else { break };
-                    let text = match serde_json::to_string(&msg) { Ok(t) => t, Err(_) => continue };
+                    let text = match msg.to_wire(speaks.load(Ordering::Relaxed)) { Ok(t) => t, Err(_) => continue };
                     if sink.send(Message::Text(text.into())).await.is_err() { break }
                 }
                 _ = ping.tick() => {
@@ -86,6 +89,9 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         return Err(anyhow!("expected hello"));
     };
     let hello: RunnerMsg = serde_json::from_str(&text)?;
+    if let RunnerMsg::Hello { info, .. } = &hello {
+        api.store(info.api(), Ordering::Relaxed);
+    }
     if let Err(e) = hub.runner_hello(machine, conn_id, &tx, hello).await {
         writer.abort();
         return Err(e);

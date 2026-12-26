@@ -173,8 +173,6 @@ export class World {
         provider: "daytona",
         size: "2x4",
         rules: "",
-        tools: [],
-        packages: [],
         script: SETUP,
         env: [],
       });

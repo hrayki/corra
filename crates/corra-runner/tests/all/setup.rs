@@ -10,7 +10,7 @@ use crate::EnvGuard;
 
 fn fake_mise(bin: &Path, log: &Path) {
     let script = format!(
-        "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"$*\" \"${{MISE_GLOBAL_CONFIG_FILE:-}}\" \"${{MISE_SYSTEM_CONFIG_FILE:-}}\" \"${{MISE_CEILING_PATHS:-}}\" >> {}\n",
+        "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"$*\" \"${{MISE_GLOBAL_CONFIG_FILE:-}}\" \"${{MISE_SYSTEM_CONFIG_FILE:-}}\" \"${{MISE_CEILING_PATHS:-}}\" >> {}\nif [ \"$1\" = use ]; then echo \"$3\" >> \"$MISE_GLOBAL_CONFIG_FILE\"; fi\n",
         log.display()
     );
     let mise = bin.join("mise");
@@ -27,7 +27,7 @@ fn hub() -> HubAuth<'static> {
     }
 }
 
-fn app(project: ProjectId, tools: &[&str]) -> MachineSetup {
+fn app(project: ProjectId, script: &str) -> MachineSetup {
     MachineSetup {
         project,
         name: "app".into(),
@@ -36,9 +36,8 @@ fn app(project: ProjectId, tools: &[&str]) -> MachineSetup {
             name: "web".into(),
             github: None,
         }],
-        tools: tools.iter().map(|t| t.to_string()).collect(),
-        packages: vec![],
-        script: String::new(),
+        script: script.into(),
+        script_held: false,
         env: vec![],
         skills: None,
     }
@@ -52,6 +51,8 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     let log = bin.path().join("calls");
     fake_mise(bin.path(), &log);
     env.set("HOME", home.path());
+    env.unset("MISE_GLOBAL_CONFIG_FILE");
+    env.unset("MISE_SYSTEM_CONFIG_FILE");
     env.set("MISE_DATA_DIR", home.path().join("mise-data"));
     env.set(
         "PATH",
@@ -66,28 +67,25 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     std::fs::write(web.join("mise.toml"), "[tools]\nyq = \"4\"\n").unwrap();
     std::fs::write(web.join(".tool-versions"), "shellcheck 0.10.0\n").unwrap();
     std::fs::write(web.join("vendor/mise.toml"), "[env]\nX = \"1\"\n").unwrap();
+    let own = home.path().join(".config/mise/config.toml");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "mine\n").unwrap();
     let project = new_id();
-
-    let out = prepare(&app(project, &["node@22", "npm:prettier"]), hub(), false)
-        .await
-        .unwrap();
-    assert_eq!(out["ok"], true, "{}", out["log"]);
     let tools = corra_runner::paths::project_tools(project);
     assert!(tools.starts_with(home.path()));
-    assert_eq!(
-        std::fs::read_to_string(&tools).unwrap(),
-        "[tools]\n\"node\" = \"22\"\n\"npm:prettier\" = \"latest\"\n"
-    );
-    assert!(
-        !home.path().join(".config").exists(),
-        "corra wrote into the user's own config"
-    );
+    let has = || std::fs::read_to_string(&tools).unwrap_or_default();
+
+    let two = app(project, "mise use -g node@22\nmise use -g uv\n");
+    let out = prepare(&two, hub(), false).await.unwrap();
+    assert_eq!(out["ok"], true, "{}", out["log"]);
+    assert_eq!(has(), "node@22\nuv\n");
     let none = corra_runner::paths::no_mise_config();
-    let (tools_s, none_s, web_s) = (
-        tools.display().to_string(),
+    let (none_s, web_s, own_s) = (
         none.display().to_string(),
         web.display().to_string(),
+        own.display().to_string(),
     );
+    let next = tools.with_file_name("mise.next.toml").display().to_string();
     let parent = home.path().join("projects/app").display().to_string();
     let calls: Vec<String> = std::fs::read_to_string(&log)
         .unwrap()
@@ -97,16 +95,20 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     assert_eq!(
         calls,
         [
-            format!("/|install|{tools_s}|{none_s}|"),
-            format!("{web_s}|trust {web_s}/mise.toml||{tools_s}|"),
-            format!("{web_s}|trust {web_s}/.tool-versions||{tools_s}|"),
-            format!("{web_s}|install|{none_s}|{tools_s}|{parent}"),
+            format!("{web_s}|trust {web_s}/mise.toml|||"),
+            format!("{web_s}|trust {web_s}/.tool-versions|||"),
+            format!("{web_s}|install|{none_s}|{none_s}|{parent}"),
+            format!("{parent}|use -g node@22|{next}|{own_s}|"),
+            format!("{parent}|use -g uv|{next}|{own_s}|"),
         ],
-        "the project's tools install alone, and a repo's configs are trusted by name, not with --all"
+        "a repo's configs are trusted by name, not with --all, and the script's own tools go to the project's file"
     );
 
     let session = session_env(Some(project));
-    assert!(session.contains(&("MISE_SYSTEM_CONFIG_FILE".into(), tools_s.clone())));
+    assert!(session.contains(&(
+        "MISE_SYSTEM_CONFIG_FILE".into(),
+        tools.display().to_string()
+    )));
     let path = &session.iter().find(|(k, _)| k == "PATH").unwrap().1;
     assert!(
         path.starts_with(&home.path().join("mise-data/shims").display().to_string()),
@@ -115,7 +117,27 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     assert!(session_env(Some(new_id())).is_empty());
     assert!(session_env(None).is_empty());
 
-    prepare(&app(project, &[]), hub(), false).await.unwrap();
+    let broken = app(project, "mise use -g go\nfalse\ntrue\n");
+    let out = prepare(&broken, hub(), false).await.unwrap();
+    assert_eq!(out["ok"], false);
+    assert_eq!(
+        has(),
+        "node@22\nuv\n",
+        "a script that failed took the tools"
+    );
+
+    let mut held = app(project, "");
+    held.script_held = true;
+    let out = prepare(&held, hub(), true).await.unwrap();
+    assert_eq!(out["ok"], false);
+    assert_eq!(has(), "node@22\nuv\n");
+
+    prepare(&app(project, "mise use -g go\n"), hub(), false)
+        .await
+        .unwrap();
+    assert_eq!(has(), "go\n");
+    prepare(&app(project, ""), hub(), false).await.unwrap();
     assert!(!tools.exists());
     assert!(session_env(Some(project)).is_empty());
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "mine\n");
 }

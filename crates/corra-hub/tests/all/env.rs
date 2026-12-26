@@ -163,12 +163,17 @@ async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value()
     };
 
     for (label, value) in [("Railway — corra", "one"), ("Railway — atlas", "two")] {
-        tool(
+        let written = tool(
             "env.set",
             serde_json::json!({ "label": label, "var": "RAILWAY_TOKEN", "value": value }),
-        )
-        .await
-        .unwrap();
+        );
+        assert!(
+            written.await.is_err(),
+            "a value written in a thread was saved"
+        );
+        hub.save_env(None, label, "RAILWAY_TOKEN", Some(value))
+            .await
+            .unwrap();
     }
     tool(
         "env.attach",

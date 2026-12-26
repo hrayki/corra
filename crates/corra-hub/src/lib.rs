@@ -24,6 +24,7 @@ pub mod machine_usage;
 pub mod manage;
 pub mod model_prices;
 pub mod notify;
+pub mod own;
 pub mod phone;
 pub mod pricing;
 pub mod providers;

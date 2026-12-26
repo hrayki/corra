@@ -93,8 +93,6 @@ const project = (id: string, name: string, provider: string): Project => ({
   size: '4x8',
   settings: {},
   rules: '',
-  tools: [],
-  packages: [],
   script: '',
   env: [],
   allow_main: false,

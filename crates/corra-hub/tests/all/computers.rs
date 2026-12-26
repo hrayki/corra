@@ -334,8 +334,6 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
     hub.change_project(
         project,
         ProjectChange {
-            tools: Some(vec!["node@22".into()]),
-            packages: Some(vec!["ripgrep".into()]),
             script: Some("echo hi\n".into()),
             ..Default::default()
         },
@@ -346,13 +344,8 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
     start(&hub, project, None).await;
     let (setup, spec) = setup_then_prompt(&hub, machine, &mut rx).await;
     assert_eq!(
-        (
-            setup.tools.len(),
-            setup.packages.len(),
-            setup.script.as_str(),
-            setup.skills.is_some()
-        ),
-        (0, 0, "", false),
+        (setup.script.as_str(), setup.skills.is_some()),
+        ("", false),
         "with the switch off, only the repos reach the computer"
     );
     let shared = spec
@@ -370,12 +363,8 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
     start(&hub, project, None).await;
     let (setup, _) = setup_then_prompt(&hub, machine, &mut rx).await;
     assert_eq!(
-        (setup.tools, setup.packages, setup.script.as_str()),
-        (
-            vec!["node@22".to_string()],
-            vec!["ripgrep".to_string()],
-            "echo hi\n"
-        )
+        (setup.script.as_str(), setup.script_held),
+        ("echo hi\n", false)
     );
     assert_eq!(
         setup.skills.map(|s| s.len()),

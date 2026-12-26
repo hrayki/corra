@@ -41,8 +41,6 @@ const project = (p: Partial<Project> & Pick<Project, 'id' | 'name' | 'provider'>
   size: '4x8',
   settings: {},
   rules: '',
-  tools: [],
-  packages: [],
   script: '',
   env: [],
   allow_main: false,

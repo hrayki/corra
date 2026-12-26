@@ -91,9 +91,8 @@ impl Hub {
                 .map(|p| p.trim().trim_end_matches('/').to_string())
                 .filter(|p| !p.is_empty()),
             rules: n.rules,
-            tools: names(n.tools, "tool", tool_name)?,
-            packages: names(n.packages, "package", package_name)?,
             script: n.script,
+            script_by: ScriptBy::User,
             env,
             allow_main: n.allow_main,
             trusted: n.trusted,
@@ -110,11 +109,6 @@ impl Hub {
         project: ProjectId,
         c: super::ProjectChange,
     ) -> Result<Project> {
-        let tools = c.tools.map(|t| names(t, "tool", tool_name)).transpose()?;
-        let packages = c
-            .packages
-            .map(|k| names(k, "package", package_name))
-            .transpose()?;
         let env = match c.env {
             Some(e) => Some(self.resolve_env(&e, c.env_by_name).await?),
             None => None,
@@ -122,6 +116,7 @@ impl Hub {
         if let Some(manager) = c.trusted {
             self.keep_apart_as(project, manager).await?;
         }
+        let by_agent_on = c.by_agent_on;
         let hub = self.clone();
         let (p, before) = self
             .db
@@ -133,13 +128,12 @@ impl Hub {
                 if let Some(r) = c.rules {
                     p.rules = r;
                 }
-                if let Some(t) = tools {
-                    p.tools = t;
-                }
-                if let Some(k) = packages {
-                    p.packages = k;
-                }
                 if let Some(s) = c.script {
+                    if c.by_agent_on.is_none() {
+                        p.script_by = ScriptBy::User;
+                    } else if p.script != s {
+                        p.script_by = ScriptBy::Agent;
+                    }
                     p.script = s;
                 }
                 if let Some(e) = env {
@@ -166,7 +160,7 @@ impl Hub {
         crate::lifecycle::retire_replaced(self, p.id).await;
         self.publish_project(p.id).await;
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
-            self.reapply_setup(p.id).await;
+            self.reapply_setup(p.id, by_agent_on).await;
         }
         if p.trusted != before.trusted {
             self.github_recheck().await;
@@ -240,7 +234,7 @@ impl Hub {
         }
     }
 
-    pub async fn reapply_setup(self: &Arc<Self>, project: ProjectId) {
+    pub async fn reapply_setup(self: &Arc<Self>, project: ProjectId, but: Option<MachineId>) {
         let Ok(Some(p)) = self.db.project(project).await else {
             return;
         };
@@ -250,7 +244,7 @@ impl Hub {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|m| self.runner_connected(m.id))
+            .filter(|m| self.runner_connected(m.id) && Some(m.id) != but)
             .filter(|m| m.project == Some(project) || p.default_machine == Some(m.id))
             .map(|m| m.id)
             .collect();
@@ -641,13 +635,37 @@ impl Hub {
         }
     }
 
-    pub async fn rerun_setup(self: &Arc<Self>, project: ProjectId) -> Result<SetupLog> {
-        let p = self
+    pub async fn rerun_setup(
+        self: &Arc<Self>,
+        project: ProjectId,
+        machine: Option<MachineId>,
+    ) -> Result<SetupLog> {
+        let mut p = self
             .db
             .project(project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let m = self.providers.start_for_project(self, &p).await?;
+        let m = match machine {
+            Some(m) => m,
+            None => self.providers.start_for_project(self, &p).await?,
+        };
+        if p.script_by == ScriptBy::Agent && self.is_paired(m).await? {
+            let read = p.script.clone();
+            if let Some((now, ())) = self
+                .db
+                .change_project(project, move |p| {
+                    if p.script != read {
+                        bail!("the setup script changed just now; read it again first");
+                    }
+                    p.script_by = ScriptBy::User;
+                    Ok(Some(()))
+                })
+                .await?
+            {
+                p = now;
+                self.publish_project(p.id).await;
+            }
+        }
         self.used_beyond_compacting(m);
         self.touch_machine(m);
         let log = self.prepare_setup_with(&p, m, true).await?;
@@ -759,6 +777,14 @@ impl Hub {
         Ok(Some(format!("{} is {what}", m.name)))
     }
 
+    async fn is_paired(&self, machine: MachineId) -> Result<bool> {
+        Ok(self
+            .db
+            .machine(machine)
+            .await?
+            .is_some_and(|m| self.paired(&m)))
+    }
+
     pub fn paired(&self, m: &Machine) -> bool {
         self.providers
             .get(&m.provider)
@@ -841,9 +867,8 @@ impl Hub {
             name: p.name.clone(),
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
-            tools: tools_of(p),
-            packages: p.packages.clone(),
-            script: p.script.clone(),
+            script: script_of(p),
+            script_held: false,
             env: hub.project_env(p).await,
             skills: None,
         }
@@ -853,13 +878,12 @@ impl Hub {
         let setup = self.machine_setup(p);
         if !self.machine_prefs(machine).await.apply_setup {
             return Ok(MachineSetup {
-                tools: vec![],
-                packages: vec![],
                 script: String::new(),
                 skills: None,
                 ..setup.await
             });
         }
+        let held = p.script_by == ScriptBy::Agent && self.is_paired(machine).await?;
         let mut skills: Vec<Skill> = vec![];
         for f in self.db.skill_files().await? {
             let file = SkillFileRef {
@@ -876,10 +900,13 @@ impl Hub {
                 }),
             }
         }
-        Ok(MachineSetup {
-            skills: Some(skills),
-            ..setup.await
-        })
+        let mut setup = setup.await;
+        setup.skills = Some(skills);
+        if held {
+            setup.script = String::new();
+            setup.script_held = true;
+        }
+        Ok(setup)
     }
 
     pub async fn prepare_setup(&self, p: &Project, machine: MachineId) -> Result<()> {
@@ -1020,98 +1047,10 @@ fn skill_files(files: Vec<SkillFile>) -> Result<Vec<NewSkillFile>> {
     Ok(out)
 }
 
-fn names(list: Vec<String>, what: &str, valid: fn(&str) -> bool) -> Result<Vec<String>> {
-    let mut out: Vec<String> = vec![];
-    for name in list.iter().flat_map(|n| n.split_whitespace()) {
-        if !valid(name) {
-            bail!("{name} isn't a {what} name");
-        }
-        if !out.iter().any(|n| n == name) {
-            out.push(name.to_string());
-        }
-    }
-    Ok(out)
-}
-
-const GH: &str = "gh";
-
-fn tools_of(p: &Project) -> Vec<String> {
-    let mut tools = p.tools.clone();
-    let named = |t: &String| t.split('@').next() == Some(GH);
-    if p.trusted && !tools.iter().any(named) {
-        tools.push(format!("{GH}@latest"));
-    }
-    tools
-}
-
-fn tool_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@:/._+~-".contains(c))
-}
-
-fn package_name(name: &str) -> bool {
-    let (head, version) = match name.split_once('=') {
-        Some((head, version)) => (head, Some(version)),
-        None => (name, None),
-    };
-    let (package, arch) = match head.split_once(':') {
-        Some((package, arch)) => (package, Some(arch)),
-        None => (head, None),
-    };
-    let package_ok = package.len() >= 2
-        && package.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && package
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
-    let arch_ok = arch.is_none_or(|a| {
-        !a.is_empty()
-            && a.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    });
-    let version_ok = version.is_none_or(|v| {
-        v.starts_with(|c: char| c.is_ascii_digit())
-            && v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".+~:-".contains(c))
-    });
-    package_ok && arch_ok && version_ok
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_debian_package_names_pass_as_packages() {
-        for good in [
-            "ffmpeg",
-            "poppler-utils",
-            "libssl3t64",
-            "g++",
-            "python3.12-venv",
-            "libc6:arm64",
-            "nodejs=22.11.0-1nodesource1",
-            "ca-certificates:all=20240203",
-            "tzdata=1:2024a-0",
-        ] {
-            assert!(package_name(good), "{good}");
-        }
-        for bad in [
-            "-o",
-            "--allow-unauthenticated",
-            "-oAPT::Get::AllowUnauthenticated=true",
-            "x",
-            "Firefox",
-            "ffmpeg\"",
-            "ffmpeg=",
-            "ffmpeg:",
-            "ffmpeg=latest",
-            "./local.deb",
-            "/tmp/evil.deb",
-        ] {
-            assert!(!package_name(bad), "{bad}");
-        }
-        assert!(!tool_name("-v") && !tool_name("node;rm") && tool_name("npm:@scope/pkg@1.2"));
+fn script_of(p: &Project) -> String {
+    if p.trusted {
+        format!("mise use -g gh@latest\n{}", p.script)
+    } else {
+        p.script.clone()
     }
 }

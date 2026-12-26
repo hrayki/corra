@@ -91,8 +91,6 @@ async fn fixture_project(hub: &HubRef) -> Project {
             kind: Some("vm".into()),
             size: Some("4x8".into()),
             rules: "Run the checks before pushing.".into(),
-            tools: vec!["node@22".into(), "go@latest".into()],
-            packages: vec!["ffmpeg".into()],
             script: "cargo fetch\n".into(),
             env: vec!["FOO".into()],
             permission_mode: Some("acceptEdits".into()),

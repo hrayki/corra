@@ -83,10 +83,6 @@ pub enum AppCall {
         #[serde(default)]
         rules: String,
         #[serde(default)]
-        tools: Vec<String>,
-        #[serde(default)]
-        packages: Vec<String>,
-        #[serde(default)]
         script: String,
         #[serde(default)]
         env: Vec<String>,
@@ -126,6 +122,9 @@ pub enum AppCall {
     },
     RerunSetup {
         project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        machine: Option<MachineId>,
     },
     DismissSetupFailure {
         project: ProjectId,
@@ -453,12 +452,6 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         rules: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        tools: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        packages: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         script: Option<String>,

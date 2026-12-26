@@ -25,6 +25,13 @@ impl EnvGuard {
         }
         unsafe { std::env::set_var(key, val) };
     }
+
+    pub(crate) fn unset(&mut self, key: &str) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+        unsafe { std::env::remove_var(key) };
+    }
 }
 
 impl Drop for EnvGuard {

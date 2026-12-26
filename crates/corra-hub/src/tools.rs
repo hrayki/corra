@@ -192,7 +192,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "secret.request",
-            "Ask the user for a secret, like an API key or password, instead of asking in the chat. They type it into a card; it lands in a file on this machine, deleted after a day, and never in the conversation. Returns the file's path: use it without printing it, like --token \"$(cat PATH)\".",
+            "Ask the user for a secret, like an API key or password, instead of asking in the chat. They type it into a card; it lands in a file on this machine, deleted after a day, and never in the conversation. Returns the file's path: use it without printing it, like --token \"$(cat PATH)\". env.set can keep it.",
             json!({
                 "name": { "type": "string", "description": "Like STRIPE_TEST_KEY: letters, digits, '_', '-' and '.'." },
                 "why": { "type": "string", "description": "One line the user sees: what it is and what you'll do with it." }
@@ -354,6 +354,7 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
         defs.extend(crate::manage::defs(hub).await);
     } else {
         defs.push(crate::access::def());
+        defs.extend(crate::own::defs());
     }
     defs.extend(crate::phone::defs(hub));
     defs
@@ -426,7 +427,7 @@ pub async fn call_routed(
     if !(TOOL_ACTIONS.contains(&action)
         || action.starts_with("exa.")
         || p.trusted && crate::manage::is_manage(action)
-        || !p.trusted && action == ACCESS_REQUEST)
+        || !p.trusted && (action == ACCESS_REQUEST || crate::own::is_tool(action)))
     {
         let now: Vec<String> = defs_for_async(hub, &p)
             .await
@@ -441,6 +442,9 @@ pub async fn call_routed(
     }
     if crate::manage::is_manage(action) && p.trusted {
         return crate::manage::run(hub, &t, action, input).await;
+    }
+    if crate::own::is_tool(action) {
+        return crate::own::run(hub, &t, machine, p, action, &input).await;
     }
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;

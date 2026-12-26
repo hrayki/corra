@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use corra_proto::runner::MachineSetup;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,8 +17,6 @@ pub struct HubAuth<'a> {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Applied {
-    #[serde(default)]
-    tools: Option<String>,
     #[serde(default)]
     script: Option<String>,
 }
@@ -49,8 +47,6 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
     let env = setup_env(setup, &root, &hub);
     let mut ok = problems.is_empty();
     let ready = async {
-        tools(setup, &env, force, &mut applied, &mut log).await?;
-        packages(&setup.packages, &env, &mut log).await?;
         repo_tools(setup, &root, &env, &mut log).await?;
         script(setup, &root, &env, force, &mut applied, &mut log).await
     }
@@ -102,132 +98,10 @@ fn setup_env(setup: &MachineSetup, root: &Path, hub: &HubAuth<'_>) -> Vec<(Strin
     ));
     env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
     env.push(("MISE_YES".into(), "1".into()));
-    if !setup.tools.is_empty() {
-        env.push((
-            crate::mise::SYSTEM_CONFIG.into(),
-            crate::paths::project_tools(setup.project)
-                .to_string_lossy()
-                .to_string(),
-        ));
-    }
     if let Some(path) = crate::paths::with_mise_shims(std::env::var_os("PATH")) {
         env.push(("PATH".into(), path.to_string_lossy().to_string()));
     }
     env
-}
-
-async fn tools(
-    setup: &MachineSetup,
-    env: &[(String, String)],
-    force: bool,
-    applied: &mut Applied,
-    log: &mut String,
-) -> Result<()> {
-    let file = crate::paths::project_tools(setup.project);
-    if setup.tools.is_empty() {
-        if file.exists() {
-            std::fs::remove_file(&file)?;
-        }
-        applied.tools = None;
-        return Ok(());
-    }
-    let want = crate::mise::config(&setup.tools);
-    let written = std::fs::read_to_string(&file).ok();
-    if !force && applied.tools.as_deref() == Some(want.as_str()) && written.as_ref() == Some(&want)
-    {
-        return Ok(());
-    }
-    let mise = on_path("mise").ok_or_else(|| {
-        anyhow!(
-            "this machine has no mise, so {} can't be installed",
-            setup.tools.join(", ")
-        )
-    })?;
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&file, &want)?;
-    run(
-        &mise,
-        &["install"],
-        Path::new("/"),
-        &crate::mise::install_env(env, &[(crate::mise::GLOBAL_CONFIG, &file)])?,
-        Duration::from_secs(30 * 60),
-        log,
-    )
-    .await?;
-    applied.tools = Some(want);
-    Ok(())
-}
-
-async fn installed(package: &str) -> bool {
-    let name = package.split(['=', ':']).next().unwrap_or(package);
-    tokio::process::Command::new("dpkg-query")
-        .args(["-W", "-f=${Status}", name])
-        .output()
-        .await
-        .is_ok_and(|o| o.status.success() && o.stdout.ends_with(b"install ok installed"))
-}
-
-async fn packages(list: &[String], env: &[(String, String)], log: &mut String) -> Result<()> {
-    let mut missing: Vec<&str> = vec![];
-    for p in list {
-        if !installed(p).await {
-            missing.push(p);
-        }
-    }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let Some(apt) = on_path("apt-get") else {
-        bail!(
-            "this machine has no apt-get, so {} can't be installed",
-            missing.join(", ")
-        );
-    };
-    let mut apt = vec![apt.to_string_lossy().to_string()];
-    if unsafe { libc::geteuid() } != 0 {
-        let sudo = on_path("sudo").ok_or_else(|| {
-            anyhow!(
-                "installing {} needs root, and this machine has no sudo",
-                missing.join(", ")
-            )
-        })?;
-        apt.splice(0..0, [sudo.to_string_lossy().to_string(), "-n".into()]);
-    }
-    let (program, prefix) = apt.split_first().expect("apt-get is in the list");
-    let program = PathBuf::from(program);
-    let with = |more: &[&str]| -> Vec<String> {
-        prefix
-            .iter()
-            .cloned()
-            .chain(more.iter().map(|a| a.to_string()))
-            .collect()
-    };
-    let update = with(&["update", "-qq"]);
-    let mut install = with(&["install", "-y", "-qq", "--no-install-recommends"]);
-    install.extend(missing.iter().map(|m| m.to_string()));
-    let update: Vec<&str> = update.iter().map(String::as_str).collect();
-    let install: Vec<&str> = install.iter().map(String::as_str).collect();
-    let slash = Path::new("/");
-    run(
-        &program,
-        &update,
-        slash,
-        env,
-        Duration::from_secs(5 * 60),
-        log,
-    )
-    .await?;
-    run(
-        &program,
-        &install,
-        slash,
-        env,
-        Duration::from_secs(20 * 60),
-        log,
-    )
-    .await
 }
 
 async fn repo_tools(
@@ -275,16 +149,11 @@ async fn repo_tools(
             .await?;
         }
         let ceiling = dir.parent().unwrap_or(&dir);
-        let mut extra: Vec<(&str, &Path)> = vec![("MISE_CEILING_PATHS", ceiling)];
-        let tools = crate::paths::project_tools(setup.project);
-        if !setup.tools.is_empty() {
-            extra.push((crate::mise::SYSTEM_CONFIG, &tools));
-        }
         run(
             &mise,
             &["install"],
             &dir,
-            &crate::mise::install_env(env, &extra)?,
+            &crate::mise::install_env(env, ceiling)?,
             Duration::from_secs(30 * 60),
             log,
         )
@@ -301,9 +170,14 @@ async fn script(
     applied: &mut Applied,
     log: &mut String,
 ) -> Result<()> {
+    if setup.script_held {
+        bail!(
+            "An agent changed the setup script, so it hasn't run on this computer yet. Read it on the project's page, then press Run it."
+        );
+    }
     if setup.script.trim().is_empty() {
         applied.script = None;
-        return Ok(());
+        return crate::mise::ProjectTools::begin(setup.project)?.end(true);
     }
     if !force && applied.script.as_deref() == Some(setup.script.as_str()) {
         return Ok(());
@@ -313,15 +187,18 @@ async fn script(
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&file, &setup.script)?;
-    run(
+    let tools = crate::mise::ProjectTools::begin(setup.project)?;
+    let ran = run(
         Path::new("bash"),
-        &[&file.to_string_lossy()],
+        &["-e", &file.to_string_lossy()],
         root,
-        env,
+        &tools.env(env),
         Duration::from_secs(40 * 60),
         log,
     )
-    .await?;
+    .await;
+    tools.end(ran.is_ok())?;
+    ran?;
     applied.script = Some(setup.script.clone());
     Ok(())
 }

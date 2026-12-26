@@ -1,7 +1,8 @@
 use corra_hub::db::{Db, NewMachine};
-use corra_hub::hub::{Hub, HubRef, NewProject};
+use corra_hub::hub::{Hub, HubRef, NewProject, ProjectChange};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
+use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::json;
 
@@ -475,21 +476,21 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
         async move { corra_hub::tools::call(&hub, m, caller.id, "t1", "projects.save", input).await }
     };
 
-    let made = call(json!({ "project": "site", "create": true, "provider": "modal", "tools": ["node@22"], "repos": ["o/site"] }))
+    let made = call(json!({ "project": "site", "create": true, "provider": "modal", "script": "mise use -g node@22\n", "repos": ["o/site"] }))
         .await
         .unwrap();
     assert_eq!(
         (made["name"].as_str(), made["provider"].as_str()),
         (Some("site"), Some("modal"))
     );
-    let changed = call(json!({ "project": "site", "packages": ["ffmpeg"] }))
+    let changed = call(json!({ "project": "site", "rules": "Be brief." }))
         .await
         .unwrap();
-    assert_eq!(changed["tools"], json!(["node@22"]));
-    assert_eq!(changed["packages"], json!(["ffmpeg"]));
+    assert_eq!(changed["script"], "mise use -g node@22\n");
+    assert_eq!(changed["rules"], "Be brief.");
     assert_eq!(changed["repos"], json!(["o/site"]));
     assert!(
-        call(json!({ "project": "nope", "packages": [] }))
+        call(json!({ "project": "nope", "rules": "" }))
             .await
             .is_err()
     );
@@ -502,4 +503,150 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
         call(json!({ "project": "laptop", "create": true, "provider": EXISTING_PROVIDER })).await;
     assert!(paired.is_err());
     assert!(hub.db().project_by_name("laptop").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
+    let (_dir, hub) = test_hub().await;
+    let (site, m) = cloud_project(&hub, "site", false).await;
+    let (shop, _) = cloud_project(&hub, "shop", false).await;
+    let agent = add_thread(&hub, site.id, m, "agent").await;
+    let shared = hub
+        .save_env(None, "Cloud", "CLOUD_TOKEN", Some("the user's"))
+        .await
+        .unwrap();
+    for p in [&site, &shop] {
+        hub.change_project(
+            p.id,
+            ProjectChange {
+                env: Some(vec![shared.key.clone()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(m, tx, Default::default()).await;
+    let answers = hub.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = msg {
+                let RunnerRequest::ReadFile { path, .. } = body else {
+                    answers.resolve_pending(m, id, Ok(json!({ "ok": true, "log": "" })));
+                    continue;
+                };
+                let text = format!("from {path}\n");
+                answers.resolve_pending(
+                    m,
+                    id,
+                    Ok(json!({ "text": text, "size": text.len(), "truncated": false })),
+                );
+            }
+        }
+    });
+    let call = |action: &'static str, input: serde_json::Value| {
+        let (hub, agent) = (hub.clone(), agent.id);
+        async move { corra_hub::tools::call(&hub, m, agent, "t1", action, input).await }
+    };
+    let env = async |id: ProjectId| {
+        let p = hub.db().project(id).await.unwrap().unwrap();
+        let mut env = hub.project_env(&p).await;
+        env.sort();
+        env
+    };
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+
+    call(
+        "env.set",
+        json!({ "var": "CLOUD_TOKEN", "file": "/k/cloud" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(env(site.id).await, [pair("CLOUD_TOKEN", "from /k/cloud")]);
+    assert_eq!(env(shop.id).await, [pair("CLOUD_TOKEN", "the user's")]);
+    call("env.set", json!({ "var": "CLOUD_TOKEN", "file": "/k/two" }))
+        .await
+        .unwrap();
+    call(
+        "env.set",
+        json!({ "var": "STRIPE_KEY", "file": "/k/stripe" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        env(site.id).await,
+        [
+            pair("CLOUD_TOKEN", "from /k/two"),
+            pair("STRIPE_KEY", "from /k/stripe")
+        ]
+    );
+    assert_eq!(
+        hub.env_secrets().await.unwrap().len(),
+        3,
+        "changing its own key made another one"
+    );
+    assert!(
+        call("env.set", json!({ "var": "LD_PRELOAD", "file": "/k/x" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call("env.set", json!({ "var": "STRIPE_KEY", "value": "sk_1" }))
+            .await
+            .is_err()
+    );
+
+    hub.change_project(
+        shop.id,
+        ProjectChange {
+            env: Some(
+                hub.db()
+                    .project(site.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .env
+                    .clone(),
+            ),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let refused = call("env.remove", json!({ "var": "STRIPE_KEY" })).await;
+    assert!(refused.unwrap_err().to_string().contains("other projects"));
+    hub.change_project(
+        shop.id,
+        ProjectChange {
+            env: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    call("env.remove", json!({ "var": "STRIPE_KEY" }))
+        .await
+        .unwrap();
+    assert_eq!(env(site.id).await, [pair("CLOUD_TOKEN", "from /k/two")]);
+
+    let shown = call("projects.setup", json!({ "project": "shop" }))
+        .await
+        .unwrap();
+    assert_eq!(shown["project"], "site");
+    assert!(!shown.to_string().contains("/k/two"));
+    call("projects.setup", json!({ "script": "make deps\n" }))
+        .await
+        .unwrap();
+    let now = hub.db().project(site.id).await.unwrap().unwrap();
+    assert_eq!(
+        (now.script.as_str(), now.script_by),
+        ("make deps\n", ScriptBy::Agent)
+    );
+    assert!(
+        call("projects.save", json!({ "project": "site" }))
+            .await
+            .is_err()
+    );
+    assert!(call("env.attach", json!({})).await.is_err());
 }
