@@ -9,7 +9,7 @@ import type { MenuItem } from './menus'
 import { openRename, setMoving, setSettling } from '../lib/dialogs'
 import { go, goUp, route } from '../lib/nav'
 import { errorText } from '../lib/action'
-import type { CallOf } from '../lib/reply'
+import { changeThread } from '../lib/changeThread'
 
 type Act = Exclude<MenuItem, string | { heading: string }>
 
@@ -23,9 +23,8 @@ export const canMove = (t: Thread) =>
 
 export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
-  const set = (body: Omit<CallOf<'update_thread'>, 'op' | 'thread'>) => run(call({ op: 'update_thread', thread: t.id, ...body }))
   return {
-    pin: { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },
+    pin: { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => run(changeThread(t.id, { pinned: !t.pinned_at })) },
     settle: {
       label: t.settled_at ? 'Reopen' : 'Settle',
       hint: !t.settled_at ? 'done for now' : nowhereToRun(t) ? 'move it first' : '',
@@ -33,7 +32,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
       onSelect: () => {
         const working = t.settled_at ? 0 : childrenAtWork(t)
         if (working) setSettling({ thread: t, working })
-        else set({ settled: !t.settled_at })
+        else run(changeThread(t.id, { settled: !t.settled_at }))
       },
     },
     rename: { label: 'Rename', onSelect: () => openRename(t) },
@@ -62,13 +61,11 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
     trash: {
       label: 'Move to trash',
       danger: true,
-      onSelect: () =>
-        run(
-          call({ op: 'update_thread', thread: t.id, hidden: true }).then(() => {
-            const r = route()
-            if (r.kind === 'thread' && r.id === t.id) goUp({ kind: 'home' })
-          }),
-        ),
+      onSelect: () => {
+        run(changeThread(t.id, { hidden: true }))
+        const r = route()
+        if (r.kind === 'thread' && r.id === t.id) goUp({ kind: 'home' })
+      },
     },
   }
 }

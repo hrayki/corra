@@ -10,20 +10,18 @@ import RotateCcw from '~glyph/arrow-counter-clockwise'
 import Search from '~glyph/magnifying-glass'
 import MoveTo from '~glyph/arrow-square-right'
 import Trash from '~glyph/trash'
-import { paired, providerLabel } from '../lib/catalog'
-import { clock } from '../lib/format'
-import { machineLook, threadPlace } from '../lib/machines'
+import { threadPlace } from '../lib/machines'
 import { go, route } from '../lib/nav'
 import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
 import { harnessOf, liveStatus } from '../lib/state'
-import { statusTone, toneText } from '../lib/status'
+import { statusTone } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
-import { ProviderIcon } from './icons'
 import { PopOut } from './PanelToggle'
 import { totals } from '../lib/changes'
 import { ThreadUsage } from './ThreadUsage'
+import { Machine } from './ThreadMachine'
 
 const row = 'flex h-8 max-md:h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left'
 const link = `${row} hover:bg-ink/[0.04]`
@@ -41,26 +39,6 @@ function Changed(props: { thread: string }) {
       <span class="num font-mono text-[12px] whitespace-nowrap">
         <span class="text-ok">+{t().added}</span> <span class="text-bad">−{t().removed}</span>
       </span>
-    </Show>
-  )
-}
-
-export function Machine(props: { facts: ThreadFacts }) {
-  return (
-    <Show when={props.facts.machine()} fallback={<span class="truncate text-mute">No machine yet</span>}>
-      {(m) => (
-        <span
-          class="flex min-w-0 items-center gap-1.5"
-          title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
-        >
-          <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
-          <Show when={machineLook(m()).tone === 'ok'}>
-            <span class="truncate">{m().ephemeral ? 'Temporary' : paired(m().provider) ? m().name : providerLabel(m().provider)}</span>
-            <span class="text-faint">·</span>
-          </Show>
-          <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
-        </span>
-      )}
     </Show>
   )
 }

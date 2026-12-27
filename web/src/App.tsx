@@ -1,6 +1,7 @@
 import { Match, Show, Switch, createSignal, lazy, onCleanup, onMount } from 'solid-js'
 import { Palette, CommandPalette } from './ui/Palette'
 import { Sidebar } from './ui/Sidebar'
+import { ThreadCard } from './ui/cards'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
 import { LazyPane } from './ui/controls'
@@ -39,7 +40,7 @@ const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) =>
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
-const SOON = [Settings, CommandPalette, RenameDialog, ProjectPage, UsagePage, NewProject]
+const SOON = [ThreadCard, Settings, CommandPalette, RenameDialog, ProjectPage, UsagePage, NewProject]
 const SOON_MS = 2000
 
 const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData

@@ -10,7 +10,9 @@ import { liveStatus } from '../lib/state'
 import type { ThreadFacts } from '../lib/threadFacts'
 import { PanelToggle } from './PanelToggle'
 import { AgentMark } from './agentmark'
-import { Machine, ThreadCard } from './ThreadCard'
+import { ThreadCard } from './cards'
+import { LazyPane } from './controls'
+import { Machine } from './ThreadMachine'
 
 const CARD = 336
 const NARROW = 480
@@ -172,7 +174,9 @@ function Title(props: HeaderProps) {
               'max-height': `calc(100dvh - ${at().top + 12}px)`,
             }}
           >
-            <ThreadCard facts={props.facts} onFind={props.onFind} onError={props.onError} onLeave={close} />
+            <LazyPane what="this card">
+              <ThreadCard facts={props.facts} onFind={props.onFind} onError={props.onError} onLeave={close} />
+            </LazyPane>
           </div>
         </Portal>
       </Show>

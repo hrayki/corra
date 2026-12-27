@@ -1,6 +1,6 @@
 import { Show, createEffect } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { call } from '../lib/transport'
+import { changeThread } from '../lib/changeThread'
 import { pushToast } from '../lib/toast'
 import { setSettling, settling } from '../lib/dialogs'
 import { Btn } from './controls'
@@ -17,7 +17,7 @@ export function SettleDialog() {
   })
   const settle = (id: string) => {
     close()
-    call({ op: 'update_thread', thread: id, settled: true }).catch((e) => pushToast(errorText(e)))
+    changeThread(id, { settled: true }).catch((e) => pushToast(errorText(e)))
   }
   return (
     <Show when={settling()}>

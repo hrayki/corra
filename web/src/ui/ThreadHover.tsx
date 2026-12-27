@@ -7,7 +7,8 @@ import { hubConnected, state } from '../lib/state'
 import { threadFacts } from '../lib/threadFacts'
 import { pushToast } from '../lib/toast'
 import { finderOf } from './Find'
-import { ThreadCard } from './ThreadCard'
+import { ThreadCard } from './cards'
+import { LazyPane } from './controls'
 import { learnUsage } from './usage/parts'
 
 const REST_MS = 450
@@ -41,7 +42,7 @@ function learn(thread: string): Promise<unknown> {
   if (!hubConnected()) return Promise.resolve()
   const m = threadMachine(thread)
   return Promise.race([
-    Promise.allSettled([m && isAwake(m) ? refreshChanges(thread) : recallChanges(thread), learnUsage(thread)]),
+    Promise.allSettled([m && isAwake(m) ? refreshChanges(thread) : recallChanges(thread), learnUsage(thread), ThreadCard.preload()]),
     new Promise((done) => window.setTimeout(done, FACTS_MS)),
   ])
 }
@@ -115,13 +116,15 @@ export function ThreadHover() {
               }}
               onPointerDown={() => (pinned = true)}
             >
-              <ThreadCard
-                facts={threadFacts(at.thread)}
-                onFind={finderOf(at.thread)}
-                onError={(m) => pushToast(m)}
-                onLeave={close}
-                onAct={close}
-              />
+              <LazyPane what="this card">
+                <ThreadCard
+                  facts={threadFacts(at.thread)}
+                  onFind={finderOf(at.thread)}
+                  onError={(m) => pushToast(m)}
+                  onLeave={close}
+                  onAct={close}
+                />
+              </LazyPane>
             </div>
           </Portal>
         </Show>
