@@ -11,7 +11,7 @@ import { PictureViewer } from './ui/pictures'
 import { ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { Strip } from './ui/Strip'
-import { HubNote } from './ui/HubNotice'
+import { HubNote, HubRow } from './ui/HubNotice'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
 import { paletteOpen, setPaletteOpen } from './lib/dialogs'
 import { canLeaveHubSetup, screen } from './lib/state'
@@ -27,7 +27,7 @@ import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './li
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
-import { href } from './lib/route'
+import { href, type Route } from './lib/route'
 import { pressed, useKeys } from './lib/keymap'
 
 const MoveDialog = lazy(lazyPart(() => import('./ui/MoveDialog').then((m) => ({ default: m.MoveDialog }))))
@@ -43,6 +43,8 @@ const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => (
 
 const SOON = [ThreadCard, Settings, CommandPalette, RenameDialog, ProjectPage, UsagePage, NewProject]
 const SOON_MS = 2000
+
+const PAGES = new Set<Route['kind']>(['settings', 'usage', 'project', 'new-project'])
 
 const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
 
@@ -202,7 +204,7 @@ function Main() {
           'max-md:hidden': r().kind === 'home' && !poppedOut(),
         }}
       >
-        <div classList={{ 'md:hidden': !sidebarCollapsed() && !poppedOut() }}>
+        <div classList={{ 'md:hidden': !sidebarCollapsed() && !poppedOut(), 'max-md:hidden': PAGES.has(r().kind) }}>
           <HubNote />
         </div>
         <Switch>
@@ -235,6 +237,11 @@ function Main() {
             <NewThread project={(r() as { project?: string }).project} />
           </Match>
         </Switch>
+        <Show when={PAGES.has(r().kind)}>
+          <div class="flex flex-col md:hidden">
+            <HubRow />
+          </div>
+        </Show>
       </main>
     </div>
   )
