@@ -35,7 +35,8 @@ class FakeSocket {
 
 const fakeDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' })
 Object.assign(globalThis, { WebSocket: FakeSocket, location: { href: 'http://hub/' }, window: new EventTarget(), document: fakeDocument })
-const { Conn, Withdrawn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS } = await import('../src/lib/conn.ts')
+const { Conn, Withdrawn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS, WAKE_PROBE_TIMEOUT_MS } =
+  await import('../src/lib/conn.ts')
 
 const latest = () => FakeSocket.all[FakeSocket.all.length - 1]
 const bodies = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m) as { id: number; op: string; client_id?: string })
@@ -390,5 +391,40 @@ test('a send left unanswered when the app switches connection goes out on the ne
   socket.reply(sent[0].id, { id: 'c9' })
   assert.deepEqual(await starting, { id: 'c9' })
   next.close()
+  mock.timers.reset()
+})
+
+test('going offline probes an open socket and drops it when unanswered, while keeping a live local socket open', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  window.dispatchEvent(new Event('offline'))
+  const firstPing = bodies(latest()).find((b) => b.op === 'ping')
+  assert.ok(firstPing, 'offline should probe an open socket at once')
+  latest().reply(firstPing.id, null)
+  mock.timers.tick(WAKE_PROBE_TIMEOUT_MS * 2)
+  assert.equal(FakeSocket.all.length, 1)
+  assert.equal(conn.state(), 'open')
+
+  window.dispatchEvent(new Event('offline'))
+  assert.equal(bodies(latest()).filter((b) => b.op === 'ping').length, 2)
+  mock.timers.tick(WAKE_PROBE_TIMEOUT_MS)
+  assert.equal(FakeSocket.all.length, 2)
+  assert.equal(conn.state(), 'connecting')
+
+  const pending = conn.call({ op: 'send', thread: 't', input: [], queue: false, client_id: 'c-off' } as never)
+  pending.catch(() => {})
+  assert.deepEqual(conn.waiting(), ['c-off'])
+
+  latest().drop()
+  const count = FakeSocket.all.length
+  window.dispatchEvent(new Event('offline'))
+  assert.equal(FakeSocket.all.length, count, 'offline while disconnected should not open another socket')
+  conn.close()
   mock.timers.reset()
 })

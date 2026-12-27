@@ -197,6 +197,9 @@ export class Conn {
   private listen() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     const wake = () => this.wake()
+    const offline = () => {
+      if (!this.stopped) this.probe(this.probeTimeout(WAKE_PROBE_TIMEOUT_MS))
+    }
     const visible = () => {
       if (document.visibilityState === 'hidden') {
         this.wasHidden = true
@@ -207,10 +210,12 @@ export class Conn {
       }
     }
     window.addEventListener('online', wake)
+    window.addEventListener('offline', offline)
     window.addEventListener('focus', wake)
     document.addEventListener('visibilitychange', visible)
     this.unlisten = () => {
       window.removeEventListener('online', wake)
+      window.removeEventListener('offline', offline)
       window.removeEventListener('focus', wake)
       document.removeEventListener('visibilitychange', visible)
     }

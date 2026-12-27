@@ -129,7 +129,7 @@ worker (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and sec
 start, or when opened if the browser saves data, behind an inline retry error boundary, reloading only when the hub
 reports a newer build and no calls are unsent (deferring the reload until pending calls settle). `conn.ts` treats any
 received frame as proof the socket is alive, reconnects once with no delay after a drop, probes when a hidden tab
-becomes visible with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
+becomes visible or the browser goes offline with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
 calls carrying a `client_id` (a client-generated UUIDv7 for new threads) that the hub deduplicates, and `connect.ts`
 waits 1.5 s before showing the reconnecting banner unless the browser is offline.
 
