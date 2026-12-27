@@ -9,7 +9,6 @@ import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
 import { machineAway, threadMachine } from '../../lib/machines'
 import { NOT_KEPT, WakeNotice } from './WakeNotice'
-import { LineCount } from '../step'
 import { FileIcon } from '../fileicon'
 
 function plainGit(stderr: string) {
@@ -121,7 +120,12 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
         <Show when={props.f.untracked}>
           <span class="text-[11.5px] text-mute">new</span>
         </Show>
-        <LineCount added={props.f.added} removed={props.f.removed} />
+        <Show when={props.f.added}>
+          <span class="num font-mono text-ok">+{props.f.added}</span>
+        </Show>
+        <Show when={props.f.removed}>
+          <span class="num font-mono text-bad">−{props.f.removed}</span>
+        </Show>
       </button>
       <Show when={open()}>
         <Show when={diff.value()} fallback={<p class="px-3 pb-2 text-[12px] text-mute">{said()}</p>}>
