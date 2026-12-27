@@ -391,6 +391,9 @@ button:disabled {
   outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
   outline-offset: 1px;
 }
+[data-vkey] :focus-visible {
+  outline-offset: -2px;
+}
 textarea:focus-visible,
 input:focus-visible,
 [tabindex='-1']:focus-visible {

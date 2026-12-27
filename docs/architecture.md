@@ -1124,9 +1124,10 @@ folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's m
 stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
 is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and
-stays there whichever of them is settled; the family moves to Settled once all of it is settled. Settling a thread
-settles what's nested under it, stopping what still works: the app asks first, and `threads.change` refuses. A thread
-nested under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
+stays there whichever of them is settled; the family moves to Settled once all of it is settled. In an open group the
+settled ones wait behind one row with their number, and the parent's count leaves them out. Settling a thread settles
+what's nested under it, stopping what still works: the app asks first, and `threads.change` refuses. A thread nested
+under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
 thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
 the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
 others that starts a new turn after they all reported is reported on its own. The hub keeps who waits on which threads

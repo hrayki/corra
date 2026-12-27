@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from '~glyph/note-pencil'
 import PanelLeftClose from '~glyph/sidebar-simple'
@@ -60,7 +60,7 @@ type Place = 'thread' | 'folder' | 'branch'
 
 type FlatItem = {
   key: string
-  kind: 'row' | 'more'
+  kind: 'row' | 'more' | 'settled'
   offset: number
   top: number
   height: number
@@ -175,7 +175,13 @@ export function Sidebar() {
   const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current(), !!t.settled_at)
   const nest = createMemo(() => nestUnder(threads()))
   const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
-  const listedKids = (t: Thread) => (nestOpen()[t.id] ? childrenOf(t) : childrenOf(t).filter((w) => w.id === current()))
+  const settledKey = (t: Thread) => `${t.id}:settled`
+  const settledKids = (t: Thread) => childrenOf(t).filter((w) => w.settled_at)
+  const foldsSettled = (t: Thread) => settledKids(t).length > 0 && !familySettled(t, childrenOf(t))
+  const listedKids = (t: Thread) =>
+    childrenOf(t).filter(
+      (w) => w.id === current() || (nestOpen()[t.id] && (!w.settled_at || !foldsSettled(t) || nestOpen()[settledKey(t)])),
+    )
   const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
@@ -261,7 +267,15 @@ export function Sidebar() {
       })
       offset += height
       first = false
+      let folds = !!nestOpen()[t.id] && foldsSettled(t)
+      const addFold = () => {
+        folds = false
+        const height = moreHeight()
+        items.push({ key: `${prefix}settled:${t.id}`, kind: 'settled', offset, top: offset, height, thread: t })
+        offset += height
+      }
       for (const w of listedKids(t)) {
+        if (folds && w.settled_at) addFold()
         const quiet = shown(w) === 'idle'
         const nestedHeight = rowHeight(quiet) + 1
         items.push({
@@ -279,6 +293,7 @@ export function Sidebar() {
         })
         offset += nestedHeight
       }
+      if (folds) addFold()
     }
     return { items, height: offset }
   }
@@ -520,11 +535,18 @@ export function Sidebar() {
     const item = () => props.lookup().get(props.itemKey)!
     return (
       <div data-vkey={props.itemKey} class="absolute inset-x-0 top-0" style={{ top: `${item().offset}px` }}>
-        {item().kind === 'row' ? (
-          <RowView itemKey={props.itemKey} lookup={props.lookup} />
-        ) : (
-          <MoreView itemKey={props.itemKey} lookup={props.lookup} />
-        )}
+        <Switch fallback={<MoreView itemKey={props.itemKey} lookup={props.lookup} />}>
+          <Match when={item().kind === 'row'}>
+            <RowView itemKey={props.itemKey} lookup={props.lookup} />
+          </Match>
+          <Match when={item().kind === 'settled'}>
+            <SettledUnder
+              count={settledKids(item().thread!).length}
+              open={!!nestOpen()[settledKey(item().thread!)]}
+              onToggle={() => toggleNest(settledKey(item().thread!))}
+            />
+          </Match>
+        </Switch>
       </div>
     )
   }
@@ -891,9 +913,27 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
+function SettledUnder(props: { count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      data-ui="button"
+      type="button"
+      class="relative flex h-8 w-full items-center gap-1.5 pr-3 pl-7 text-[12.5px] text-sidebar-mute before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border hover:text-sidebar-text max-md:h-10"
+      aria-expanded={props.open}
+      onClick={props.onToggle}
+    >
+      <span class="pl-[30px]">
+        <span class="num">{props.count}</span> settled
+      </span>
+      <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
+    </button>
+  )
+}
+
 function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
   const states = () => props.nested.map(props.shown)
   const n = () => props.nested.length
+  const live = () => props.nested.filter((t) => !t.settled_at).length
   const what = () => `${n()} ${n() === 1 ? 'thread' : 'threads'} under this one`
   return (
     <button
@@ -906,7 +946,9 @@ function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open
       onClick={props.onToggle}
     >
       <StatusMark status={nestedMark(states())} class="-mx-[2px]" />
-      <span class="num">{n()}</span>
+      <Show when={live()}>
+        <span class="num">{live()}</span>
+      </Show>
       <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
     </button>
   )
