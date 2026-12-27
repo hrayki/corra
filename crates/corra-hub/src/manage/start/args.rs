@@ -1,9 +1,9 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::AgentKind;
+use corra_proto::settings::EFFORTS;
 use serde_json::{Map, Value};
 
 pub const MAX_THREADS: usize = 12;
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const KEYS: [&str; 11] = [
     "prompt",
     "threads",

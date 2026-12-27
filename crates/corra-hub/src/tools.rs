@@ -123,7 +123,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
                 "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine." },
                 "model": { "type": "string" },
-                "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS },
+                "effort": { "type": "string", "enum": corra_proto::settings::EFFORTS },
                 "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
                 "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
                 "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
