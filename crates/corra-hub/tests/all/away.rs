@@ -178,6 +178,86 @@ async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_
 }
 
 #[tokio::test]
+async fn messages_sent_while_a_computer_is_offline_go_one_per_turn_when_it_is_back() {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("first"), None, false)
+        .await
+        .unwrap();
+    o.hub
+        .send(o.thread, text("second"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [
+            ("first".to_string(), Some(o.machine)),
+            ("second".to_string(), Some(o.machine)),
+        ]
+    );
+
+    let mut ws = back(&o).await;
+    let (first, id) = prompt(&mut ws).await;
+    assert_eq!(first, "first");
+    say(
+        &mut ws,
+        &RunnerMsg::Event {
+            thread: o.thread,
+            seq: 1,
+            ts: now_ms(),
+            event: Event::TurnStarted {
+                turn: id.clone(),
+                input: text("first"),
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        },
+    )
+    .await;
+    let (hub, thread) = (o.hub.clone(), o.thread);
+    crate::until(&o.hub, "the first turn started", move || {
+        let hub = hub.clone();
+        async move {
+            matches!(
+                hub.db().thread(thread).await,
+                Ok(Some(t)) if t.status == ThreadStatus::Running
+            )
+        }
+    })
+    .await;
+    let heard = crate::heard_once_quiet(&mut ws).await;
+    assert!(
+        !heard
+            .iter()
+            .any(|t| matches!(serde_json::from_str::<HubMsg>(t), Ok(HubMsg::Prompt { .. }))),
+        "the second offline message slipped into the first turn: {heard:?}"
+    );
+    assert_eq!(queued(&o).await, [("second".to_string(), None)]);
+
+    say(
+        &mut ws,
+        &RunnerMsg::Event {
+            thread: o.thread,
+            seq: 2,
+            ts: now_ms(),
+            event: Event::TurnCompleted {
+                turn: id,
+                outcome: TurnOutcome::Completed,
+                usage: None,
+                error: None,
+                anchor: None,
+                resets_at: None,
+                summary: None,
+                session_lost: false,
+            },
+        },
+    )
+    .await;
+    assert_eq!(prompt(&mut ws).await.0, "second");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_message_sent_while_away_waits_behind_the_one_the_computer_had_not_taken() {
     let o = computer(ThreadStatus::Idle).await;
     let mut ws = back(&o).await;

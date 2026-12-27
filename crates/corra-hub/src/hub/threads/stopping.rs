@@ -159,6 +159,7 @@ impl Hub {
             .db
             .write(move |tx| take(tx, thread, unhanded, press.stop.as_deref()))
             .await?;
+        self.forget_for_this_turn(thread, None);
         self.taken_back.notify_waiters();
         let never_started = !taken.on_their_way.is_empty() && !open;
         self.publish_taken_back(thread, taken.on_their_way);

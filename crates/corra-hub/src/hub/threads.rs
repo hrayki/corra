@@ -856,6 +856,7 @@ impl Hub {
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
         let taken = self.take_queued(thread, Some(id)).await?;
         if taken.is_some() {
+            self.forget_for_this_turn(thread, Some(id));
             self.drop_note(id).await?;
         }
         Ok(taken)
@@ -873,7 +874,14 @@ impl Hub {
         self.refuse_nowhere_to_run(thread).await?;
         let waits = self.offline_computer(thread).await?.is_some();
         if waits || self.holds_messages(thread, false).await? {
-            return Ok(self.queued(thread).await.iter().any(|q| q.id == id));
+            let queued = self.queued(thread).await.iter().any(|q| q.id == id);
+            if queued && !waits && !self.is_stopping(thread) {
+                self.note_for_this_turn(thread, id);
+                if !self.holds_messages(thread, false).await? {
+                    self.send_what_waited_for_the_start(thread);
+                }
+            }
+            return Ok(queued);
         }
         if let Some(m) = self.machine_of(thread).await {
             self.used_beyond_compacting(m);
@@ -1040,16 +1048,23 @@ impl Hub {
                         .map(Some)
                 })
                 .await?;
+            let mut catch_up = false;
             if let Some(Accepted::Queued(id)) = &saved
                 && !queue
+                && waits_for.is_none()
+                && !self.is_stopping(thread)
             {
-                let mut soon = self.for_this_turn.lock().unwrap();
-                soon.entry(thread).or_default().push(id.clone());
+                self.note_for_this_turn(thread, id);
+                catch_up = !self.holds_messages(thread, false).await?;
             }
-            Ok(match saved {
+            let queued = match saved {
                 Some(saved) => self.accepted(thread, saved).await,
                 None => false,
-            })
+            };
+            if catch_up {
+                self.send_what_waited_for_the_start(thread);
+            }
+            Ok(queued)
         })
     }
 
@@ -1077,6 +1092,31 @@ impl Hub {
             Accepted::Now(id, d, client_id) => {
                 drop(self.dispatch(id, d, client_id));
                 false
+            }
+        }
+    }
+
+    fn note_for_this_turn(&self, thread: ThreadId, id: &str) {
+        let mut soon = self.for_this_turn.lock().unwrap();
+        let list = soon.entry(thread).or_default();
+        if !list.iter().any(|x| x == id) {
+            list.push(id.to_owned());
+        }
+    }
+
+    pub(super) fn forget_for_this_turn(&self, thread: ThreadId, id: Option<&str>) {
+        let mut soon = self.for_this_turn.lock().unwrap();
+        match id {
+            None => {
+                soon.remove(&thread);
+            }
+            Some(id) => {
+                if let Some(list) = soon.get_mut(&thread) {
+                    list.retain(|x| x != id);
+                    if list.is_empty() {
+                        soon.remove(&thread);
+                    }
+                }
             }
         }
     }
@@ -1962,6 +2002,7 @@ impl Hub {
         self.tell_deleted(thread).await;
         self.release_phone(thread).await;
         self.clear_stopping(thread);
+        self.forget_for_this_turn(thread, None);
         self.requests.forget_answers(thread);
         let guard = lock_of(&self.sends, thread).await;
         let last = self.db.thread(thread).await?;
