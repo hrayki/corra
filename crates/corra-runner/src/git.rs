@@ -218,6 +218,13 @@ pub async fn snapshot(repo: &Path) -> Result<String> {
         let add = ["add", "-A", "--", "."];
         let quick = head.is_some()
             && copy_index(repo, &index).await.is_ok()
+            && git(repo, &["ls-files", "-v", "-z"], &env)
+                .await
+                .is_ok_and(|files| {
+                    !files
+                        .split('\0')
+                        .any(|f| f.starts_with(|c: char| c.is_ascii_lowercase()))
+                })
             && git(repo, &add, &env).await.is_ok();
         if !quick {
             if head.is_some() {
@@ -905,6 +912,7 @@ mod tests {
         let first = snapshot(&repo).await.unwrap();
         assert!(git_sync(&repo, &["ls-tree", "--name-only", &first]).contains("same-size"));
         git_sync(&repo, &["commit", "-q", "-m", "start"]);
+        git_sync(&repo, &["update-index", "--assume-unchanged", "kept.log"]);
         date(".git/index");
 
         write("same-size", "two");

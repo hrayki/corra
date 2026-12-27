@@ -211,7 +211,8 @@ which gets about 690 MB/s. That matters most in a long thread: Claude Code reads
 with many pictures that can be 1 GB.
 
 The checkpoint before and after a turn starts from a copy of the repo's own index with its times kept, so git reads only
-the files that changed. After a wake it reads them all once, since the restored files have new inode numbers.
+the files that changed. If the index marks files as assume-unchanged, the checkpoint starts from HEAD so it sees their
+edits too. After a wake it reads them all once, since the restored files have new inode numbers.
 
 New thread starts with the agent used last. The first time, it's one with a login saved on the hub (the app's snapshot
 names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
