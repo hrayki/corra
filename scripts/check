@@ -85,7 +85,7 @@ node_modules_ready() {
 
 shell_scripts() {
   local f
-  for f in scripts/* .githooks/*; do
+  for f in scripts/* .githooks/* helpers/speech/build; do
     [[ -f $f ]] || continue
     case $(head -n1 "$f") in
       '#!/usr/bin/env bash' | '#!/bin/bash' | '#!/usr/bin/env sh' | '#!/bin/sh') echo "$f" ;;
