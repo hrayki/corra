@@ -1,4 +1,4 @@
-import { ErrorBoundary, For, Show, createSignal, type JSX } from 'solid-js'
+import { ErrorBoundary, For, Show, createEffect, createSignal, type JSX } from 'solid-js'
 import ChevronsUpDown from 'lucide-solid/icons/chevrons-up-down'
 import Plus from 'lucide-solid/icons/plus'
 import { closes } from '../lib/nav'
@@ -96,21 +96,29 @@ export function AddRow(props: { label: string; disabled?: boolean; onClick: () =
 }
 
 export function Toggle(props: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
+  const [asked, setAsked] = createSignal<boolean>()
+  createEffect(() => props.disabled || setAsked(undefined))
+  const on = () => asked() ?? props.on
   return (
     <button
       data-ui="button"
       type="button"
       role="switch"
-      aria-checked={props.on}
+      aria-checked={on()}
       aria-label={props.label}
-      disabled={props.disabled}
+      disabled={props.disabled && asked() === undefined}
       class="relative tap inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40"
-      classList={{ 'bg-accent': props.on, 'bg-ink/20': !props.on }}
-      onClick={() => props.onChange(!props.on)}
+      classList={{ 'bg-accent': on(), 'bg-ink/20': !on() }}
+      onClick={() => {
+        if (props.disabled) return
+        const next = setAsked(!on())
+        props.onChange(next)
+        if (!props.disabled) setAsked(undefined)
+      }}
     >
       <span
         class="absolute left-0.5 size-5 rounded-full bg-white shadow-sm transition-transform duration-150 motion-reduce:transition-none"
-        classList={{ 'translate-x-4': props.on }}
+        classList={{ 'translate-x-4': on() }}
       />
     </button>
   )
@@ -238,6 +246,11 @@ export function InlineConfirm(props: {
 }) {
   const [asking, setAsking] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
+  let box!: HTMLSpanElement
+  const ask = (now: boolean) => {
+    setAsking(now)
+    queueMicrotask(() => [...box.querySelectorAll('button')].at(-1)?.focus())
+  }
   const go = async () => {
     if (busy()) return
     setBusy(true)
@@ -248,44 +261,46 @@ export function InlineConfirm(props: {
     }
   }
   return (
-    <Show
-      when={asking()}
-      fallback={
-        <Show
-          when={props.icon}
-          fallback={
-            <Btn
-              small
-              kind={props.kind ?? 'ghost'}
-              class={props.class}
-              title={props.title}
-              disabled={props.disabled}
-              onClick={() => setAsking(true)}
-            >
-              {props.label}
+    <span ref={box} class="contents" onKeyDown={(e) => e.key === 'Escape' && asking() && !busy() && ask(false)}>
+      <Show
+        when={asking()}
+        fallback={
+          <Show
+            when={props.icon}
+            fallback={
+              <Btn
+                small
+                kind={props.kind ?? 'ghost'}
+                class={props.class}
+                title={props.title}
+                disabled={props.disabled}
+                onClick={() => ask(true)}
+              >
+                {props.label}
+              </Btn>
+            }
+          >
+            <IconBtn label={props.label} disabled={props.disabled} class="max-md:size-10" onClick={() => ask(true)}>
+              {props.icon}
+            </IconBtn>
+          </Show>
+        }
+      >
+        <span class="inline-flex flex-col items-start gap-1.5">
+          <span class="inline-flex flex-wrap items-center gap-1">
+            <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
+              {busy() ? '…' : (props.confirmLabel ?? props.label)}
             </Btn>
-          }
-        >
-          <IconBtn label={props.label} disabled={props.disabled} class="max-md:size-10" onClick={() => setAsking(true)}>
-            {props.icon}
-          </IconBtn>
-        </Show>
-      }
-    >
-      <span class="inline-flex flex-col items-start gap-1.5">
-        <span class="inline-flex flex-wrap items-center gap-1">
-          <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
-            {busy() ? '…' : (props.confirmLabel ?? props.label)}
-          </Btn>
-          <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
-            Cancel
-          </Btn>
+            <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => ask(false)}>
+              Cancel
+            </Btn>
+          </span>
+          <Show when={props.detail}>
+            <span class="max-w-72 text-left text-[12px] leading-snug font-normal text-mute">{props.detail}</span>
+          </Show>
         </span>
-        <Show when={props.detail}>
-          <span class="max-w-72 text-left text-[12px] leading-snug font-normal text-mute">{props.detail}</span>
-        </Show>
-      </span>
-    </Show>
+      </Show>
+    </span>
   )
 }
 

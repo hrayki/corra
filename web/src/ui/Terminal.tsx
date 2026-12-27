@@ -142,7 +142,7 @@ export function TerminalPanel(props: { thread: string }) {
   })
 
   return (
-    <div data-ui="terminal-panel" class="flex h-full flex-col">
+    <div data-ui="terminal-panel" class="relative flex h-full flex-col">
       <WakeNotice thread={props.thread} />
       <Show when={!needsWake() && (status() === 'error' || status() === 'closed')}>
         <div class="flex items-center gap-3 border-b border-line px-3 py-2 text-[12px]">
@@ -151,6 +151,9 @@ export function TerminalPanel(props: { thread: string }) {
             New terminal
           </button>
         </div>
+      </Show>
+      <Show when={!needsWake() && status() === 'starting'}>
+        <p class="appear-late absolute p-3 text-[12.5px] text-mute">Opening the terminal</p>
       </Show>
       <div ref={host} class="min-h-0 flex-1 overflow-hidden p-2" classList={{ hidden: needsWake() }} />
     </div>

@@ -137,7 +137,7 @@ export function CommandPalette(props: { initial: () => string }) {
         id: 'act:mode',
         section: 'Actions',
         label: 'Cycle light and dark',
-        hint: choice(),
+        hint: { auto: 'Auto', light: 'Light', dark: 'Dark' }[choice()],
         icon: 'theme',
         run: () => {
           const order: ThemeChoice[] = ['auto', 'light', 'dark']

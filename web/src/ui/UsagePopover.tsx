@@ -64,7 +64,7 @@ export function UsageMeter() {
   }
 
   return (
-    <Show when={loaded()}>
+    <Show when={loaded()} fallback={<span class="size-9 shrink-0" />}>
       <>
         <button
           data-ui="button"

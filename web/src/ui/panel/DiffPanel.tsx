@@ -50,11 +50,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
         fallback={
           <Show
             when={c() && !c()!.error}
-            fallback={
-              <Show when={!away()}>
-                <p class="p-5 text-[13px] text-mute">{c()?.error ? plainGit(c()!.error!) : 'Loading'}</p>
-              </Show>
-            }
+            fallback={<p class="p-5 text-[13px] text-mute">{away() ? NOT_KEPT : c()?.error ? plainGit(c()!.error!) : 'Loading'}</p>}
           >
             <p class="py-16 text-center text-[13px] text-faint">No changes</p>
           </Show>
