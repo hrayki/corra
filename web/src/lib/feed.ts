@@ -267,6 +267,8 @@ async function subscribe(id: string) {
     })
 }
 
+export const openAgain = (id: string) => void subscribe(id)
+
 export function resubscribe(which: (thread: string, loaded: boolean) => boolean) {
   connects++
   for (const t of subscribed) {

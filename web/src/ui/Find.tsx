@@ -63,6 +63,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   const [query, setQuery] = createSignal('')
   const [result, setResult] = createSignal<{ query: string; hits: FindHit[]; capped: boolean } | null>(null)
   const [index, setIndex] = createSignal(-1)
+  const [failed, setFailed] = createSignal(false)
   const [visited, setVisited] = createSignal<{ item: string; words: string[] } | null>(null)
   let input: HTMLInputElement | undefined
   let moves = 0
@@ -273,11 +274,17 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
         clear()
         continue
       }
-      const found = await findIn(thread, q).catch(() => null)
+      const found = await findIn(thread, q).catch((e) => (console.warn("couldn't search the thread", e), null))
       if (!open()) next = null
       const newer = waiting()
       if (newer?.q === q) newer.jump ||= jump
-      if (newer || !found || !open()) continue
+      if (newer || !open()) continue
+      setFailed(!found)
+      if (!found) {
+        setResult(null)
+        clear()
+        continue
+      }
       const before = result()
       batch(() => {
         setIndex(!jump && before?.query === q ? keep(before.hits, index(), found.hits) : nearest(found.hits))
@@ -418,6 +425,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     type,
     move,
     label: () => {
+      if (failed() && query()) return "Couldn't search"
       const r = result()
       return r && r.query === query() ? label(index(), r.hits, r.capped) : ''
     },

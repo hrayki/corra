@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, untrack } from 'solid-js'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { closeThread, loadEarlier, openThread } from '../lib/feed'
+import { closeThread, loadEarlier, openAgain, openThread } from '../lib/feed'
 import { liveStatus, state, synced } from '../lib/state'
 import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
@@ -267,22 +267,25 @@ export function ThreadPane(props: { id: string }) {
     onCleanup(() => ro.disconnect())
   }
   const [fetching, setFetching] = createSignal(false)
+  const [notFetched, setNotFetched] = createSignal(false)
   const earlier = () => (state.earlier[props.id] ?? null) !== null
-  const nearTop = () => !!scroller && !pending && !stick() && scroller.scrollTop < 800
+  const nearTop = () => !!scroller && !notFetched() && !pending && !stick() && scroller.scrollTop < 800
   const more = async () => {
     if (!earlier() || fetching()) return
     setFetching(true)
+    setNotFetched(false)
     const below = scroller.scrollHeight - scroller.scrollTop
-    try {
-      await loadEarlier(props.id)
-    } finally {
-      requestAnimationFrame(() => {
-        setFetching(false)
-        if (!scroller) return
-        if (!stick() && !held) scroller.scrollTop = scroller.scrollHeight - below
-        if (nearTop()) void more()
-      })
-    }
+    const got = await loadEarlier(props.id).then(
+      () => true,
+      (e) => (console.warn("couldn't load earlier turns", e), false),
+    )
+    requestAnimationFrame(() => {
+      setFetching(false)
+      setNotFetched(!got)
+      if (!scroller || !got) return
+      if (!stick() && !held) scroller.scrollTop = scroller.scrollHeight - below
+      if (nearTop()) void more()
+    })
   }
   const flush = () => {
     clearTimeout(saveTimer)
@@ -506,7 +509,11 @@ export function ThreadPane(props: { id: string }) {
                       disabled={fetching()}
                       onClick={() => void more()}
                     >
-                      {fetching() ? 'Loading earlier turns…' : 'Show earlier turns'}
+                      {fetching()
+                        ? 'Loading earlier turns…'
+                        : notFetched()
+                          ? "Couldn't load earlier turns. Try again"
+                          : 'Show earlier turns'}
                     </button>
                   </div>
                 </Show>
@@ -520,6 +527,14 @@ export function ThreadPane(props: { id: string }) {
                       <div class="h-4 w-5/6 rounded-sm bg-ink/[0.05] pulse" />
                       <div class="h-4 w-2/3 rounded-sm bg-ink/[0.05] pulse" />
                     </div>
+                  </div>
+                </Show>
+                <Show when={!view() && state.loading[props.id] === false && !starts()}>
+                  <div class="flex flex-col items-center gap-3 py-16 text-[13px] text-mute">
+                    <p>Couldn't load this thread.</p>
+                    <Btn small onClick={() => openAgain(props.id)}>
+                      Try again
+                    </Btn>
                   </div>
                 </Show>
                 <For each={view()?.preface ?? []}>
