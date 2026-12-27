@@ -54,7 +54,28 @@ function turnEvents(id: string, n: number): StoredEvent[] {
   ]
 }
 
+function longTurn(id: string, messages: number): StoredEvent[] {
+  const turn = `${id}-t1`
+  const start: StoredEvent = { ...next(), kind: 'turn_started', turn, input: [{ type: 'text', text: 'Ask long' }], settings: {} }
+  const said = Array.from({ length: messages }, (_, i): StoredEvent[] => [
+    {
+      ...next(),
+      kind: 'item_completed',
+      turn,
+      item: { id: `${turn}-s${i}`, type: 'tool_call', name: 'Bash', input: { command: `step ${i}` }, status: 'completed' },
+    },
+    {
+      ...next(),
+      kind: 'item_completed',
+      turn,
+      item: { id: `${turn}-m${i}`, type: 'agent_message', text: `Long ${i}\n\n${'What it found. '.repeat(20)}` },
+    },
+  ])
+  return [start, ...said.flat()]
+}
+
 const events: Record<string, StoredEvent[]> = {
+  long: longTurn('long', 90),
   a: Array.from({ length: 12 }, (_, i) => turnEvents('a', i + 1)).flat(),
   b: Array.from({ length: 8 }, (_, i) => turnEvents('b', i + 1)).flat(),
 }
@@ -106,7 +127,7 @@ setState({
   hubLoaded: true,
   conn: 'none',
   projects: { p: project },
-  threads: { a: makeThread('a'), b: makeThread('b') },
+  threads: { a: makeThread('a'), b: makeThread('b'), long: { ...makeThread('long'), status: 'running' } },
   views: {},
   earlier: {},
 })

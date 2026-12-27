@@ -142,6 +142,29 @@ test('a thread reopens at the message you were reading even when new output arri
     assert.ok((await fromBottom(page)) > 100, 'the timeline should not be stuck to the bottom')
   }))
 
+test('a long turn shows its end in the first picture and the rest joins without moving it', () =>
+  withPage(async (page) => {
+    const seen = await page.evaluate(async () => {
+      window.threadFixture.open('long')
+      const seen: { drawn: number; last: number }[] = []
+      for (let i = 0; i < 400; i++) {
+        await new Promise(requestAnimationFrame)
+        const shown = [...document.querySelectorAll('[data-find^="long-t1-m"]')].filter((e) => e.getClientRects().length)
+        if (shown.length) seen.push({ drawn: shown.length, last: shown.at(-1)!.getBoundingClientRect().bottom })
+        if (shown.length === 90) break
+      }
+      return seen
+    })
+    assert.ok(seen[0]!.drawn < 45, `${seen[0]!.drawn} of 90 messages were drawn before the first picture`)
+    assert.equal(seen.at(-1)!.drawn, 90)
+    const spots = seen.map((s) => s.last)
+    assert.ok(
+      Math.max(...spots) - Math.min(...spots) <= 1,
+      `the last message moved between ${Math.min(...spots)} and ${Math.max(...spots)}`,
+    )
+    assert.ok((await fromBottom(page)) < 2)
+  }))
+
 test('a thread left at the bottom reopens at the bottom with new output that arrived while away', () =>
   withPage(async (page) => {
     await page

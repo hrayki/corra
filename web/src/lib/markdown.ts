@@ -1,6 +1,7 @@
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { localImageMediaUrl } from './filelinks'
+import { Keep } from './keep'
 
 const marked = new Marked({ gfm: true, breaks: false })
 
@@ -45,6 +46,17 @@ export function renderMarkdown(src: string, opts?: { thread?: string; base?: str
   }
   for (const el of body.querySelectorAll('[src]:not(img)')) el.removeAttribute('src')
   return body.innerHTML
+}
+
+const pages = new Keep<string>(4_000_000)
+
+export function keptMarkdown(src: string, opts: { thread?: string; base?: string }): string {
+  const key = `${opts.thread ?? ''}\n${opts.base ?? ''}\n${src}`
+  const had = pages.get(key)
+  if (had !== undefined) return had
+  const html = renderMarkdown(src, opts)
+  pages.set(key, html, key.length + html.length)
+  return html
 }
 
 function shownHere(src: string, thread?: string): boolean {
@@ -138,27 +150,44 @@ async function highlighter(): Promise<Highlighter> {
   return hl
 }
 
+const coloured = new Keep<string>(4_000_000)
+const OPTIONS = { themes: { light: 'github-light-default', dark: 'github-dark-dimmed' }, defaultColor: false }
+
 export async function highlightCode(code: string, lang: string): Promise<string | undefined> {
   const l = langOf(lang)
   if (!l || code.length > 200_000) return undefined
+  const key = `${l}\n${code}`
+  const had = coloured.get(key)
+  if (had) return had
   const h = await highlighter()
   if (!h.getLoadedLanguages().includes(l)) await h.loadLanguage(((await LANGS[l]()) as { default: unknown }).default)
-  return h.codeToHtml(code, { lang: l, themes: { light: 'github-light-default', dark: 'github-dark-dimmed' }, defaultColor: false })
+  const html = h.codeToHtml(code, { lang: l, ...OPTIONS })
+  coloured.set(key, html, key.length + html.length)
+  return html
+}
+
+function colour(code: HTMLElement, html: string) {
+  const tmp = document.createElement('div')
+  tmp.innerHTML = html
+  const inner = tmp.querySelector('code')
+  if (!inner) return
+  code.innerHTML = inner.innerHTML
+  code.classList.add('shiki')
 }
 
 export async function highlightIn(root: HTMLElement) {
   const blocks = root.querySelectorAll<HTMLElement>('pre > code[class*="language-"]:not([data-hl])')
+  const later: [HTMLElement, string, string][] = []
   for (const code of blocks) {
     code.dataset.hl = '1'
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice(9) ?? ''
-    const html = await highlightCode(code.textContent ?? '', lang).catch(() => undefined)
-    if (!html || !code.isConnected) continue
-    const tmp = document.createElement('div')
-    tmp.innerHTML = html
-    const inner = tmp.querySelector('code')
-    if (inner) {
-      code.innerHTML = inner.innerHTML
-      code.classList.add('shiki')
-    }
+    const text = code.textContent ?? ''
+    const had = coloured.get(`${langOf(lang)}\n${text}`)
+    if (had) colour(code, had)
+    else later.push([code, text, lang])
+  }
+  for (const [code, text, lang] of later) {
+    const html = await highlightCode(text, lang).catch(() => undefined)
+    if (html && code.isConnected) colour(code, html)
   }
 }

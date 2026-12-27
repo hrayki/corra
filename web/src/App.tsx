@@ -15,6 +15,7 @@ import { canLeaveHubSetup, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
+import { loadThreadsEarly } from './lib/early'
 import { moving, settling } from './lib/dialogs'
 import { lazyPart } from './lib/version'
 import { takeOffTheme, theme } from './lib/theme'
@@ -98,6 +99,7 @@ export default function App() {
 }
 
 function Main() {
+  loadThreadsEarly()
   onMount(() => {
     if (savesData()) return
     const timer = setTimeout(() => void loadSoon().catch((e) => console.warn('could not load the other screens early', e)), SOON_MS)

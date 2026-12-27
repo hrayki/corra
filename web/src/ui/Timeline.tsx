@@ -33,6 +33,7 @@ import {
   type RequestView,
   type TurnView,
 } from '../lib/timeline'
+import { BLOCK, WHOLE, blocksOf } from '../lib/fill'
 import type { InputPart } from '../proto/InputPart'
 import type { Pending } from '../lib/model'
 import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
@@ -73,6 +74,8 @@ export function TurnBlock(props: {
   readonly?: boolean
   doing?: string
   sending?: Pending[]
+  unbuilt?: number
+  veiled?: number
 }) {
   const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
   const lastReply = () =>
@@ -126,7 +129,7 @@ export function TurnBlock(props: {
       data-turn={props.turn.id}
       tabIndex={-1}
       class="group/turn outline-none"
-      classList={{ 'pb-7': !compactOnly(), 'pb-5': compactOnly() }}
+      classList={{ 'pb-7': !compactOnly(), 'pb-5': compactOnly(), hidden: props.veiled === WHOLE }}
       style={{ 'content-visibility': props.last || sought() ? 'visible' : 'auto', 'contain-intrinsic-size': 'auto 220px' }}
     >
       <Show when={!compactOnly()}>
@@ -143,19 +146,34 @@ export function TurnBlock(props: {
       </Show>
       <Show when={!done() || top().length > 0}>
         <div class="space-y-3">
-          <Index each={shown()}>
-            {(p, i) => (
-              <Show
-                when={stepsOf(p())}
-                fallback={
-                  <Show when={entryOf(p())} keyed>
-                    {render}
-                  </Show>
-                }
-              >
-                {(run) => (
-                  <Steps thread={props.thread} entries={run()} current={i === latest()} live={!done()} count={stepsIn} render={render} />
-                )}
+          <Index each={Array.from({ length: blocksOf(shown().length) })}>
+            {(_, block) => (
+              <Show when={block >= (props.unbuilt ?? 0)}>
+                <div class="space-y-3" classList={{ hidden: block < (props.veiled ?? 0) }}>
+                  <Index each={shown().slice(block * BLOCK, (block + 1) * BLOCK)}>
+                    {(p, i) => (
+                      <Show
+                        when={stepsOf(p())}
+                        fallback={
+                          <Show when={entryOf(p())} keyed>
+                            {render}
+                          </Show>
+                        }
+                      >
+                        {(run) => (
+                          <Steps
+                            thread={props.thread}
+                            entries={run()}
+                            current={block * BLOCK + i === latest()}
+                            live={!done()}
+                            count={stepsIn}
+                            render={render}
+                          />
+                        )}
+                      </Show>
+                    )}
+                  </Index>
+                </div>
               </Show>
             )}
           </Index>

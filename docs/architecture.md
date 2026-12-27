@@ -56,25 +56,25 @@ The harnesses and sandboxes Corra supports, and what's particular to each, are i
 ## Inside the hub
 
 `ws.rs` carries messages over the app's and the runners' WebSockets, and answers the app calls that belong to one
-connection: subscribing to threads, presence, Web Push subscriptions and sign-in sessions.
-`calls.rs` routes every other app call, and each tool call a runner makes, to a method of the hub, which keeps its state
-private behind those methods; nothing inside the hub calls back into `calls.rs`. What each app call answers is a type in
+connection: subscribing to threads, presence, Web Push subscriptions and sign-in sessions. `calls.rs` routes every other
+app call, and each tool call a runner makes, to a method of the hub, which keeps its state private behind those methods;
+nothing inside the hub calls back into `calls.rs`. What each app call answers is a type in
 `crates/corra-proto/src/reply.rs`, one field of `AppReplies` per call: `calls.rs` names that field for every call, so a
 handler that answers with another type doesn't build, and the app's `call()` takes its reply type from the same table. A
 machine's status moves only along its lifecycle (`machine_states_before` in `db.rs`), and how an event moves a thread's
 status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders, the machine sweep, compaction,
 housekeeping) runs as its own task, so a slow one holds up none of the others. App WebSockets that pass `enc=deflate`
-receive zlib-compressed binary frames for messages of 1 KiB or more, and `ping` replies go ahead of queued data frames.
-The hub pings every connection and lets go of an app or a runner it has heard nothing from for 60 seconds. An app gets
-its snapshot first and every change made since after it, and what it is told about a thread, project or machine last is
-always the newest saved.
-Opening a thread sends at most its last 4 turns capped at 600 events (at least one whole turn), leaves the events of
-folded steps out of the window and sends their ranges and counts in folds, stubs superseded
-`item_started` events (keeping id, parent, kind, tool name and timestamp), defers large tool inputs and outputs
-(including running tools over 2 KiB of input) until expanded, and catches up any events committed while the window was
-sent. The app loads a fold's events with `fold_events` when it opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on mismatch (rewind or database
-restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304` revalidation, and
-already-compressed assets such as `.woff2` fonts skip HTTP compression.
+receive zlib-compressed binary frames for messages of 1 KiB or more (`enc=deflate`, which the runner asks for too when
+it carries Desktop's messages), and `ping` replies go ahead of queued data frames. The hub pings every connection and
+lets go of an app or a runner it has heard nothing from for 60 seconds. An app gets its snapshot first and every change
+made since after it, and what it is told about a thread, project or machine last is always the newest saved. Opening a
+thread sends at most its last 4 turns capped at 600 events (at least one whole turn), leaves the events of folded steps
+out of the window and sends their ranges and counts in folds, stubs superseded `item_started` events (keeping id,
+parent, kind, tool name and timestamp), defers large tool inputs and outputs (including running tools over 2 KiB of
+input) until expanded, and catches up any events committed while the window was sent. The app loads a fold's events with
+`fold_events` when it opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on
+mismatch (rewind or database restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304`
+revalidation, and already-compressed assets such as `.woff2` fonts skip HTTP compression.
 
 ## Inside the runner
 
@@ -112,31 +112,37 @@ with the monotonic one, which stops while the machine does, and connects again w
 connection sends lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
 `model.ts`, and a thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
 timeline with `timeline.ts`. `connect.ts` opens one connection, the hub's WebSocket or, on Desktop, the runner's pipe
-(`chooseConnection` in `runner.ts`), and follows the hub's sign-in; `transport.ts` sends every call over it. Which screen
-shows at start (loading, hub setup,
-sign-in, can't reach the hub, or the app) follows from that state alone, `screenOf` in `screen.ts`. A thread's status
-words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
-and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
-approval card and the composer. `connect.ts` opens `/app` directly and checks `/auth/state` only if the upgrade is
-refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent threads in IndexedDB per hub origin (tracked
-with a lightweight metadata index to avoid full-store scans on write) so reloads
-paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_ts` on subscribe, and
-cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting subscribed threads
-and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what it has or
-start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service worker
-(`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load two seconds after start, or when opened if
-the browser saves data, behind an inline retry error boundary, reloading only when the hub reports a newer build and no calls are unsent (deferring the reload
-until pending calls settle). `conn.ts` treats any received frame as proof the socket is alive, reconnects once with no
-delay after a drop, probes when a hidden tab becomes visible with a timeout scaled to measured ping RTT (floor 1.2 s,
-cap 10 s), resends `send` and `create_thread` calls carrying a `client_id` (a client-generated UUIDv7 for new threads)
-that the hub deduplicates, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is
-offline.
+(`chooseConnection` in `runner.ts`), and follows the hub's sign-in; `transport.ts` sends every call over it. Which
+screen shows at start (loading, hub setup, sign-in, can't reach the hub, or the app) follows from that state alone,
+`screenOf` in `screen.ts`. A thread's status words and tones are in `status.ts`, a machine's in `machines.ts`, links in
+`route.ts`, stored preferences in `prefs.ts`, and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide
+shortcuts, then the open dialog, a menu, an approval card and the composer. `connect.ts` opens `/app` directly and
+checks `/auth/state` only if the upgrade is refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent
+threads in IndexedDB per hub origin (tracked with a lightweight metadata index to avoid full-store scans on write) so
+reloads paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_ts` on
+subscribe, and cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting
+subscribed threads and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what
+it has or start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service
+worker (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load two seconds after
+start, or when opened if the browser saves data, behind an inline retry error boundary, reloading only when the hub
+reports a newer build and no calls are unsent (deferring the reload until pending calls settle). `conn.ts` treats any
+received frame as proof the socket is alive, reconnects once with no delay after a drop, probes when a hidden tab
+becomes visible with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
+calls carrying a `client_id` (a client-generated UUIDv7 for new threads) that the hub deduplicates, and `connect.ts`
+waits 1.5 s before showing the reconnecting banner unless the browser is offline.
 
-A view that asks the hub or a machine for something (files, folders, diffs, usage, repos, settings) asks through
-`createKept` (`kept.ts`): it shows the last answer at once, asks again, and changes only what differs. `answers.ts`
-keeps the answers in memory and, up to 200,000 characters each and 400 in all, in IndexedDB. Another build ignores
-them, since their shape may have changed. A thread's answers go when it's deleted, and all of them on sign-out. Give
-`when` for a machine that may sleep, so the view shows what it knew without asking.
+Opening a thread must never look like loading. `early.ts` starts fetching a thread when the pointer rests on its link,
+or a finger or the keyboard reaches it, and loads the ten newest open threads soon after the start; one that was just
+left stays subscribed for 30 seconds. `ThreadPane` draws only the end that fills the window for the first picture
+(`heldBack` in `fill.ts`), builds the rest unseen while the app is idle, and shows it in one go above, so nothing moves;
+a thread left scrolled up is drawn whole. `keptMarkdown` and `highlightCode` remember what they made. A forced layout in
+the middle of a switch (reading a size or a scroll position) costs more than any of it, so do that in an animation
+frame. Every connection between the app, the runner and the hub sends small messages at once (`TCP_NODELAY`); without it
+each switch waits one more round trip. A view that asks the hub or a machine for something (files, folders, diffs,
+usage, repos, settings) asks through `createKept` (`kept.ts`): it shows the last answer at once, asks again, and changes
+only what differs. `answers.ts` keeps the answers in memory and, up to 200,000 characters each and 400 in all, in
+IndexedDB. Another build ignores them, since their shape may have changed. A thread's answers go when it's deleted, and
+all of them on sign-out. Give `when` for a machine that may sleep, so the view shows what it knew without asking.
 
 What an agent is doing shows as it happens in the sidebar and the chat. The app holds the events only of the threads on
 screen, so the hub (`hub/doing.rs`) also sends every app the latest step of each working thread in `doing`: the tool and
@@ -1174,8 +1180,7 @@ Resting the pointer on a thread in the sidebar opens a card with every detail an
 nothing in it moves, and asking for them never wakes a machine. With the sidebar closed or the thread in its own window,
 the chat's top left corner names the project, the thread and a machine that isn't awake, and the name opens the card.
 Where the chat is too narrow to leave its corners empty, its first lines fade behind them. A phone has a bar with the
-way back and the name instead. The side panel's button sits on the same spot whether the panel is open or closed. A wide
-table or code block spreads into the space beside the chat.
+way back and the name instead. The side panel's button sits on the same spot whether the panel is open or closed.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

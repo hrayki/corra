@@ -63,7 +63,7 @@ fn app_url(hub: &str) -> String {
     } else {
         base.to_string()
     };
-    format!("{base}/app?client=desktop&mobile=0")
+    format!("{base}/app?client=desktop&mobile=0&enc=deflate")
 }
 
 async fn connect(url: &str, token: &str) -> Result<Ws, ConnectFail> {
@@ -83,7 +83,7 @@ async fn connect(url: &str, token: &str) -> Result<Ws, ConnectFail> {
         tokio_tungstenite::connect_async_tls_with_config(
             req,
             Some(config),
-            false,
+            true,
             Some(crate::tls::hub_ws_connector()),
         ),
     )
@@ -106,6 +106,15 @@ type WsSink = futures_util::stream::SplitSink<Ws, Message>;
 
 fn send_event(link: LinkId, events: &mpsc::UnboundedSender<LinkEvent>, kind: LinkKind) -> bool {
     events.send(LinkEvent { link, kind }).is_ok()
+}
+
+fn inflated(bytes: &[u8]) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::with_capacity(bytes.len() * 4);
+    flate2::read::ZlibDecoder::new(bytes)
+        .take(MAX_MESSAGE as u64)
+        .read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn on_text_message(
@@ -185,6 +194,13 @@ async fn on_ws_frame(
     };
     match message {
         Message::Text(text) => on_text_message(link, &text, events, opened),
+        Message::Binary(bytes) => match inflated(&bytes) {
+            Ok(text) => on_text_message(link, &text, events, opened),
+            Err(e) => {
+                tracing::warn!("couldn't unpack a hub app message: {e}");
+                None
+            }
+        },
         Message::Close(frame) => Some(match frame {
             Some(frame) => on_close_frame(*opened, &frame),
             None => ServeEnd::Closed {
@@ -192,7 +208,7 @@ async fn on_ws_frame(
             },
         }),
         Message::Ping(payload) => on_ping(sink, *opened, payload).await,
-        Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => None,
+        Message::Pong(_) | Message::Frame(_) => None,
     }
 }
 
@@ -381,5 +397,43 @@ pub(super) async fn run(
             return;
         }
         backoff = (backoff * 2).min(RETRY_MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn a_message_the_hub_compressed_reaches_the_app() {
+        let said = HubToApp::Reply {
+            id: 7,
+            ok: Some(serde_json::json!("x".repeat(5000))),
+            err: None,
+        };
+        let mut packed = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::new(4));
+        packed
+            .write_all(serde_json::to_string(&said).unwrap().as_bytes())
+            .unwrap();
+        let packed = packed.finish().unwrap();
+        assert!(packed.len() < 1000);
+        let text = inflated(&packed).unwrap();
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let link = LinkId { client: 1, link: 1 };
+        assert!(on_text_message(link, &text, &events, &mut false).is_none());
+        assert!(matches!(heard.recv().await.unwrap().kind, LinkKind::Opened));
+        let LinkKind::Message(got) = heard.recv().await.unwrap().kind else {
+            panic!("the message was lost");
+        };
+        assert!(matches!(
+            *got,
+            HubToApp::Reply {
+                id: 7,
+                ok: Some(_),
+                ..
+            }
+        ));
+        assert!(inflated(b"not packed").is_err());
     }
 }

@@ -18,7 +18,13 @@ const TAIL = 4
 const CACHE_SAVE_MS = 250
 const CACHE_INITIAL_SAVE_MS = 80
 
+const LINGERS_MS = 30_000
+const WARM_MS = 5_000
+const EARLY = 10
+
 const raw = new Map<string, StoredEvent[]>()
+const onScreen = new Set<string>()
+const leaving = new Map<string, ReturnType<typeof setTimeout>>()
 const foldBlocks = new Map<string, FoldBlock[]>()
 const folding = new Map<string, Promise<void>>()
 const subscribed = new Set<string>()
@@ -303,7 +309,50 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
   }
 }
 
+function stay(id: string, ms: number) {
+  clearTimeout(leaving.get(id))
+  leaving.set(
+    id,
+    setTimeout(() => {
+      leaving.delete(id)
+      if (!onScreen.has(id)) leave(id)
+    }, ms),
+  )
+}
+
 export function openThread(id: string) {
+  onScreen.add(id)
+  clearTimeout(leaving.get(id))
+  leaving.delete(id)
+  follow(id)
+}
+
+export function closeThread(id: string) {
+  if (!onScreen.delete(id) || !subscribed.has(id)) return
+  if (state.threads[id]) stay(id, LINGERS_MS)
+  else leave(id)
+}
+
+export function warmThread(id: string) {
+  if (onScreen.has(id) || !transportReady() || !state.threads[id]) return
+  if (subscribed.has(id)) return
+  follow(id)
+  stay(id, WARM_MS)
+}
+
+let early = false
+export async function loadRecent(ids: string[]) {
+  if (early || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return
+  early = true
+  for (const id of ids.slice(0, EARLY)) {
+    if (!transportReady()) return
+    if (raw.has(id) || subscribed.has(id)) continue
+    warmThread(id)
+    await new Promise((r) => setTimeout(r, 150))
+  }
+}
+
+function follow(id: string) {
   if (subscribed.has(id)) return
   subscribed.add(id)
   const list = raw.get(id)
@@ -328,7 +377,7 @@ export function openThread(id: string) {
   }
 }
 
-export function closeThread(id: string) {
+function leave(id: string) {
   if (!subscribed.delete(id)) return
   subGen.set(id, (subGen.get(id) ?? 0) + 1)
   catching.delete(id)

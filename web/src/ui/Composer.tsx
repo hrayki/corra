@@ -316,33 +316,36 @@ export function InputBox(props: {
     ta.style.height = ta.scrollHeight + 'px'
     ta.scrollTop = document.activeElement === ta && ta.selectionEnd === ta.value.length ? ta.scrollHeight : top
   }
-  createEffect(on([props.input.text, props.input.images], () => queueMicrotask(resize)))
+  let next = 0
+  let toEnd = false
+  const beforeNextFrame = () => {
+    next ||= requestAnimationFrame(() => {
+      next = 0
+      resize()
+      if (!ta || !toEnd) return
+      toEnd = false
+      ta.setSelectionRange(ta.value.length, ta.value.length)
+      ta.scrollTop = ta.scrollHeight
+    })
+  }
+  onCleanup(() => cancelAnimationFrame(next))
+  createEffect(on([props.input.text, props.input.images], beforeNextFrame))
   createEffect(
-    on(props.input.opened, () =>
-      queueMicrotask(() => {
-        if (!ta) return
-        resize()
-        ta.setSelectionRange(ta.value.length, ta.value.length)
-        ta.scrollTop = ta.scrollHeight
-      }),
-    ),
+    on(props.input.opened, () => {
+      toEnd = true
+      beforeNextFrame()
+    }),
   )
   onMount(() => {
     if (props.autofocus) requestAnimationFrame(() => ta?.focus())
-    resize()
-    let width = box.clientWidth
-    let frame = 0
+    let width: number | undefined
     const narrows = new ResizeObserver(() => {
       if (box.clientWidth === width) return
+      if (width !== undefined) beforeNextFrame()
       width = box.clientWidth
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(resize)
     })
     narrows.observe(box)
-    onCleanup(() => {
-      cancelAnimationFrame(frame)
-      narrows.disconnect()
-    })
+    onCleanup(() => narrows.disconnect())
   })
   const matches = createMemo(() => {
     const t = props.input.text()

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, untrack } from 'solid-js'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
 import { liveStatus, state, synced } from '../lib/state'
@@ -25,6 +25,7 @@ import { recallChanges, refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
 import { poppedOut } from '../lib/layout'
 import { href } from '../lib/route'
+import { NONE, WHOLE, heldBack, oneMore, type Held } from '../lib/fill'
 import { prefs, type ThreadPlace } from '../lib/prefs'
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
@@ -43,6 +44,15 @@ function repeatsError(turns: TurnView[], i: number) {
   const before = turns[i - 1]
   if (!t || !before || !t.error || t.error !== before.error || t.input.length) return false
   return t.entries.every((e) => (e.type === 'notice' && e.text === t.error) || (e.type === 'item' && !!e.item.parent))
+}
+
+const whenIdle = (f: () => void) => {
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(f, { timeout: 200 })
+    return () => cancelIdleCallback(id)
+  }
+  const id = setTimeout(f, 30)
+  return () => clearTimeout(id)
 }
 
 const asTurn = (p: Pending): TurnView => ({ id: p.client, input: p.parts, settings: {}, started: p.at, entries: [], after: [] })
@@ -65,6 +75,36 @@ export function ThreadPane(props: { id: string }) {
   const facts = threadFacts(props.id)
   const machine = facts.machine
   const cwd = () => threadCwd(props.id)
+
+  const leftAtEnd = () => {
+    const saved = prefs.threadPlaces.get()[props.id]
+    return !saved || 'bottom' in saved
+  }
+  const atFirst = createMemo<Held | undefined>((was) => {
+    const v = view()
+    return was ?? (v?.turns.length ? untrack(() => (leftAtEnd() ? heldBack(v.turns, innerHeight * 1.5) : NONE)) : undefined)
+  })
+  const [built, setBuilt] = createSignal<Held>()
+  const [allShown, setAllShown] = createSignal(false)
+  const veiled = () => (allShown() ? NONE : (atFirst() ?? NONE))
+  const unbuilt = () => (allShown() ? NONE : (built() ?? atFirst() ?? NONE))
+  const showAll = () => veiled().size > 0 && setAllShown(true)
+  createEffect(() => {
+    if (!veiled().size) return
+    const left = unbuilt()
+    if (!left.size) {
+      const frame = requestAnimationFrame(() => setAllShown(true))
+      onCleanup(() => cancelAnimationFrame(frame))
+      return
+    }
+    let stop = () => {}
+    const build = () => setBuilt(oneMore(left, untrack(() => view()?.turns) ?? []))
+    const frame = requestAnimationFrame(() => (stop = whenIdle(build)))
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      stop()
+    })
+  })
 
   const turnsById = createMemo(() => new Map((view()?.turns ?? []).map((t) => [t.id, t])))
   const sending = createMemo(() => (state.pending[props.id] ?? []).filter((p) => !p.queued))
@@ -306,6 +346,7 @@ export function ThreadPane(props: { id: string }) {
     lastTop = top
     holdCard()
     remember()
+    if (!stick()) showAll()
     if (nearTop()) void more()
     checkAsk()
   }
@@ -326,7 +367,7 @@ export function ThreadPane(props: { id: string }) {
           cancelAnimationFrame(restoreFrame)
           pending = null
           held = undefined
-          lastTop = scroller?.scrollTop ?? 0
+          lastTop = 0
           const saved = prefs.threadPlaces.get()[id]
           if (saved && !('bottom' in saved)) {
             setStick(false)
@@ -391,6 +432,7 @@ export function ThreadPane(props: { id: string }) {
     thread: props.id,
     scroller: () => scroller,
     unstick: () => {
+      showAll()
       setStick(false)
       pending = null
       cancelAnimationFrame(restoreFrame)
@@ -446,7 +488,7 @@ export function ThreadPane(props: { id: string }) {
               onTouchMove={touched}
               onPointerDown={touched}
               onKeyDown={touched}
-              class={`h-full overflow-y-auto [container:chat/size] ${clearsCorners().fade}`}
+              class={`h-full overflow-y-auto ${clearsCorners().fade}`}
             >
               <div ref={pin} data-ui="content" class={`mx-auto max-w-3xl px-4 pt-7 pb-2 sm:px-6 ${clearsCorners().room}`}>
                 <Show when={earlier()}>
@@ -495,8 +537,8 @@ export function ThreadPane(props: { id: string }) {
                       return !prev?.started || dayKey(prev.started) !== dayKey(t().started)
                     }
                     return (
-                      <>
-                        <Show when={showDay()}>
+                      <Show when={unbuilt().get(id) !== WHOLE}>
+                        <Show when={showDay() && veiled().get(id) !== WHOLE}>
                           <div class="mb-5 flex items-center gap-3 text-[11.5px] font-medium text-faint">
                             <span class="h-px flex-1 bg-line/70" />
                             <span>{dayLabel(t().started)}</span>
@@ -511,16 +553,18 @@ export function ThreadPane(props: { id: string }) {
                             cwd={cwd()}
                             doing={doing()}
                             sending={last() ? sending().filter((p) => p !== starts()) : undefined}
+                            unbuilt={unbuilt().get(id)}
+                            veiled={veiled().get(id)}
                           />
                         </Show>
-                        <For each={t().after}>
+                        <For each={veiled().get(id) === WHOLE ? [] : t().after}>
                           {(e) => (
                             <div class="pb-4">
                               <EntryView thread={props.id} entry={e} />
                             </div>
                           )}
                         </For>
-                      </>
+                      </Show>
                     )
                   }}
                 </For>

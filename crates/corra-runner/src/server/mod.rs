@@ -382,7 +382,7 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
     let connecting = tokio_tungstenite::connect_async_tls_with_config(
         req,
         None,
-        false,
+        true,
         Some(crate::tls::hub_ws_connector()),
     );
     let (ws, _) = tokio::time::timeout(Duration::from_secs(20), connecting)

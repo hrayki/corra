@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use axum::serve::ListenerExt;
 use clap::{Parser, Subcommand};
 use corra_hub::db::{Db, NewMachine};
 use corra_hub::hub::{hash_token, new_token};
@@ -266,7 +267,11 @@ async fn serve(
     .await?;
     let app = corra_hub::finish(built.router);
     early.stop().await;
-    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?.tap_io(|connection| {
+        if let Err(e) = connection.set_nodelay(true) {
+            tracing::debug!("a connection may answer late: {e}");
+        }
+    });
     starting.done();
     tracing::info!("hub listening on {listen}");
     let hub = built.state.hub.clone();

@@ -426,7 +426,9 @@ export function Sidebar() {
       const layout = navLayout()
       return layout.spanMap.get(`row:${id}`) ?? (block ? layout.spanMap.get(`header:${block}`) : undefined)
     })
-    if (span && navEl && navEl.clientHeight > 0) showSpan(navEl, span, syncNav)
+    if (!span) return
+    const frame = requestAnimationFrame(() => navEl && navEl.clientHeight > 0 && showSpan(navEl, span, syncNav))
+    onCleanup(() => cancelAnimationFrame(frame))
   })
 
   const focusables = (slot: Element | null) =>

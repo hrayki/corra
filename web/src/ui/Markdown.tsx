@@ -1,5 +1,5 @@
 import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
-import { highlightIn, renderMarkdown } from '../lib/markdown'
+import { highlightIn, keptMarkdown, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
@@ -62,7 +62,7 @@ function hasUnclosedFence(text: string): boolean {
 
 function MarkdownBlock(props: { text: string; base?: string; thread?: string; streaming?: boolean }) {
   let el!: HTMLDivElement
-  const html = createMemo(() => renderMarkdown(props.text, { thread: props.thread, base: props.base }))
+  const html = createMemo(() => (props.streaming ? renderMarkdown : keptMarkdown)(props.text, { thread: props.thread, base: props.base }))
   createEffect(
     on(
       () => [html(), !!props.streaming] as const,
