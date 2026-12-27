@@ -111,7 +111,14 @@ export function Markdown(props: { text: string; base?: string; thread?: string; 
   })
 
   return (
-    <div data-find={props.find} class="md text-[14px] leading-[1.65]" onClick={clickFile} onKeyDown={clickFile}>
+    <div
+      data-find={props.find}
+      class="md text-[14px] leading-[1.65]"
+      onMouseDown={pressCode}
+      onDblClick={selectCode}
+      onClick={clickFile}
+      onKeyDown={clickFile}
+    >
       <Show when={blocks().length}>
         <Index each={blocks()}>
           {(block, i) => (
@@ -151,12 +158,7 @@ function markFiles(root: HTMLElement, base?: string) {
     code.role = 'link'
     code.tabIndex = 0
     code.title = `Open ${ref.path}`
-    if (!code.querySelector('img')) {
-      const icon = document.createElement('img')
-      icon.src = fileIconSrc(ref.path)
-      icon.alt = ''
-      code.prepend(icon)
-    }
+    code.style.setProperty('--icon', `url(${JSON.stringify(fileIconSrc(ref.path))})`)
   }
 }
 
@@ -183,6 +185,23 @@ function markImages(root: HTMLElement) {
     }
     img.onerror = fallback
   }
+}
+
+function codeUnder(e: MouseEvent) {
+  const code = (e.target as HTMLElement).closest('code')
+  return e.button === 0 && code && !code.closest('pre, a, [data-file]') ? code : undefined
+}
+
+function pressCode(e: MouseEvent) {
+  const code = e.detail === 2 ? codeUnder(e) : undefined
+  if (!code) return
+  code.classList.add('select-all')
+  window.addEventListener('mouseup', () => code.classList.remove('select-all'), { once: true })
+}
+
+function selectCode(e: MouseEvent) {
+  const code = codeUnder(e)
+  if (code) window.getSelection()?.selectAllChildren(code)
 }
 
 function clickFile(e: MouseEvent | KeyboardEvent) {

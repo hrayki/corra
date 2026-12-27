@@ -932,18 +932,14 @@ input:focus-visible,
   position: relative;
   padding-left: 1.85em;
 }
-.md code.filelink > img {
+.md code.filelink::before {
+  content: '';
   position: absolute;
   top: 0.2em;
   left: 0.35em;
   width: 1.15em;
   height: 1.15em;
-  max-height: none;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  cursor: inherit;
+  background: var(--icon) center / contain no-repeat;
 }
 .md code.filelink:hover {
   text-decoration-color: currentColor;
