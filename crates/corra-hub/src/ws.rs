@@ -17,10 +17,11 @@ use flate2::{Compression, write::ZlibEncoder};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::auth::AppState;
 use crate::calls::reply;
-use crate::hub::{HubRef, Outbound};
+use crate::hub::{HubRef, KNOCK_ANSWERED_WITHIN, Knock, Outbound};
 
 const SILENT_FOR: Duration = Duration::from_secs(60);
 const COMPRESS_FROM: usize = 1024;
@@ -34,7 +35,7 @@ pub async fn runner_ws(
     let Some(machine) = hub.auth_machine_bearer(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if hub.runner_attached(machine) {
+    if hub.runner_answers(machine).await {
         tracing::warn!(%machine, "refused a second connection with a token that's already connected");
         return (StatusCode::CONFLICT, "this machine is already connected").into_response();
     }
@@ -51,9 +52,12 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<HubMsg>();
     let conn_id = hub.next_id();
+    let mut knocks = hub.knocks_on(conn_id);
 
     let api = Arc::new(AtomicU32::new(RUNNER_API));
     let speaks = api.clone();
+    let ping_now = Arc::new(tokio::sync::Notify::new());
+    let asked_to_ping = ping_now.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
         loop {
@@ -64,6 +68,9 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     if sink.send(Message::Text(text.into())).await.is_err() { break }
                 }
                 _ = ping.tick() => {
+                    if sink.send(Message::Ping(Default::default())).await.is_err() { break }
+                }
+                _ = asked_to_ping.notified() => {
                     if sink.send(Message::Ping(Default::default())).await.is_err() { break }
                 }
             }
@@ -98,6 +105,8 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     }
     tracing::info!(%machine, "runner connected");
 
+    let mut knocking: Vec<Knock> = vec![];
+    let mut silent_at = Instant::now() + SILENT_FOR;
     let result: Result<()> = async {
         loop {
             if *shutdown.borrow() {
@@ -113,12 +122,26 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     }
                     continue;
                 }
-                next = tokio::time::timeout(SILENT_FOR, stream.next()) => match next {
+                Some(waits) = knocks.recv() => {
+                    if knocking.is_empty() {
+                        ping_now.notify_one();
+                        silent_at = silent_at.min(Instant::now() + KNOCK_ANSWERED_WITHIN);
+                    }
+                    knocking.push(waits);
+                    continue;
+                }
+                next = tokio::time::timeout_at(silent_at, stream.next()) => match next {
                     Ok(Some(m)) => m,
                     Ok(None) => break,
                     Err(_) => return Err(anyhow!("the runner went silent")),
                 },
             };
+            silent_at = Instant::now() + SILENT_FOR;
+            for waits in knocking.drain(..) {
+                if waits.send(()).is_err() {
+                    tracing::debug!(%machine, "a second connection stopped waiting for an answer");
+                }
+            }
             let text = match msg? {
                 Message::Text(t) => t,
                 Message::Close(_) => break,
@@ -282,7 +305,7 @@ fn spawn_writer(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ping = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(25),
+            Instant::now() + Duration::from_secs(25),
             Duration::from_secs(25),
         );
         loop {

@@ -66,15 +66,17 @@ status is one function, `status_after` in `hub/runner.rs`. Each timed job (remin
 housekeeping) runs as its own task, so a slow one holds up none of the others. App WebSockets that pass `enc=deflate`
 receive zlib-compressed binary frames for messages of 1 KiB or more (`enc=deflate`, which the runner asks for too when
 it carries Desktop's messages), and `ping` replies go ahead of queued data frames. The hub pings every connection and
-lets go of an app or a runner it has heard nothing from for 60 seconds. An app gets its snapshot first and every change
-made since after it, and what it is told about a thread, project or machine last is always the newest saved. Opening a
-thread sends at most its last 4 turns capped at 600 events (at least one whole turn), leaves the events of folded steps
-out of the window and sends their ranges and counts in folds, stubs superseded `item_started` events (keeping id,
-parent, kind, tool name and timestamp), defers large tool inputs and outputs (including running tools over 2 KiB of
-input) until expanded, and catches up any events committed while the window was sent. The app loads a fold's events with
-`fold_events` when it opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on
-mismatch (rewind or database restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304`
-revalidation, and already-compressed assets such as `.woff2` fonts skip HTTP compression.
+lets go of an app or a runner it has heard nothing from for 60 seconds. A machine has one runner connection. When a
+second one comes with the same token, the hub pings the first and lets go of it if nothing comes back within 5 seconds;
+if it answers, the second is refused. An app gets its snapshot first and every change made since after it, and what it
+is told about a thread, project or machine last is always the newest saved. Opening a thread sends at most its last 4
+turns capped at 600 events (at least one whole turn), leaves the events of folded steps out of the window and sends
+their ranges and counts in folds, stubs superseded `item_started` events (keeping id, parent, kind, tool name and
+timestamp), defers large tool inputs and outputs (including running tools over 2 KiB of input) until expanded, and
+catches up any events committed while the window was sent. The app loads a fold's events with `fold_events` when it
+opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on mismatch (rewind or
+database restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304` revalidation, and
+already-compressed assets such as `.woff2` fonts skip HTTP compression.
 
 ## Inside the runner
 

@@ -44,6 +44,7 @@ pub(crate) use projects::check_project_icon;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
+pub(crate) use runner::{KNOCK_ANSWERED_WITHIN, Knock};
 pub(crate) use threads::Landing;
 pub use threads::{Approved, Cwd, Delivery, Fresh, NewThread, Press};
 
@@ -126,6 +127,7 @@ pub struct Hub {
     app_used: std::sync::atomic::AtomicI64,
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
+    doors: Mutex<HashMap<u64, mpsc::UnboundedSender<Knock>>>,
     connecting: tokio::sync::Mutex<()>,
     changes_lock: tokio::sync::Mutex<()>,
     changes_seen: Mutex<Option<i64>>,
@@ -326,6 +328,7 @@ impl Hub {
             app_used: std::sync::atomic::AtomicI64::new(0),
             unsaved: runner::Unsaved::default(),
             runners: Mutex::new(HashMap::new()),
+            doors: Mutex::new(HashMap::new()),
             apps,
             publishing: tokio::sync::Mutex::new(()),
             providers,

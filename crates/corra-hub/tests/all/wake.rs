@@ -1466,6 +1466,42 @@ async fn a_wake_right_after_sleep_replaces_the_still_open_runner_socket() {
 }
 
 #[tokio::test]
+async fn a_runner_back_on_a_new_connection_replaces_the_one_that_died_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, _, p) = serve(dir.path()).await;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Offline, &token).await;
+    let died = fresh_runner(&url, &token).await;
+    crate::until(&hub, "the runner connected", async || {
+        hub.runner_connected(m)
+    })
+    .await;
+
+    tokio::time::pause();
+    let answers = hub.runner_answers(m).await;
+    assert!(!answers, "a dead connection kept the machine");
+    tokio::time::resume();
+    assert_eq!(status(&hub, m).await, MachineStatus::Offline);
+
+    let mut back = fresh_runner(&url, &token).await;
+    crate::until(&hub, "the runner back", async || hub.runner_connected(m)).await;
+    let answering = tokio::spawn(async move { while back.next().await.is_some() {} });
+    let mut second = url.as_str().into_client_request().unwrap();
+    second
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    match tokio_tungstenite::connect_async(second).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
+            assert_eq!(r.status().as_u16(), 409)
+        }
+        other => panic!("a second runner took a live one's place: {other:?}"),
+    }
+    assert!(hub.runner_connected(m));
+    assert!(!answering.is_finished());
+    drop(died);
+}
+
+#[tokio::test]
 async fn ready_refuses_a_runner_attached_to_an_asleep_machine() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;

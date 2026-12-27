@@ -11,7 +11,7 @@ use corra_proto::runner::{
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::access::is_access;
 use super::approvals::HeldUp;
@@ -22,6 +22,8 @@ use corra_core::{from_json, json, uuid};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
+pub(crate) const KNOCK_ANSWERED_WITHIN: Duration = Duration::from_secs(5);
+const KNOCK_WAITS: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NoAnswer {
@@ -1195,6 +1197,8 @@ pub struct RunnerConn {
     github: Option<GhSignIn>,
 }
 
+pub(crate) type Knock = oneshot::Sender<()>;
+
 impl RunnerConn {
     pub(super) fn welcomed(&self) -> bool {
         self.ready
@@ -1248,6 +1252,31 @@ impl Hub {
             .unwrap()
             .get(&machine)
             .is_some_and(RunnerConn::open)
+    }
+
+    pub(crate) fn knocks_on(&self, conn_id: u64) -> mpsc::UnboundedReceiver<Knock> {
+        let (knock, knocks) = mpsc::unbounded_channel();
+        let mut doors = self.doors.lock().unwrap();
+        doors.retain(|_, door| !door.is_closed());
+        doors.insert(conn_id, knock);
+        knocks
+    }
+
+    pub async fn runner_answers(&self, machine: MachineId) -> bool {
+        if !self.runner_attached(machine) {
+            return false;
+        }
+        let door = self
+            .runner_conn(machine)
+            .and_then(|conn_id| self.doors.lock().unwrap().get(&conn_id).cloned());
+        let (answer, answered) = oneshot::channel();
+        if door.is_none_or(|door| door.send(answer).is_err()) {
+            return self.runner_attached(machine);
+        }
+        if let Ok(answer) = tokio::time::timeout(KNOCK_WAITS, answered).await {
+            return answer.is_ok();
+        }
+        self.runner_attached(machine)
     }
 
     pub async fn attach_runner(
