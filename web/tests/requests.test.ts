@@ -257,3 +257,39 @@ test('a flood of statuses leaves End now and a waiting card where they are', () 
     },
     { access: true },
   ))
+
+async function withQuestions(run: (page: Page, other: (nth: number) => Locator) => Promise<void>, touch = false) {
+  const context = await browser.newContext(touch ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {})
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/requests/index.html?questions`)
+    const other = (nth: number) => page.getByPlaceholder('Something else').nth(nth)
+    await other(1).waitFor()
+    await run(page, other)
+  } finally {
+    await context.close()
+  }
+}
+
+test('Enter in Something else goes to the question still open, and answers once none is', () =>
+  withQuestions(async (page, other) => {
+    await page.getByRole('checkbox', { name: 'Build' }).check()
+    await other(1).fill('Types')
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.type('and links')
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await sent(page), [])
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Tabs')
+    await other(0).fill('A list')
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await sent(page), [{ type: 'answers', answers: [['A list'], ['Build', 'Types\nand links']] }])
+  }))
+
+test('on a touch screen Enter in Something else starts a new line', () =>
+  withQuestions(async (page, other) => {
+    await page.getByRole('checkbox', { name: 'Lint' }).check()
+    await other(0).fill('A list')
+    await page.keyboard.press('Enter')
+    assert.equal(await other(0).inputValue(), 'A list\n')
+    assert.deepEqual(await sent(page), [])
+  }, true))

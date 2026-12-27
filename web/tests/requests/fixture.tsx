@@ -30,6 +30,17 @@ const LONG: AccessAsk = {
   hours: 24,
 }
 
+const QUESTIONS: RequestView = {
+  id: 'q1',
+  request: {
+    type: 'question',
+    questions: [
+      { question: 'Which layout?', options: [{ label: 'Tabs' }], multi_select: false },
+      { question: 'Which checks?', options: [{ label: 'Lint' }, { label: 'Build' }], multi_select: true },
+    ],
+  },
+}
+
 const access = (id: string): RequestView => ({ id, request: { type: 'hub_action', action: 'access.request', input: structuredClone(ASK) } })
 
 function Fixture() {
@@ -90,10 +101,12 @@ const asks = new URLSearchParams(location.search).has('access')
 
 const long = new URLSearchParams(location.search).has('long')
 
+const questions = new URLSearchParams(location.search).has('questions')
+
 render(
   () => (
     <Show when={!long} fallback={<Long />}>
-      <Show when={asks} fallback={<Fixture />}>
+      <Show when={asks} fallback={questions ? <RequestCard thread="t1" r={QUESTIONS} /> : <Fixture />}>
         <Access />
       </Show>
     </Show>

@@ -13,6 +13,7 @@ import { ToolDetail } from './tools'
 import { toolSummary } from '../lib/steps'
 import { Markdown } from './Markdown'
 import { AccessAnswer, AccessQuestion } from './AccessCard'
+import { TOUCH } from './Composer'
 import { SignInForm } from './SignInForm'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
@@ -128,7 +129,8 @@ function Answered(props: { r: RequestView; cwd?: string }) {
 
 export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
-  const pending = createMemo(() => !props.r.response)
+  const trashed = createMemo(() => !props.r.response && !!state.threads[props.thread]?.hidden_at)
+  const pending = createMemo(() => !props.r.response && !trashed())
   const access = () => accessAsk(req())
   const isSecret = () => req().type === 'hub_action' && (req() as { action: string }).action === 'secret.request'
   const isSignIn = () => req().type === 'hub_action' && (req() as { action: string }).action === 'agent.sign_in'
@@ -185,6 +187,11 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       when={pending()}
       fallback={
         <Switch fallback={<Answered r={props.r} cwd={props.cwd} />}>
+          <Match when={trashed()}>
+            <div class="rounded-xl bg-ink/[0.03] px-3.5 py-2 text-[13px] text-mute">
+              It waited for {askedFor(props.r)}. Restore the thread to answer.
+            </div>
+          </Match>
           <Match when={access()}>{(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}</Match>
           <Match when={secretAnswer(props.r)}>{(s) => <SecretAnswer name={s().name} given={s().given} />}</Match>
         </Switch>
@@ -564,39 +571,68 @@ function QuestionForm(props: {
   }
   const answers = () => picked().map((p, i) => (other()[i].trim() ? [...p, other()[i].trim()] : p))
   const ready = () => answers().every((a) => a.length > 0)
+  const asked: HTMLElement[] = []
+  const answerOrMoveOn = (from: number) => {
+    if (props.disabled) return
+    if (ready()) return props.onAnswer(answers())
+    const left = answers()
+      .map((a, i) => (a.length ? -1 : i))
+      .filter((i) => i >= 0 && i !== from)
+    const next = asked[left.find((i) => i > from) ?? left[0]]
+    next?.querySelector<HTMLElement>('button, input:not([tabindex="-1"]), textarea')?.focus({ preventScroll: true })
+    next?.scrollIntoView({ block: 'nearest' })
+  }
+  const onKey = (e: KeyboardEvent, qi: number) => {
+    if (e.key !== 'Enter' || e.isComposing) return
+    if (!(e.target instanceof HTMLTextAreaElement)) return e.repeat && e.preventDefault()
+    if (!e.ctrlKey && !e.metaKey && (e.shiftKey || TOUCH)) return
+    e.preventDefault()
+    if (!e.repeat) answerOrMoveOn(qi)
+  }
   return (
     <div class="space-y-4">
       <For each={props.r.questions}>
         {(q, qi) => (
-          <div>
+          <div ref={(el) => (asked[qi()] = el)} role="group" aria-label={q.question} onKeyDown={(e) => onKey(e, qi())}>
             <div class="text-[14px] font-medium">{q.question}</div>
             <div class="mt-2 grid gap-1.5">
               <For each={q.options}>
                 {(o) => {
                   const on = () => picked()[qi()].includes(o.label)
-                  return (
-                    <button
-                      data-ui="button"
-                      class="rounded-xl border bg-bg/60 px-3 py-2 text-left text-[13px] transition-colors duration-100 max-md:min-h-11"
-                      classList={{ 'border-ink ring-1 ring-ink': on(), 'border-line hover:border-faint': !on() }}
-                      aria-pressed={on()}
-                      onClick={() => toggle(qi(), o.label, q.multi_select)}
-                    >
-                      <div class="font-medium">{o.label}</div>
+                  const pick = () => toggle(qi(), o.label, q.multi_select)
+                  const look = 'rounded-xl border bg-bg/60 px-3 py-2 text-left text-[13px] transition-colors duration-100 max-md:min-h-11'
+                  const lit = () => ({ 'border-ink ring-1 ring-ink': on(), 'border-line hover:border-faint': !on() })
+                  const words = () => (
+                    <>
+                      <span class="block font-medium">{o.label}</span>
                       <Show when={o.description}>
-                        <div class="text-[12.5px] text-mute">{o.description}</div>
+                        <span class="block text-[12.5px] text-mute">{o.description}</span>
                       </Show>
-                    </button>
+                    </>
+                  )
+                  return (
+                    <Show
+                      when={q.multi_select}
+                      fallback={
+                        <button data-ui="button" class={look} classList={lit()} aria-pressed={on()} onClick={pick}>
+                          {words()}
+                        </button>
+                      }
+                    >
+                      <label class={`${look} flex cursor-pointer items-center gap-2.5`} classList={lit()}>
+                        <input type="checkbox" class={tickClass} checked={on()} onChange={pick} />
+                        <span class="min-w-0 flex-1">{words()}</span>
+                      </label>
+                    </Show>
                   )
                 }}
               </For>
               <Show when={!q.options_only}>
-                <input
-                  data-ui="input"
-                  class="h-9 rounded-xl border border-line bg-bg/60 px-3 text-[13px] placeholder:text-faint focus:border-faint"
-                  placeholder="Something else"
+                <SomethingElse
+                  several={q.multi_select}
+                  question={q.question}
                   value={other()[qi()]}
-                  onInput={(e) => type(qi(), e.currentTarget.value, q.multi_select)}
+                  onInput={(text) => type(qi(), text, q.multi_select)}
                 />
               </Show>
             </div>
@@ -607,5 +643,42 @@ function QuestionForm(props: {
         Answer
       </Btn>
     </div>
+  )
+}
+
+const tickClass = 'size-4 shrink-0 accent-[var(--accent)]'
+
+function SomethingElse(props: { several: boolean; question: string; value: string; onInput: (text: string) => void }) {
+  let field!: HTMLTextAreaElement
+  createEffect(() => {
+    void props.value
+    field.style.height = 'auto'
+    field.style.height = `${field.scrollHeight}px`
+  })
+  return (
+    <label
+      class="flex cursor-text items-start gap-2.5 rounded-xl border bg-bg/60 px-3 max-md:min-h-11"
+      classList={{ 'border-ink ring-1 ring-ink': !!props.value.trim(), 'border-line focus-within:border-faint': !props.value.trim() }}
+    >
+      <Show when={props.several}>
+        <input
+          type="checkbox"
+          class={`${tickClass} pointer-events-none mt-2.5 max-md:mt-3.5`}
+          tabindex="-1"
+          aria-hidden="true"
+          checked={!!props.value.trim()}
+        />
+      </Show>
+      <textarea
+        ref={field}
+        data-ui="input"
+        rows={1}
+        aria-label={`Something else: ${props.question}`}
+        class="block max-h-40 min-w-0 flex-1 resize-none bg-transparent py-2 text-[13px] leading-5 placeholder:text-faint max-md:py-3"
+        placeholder="Something else"
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+      />
+    </label>
   )
 }
