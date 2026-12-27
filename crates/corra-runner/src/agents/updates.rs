@@ -53,8 +53,20 @@ impl Places {
         }
     }
 
+    fn corra(&self) -> PathBuf {
+        self.home.join(".corra")
+    }
+
+    fn keeps(&self, program: &Path) -> bool {
+        program.starts_with(self.corra()) || program.starts_with(self.claude_versions())
+    }
+
+    fn versions(&self) -> Versions {
+        Versions(self.corra().join("agent-versions.json"))
+    }
+
     pub(super) fn codex_root(&self) -> PathBuf {
-        self.home.join(".corra/codex")
+        self.corra().join("codex")
     }
 
     pub(super) fn codex_current(&self) -> PathBuf {
@@ -66,7 +78,7 @@ impl Places {
     }
 
     pub(super) fn opencode_dir(&self) -> PathBuf {
-        self.home.join(".corra/opencode")
+        self.corra().join("opencode")
     }
 
     pub fn opencode_bin(&self) -> PathBuf {
@@ -96,7 +108,7 @@ impl Places {
     }
 
     pub(super) fn record(&self) -> PathBuf {
-        self.home.join(".corra/agent-updates.json")
+        self.corra().join("agent-updates.json")
     }
 
     pub(super) fn claude_launcher(&self) -> PathBuf {
@@ -108,11 +120,11 @@ impl Places {
     }
 
     pub(super) fn claude_root(&self) -> PathBuf {
-        self.home.join(if self.managed {
-            ".local/share/claude"
+        if self.managed {
+            self.home.join(".local/share/claude")
         } else {
-            ".corra/claude"
-        })
+            self.corra().join("claude")
+        }
     }
 
     pub(super) fn claude_versions(&self) -> PathBuf {
@@ -120,7 +132,7 @@ impl Places {
     }
 
     pub(super) fn agy_dir(&self) -> PathBuf {
-        self.home.join(".corra/agy")
+        self.corra().join("agy")
     }
 
     pub fn agy_bin(&self) -> PathBuf {
@@ -227,7 +239,88 @@ fn shown_version(out: &str) -> Option<String> {
     })
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    size: u64,
+    modified: i64,
+    changed: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Said {
+    stamp: Stamp,
+    version: String,
+}
+
+#[cfg(unix)]
+fn stamp(program: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(program).ok()?;
+    let nanos = |s: i64, n: i64| s.saturating_mul(1_000_000_000).saturating_add(n);
+    Some(Stamp {
+        size: m.size(),
+        modified: nanos(m.mtime(), m.mtime_nsec()),
+        changed: nanos(m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[cfg(not(unix))]
+fn stamp(_: &Path) -> Option<Stamp> {
+    None
+}
+
+struct Versions(PathBuf);
+
+impl Versions {
+    fn load(&self) -> HashMap<PathBuf, Said> {
+        std::fs::read(&self.0)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn keep(&self, program: PathBuf, said: Said) -> Result<()> {
+        let mut all = self.load();
+        all.retain(|p, _| p.exists());
+        all.insert(program, said);
+        let tmp = self.0.with_extension(PART);
+        std::fs::write(&tmp, serde_json::to_vec(&all)?)?;
+        std::fs::rename(&tmp, &self.0)?;
+        Ok(())
+    }
+}
+
+static VERSIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn installed_version(bin: &Path, wait: Duration) -> Option<String> {
+    version_kept_in(&Places::here(true), bin, wait)
+}
+
+fn version_kept_in(places: &Places, bin: &Path, wait: Duration) -> Option<String> {
+    let kept = places.versions();
+    let program = bin.canonicalize().ok().filter(|p| places.keeps(p));
+    let before = program.as_deref().and_then(stamp);
+    if let (Some(p), Some(s)) = (&program, &before) {
+        let _one = VERSIONS.lock().unwrap();
+        if let Some(said) = kept.load().remove(p).filter(|k| k.stamp == *s) {
+            return Some(said.version);
+        }
+    }
+    let version = asked_version(bin, wait)?;
+    if let (Some(program), Some(stamp)) = (program, before) {
+        let _one = VERSIONS.lock().unwrap();
+        let said = Said {
+            stamp,
+            version: version.clone(),
+        };
+        if let Err(e) = kept.keep(program, said) {
+            tracing::debug!("couldn't keep the version of {}: {e:#}", bin.display());
+        }
+    }
+    Some(version)
+}
+
+fn asked_version(bin: &Path, wait: Duration) -> Option<String> {
     let mut tries = 0;
     let mut child = loop {
         match std::process::Command::new(bin)
@@ -1104,6 +1197,40 @@ mod tests {
         let mut out = vec![];
         walk(home, &mut out);
         out
+    }
+
+    #[test]
+    fn an_unchanged_program_of_ours_is_asked_its_version_once() {
+        let home = tempfile::tempdir().unwrap();
+        let asked = home.path().join("asked");
+        let says = |v: &str| {
+            format!("#!/bin/sh\necho x >> '{}'\necho '{v}'\n", asked.display()).into_bytes()
+        };
+        let times = || std::fs::read_to_string(&asked).unwrap().lines().count();
+        let p = places(home.path(), "", true);
+        let version = |bin: &Path| version_kept_in(&p, bin, RUN_WAIT);
+
+        let ours = p.agy_bin();
+        put(&ours, &says("1.6.4"));
+        assert_eq!(version(&ours).as_deref(), Some("1.6.4"));
+        assert_eq!(version(&ours).as_deref(), Some("1.6.4"));
+        assert_eq!(times(), 1);
+
+        let next = p.agy_dir().join("next");
+        put(&next, &says("1.6.5"));
+        let old = std::fs::metadata(&ours).unwrap().modified().unwrap();
+        let file = std::fs::File::options().write(true).open(&next).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        std::fs::rename(&next, &ours).unwrap();
+        assert_eq!(version(&ours).as_deref(), Some("1.6.5"));
+        assert_eq!(times(), 2);
+
+        let theirs = home.path().join("bin/agy");
+        put(&theirs, &says("1.6.4"));
+        version(&theirs);
+        version(&theirs);
+        assert_eq!(times(), 4);
     }
 
     #[test]

@@ -241,6 +241,10 @@ pub trait Harness: Sync {
 
     fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
 
+    fn history(&self, cwd: &Path, session: &str) -> Vec<PathBuf> {
+        self.session_files(cwd, session)
+    }
+
     fn export_dir(&self, _session: &str) -> Option<PathBuf> {
         None
     }
@@ -757,7 +761,27 @@ pub struct Ready {
     pub done: BoxFuture<'static, Option<String>>,
 }
 
+fn read_ahead(ctx: &SessionCtx) {
+    let (h, cwd) = (harness(ctx.spec.agent), ctx.cwd.clone());
+    let fork = ctx.spec.fork_of.as_ref().map(|f| f.session.clone());
+    let sessions: Vec<String> = ctx
+        .spec
+        .resume_session
+        .clone()
+        .into_iter()
+        .chain(fork)
+        .collect();
+    crate::warm::files(move || {
+        let program = h.installed().and_then(|b| b.canonicalize().ok());
+        let history = sessions.iter().flat_map(|s| h.history(&cwd, s));
+        program.into_iter().chain(history).collect()
+    });
+}
+
 pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
+    if ctx.managed {
+        read_ahead(&ctx);
+    }
     tokio::spawn(async move {
         ctx.out.uses_model(ctx.spec.settings.model.as_ref());
         prepare_sends(&mut ctx);

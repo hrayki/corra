@@ -573,12 +573,24 @@ pub async fn await_runner(
     }
 }
 
+macro_rules! fetch_runner {
+    ($bin:literal) => {
+        concat!(
+            "h=$(sha256sum \"", $bin, "\" 2>/dev/null | cut -c1-64); rm -f \"", $bin, ".new\"; ",
+            "curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner?have=$h\" -o \"", $bin, ".new\"; ",
+            "if [ -s \"", $bin, ".new\" ]; then chmod +x \"", $bin, ".new\"; mv -f \"", $bin, ".new\" \"", $bin, "\"; fi; "
+        )
+    };
+}
+pub(crate) use fetch_runner;
+
 pub fn boot_command() -> Vec<String> {
-    vec![
-        "bash".into(),
-        "-c".into(),
-        "set -e; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner; chmod +x /usr/local/bin/corra-runner; exec /usr/local/bin/corra-runner".into(),
-    ]
+    let script = concat!(
+        "set -e; ",
+        fetch_runner!("/usr/local/bin/corra-runner"),
+        "exec /usr/local/bin/corra-runner"
+    );
+    vec!["bash".into(), "-c".into(), script.into()]
 }
 
 pub fn runner_unit() -> String {
@@ -596,7 +608,11 @@ pub fn runner_unit() -> String {
     )
 }
 
-pub const RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\" 9>&-";
+pub const RUNNER_ONCE_SCRIPT: &str = concat!(
+    "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
+    fetch_runner!("$b/corra-runner"),
+    "export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\" 9>&-"
+);
 
 pub const SANDBOX_ENV: &[(&str, &str)] = &[("IS_SANDBOX", "1"), ("DISABLE_AUTOUPDATER", "1")];
 

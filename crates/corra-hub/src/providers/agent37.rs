@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::http::{Api, secret, unless_gone, with_body};
 use super::{
     BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, ShapeDiskRange, boot_command, dns_name, hub_tag,
+    ProviderStatus, ShapeDiskRange, boot_command, dns_name, fetch_runner, hub_tag,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
@@ -130,8 +130,16 @@ const PERFORMANCE_DISK_SHAPES: &[ShapeDiskRange] = &[
 ];
 const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
-const ANDROID_RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null 9>&- &";
-const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; exec 9>\"/usr/local/bin/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null 9>&- &";
+const ANDROID_RUNNER_ONCE_SCRIPT: &str = concat!(
+    "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
+    fetch_runner!("$b/corra-runner"),
+    "export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null 9>&- &"
+);
+const BASE_RUNNER_ONCE_SCRIPT: &str = concat!(
+    "set -e; exec 9>\"/usr/local/bin/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
+    fetch_runner!("/usr/local/bin/corra-runner"),
+    "nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null 9>&- &"
+);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {

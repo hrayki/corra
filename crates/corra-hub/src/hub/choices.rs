@@ -16,6 +16,7 @@ use super::{Hub, Outbound};
 const ASKING_FOR: Duration = Duration::from_secs(90);
 const CHECKING_FOR: Duration = Duration::from_secs(45);
 const ASK_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+const ONCE_THE_WAKE_IS_OVER: Duration = Duration::from_secs(60);
 const LISTS_AGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 const VERSIONS_KEPT: usize = 30;
 
@@ -264,13 +265,21 @@ impl Hub {
     pub(super) fn learn_choices(self: &Arc<Self>, machine: MachineId) {
         let hub = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = hub.ask_for_choices(machine).await {
-                tracing::warn!(%machine, "couldn't learn the machine's models: {e:#}");
+            for renew in [false, true] {
+                if renew {
+                    tokio::time::sleep(ONCE_THE_WAKE_IS_OVER).await;
+                }
+                if let Err(e) = hub.ask_for_choices(machine, renew).await {
+                    tracing::warn!(%machine, "couldn't learn the machine's models: {e:#}");
+                }
             }
         });
     }
 
-    async fn ask_for_choices(&self, machine: MachineId) -> Result<()> {
+    async fn ask_for_choices(&self, machine: MachineId, renew: bool) -> Result<()> {
+        if !self.runner_connected(machine) {
+            return Ok(());
+        }
         let Some(info) = self.db.machine(machine).await?.and_then(|m| m.info) else {
             return Ok(());
         };
@@ -293,7 +302,7 @@ impl Hub {
                 .read(move |c| versions(c, agent))
                 .await?
                 .iter()
-                .any(|l| l.version == wanted && now_ms() - l.at < LISTS_AGE_AFTER_MS);
+                .any(|l| l.version == wanted && (!renew || now_ms() - l.at < LISTS_AGE_AFTER_MS));
             if known || !self.may_ask(format!("{machine} {} {version} {build}", agent.as_str())) {
                 continue;
             }

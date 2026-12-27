@@ -194,6 +194,19 @@ deletes the machine and its disk. The sidebar shows a project only while it has 
 them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
 providers that it doesn't know.
 
+A disk that was just restored is slow until each part of it has been read once: on Modal a plain read gets about 65 MB/s
+then, and several GB/s after. So a wake reads as little as it can and asks for the rest early. The start script sends
+the hash of the runner it has (`/dist/runner?have=`), and the hub answers with one only when it differs. The runner
+keeps the version of each agent Corra installed in `~/.corra/agent-versions.json`, with the program's size and times,
+and runs `--version` again only when those change; a program someone else installed may be a shim that stays the same
+while what it starts changes, so it's asked every time. When a thread starts on a cloud machine, `warm.rs` has Linux
+read the agent's program and the thread's history (`Harness::history`) ahead while the repos and the setup are checked,
+which gets about 690 MB/s. That matters most in a long thread: Claude Code reads its whole session file to resume, and
+with many pictures that can be 1 GB.
+
+The checkpoint before and after a turn starts from a copy of the repo's own index with its times kept, so git reads only
+the files that changed. After a wake it reads them all once, since the restored files have new inode numbers.
+
 New thread starts with the agent used last. The first time, it's one with a login saved on the hub (the app's snapshot
 names them in `logins`), then one installed on the machine, then one that works without a login (`works_without_login` in
 `HarnessInfo`). A computer that doesn't use the hub's logins skips the first step.
@@ -836,7 +849,7 @@ by itself.
 The model picker works before any thread has run. When a runner reports an agent version the hub hasn't seen, the hub
 asks it for that version's models and keeps them in `agent_choices`, for the newest 30 versions of each agent. The
 newest report wins: a session that names a model differently renames it everywhere, and a connected machine is asked
-again once a day. For an agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also
+again once a day, a minute after it connects so it doesn't slow a wake down. For an agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also
 knows the first version that lists a model, and sends it with a start (`StartSpec.agent_version`). A runner with an
 older version updates the agent first, and a running session restarts on the newer version when its thread switches to
 such a model.

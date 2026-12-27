@@ -247,9 +247,21 @@ async fn runs_corra(s: &AppState, headers: &HeaderMap) -> bool {
     machine_of(s, headers).await.is_some() || s.hub.auth_server(headers).await.is_some()
 }
 
-pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(serde::Deserialize)]
+pub struct RunnerQuery {
+    have: Option<String>,
+}
+
+pub async fn runner_binary(
+    State(s): State<AppState>,
+    Query(q): Query<RunnerQuery>,
+    headers: HeaderMap,
+) -> Response {
     if !runs_corra(&s, &headers).await {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if q.have.is_some() && q.have == runner_build() {
+        return StatusCode::NO_CONTENT.into_response();
     }
     send_runner().await
 }

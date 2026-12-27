@@ -45,6 +45,17 @@ impl Harness for Opencode {
             .collect()
     }
 
+    fn history(&self, _cwd: &Path, _session: &str) -> Vec<PathBuf> {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::paths::home().join(".local/share"));
+        ["opencode.db", "opencode.db-wal"]
+            .map(|f| data.join("opencode").join(f))
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect()
+    }
+
     fn export_dir(&self, session: &str) -> Option<PathBuf> {
         saved::export_dir(&store_dir(), session)
     }

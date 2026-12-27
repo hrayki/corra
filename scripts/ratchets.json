@@ -96,7 +96,7 @@
     "crates/corra-hub/tests/all/uploads.rs": 2,
     "crates/corra-runner/src/agents/mcp.rs": 1,
     "crates/corra-runner/src/agents/record.rs": 1,
-    "crates/corra-runner/src/agents/updates.rs": 5,
+    "crates/corra-runner/src/agents/updates.rs": 1,
     "crates/corra-runner/src/local/mod.rs": 1,
     "crates/corra-runner/src/secrets.rs": 1,
     "crates/corra-runner/src/update.rs": 1,

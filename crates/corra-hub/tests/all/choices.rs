@@ -54,6 +54,22 @@ async fn models_asked(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> u64 {
     .expect("the hub never asked for the models")
 }
 
+async fn models_asked_after_the_wake(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> u64 {
+    tokio::time::pause();
+    let id = loop {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        if let Ok(HubMsg::Request {
+            id,
+            body: RunnerRequest::AgentModels { .. },
+        }) = rx.try_recv()
+        {
+            break id;
+        }
+    };
+    tokio::time::resume();
+    id
+}
+
 async fn versions_shown(hub: &HubRef, want: &[&str]) -> Vec<AgentChoices> {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -225,7 +241,7 @@ async fn a_list_an_older_hub_kept_is_asked_for_again_and_shown_until_then() {
     );
 
     reports(&hub, machine, claude("2.1.9", None)).await;
-    let id = models_asked(&mut rx).await;
+    let id = models_asked_after_the_wake(&mut rx).await;
     hub.resolve_pending(machine, id, Ok(listed("2.1.9", "claude-opus-6")));
     tokio::time::timeout(Duration::from_secs(60), async {
         while versions_shown(&hub, &["2.1.9"]).await[0].models[0]

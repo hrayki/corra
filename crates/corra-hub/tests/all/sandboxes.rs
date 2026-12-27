@@ -214,7 +214,7 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
         service["argv"][2]
             .as_str()
             .unwrap()
-            .contains("\"$CORRA_HUB/dist/runner\"")
+            .contains("\"$CORRA_HUB/dist/runner?have=$h\"")
     );
     assert_eq!(service["env"]["CORRA_TOKEN"], "cm_secret");
     assert_eq!(service["env"]["CORRA_HUB"], "https://hub.example");
@@ -1115,46 +1115,55 @@ async fn e2b_lists_this_hubs_sandboxes_page_by_page() {
 }
 
 #[tokio::test]
-async fn the_boot_script_fetches_the_runner_with_the_machine_token_and_runs_it() {
+async fn the_boot_script_fetches_a_runner_it_does_not_have_and_runs_it() {
+    use sha2::{Digest, Sha256};
     let home = tempfile::tempdir().unwrap();
-    let (url, log) = fake(|r| {
-        if r.path == "/dist/runner" && r.header("authorization") == "Bearer cm_secret" {
-            (
-                StatusCode::OK,
-                "#!/bin/sh\necho \"$CORRA_TOKEN $0\" > \"$HOME/ran\"\n",
-            )
-                .into_response()
-        } else {
-            StatusCode::UNAUTHORIZED.into_response()
+    let build = |n: u32| format!("#!/bin/sh\necho \"{n} $CORRA_TOKEN $0\" >> \"$HOME/ran\"\n");
+    let served = Arc::new(Mutex::new(build(1)));
+    let serving = served.clone();
+    let (url, log) = fake(move |r| {
+        if r.path != "/dist/runner" || r.header("authorization") != "Bearer cm_secret" {
+            return StatusCode::UNAUTHORIZED.into_response();
         }
+        let runner = serving.lock().unwrap().clone();
+        let sha: String = Sha256::digest(runner.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if r.query["have"] == sha {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        (StatusCode::OK, runner).into_response()
     })
     .await;
-    let script = corra_hub::providers::RUNNER_ONCE_SCRIPT;
-    let out = tokio::process::Command::new("bash")
-        .arg("-c")
-        .arg(script)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap())
-        .env("HOME", home.path())
-        .env("CORRA_HUB", &url)
-        .env("CORRA_TOKEN", "cm_secret")
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let boot = async || {
+        let out = tokio::process::Command::new("bash")
+            .args(["-c", corra_hub::providers::RUNNER_ONCE_SCRIPT])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", home.path())
+            .env("CORRA_HUB", &url)
+            .env("CORRA_TOKEN", "cm_secret")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    boot().await;
+    boot().await;
+    *served.lock().unwrap() = build(2);
+    boot().await;
+    let bin = home.path().join(".local/bin/corra-runner");
     let ran = std::fs::read_to_string(home.path().join("ran")).unwrap();
     assert_eq!(
-        ran.trim(),
-        format!(
-            "cm_secret {}",
-            home.path().join(".local/bin/corra-runner").display()
-        )
+        ran.lines().collect::<Vec<_>>(),
+        [1, 1, 2].map(|n| format!("{n} cm_secret {}", bin.display()))
     );
-    assert_eq!(lines(&take(&log)), ["GET /dist/runner"]);
+    assert_eq!(take(&log).len(), 3);
 }
 
 #[tokio::test]

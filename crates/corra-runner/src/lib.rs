@@ -30,6 +30,7 @@ mod testing;
 pub mod tls;
 pub mod tunnel;
 mod update;
+mod warm;
 pub mod worktree;
 pub mod zipstream;
 
