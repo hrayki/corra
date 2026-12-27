@@ -43,7 +43,7 @@ export type LocalRunner = {
 export type ReminderItem = { id: string; at: number; message: string; created_at: number; ci?: boolean }
 
 export type LiveStatus = {
-  context?: { used_tokens: number; window_tokens?: number }
+  context?: { used_tokens: number; window_tokens?: number } | null
   agent_since?: number
   background?: number
   agents?: string[]
@@ -243,6 +243,9 @@ function cleanProject(p: Project): Project {
     computer: p.computer ?? undefined,
     kind: p.kind ?? undefined,
     path: p.path ?? undefined,
+    size_chosen: p.size_chosen,
+    disk_gb: p.disk_gb,
+    script_by: p.script_by,
   }
 }
 
@@ -388,6 +391,7 @@ export function reduce(s: State, m: StateMessage) {
     }
     case 'status':
       merge(s.live, m.thread, m.status as LiveStatus)
+      if (s.live[m.thread]!.context === null) delete s.live[m.thread]!.context
       return
     case 'settings':
       s.settings = m.settings

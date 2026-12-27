@@ -1436,6 +1436,7 @@ impl Hub {
             .get(&thread)
             .cloned()
             .unwrap_or_default();
+        status.entry("context").or_insert(Value::Null);
         let access = self.access_cards(thread).await.unwrap_or_else(|e| {
             tracing::warn!(%thread, "couldn't read the thread's access: {e:#}");
             vec![]

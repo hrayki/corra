@@ -136,7 +136,16 @@ test('an update from the hub clears the fields it omits or nulls and keeps the o
     usage: { agent: 'claude', updated_at: 1, windows: [], refreshable: true, complete: true },
   }
   const extra = {
-    project: { icon: '1'.repeat(64), default_machine: 'm', computer: 'm', kind: 'k', path: '/work' },
+    project: {
+      icon: '1'.repeat(64),
+      default_machine: 'm',
+      computer: 'm',
+      kind: 'k',
+      path: '/work',
+      size_chosen: true,
+      disk_gb: 80,
+      script_by: 'agent',
+    },
     machine: { kind: 'vm', project: 'p', last_seen: 5, expires_at: 9, updating: { state: 'updating' }, agents_wanted: ['claude'] },
     thread: { pinned_at: 5, started_by: 'parent', worktree: { path: '/work', branch: 'feature' } },
     usage: { error: 'boom' },
@@ -154,6 +163,15 @@ test('an update from the hub clears the fields it omits or nulls and keeps the o
       for (const k of Object.keys(extra[t])) assert.equal(Reflect.get(before, k) ?? undefined, undefined, `${t} kept its ${k}`)
     }
   }
+})
+
+test('a context the hub forgot leaves the thread, and a status without one keeps it', () => {
+  const s = initialState()
+  reduce(s, wire({ t: 'status', thread: 't', status: { context: { used_tokens: 9 }, background: 0 } }))
+  reduce(s, wire({ t: 'status', thread: 't', status: { background: 1 } }))
+  assert.equal(s.live.t!.context?.used_tokens, 9)
+  reduce(s, wire({ t: 'status', thread: 't', status: { context: null } }))
+  assert.equal(s.live.t!.context, undefined)
 })
 
 test('a snapshot forgets working and sent markers', () => {
