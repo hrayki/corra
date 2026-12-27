@@ -256,13 +256,13 @@ main
   }
 }
 @utility fade-top {
-  mask: linear-gradient(to bottom, transparent 1.5rem, black 3rem);
+  mask: linear-gradient(to bottom, transparent 2.375rem, black 3.25rem);
 }
 
 @utility fade-sides {
   mask:
     linear-gradient(black) center / 48rem 100% no-repeat,
-    linear-gradient(to bottom, transparent 1.5rem, black 3rem);
+    linear-gradient(to bottom, transparent 2.375rem, black 3.25rem);
 }
 
 [data-ui='timeline'] {
@@ -862,6 +862,13 @@ input:focus-visible,
 .md li > p {
   margin: 0.2em 0;
 }
+.md li:has(> input[type='checkbox'], > p > input[type='checkbox']) {
+  list-style: none;
+}
+.md li input[type='checkbox'] {
+  margin: 0 0.5em 0 -1.35em;
+  vertical-align: -0.12em;
+}
 .md h1,
 .md h2,
 .md h3,
@@ -914,17 +921,20 @@ input:focus-visible,
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
   text-underline-offset: 2px;
+  position: relative;
+  padding-left: 1.85em;
 }
 .md code.filelink > img {
-  display: inline-block;
+  position: absolute;
+  top: 0.2em;
+  left: 0.35em;
   width: 1.15em;
   height: 1.15em;
   max-height: none;
-  margin: -0.15em 0.35em 0 0;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: none;
-  vertical-align: middle;
   cursor: inherit;
 }
 .md code.filelink:hover {
