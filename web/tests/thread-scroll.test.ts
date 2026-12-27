@@ -165,6 +165,25 @@ test('a long turn shows its end in the first picture and the rest joins without 
     assert.ok((await fromBottom(page)) < 2)
   }))
 
+test('opening a thread with a waiting card above the end scrolls to the card', () =>
+  withPage(async (page) => {
+    await page.evaluate(() => {
+      window.threadFixture.askAccess('b', 'in the turn')
+      for (let i = 9; i <= 20; i++) window.threadFixture.addTurn('b', i)
+    })
+    await openThread(page, 'b')
+    const card = page.locator('[data-request="hub-1"]')
+    await card.waitFor()
+    await page.waitForFunction(() => {
+      const sc = document.querySelector('.overflow-y-auto')
+      const el = document.querySelector('[data-request="hub-1"]')
+      if (!sc || !el) return false
+      const s = sc.getBoundingClientRect()
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > s.top + 32 && r.top < s.bottom - 32
+    })
+  }))
+
 test('a thread left at the bottom reopens at the bottom with new output that arrived while away', () =>
   withPage(async (page) => {
     await page

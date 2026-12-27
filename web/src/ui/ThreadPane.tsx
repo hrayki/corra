@@ -23,6 +23,7 @@ import { PhoneHeader, ThreadCorners, clearsCorners } from './ThreadHeader'
 import { RunningTasks } from './Agents'
 import { recallChanges, refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
+import { passage } from '../lib/search'
 import { poppedOut } from '../lib/layout'
 import { href } from '../lib/route'
 import { NONE, WHOLE, heldBack, oneMore, type Held } from '../lib/fill'
@@ -82,7 +83,12 @@ export function ThreadPane(props: { id: string }) {
   }
   const atFirst = createMemo<Held | undefined>((was) => {
     const v = view()
-    return was ?? (v?.turns.length ? untrack(() => (leftAtEnd() ? heldBack(v.turns, innerHeight * 1.5) : NONE)) : undefined)
+    return (
+      was ??
+      (v?.turns.length
+        ? untrack(() => (leftAtEnd() && !openRequest(v) && passage()?.thread !== props.id ? heldBack(v.turns, innerHeight * 1.5) : NONE))
+        : undefined)
+    )
   })
   const [built, setBuilt] = createSignal<Held>()
   const [allShown, setAllShown] = createSignal(false)
@@ -197,12 +203,13 @@ export function ThreadPane(props: { id: string }) {
   }
   const checkAsk = () => {
     const card = askCard()
-    if (!card) return setAskSeen(true)
+    if (!card || !card.getClientRects().length) return setAskSeen(!asking())
     const r = card.getBoundingClientRect()
     const s = scroller.getBoundingClientRect()
     setAskSeen(r.bottom > s.top + 32 && r.top < s.bottom - 32)
   }
   const showAsk = () => {
+    showAll()
     const card = askCard()
     if (!card) return
     setStick(false)

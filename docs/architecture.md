@@ -137,7 +137,7 @@ Opening a thread must never look like loading. `early.ts` starts fetching a thre
 or a finger or the keyboard reaches it, and loads the ten newest open threads soon after the start; one that was just
 left stays subscribed for 30 seconds. `ThreadPane` draws only the end that fills the window for the first picture
 (`heldBack` in `fill.ts`), builds the rest unseen while the app is idle, and shows it in one go above, so nothing moves;
-a thread left scrolled up is drawn whole. `keptMarkdown` and `highlightCode` remember what they made. A forced layout in
+a thread left scrolled up, with a waiting card or opened at a search hit is drawn whole. `keptMarkdown` and `highlightCode` remember what they made. A forced layout in
 the middle of a switch (reading a size or a scroll position) costs more than any of it, so do that in an animation
 frame. Every connection between the app, the runner and the hub sends small messages at once (`TCP_NODELAY`); without it
 each switch waits one more round trip. A view that asks the hub or a machine for something (files, folders, diffs,

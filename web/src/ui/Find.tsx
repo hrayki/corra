@@ -210,7 +210,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
 
   const land = async (g: number, item: string) => {
     const sc = opts.scroller()
-    if (sc && !messageEl(sc, item)) opts.unstick()
+    if (sc && !messageEl(sc, item)?.getClientRects().length) opts.unstick()
     setFindTarget({ thread, item })
     await frame()
     if (g !== moves) return
