@@ -87,6 +87,14 @@ pub(crate) fn in_trash_for_good(t: &Thread, now: i64) -> bool {
         .is_some_and(|at| now - at >= TIME_TO_UNDO.as_millis() as i64)
 }
 
+struct Forked {
+    thread: ThreadId,
+    session: String,
+    seq: i64,
+    anchor: Option<String>,
+    since: i64,
+}
+
 impl Hub {
     pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
         if self.db.mark_seen(thread, seq).await? {
@@ -1398,7 +1406,7 @@ impl Hub {
     ) -> Result<StartSpec> {
         let p = self.project_of(t).await?;
         let tools = crate::tools::defs_for_async(self, &p).await;
-        let given = self.project_env(&p).await;
+        let given = self.project_env(&p).await?;
         let context = self.runtime_context(&p, &given);
         let mut agent_env = self
             .agent_env_on(t.agent, machine, t.settings.other_account())
@@ -2131,27 +2139,19 @@ impl Hub {
         };
         self.thread_ready(thread).await?;
         let n = self.admit_thread(n, None).await?;
-        self.keep_visit_limits(thread, n.id).await?;
-        self.db.copy_events(thread, n.id, seq).await?;
-        self.leave_access_behind(n.id).await?;
-        let fork_id = n.id;
-        self.db.write(move |c| -> rusqlite::Result<()> {
-            let changed = c.execute(
-                "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
-                params![fork_id.to_string(), session, anchor, thread.to_string()],
-            )?;
-            if since > 0 {
-                super::switch::begin_epoch(c, fork_id, since, None)?;
+        let from = Forked {
+            thread,
+            session,
+            seq,
+            anchor,
+            since,
+        };
+        if let Err(e) = self.fill_fork(n.id, from).await {
+            if let Err(left) = self.delete_with_nested(&n).await {
+                tracing::warn!(thread = %n.id, "couldn't delete a fork that failed halfway: {left:#}");
             }
-            if changed > 0 {
-                corra_core::changes::note(
-                    c,
-                    corra_core::changes::ChangeKind::Thread,
-                    fork_id,
-                )?;
-            }
-            Ok(())
-        }).await?;
+            return Err(e);
+        }
         let n = self
             .db
             .thread(n.id)
@@ -2160,6 +2160,36 @@ impl Hub {
         self.publish_thread(n.id).await;
         self.publish(Outbound::All(HubToApp::Reset { thread: n.id }));
         Ok(n)
+    }
+
+    async fn fill_fork(&self, fork: ThreadId, from: Forked) -> Result<()> {
+        let Forked {
+            thread,
+            session,
+            seq,
+            anchor,
+            since,
+        } = from;
+        self.keep_visit_limits(thread, fork).await?;
+        self.db.copy_events(thread, fork, seq).await?;
+        self.leave_access_behind(fork).await?;
+        self.db.write(move |c| -> rusqlite::Result<()> {
+            let changed = c.execute(
+                "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
+                params![fork.to_string(), session, anchor, thread.to_string()],
+            )?;
+            if since > 0 {
+                super::switch::begin_epoch(c, fork, since, None)?;
+            }
+            if changed > 0 {
+                corra_core::changes::note(
+                    c,
+                    corra_core::changes::ChangeKind::Thread,
+                    fork,
+                )?;
+            }
+            Ok(())
+        }).await
     }
 
     pub async fn rewind_point(

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
 use rusqlite::OptionalExtension;
@@ -350,13 +350,15 @@ impl Hub {
         Ok(out)
     }
 
-    pub async fn project_env(&self, p: &Project) -> Vec<(String, String)> {
+    pub async fn project_env(&self, p: &Project) -> Result<Vec<(String, String)>> {
         let mut out = Vec::with_capacity(p.env.len());
         for key in &p.env {
-            if let Ok(Some(v)) = self.secrets.get(&crate::keys::env_value(key)).await {
-                out.push((self.env_var_of(key).await, v));
+            let var = self.env_var_of(key).await;
+            let value = self.secrets.get(&crate::keys::env_value(key)).await;
+            if let Some(v) = value.with_context(|| format!("reading the env var {var}"))? {
+                out.push((var, v));
             }
         }
-        out
+        Ok(out)
     }
 }

@@ -88,7 +88,10 @@ impl Hub {
             vec![]
         });
         if let Ok(Some(p)) = self.db().project(t.project).await {
-            env.extend(self.project_env(&p).await);
+            match self.project_env(&p).await {
+                Ok(given) => env.extend(given),
+                Err(e) => tracing::warn!("couldn't tell a thread's account by its env vars: {e:#}"),
+            }
         }
         self.session_account(agent, t.machine, &env).await
     }

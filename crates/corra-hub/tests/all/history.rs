@@ -108,6 +108,29 @@ async fn a_fork_ends_at_the_turn_it_was_made_from() {
 }
 
 #[tokio::test]
+async fn a_fork_that_fails_halfway_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = long_thread(&hub).await;
+    crate::db_file(dir.path())
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF fork_session ON threads
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .unwrap();
+    hub.fork_thread(t.id, None).await.unwrap_err();
+    let left: Vec<ThreadId> = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(left, [t.id]);
+}
+
+#[tokio::test]
 async fn a_rewind_cuts_before_its_turn_and_names_every_turn_after() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;

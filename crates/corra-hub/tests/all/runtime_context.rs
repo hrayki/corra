@@ -60,7 +60,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         .unwrap();
 
     for project in [web, ops] {
-        let text = hub.runtime_context(&project, &hub.project_env(&project).await);
+        let text = hub.runtime_context(&project, &hub.project_env(&project).await.unwrap());
         assert!(text.contains("STRIPE_KEY"), "{text}");
         for value in ["sk_test_value_1", "ghp_value_2", "ak-value-3", "as-value-4"] {
             assert!(!text.contains(value), "{value} leaked into {text}");

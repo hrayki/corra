@@ -439,24 +439,36 @@ async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
 }
 
 async fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
-    if let Ok(threads) = hub.db().threads_on_machine(machine).await {
-        for t in threads {
-            hub.background_gone(t.id).await;
-            if matches!(
-                t.status,
-                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            ) && !hub.start_pending(&t).await.unwrap_or(false)
-            {
-                if let Some(n) = notice {
-                    hub.hub_notice(t.id, NoticeLevel::Warning, n).await;
-                }
-                let _ = hub.close_open_turn(t.id).await;
-                let _ = hub
-                    .change_status_from(t.id, t.status, ThreadStatus::Idle)
-                    .await;
-            }
+    let threads = match hub.db().threads_on_machine(machine).await {
+        Ok(threads) => threads,
+        Err(e) => {
+            tracing::warn!(%machine, "couldn't read the threads of a stopped machine, so they may still show as working: {e:#}");
+            return;
+        }
+    };
+    for t in threads {
+        if let Err(e) = settle_thread(hub, &t, notice).await {
+            tracing::warn!(thread = %t.id, "couldn't close the turn of a stopped machine: {e:#}");
         }
     }
+}
+
+async fn settle_thread(hub: &Arc<Hub>, t: &Thread, notice: Option<&str>) -> Result<()> {
+    hub.background_gone(t.id).await;
+    if !matches!(
+        t.status,
+        ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+    ) || hub.start_pending(t).await?
+    {
+        return Ok(());
+    }
+    if let Some(n) = notice {
+        hub.hub_notice(t.id, NoticeLevel::Warning, n).await;
+    }
+    hub.close_open_turn(t.id).await?;
+    hub.change_status_from(t.id, t.status, ThreadStatus::Idle)
+        .await?;
+    Ok(())
 }
 
 async fn learn_ref(hub: &Arc<Hub>, m: &Machine) {

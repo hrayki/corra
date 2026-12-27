@@ -159,7 +159,11 @@ impl Hub {
         self.drop_lost_access().await?;
         crate::lifecycle::retire_replaced(self, p.id).await;
         self.publish_project(p.id).await;
-        if self.machine_setup(&p).await != self.machine_setup(&before).await {
+        let setups = (
+            self.machine_setup(&p).await,
+            self.machine_setup(&before).await,
+        );
+        if !matches!(&setups, (Ok(now), Ok(was)) if now == was) {
             self.reapply_setup(p.id, by_agent_on).await;
         }
         if p.trusted != before.trusted {
@@ -497,7 +501,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such project"))?;
         let env_set: Vec<String> = self
             .project_env(&p)
-            .await
+            .await?
             .into_iter()
             .map(|(k, _)| k)
             .collect();
@@ -898,18 +902,17 @@ impl Hub {
         self.keep_apart(t.project, manager, machine).await
     }
 
-    pub async fn machine_setup(&self, p: &Project) -> MachineSetup {
-        let hub = self;
-        MachineSetup {
+    pub async fn machine_setup(&self, p: &Project) -> Result<MachineSetup> {
+        Ok(MachineSetup {
             project: p.id,
             name: p.name.clone(),
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
             script: script_of(p),
             script_held: false,
-            env: hub.project_env(p).await,
+            env: self.project_env(p).await?,
             skills: None,
-        }
+        })
     }
 
     pub async fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
@@ -918,7 +921,7 @@ impl Hub {
             return Ok(MachineSetup {
                 script: String::new(),
                 skills: None,
-                ..setup.await
+                ..setup.await?
             });
         }
         let held = p.script_by == ScriptBy::Agent && self.is_paired(machine).await?;
@@ -938,7 +941,7 @@ impl Hub {
                 }),
             }
         }
-        let mut setup = setup.await;
+        let mut setup = setup.await?;
         setup.skills = Some(skills);
         if held {
             setup.script = String::new();

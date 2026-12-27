@@ -29,7 +29,7 @@ async fn project(hub: &HubRef, name: &str, env: &[&str]) -> Project {
 
 async fn env_of(hub: &HubRef, p: &Project) -> Vec<(String, String)> {
     let p = hub.db().project(p.id).await.unwrap().unwrap();
-    hub.project_env(&p).await
+    hub.project_env(&p).await.unwrap()
 }
 
 #[tokio::test]

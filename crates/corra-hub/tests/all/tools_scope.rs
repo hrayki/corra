@@ -552,7 +552,7 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
     };
     let env = async |id: ProjectId| {
         let p = hub.db().project(id).await.unwrap().unwrap();
-        let mut env = hub.project_env(&p).await;
+        let mut env = hub.project_env(&p).await.unwrap();
         env.sort();
         env
     };

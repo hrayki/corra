@@ -492,8 +492,11 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMa
         .flatten()
     {
         let id = hash_token(token);
-        if session_exists(&s.hub, &id).await {
-            let _ = end_session(&s.hub, &id).await;
+        if session_exists(&s.hub, &id).await
+            && let Err(e) = end_session(&s.hub, &id).await
+        {
+            let why = format!("couldn't sign out: {e:#}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &why);
         }
     }
     (
