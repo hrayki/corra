@@ -12,6 +12,7 @@ pub mod identity;
 pub mod images;
 pub mod local;
 pub mod mise;
+mod names;
 pub mod paths;
 pub mod phone;
 pub mod pull;

@@ -724,11 +724,12 @@ async fn send_now(hub: &HubRef, tx: &AppTx, thread: ThreadId) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Line {
     Acts(ThreadId),
     Shows(ThreadId),
     Types(ThreadId),
+    Speaks(String),
 }
 
 impl Line {
@@ -749,6 +750,8 @@ impl Line {
         | AppCall::TermClose { thread, .. } = call
         {
             Some(Line::Types(*thread))
+        } else if let AppCall::Dictate(audio) = call {
+            Some(Line::Speaks(audio.dictation.clone()))
         } else if let AppCall::CreateThread {
             client_id: Some(id),
             ..
@@ -797,6 +800,14 @@ async fn handle_app_call(
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             reply((), |r| r.presence)?
+        }
+        AppCall::Dictate(audio) => {
+            crate::dictation::dictate(hub, &client.session, *audio).await?;
+            reply((), |r| r.dictate)?
+        }
+        AppCall::CancelDictation { dictation } => {
+            crate::dictation::cancel(hub, &client.session, dictation);
+            reply((), |r| r.cancel_dictation)?
         }
         AppCall::PushKey => reply(
             PushKey {

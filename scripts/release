@@ -10,10 +10,10 @@ litestream_sha256=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424
 usage() {
   cat >&2 <<'EOF'
 usage: scripts/release version                 this commit's release version
-       scripts/release build OUT PART...       PART is hub, runner, modal, litestream, desktop or signer
+       scripts/release build OUT PART...       PART is speech, hub, runner, modal, litestream, desktop or signer
        scripts/release seal OUT [SIGNER]       VERSION, SHA256SUMS of the release files in OUT, and
                                                SHA256SUMS.sig when CORRA_RELEASE_KEY_MLDSA87 and _P384 are set
-       scripts/release all OUT [desktop]       build hub, runner and modal (and desktop), then seal
+       scripts/release all OUT [desktop]       build speech, hub, runner and modal (and desktop), then seal
 EOF
   exit 2
 }
@@ -45,6 +45,16 @@ litestream() {
 
 web() {
   [[ -f web/dist/index.html ]] || (cd web && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
+}
+
+speech() {
+  local dir=helpers/speech level
+  for level in v2 v3 v4; do
+    [[ $dir/dist/corra-speech-$level.gz -nt $dir/build && $dir/dist/corra-speech-$level.gz -nt $dir/main.cpp ]] || {
+      $dir/build
+      return
+    }
+  done
 }
 
 dictionaries() {
@@ -116,8 +126,10 @@ build() {
   (($#)) || usage
   for part in "$@"; do
     case $part in
+      speech) speech ;;
       hub)
         web
+        speech
         musl "$out" corra-hub
         ;;
       runner) musl "$out" corra-runner ;;

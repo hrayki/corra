@@ -58,7 +58,10 @@ import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
 import { backCloses } from '../lib/nav'
-import { keyLabel } from '../lib/keymap'
+import { escapeCloses, keyLabel, pressed, useKeys } from '../lib/keymap'
+import { cancelDictation } from '../lib/dictating'
+import { dictating, dictationSays, discarded, setDiscarded, type Page, type Place } from '../lib/talk'
+import { DICTATE, DictationStrip, MicButton, useDictation } from './Dictation'
 import { errorText } from '../lib/action'
 
 export { SettingsPickers }
@@ -135,6 +138,7 @@ type Draft = {
   images: Signal<Image[]>
   files: Signal<File[]>
   uploaded: Signal<Uploaded[]>
+  dictated: Signal<boolean>
   error: Signal<string>
 }
 
@@ -143,6 +147,7 @@ const blank = (text = '', images: Image[] = []): Draft => ({
   images: createSignal(images),
   files: createSignal<File[]>([]),
   uploaded: createSignal<Uploaded[]>([]),
+  dictated: createSignal(false),
   error: createSignal(''),
 })
 
@@ -159,7 +164,7 @@ function draftOf(key: string): Draft {
   return d
 }
 
-export type Sent = { text: string; images: Image[]; files: File[]; uploaded: Uploaded[] }
+export type Sent = { text: string; images: Image[]; files: File[]; uploaded: Uploaded[]; dictated?: boolean }
 
 export function giveBack(key: string, sent: Sent, fresh = false) {
   const d = draftOf(key)
@@ -168,6 +173,7 @@ export function giveBack(key: string, sent: Sent, fresh = false) {
   const merged = text && typed ? `${text}\n\n${typed}` : text || typed
   d.text[1](merged)
   saveDraftText(key, merged)
+  if (sent.dictated) d.dictated[1](true)
   const images = fresh ? sent.images.map((im) => ({ ...im, url: URL.createObjectURL(im.file) })) : sent.images
   d.images[1]([...images, ...d.images[0]()])
   saveDraftImages(key, d.images[0]())
@@ -188,7 +194,9 @@ export function useInput(key?: () => string) {
   const files = () => d().files[0]()
   const uploaded = () => d().uploaded[0]()
   const error = () => d().error[0]()
+  const dictated = () => d().dictated[0]()
   const setText = (t: string) => {
+    if (!t.trim()) d().dictated[1](false)
     d().text[1](t)
     if (key) saveDraftText(key(), t)
   }
@@ -227,8 +235,24 @@ export function useInput(key?: () => string) {
     e.preventDefault()
     dropped.forEach(addFile)
   }
-  const parts = (extraFiles: Uploaded[] = []): InputPart[] => partsOf(text(), [...uploaded(), ...extraFiles])
-  const freeze = (): Sent => ({ text: text(), images: images(), files: files(), uploaded: uploaded() })
+  const setDictated = (on: boolean) => d().dictated[1](on)
+  const page = (at?: number): Page => {
+    const [draft, name] = [d(), key?.() ?? '']
+    const whole = draft.text[0]()
+    return {
+      key: name,
+      before: whole.slice(0, at),
+      after: at === undefined ? '' : whole.slice(at),
+      write: (t, on) => {
+        draft.text[1](t)
+        draft.dictated[1]((was) => (was || on) && !!t.trim())
+        if (name) saveDraftText(name, t)
+      },
+      fail: (why) => draft.error[1](why),
+    }
+  }
+  const parts = (extraFiles: Uploaded[] = []): InputPart[] => partsOf(text(), [...uploaded(), ...extraFiles], dictated())
+  const freeze = (): Sent => ({ text: text(), images: images(), files: files(), uploaded: uploaded(), dictated: dictated() })
   const hasContent = () => !!(text().trim() || images().length || files().length || uploaded().length)
   const clear = (sent?: { images: Image[]; files: File[]; uploaded?: Uploaded[] }) => {
     setText('')
@@ -248,6 +272,10 @@ export function useInput(key?: () => string) {
     setUploaded,
     onPaste,
     onDrop,
+    dictated,
+    setDictated,
+    page,
+    key: () => key?.() ?? '',
     parts,
     freeze,
     hasContent,
@@ -259,8 +287,9 @@ export function useInput(key?: () => string) {
   }
 }
 
-export const partsOf = (text: string, files: Uploaded[]): InputPart[] => [
+export const partsOf = (text: string, files: Uploaded[], dictated = false): InputPart[] => [
   ...files.map((f) => ({ type: 'file' as const, ...f })),
+  ...(dictated && text.trim() ? [{ type: 'dictated' as const }] : []),
   ...(text.trim() ? [{ type: 'text' as const, text: text.trimEnd() }] : []),
 ]
 
@@ -303,7 +332,8 @@ export function InputBox(props: {
   placeholder: string
   onSubmit: (now: boolean) => void
   left: JSX.Element
-  right: JSX.Element
+  right: (mic: JSX.Element) => JSX.Element
+  place: () => Place
   autofocus?: boolean
   commands?: string[]
 }) {
@@ -357,8 +387,29 @@ export function InputBox(props: {
   const [dismissed, setDismissed] = createSignal<string | null>(null)
   createEffect(on(matches, () => setActive(0)))
   createEffect(on(props.input.text, (t) => t !== dismissed() && setDismissed(null)))
-  const menu = () => matches().length > 0 && props.input.text() !== dismissed()
+  const menu = () => !dictating(props.input.key()) && matches().length > 0 && props.input.text() !== dismissed()
   backCloses(menu, () => setDismissed(props.input.text()))
+  const dictation = useDictation({
+    key: props.input.key,
+    page: () => props.input.page(ta.selectionStart),
+    place: () => props.place(),
+    settled: (at) => {
+      if (TOUCH) return
+      requestAnimationFrame(() => {
+        ta?.focus()
+        ta?.setSelectionRange(at, at)
+      })
+    },
+  })
+  const { talk } = dictation
+  createEffect(() => talk() && !TOUCH && ta.focus({ preventScroll: true }))
+  useKeys('global', (e) => pressed(e, DICTATE) && dictation.toggle())
+  escapeCloses(talk, cancelDictation, 'composer')
+  const submit = async (now: boolean) => {
+    if (await dictation.finish()) props.onSubmit(now)
+  }
+  createEffect(on(props.input.text, (t) => t.trim() && setDiscarded(null), { defer: true }))
+  const undo = () => (discarded()?.key === props.input.key() ? discarded()!.undo : undefined)
   const listId = createUniqueId()
   const optionId = (i: number) => `${listId}-${i}`
   const pick = (c: string) => {
@@ -409,6 +460,24 @@ export function InputBox(props: {
             )}
           </For>
         </div>
+      </Show>
+      <Show when={undo()}>
+        {(run) => (
+          <div
+            role="status"
+            class="absolute right-0 bottom-full mb-2 flex items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-[13px] shadow-[var(--shadow)]"
+          >
+            Dictation discarded
+            <button
+              data-ui="button"
+              type="button"
+              class="h-7 rounded-lg px-2 font-medium hover:bg-ink/5 max-md:h-9"
+              onClick={() => run()()}
+            >
+              Undo
+            </button>
+          </div>
+        )}
       </Show>
       <div
         data-ui="composer"
@@ -486,7 +555,8 @@ export function InputBox(props: {
           aria-controls={menu() ? listId : undefined}
           aria-activedescendant={menu() ? optionId(active()) : undefined}
           class="col-span-3 block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-relaxed placeholder:whitespace-nowrap placeholder:text-faint"
-          placeholder={props.placeholder}
+          placeholder={talk() ? dictationSays(talk()!) : props.placeholder}
+          readOnly={!!talk()}
           value={props.input.text()}
           onInput={(e) => props.input.setText(e.currentTarget.value)}
           onPaste={props.input.onPaste}
@@ -495,12 +565,12 @@ export function InputBox(props: {
             if (e.key !== 'Enter' || e.isComposing) return
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault()
-              props.onSubmit(true)
+              void submit(true)
               return
             }
             if (!e.shiftKey && !TOUCH) {
               e.preventDefault()
-              props.onSubmit(false)
+              void submit(false)
               return
             }
             const list = continueList(ta.value, ta.selectionStart, ta.selectionEnd)
@@ -524,27 +594,45 @@ export function InputBox(props: {
             ta.selectionStart = ta.selectionEnd = list.caret
           }}
         />
-        <div class="col-start-1 flex min-w-0 items-center gap-0.5 pb-1.5 pl-2">
-          <label
-            class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
-            title="Attach files"
-          >
-            <Paperclip size={15} />
-            <input
-              data-ui="input"
-              type="file"
-              multiple
-              class="sr-only"
-              aria-label="Attach files"
-              onChange={(e) => {
-                for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
-                e.currentTarget.value = ''
-              }}
+        <Show
+          when={talk()}
+          keyed
+          fallback={
+            <>
+              <div class="col-start-1 flex min-w-0 items-center gap-0.5 pb-1.5 pl-2">
+                <label
+                  class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
+                  title="Attach files"
+                >
+                  <Paperclip size={15} />
+                  <input
+                    data-ui="input"
+                    type="file"
+                    multiple
+                    class="sr-only"
+                    aria-label="Attach files"
+                    onChange={(e) => {
+                      for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
+                      e.currentTarget.value = ''
+                    }}
+                  />
+                </label>
+                {props.left}
+              </div>
+              <div class="col-start-3 flex min-w-0 items-center gap-1.5 pt-0.5 pr-2 pb-2">
+                {props.right(<MicButton onClick={dictation.toggle} />)}
+              </div>
+            </>
+          }
+        >
+          {(t) => (
+            <DictationStrip
+              talk={t}
+              onDone={() => void dictation.finish()}
+              send={<SendButton disabled={t.phase() !== 'listening'} onClick={() => void submit(false)} />}
             />
-          </label>
-          {props.left}
-        </div>
-        <div class="col-start-3 flex min-w-0 items-center gap-1.5 pt-0.5 pr-2 pb-2">{props.right}</div>
+          )}
+        </Show>
       </div>
     </div>
   )
@@ -607,6 +695,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     for (const item of outgoing(input.images(), input.files())) sendFile(target, item, deviceToken())
   })
   const busy = () => holdsTurn(props.thread.status)
+  const place = () => ({ thread: props.thread.id })
   const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     if (!m || !paired(m.provider) || m.status === 'connected') return null
@@ -634,7 +723,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
         return
       }
     }
-    const parts = partsOf(sent.text, [...sent.uploaded, ...saved])
+    const parts = partsOf(sent.text, [...sent.uploaded, ...saved], sent.dictated)
     if (!parts.length) return
     showSent(sent.images, saved)
     const client = crypto.randomUUID()
@@ -709,6 +798,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
     const now = input.text().trimEnd()
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
+    if (parts.some((p) => p.type === 'dictated')) input.setDictated(true)
     const pics = parts.filter(isPicture)
     if (pics.length)
       void Promise.all(pics.map(pictureFile))
@@ -754,6 +844,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                 : 'Ask anything, / for commands'
           }
           onSubmit={(now) => void send(now)}
+          place={place}
           commands={current()?.slashCommands}
           left={
             <>
@@ -762,10 +853,11 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
               <AccessMark thread={props.thread.id} class={boxButton} />
             </>
           }
-          right={
+          right={(mic) => (
             <>
               <ContextPill thread={props.thread.id} class={boxButton} />
               {pickers.model}
+              {mic}
               <Show when={busy()}>
                 <button
                   data-ui="button"
@@ -788,7 +880,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                 />
               </Show>
             </>
-          }
+          )}
         />
       </div>
     </div>

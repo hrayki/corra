@@ -169,6 +169,7 @@ async fn silent_hub(
         servers: vec![],
         choices: vec![],
         phone: None,
+        speech: None,
     };
     app.send(Message::Text(
         serde_json::to_string(&snapshot).unwrap().into(),

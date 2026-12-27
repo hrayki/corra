@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Route } from 'playwright'
+import type { Browser, Page, Route } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -31,7 +31,7 @@ before(async () => {
   await server.listen()
   base = server.resolvedUrls!.local[0]
   try {
-    browser = await chromium.launch()
+    browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] })
   } catch (e) {
     throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
   }
@@ -322,6 +322,72 @@ test('Stop while a queued message uploads keeps it in the box and never sends it
       0,
       'the message went out after Stop',
     )
+  } finally {
+    await context.close()
+  }
+})
+
+type Dictating = Recorded & { dictated: (d: object) => void; connect: () => void }
+type Piece = { op: string; dictation: string; thread: string; from: number; pcm: string; last?: boolean }
+
+const pieces = (page: Page) =>
+  page.evaluate(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'dictate') as unknown as Piece[])
+
+const push = (page: Page, d: object) => page.evaluate((d) => (window as unknown as Dictating).dictated(d), d)
+
+async function dictate(page: Page) {
+  await page.goto(`${base}tests/composer/index.html`)
+  await page.waitForFunction(() => 'connect' in window)
+  await page.evaluate(() => (window as unknown as Dictating).connect())
+  await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 5000 })
+  await page.waitForFunction(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'dictate').length >= 6)
+  const { dictation } = (await pieces(page))[0]
+  return { t: 'dictated', dictation, start: 0, settled: '', settled_to: 0, rest: '' }
+}
+
+test('Enter while dictating sends the message once the last words are written, marked as dictated', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    const began = Date.now()
+    const said = await dictate(page)
+    const heard = await pieces(page)
+    let at = 0
+    let loudest = 0
+    for (const p of heard) {
+      assert.equal(p.from, at)
+      const pcm = Buffer.from(p.pcm, 'base64')
+      for (let i = 0; i < pcm.length; i += 2) loudest = Math.max(loudest, Math.abs(pcm.readInt16LE(i)))
+      at += pcm.length / 2
+    }
+    assert.ok(loudest > 1000, `the loudest sample is ${loudest}`)
+    assert.ok(at / 16_000 < (Date.now() - began) / 1000, `${at} samples came too soon for 16 kHz`)
+    await push(page, { ...said, settled: 'Open the', settled_to: 3200, rest: ' door' })
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'Open the door')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => (window as unknown as { calls: Piece[] }).calls.some((c) => c.op === 'dictate' && c.last))
+    const sends = () => page.evaluate(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'send').map((c) => c.input))
+    assert.deepEqual(await sends(), [])
+    await push(page, { ...said, settled: 'Open the door slowly.', settled_to: at, done: true })
+    await page.waitForFunction(() => (window as unknown as Dictating).calls.some((c) => c.op === 'send'))
+    assert.deepEqual(await sends(), [[{ type: 'dictated' }, { type: 'text', text: 'Open the door slowly.' }]])
+  } finally {
+    await context.close()
+  }
+})
+
+test('leaving a thread while dictating keeps its last words in its own box', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    const said = await dictate(page)
+    await page.getByRole('button', { name: 'Open b' }).click()
+    await page.waitForFunction(() => (window as unknown as { calls: Piece[] }).calls.some((c) => c.op === 'dictate' && c.last))
+    await push(page, { ...said, settled: 'Water the plants.', settled_to: 1, done: true })
+    assert.equal(await page.locator('[data-composer]').inputValue(), '')
+    await page.getByRole('button', { name: 'Open a' }).click()
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'Water the plants.')
+    assert.equal(await page.locator('[data-ui=dictation]').count(), 0)
   } finally {
     await context.close()
   }

@@ -251,6 +251,18 @@ pub enum AppCall {
     SetSettings {
         settings: SettingChange,
     },
+    PrepareDictation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        thread: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project: Option<ProjectId>,
+    },
+    Dictate(Box<DictatedAudio>),
+    CancelDictation {
+        dictation: String,
+    },
     SetSkill {
         name: String,
         files: Vec<SkillFile>,
@@ -593,6 +605,114 @@ pub struct HubSettings {
     pub max_temporary_machines_per_project: u32,
     #[serde(default = "default_max_temporary_machines_total")]
     pub max_temporary_machines_total: u32,
+    #[serde(default)]
+    pub speech_model: SpeechModel,
+    #[serde(default)]
+    pub speech_language: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum SpeechModel {
+    #[default]
+    Nano,
+    Large,
+}
+
+impl SpeechModel {
+    pub const ALL: [SpeechModel; 2] = [SpeechModel::Nano, SpeechModel::Large];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpeechModel::Nano => "nano",
+            SpeechModel::Large => "large",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<SpeechModel> {
+        SpeechModel::ALL.into_iter().find(|m| m.as_str() == name)
+    }
+}
+
+pub const SPEECH_LANGUAGES: [&str; 14] = [
+    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Speech {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ready: Option<SpeechModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub getting: Option<SpeechDownload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cannot: Option<String>,
+    pub sizes: Vec<SpeechSize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SpeechDownload {
+    pub model: SpeechModel,
+    pub got: u64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SpeechSize {
+    pub model: SpeechModel,
+    pub size: u64,
+    pub fits: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DictatedAudio {
+    pub dictation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
+    pub from: u64,
+    pub pcm: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub last: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Dictated {
+    pub dictation: String,
+    pub start: u64,
+    pub settled: String,
+    pub settled_to: u64,
+    pub rest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub hearing: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,6 +786,8 @@ impl Default for HubSettings {
             idle_minutes: DEFAULT_IDLE_MINUTES,
             max_temporary_machines_per_project: DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT,
             max_temporary_machines_total: DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL,
+            speech_model: SpeechModel::default(),
+            speech_language: None,
         }
     }
 }
@@ -711,6 +833,8 @@ pub enum SettingChange {
     IdleMinutes(u32),
     MaxTemporaryMachinesPerProject(u32),
     MaxTemporaryMachinesTotal(u32),
+    SpeechModel(SpeechModel),
+    SpeechLanguage(Option<String>),
 }
 
 pub const DEFAULT_IDLE_MINUTES: u32 = 15;
@@ -843,6 +967,11 @@ impl HubSettings {
             SettingChange::MaxTemporaryMachinesTotal(n) => {
                 self.max_temporary_machines_total = temporary_machine_limit("in total", n)?;
             }
+            SettingChange::SpeechModel(model) => self.speech_model = model,
+            SettingChange::SpeechLanguage(Some(l)) if !SPEECH_LANGUAGES.contains(&l.as_str()) => {
+                return Err(format!("dictation doesn't know the language {l}"));
+            }
+            SettingChange::SpeechLanguage(language) => self.speech_language = language,
         }
         Ok(())
     }
@@ -1138,7 +1267,14 @@ pub enum HubToApp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         phone: Option<Box<crate::PhoneStatus>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        speech: Option<Box<Speech>>,
     },
+    Speech {
+        speech: Speech,
+    },
+    Dictated(Dictated),
     Settings {
         settings: HubSettings,
     },

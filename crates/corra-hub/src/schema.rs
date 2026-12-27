@@ -193,6 +193,7 @@ const MIGRATIONS: &[Migration] = &[
     one_setup_script,
     deleted_projects_keep_their_threads,
     machine_bills,
+    dictation,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2600,6 +2601,14 @@ fn machine_bills(tx: &Transaction) -> Result<()> {
              usd REAL NOT NULL,
              PRIMARY KEY (provider, hour)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn dictation(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE settings ADD COLUMN speech_model TEXT NOT NULL DEFAULT 'nano';
+         ALTER TABLE settings ADD COLUMN speech_language TEXT;",
     )?;
     Ok(())
 }

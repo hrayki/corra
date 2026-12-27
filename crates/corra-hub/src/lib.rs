@@ -8,6 +8,7 @@ pub mod chatgpt;
 pub mod ci;
 pub mod context;
 pub mod db;
+pub mod dictation;
 pub mod downloads;
 pub mod exa;
 pub mod files;
@@ -116,6 +117,7 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
     );
     hub.refresh_servers().await;
     import::remember(&hub).await?;
+    dictation::carry_on(&hub);
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data).await?;
     starting.phase("keeping the images of messages on their way");

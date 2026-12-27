@@ -483,6 +483,9 @@ pub enum RunnerRequest {
         cwd: String,
         args: Vec<String>,
     },
+    Names {
+        cwd: String,
+    },
     Prepare {
         setup: Box<MachineSetup>,
         force: bool,
@@ -610,6 +613,9 @@ pub enum RunnerUpdateReply {
 
 impl HubMsg {
     pub fn fit_runner(&mut self, api: u32) {
+        if api < 11 {
+            self.forget_dictated();
+        }
         if api >= 8 {
             return;
         }
@@ -628,6 +634,16 @@ impl HubMsg {
         };
         if settings.permission_mode.as_deref() == Some(BYPASS_EVERYTHING) {
             settings.permission_mode = Some("bypassPermissions".into());
+        }
+    }
+
+    fn forget_dictated(&mut self) {
+        if let HubMsg::Prompt { input, .. } = self {
+            input.retain(|p| *p != InputPart::Dictated);
+        } else if let HubMsg::Fetched { events, .. } = self {
+            for e in events {
+                e.event.forget_dictated();
+            }
         }
     }
 
@@ -731,6 +747,7 @@ impl RunnerRequest {
             RunnerRequest::AgentSessions { .. }
             | RunnerRequest::BringSession { .. }
             | RunnerRequest::WorktreeClean { .. } => 9,
+            RunnerRequest::Names { .. } => 11,
         }
     }
 }
@@ -757,6 +774,40 @@ mod tests {
             msg.fit_runner(api);
             let sent = serde_json::to_value(&msg).unwrap();
             assert_eq!(sent["settings"]["permission_mode"], told, "{api} {mode}");
+        }
+    }
+
+    #[test]
+    fn an_older_runner_isnt_told_a_message_was_dictated() {
+        let input = vec![
+            InputPart::Dictated,
+            InputPart::Text {
+                text: "Open the door.".into(),
+            },
+        ];
+        let started = crate::Event::TurnStarted {
+            turn: "t".into(),
+            input,
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        for (api, kept) in [(5, false), (10, false), (11, true)] {
+            let mut msg = HubMsg::Fetched {
+                thread: crate::new_id(),
+                start: 1,
+                events: vec![CopiedEvent {
+                    seq: 1,
+                    ts: 1,
+                    event: started.clone(),
+                    runner_seq: None,
+                }],
+                last_seq: 1,
+                more: false,
+            };
+            msg.fit_runner(api);
+            let sent = serde_json::to_string(&msg).unwrap();
+            assert_eq!(sent.contains("dictated"), kept, "{api} {sent}");
+            assert!(sent.contains("Open the door."));
         }
     }
 

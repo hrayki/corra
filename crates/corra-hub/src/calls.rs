@@ -1,6 +1,8 @@
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{AppCall, Found, HubSettings, Searched, SkillDetails, UsageReport};
+use corra_proto::app::{
+    AppCall, Found, HubSettings, Searched, SettingChange, SkillDetails, UsageReport,
+};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -372,6 +374,11 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         call @ AppCall::RevokeSession { .. } => to(revoke_session(hub, call), |r| r.revoke_session),
         AppCall::GetSettings => to(ready(Ok(hub.settings())), |r| r.get_settings),
         c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
+        AppCall::PrepareDictation { thread, project } => {
+            to(crate::dictation::prepare(hub, thread, project), |r| {
+                r.prepare_dictation
+            })
+        }
         c @ AppCall::SetPick { .. } => to(set_pick(hub, c), |r| r.set_pick),
         c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
         c @ AppCall::GetSkill { .. } => to(get_skill(hub, c), |r| r.get_skill),
@@ -381,6 +388,8 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         AppCall::Subscribe { .. }
         | AppCall::UseHub { .. }
         | AppCall::Unsubscribe { .. }
+        | AppCall::Dictate(_)
+        | AppCall::CancelDictation { .. }
         | AppCall::Presence { .. }
         | AppCall::PushKey
         | AppCall::PushSubscribe { .. }
@@ -1150,7 +1159,12 @@ async fn set_settings(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
     let AppCall::SetSettings { settings } = call else {
         return Err(misrouted());
     };
-    hub.change_setting(settings).await
+    let speech = matches!(settings, SettingChange::SpeechModel(_));
+    let changed = hub.change_setting(settings).await?;
+    if speech {
+        hub.get_speech_model();
+    }
+    Ok(changed)
 }
 
 async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {

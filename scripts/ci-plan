@@ -15,7 +15,7 @@ loader.exec_module(affected)
 
 BRANCHES = ("main", "next")
 BUILD = re.compile(
-    r"Cargo\.(toml|lock)|\.cargo/.*|crates/[^/]+/(Cargo\.toml|build\.rs)|helpers/modal/go\.(mod|sum)|mise\.toml"
+    r"Cargo\.(toml|lock)|\.cargo/.*|crates/[^/]+/(Cargo\.toml|build\.rs)|helpers/modal/go\.(mod|sum)|helpers/speech/.*|mise\.toml"
     r"|(web|desktop)/(package\.json|pnpm-lock\.yaml|[^/]+\.config\.[^/]+)|scripts/(release|install-desktop\.sh)"
     r"|\.github/workflows/build\.yml"
 )

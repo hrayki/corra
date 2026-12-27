@@ -294,6 +294,7 @@ impl Runner {
             servers: vec![],
             choices: vec![],
             phone: None,
+            speech: None,
         }
     }
 
@@ -1116,7 +1117,9 @@ impl Runner {
                 | HubToApp::GithubAuth { .. }
                 | HubToApp::PhoneStatus { .. }
                 | HubToApp::PhoneVideo { .. }
-                | HubToApp::PhoneFrame { .. } => {}
+                | HubToApp::PhoneFrame { .. }
+                | HubToApp::Speech { .. }
+                | HubToApp::Dictated(_) => {}
             }
         }
     }

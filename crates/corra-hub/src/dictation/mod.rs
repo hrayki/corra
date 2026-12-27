@@ -1,0 +1,496 @@
+mod engine;
+mod model;
+mod names;
+mod tidy;
+mod voice;
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
+use corra_proto::app::{Dictated, DictatedAudio, HubToApp, Speech, SpeechModel, SpeechSize};
+use corra_proto::runner::RunnerRequest;
+use corra_proto::{MachineId, Project, ProjectId, ThreadId};
+use futures_util::future::BoxFuture;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::hub::{Hub, HubRef, Outbound};
+use engine::{Engine, Program};
+use model::Models;
+pub use model::{Kind, LARGE, NANO};
+use names::Names;
+use voice::{RATE, Voice};
+
+const LONGEST_PIECE: usize = 60 * RATE;
+const LEFT_ALONE: Duration = Duration::from_secs(120);
+const HEARD_AGAIN: f32 = 0.6;
+const LONGEST_AGAIN: f32 = 15.0;
+const QUIET_FOR: u64 = 3 * RATE as u64;
+const KEPT_NAMES: usize = 3;
+
+struct Piece {
+    from: u64,
+    pcm: Vec<i16>,
+    last: bool,
+    taken: oneshot::Sender<bool>,
+}
+
+struct Line {
+    pieces: mpsc::UnboundedSender<Piece>,
+    task: tokio::task::AbortHandle,
+}
+
+type Talks = Mutex<HashMap<(String, String), Line>>;
+
+pub struct Dictation {
+    dir: PathBuf,
+    memory: u64,
+    models: Arc<Models>,
+    engine: Arc<Engine>,
+    talks: Talks,
+    names: Mutex<Vec<(ProjectId, Arc<Names>)>>,
+}
+
+impl Dictation {
+    pub fn new(data: &Path, host: corra_host::Host) -> Dictation {
+        let dir = data.join("speech");
+        let program = Program::new(&dir);
+        Dictation::with(Models::new(dir.clone()), program, dir, host)
+    }
+
+    pub fn at(
+        dir: PathBuf,
+        host: corra_host::Host,
+        program: PathBuf,
+        source: String,
+        kinds: [Kind; 2],
+    ) -> Dictation {
+        let models = Models::at(Some(source), dir.clone(), kinds);
+        Dictation::with(models, Program::At(program), dir, host)
+    }
+
+    fn with(models: Models, program: Program, dir: PathBuf, host: corra_host::Host) -> Dictation {
+        Dictation {
+            dir,
+            memory: host.memory,
+            models: Arc::new(models),
+            engine: Arc::new(Engine::new(program, host.cores)),
+            talks: Mutex::default(),
+            names: Mutex::default(),
+        }
+    }
+
+    fn fits(&self, model: SpeechModel) -> bool {
+        self.memory >= self.models.kind(model).memory
+    }
+
+    fn cannot(&self) -> Option<String> {
+        self.engine.missing().or_else(|| {
+            (!self.fits(SpeechModel::Nano))
+                .then(|| "this server has too little memory for dictation".into())
+        })
+    }
+
+    fn names_of(&self, project: Option<ProjectId>) -> Option<Arc<Names>> {
+        let names = self.names.lock().unwrap();
+        names
+            .iter()
+            .find(|(p, _)| Some(*p) == project)
+            .map(|(_, n)| n.clone())
+    }
+
+    fn keep_names(&self, project: ProjectId, names: Names) {
+        let mut kept = self.names.lock().unwrap();
+        kept.retain(|(p, _)| *p != project);
+        kept.insert(0, (project, Arc::new(names)));
+        kept.truncate(KEPT_NAMES);
+    }
+
+    pub fn speech(&self, wanted: SpeechModel) -> Speech {
+        Speech {
+            ready: self.models.ready(wanted).map(|(m, _)| m),
+            getting: self.models.getting(),
+            error: self.models.error(),
+            cannot: self.cannot(),
+            sizes: SpeechModel::ALL
+                .into_iter()
+                .map(|model| SpeechSize {
+                    model,
+                    size: self.models.kind(model).size,
+                    fits: self.fits(model),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn spaced(before: &str, after: &str) -> String {
+    let unspaced = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
+    match (before.chars().last(), after.chars().next()) {
+        (Some(a), Some(b)) if !unspaced(a) && !unspaced(b) => format!(" {after}"),
+        _ => after.to_string(),
+    }
+}
+
+impl Hub {
+    pub(crate) fn speech(&self) -> Speech {
+        self.dictation().speech(self.settings().speech_model)
+    }
+
+    pub(crate) fn publish_speech(&self) {
+        let speech = self.speech();
+        self.publish(Outbound::All(HubToApp::Speech { speech }));
+    }
+
+    pub(crate) fn get_speech_model(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        let wanted = self.settings().speech_model;
+        self.dictation().models.get(self.http(), wanted, move || {
+            if let Some(hub) = me.upgrade() {
+                hub.publish_speech();
+            }
+        });
+        self.publish_speech();
+    }
+
+    async fn project_names(&self, project: ProjectId) -> Vec<String> {
+        let projects = self.projects().await.unwrap_or_default();
+        let (mine, others): (Vec<Project>, Vec<Project>) =
+            projects.into_iter().partition(|p| p.id == project);
+        mine.into_iter()
+            .chain(others)
+            .flat_map(|p| {
+                let repos = p.repos.into_iter().map(|r| r.name);
+                std::iter::once(p.name).chain(repos).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    async fn gather_names(
+        self: &Arc<Self>,
+        project: ProjectId,
+        place: Option<(MachineId, String)>,
+    ) -> Result<()> {
+        let kept = self.dictation().dir.join("names").join(project.to_string());
+        let own = self.project_names(project).await;
+        let known = self.dictation().names_of(Some(project)).is_some();
+        if !known {
+            let old = tokio::fs::read_to_string(&kept).await.unwrap_or_default();
+            let all = own.iter().map(String::as_str).chain(old.lines());
+            self.dictation().keep_names(project, Names::new(all));
+        }
+        let Some((machine, cwd)) = place.filter(|(m, _)| self.runner_connected(*m)) else {
+            return Ok(());
+        };
+        let answer = self
+            .runner_request(machine, RunnerRequest::Names { cwd })
+            .await?;
+        let found: Vec<String> = serde_json::from_value(answer["names"].clone())?;
+        let all = own.iter().chain(&found);
+        self.dictation().keep_names(project, Names::new(all));
+        let folder = kept.parent().context("the names have a folder")?;
+        tokio::fs::create_dir_all(folder).await?;
+        tokio::fs::write(&kept, found.join("\n")).await?;
+        Ok(())
+    }
+}
+
+async fn place_of(
+    hub: &HubRef,
+    thread: Option<ThreadId>,
+    project: Option<ProjectId>,
+) -> Result<Option<(ProjectId, Option<(MachineId, String)>)>> {
+    if let Some(thread) = thread
+        && let Some(t) = hub.db().thread(thread).await?
+    {
+        return Ok(Some((t.project, t.machine.map(|m| (m, t.cwd)))));
+    }
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let Some(p) = hub.db().project(project).await? else {
+        return Ok(None);
+    };
+    let at = p.default_machine.map(|m| (m, Hub::project_cwd(&p)));
+    Ok(Some((project, at)))
+}
+
+pub async fn prepare(
+    hub: &HubRef,
+    thread: Option<ThreadId>,
+    project: Option<ProjectId>,
+) -> Result<Speech> {
+    if let Some(why) = hub.dictation().cannot() {
+        bail!(why);
+    }
+    let wanted = hub.settings().speech_model;
+    let ready = hub.dictation().models.ready(wanted);
+    if ready.as_ref().is_none_or(|(model, _)| *model != wanted) {
+        hub.get_speech_model();
+    }
+    if let Some((_, model)) = ready {
+        let engine = hub.dictation().engine.clone();
+        tokio::spawn(async move {
+            if let Err(e) = engine.warm(&model).await {
+                tracing::warn!("couldn't open the speech model: {e:#}");
+            }
+        });
+    }
+    if let Some((project, place)) = place_of(hub, thread, project).await? {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = hub.gather_names(project, place).await {
+                tracing::info!("couldn't read a project's names for dictation: {e:#}");
+            }
+        });
+    }
+    Ok(hub.speech())
+}
+
+pub fn carry_on(hub: &HubRef) {
+    let wanted = hub.settings().speech_model;
+    if hub.dictation().cannot().is_none() && hub.dictation().models.begun(wanted) {
+        hub.get_speech_model();
+    }
+}
+
+fn samples(pcm: &str) -> Result<Vec<i16>> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(pcm)
+        .context("the audio isn't base64")?;
+    if bytes.len() % 2 != 0 || bytes.len() / 2 > LONGEST_PIECE {
+        bail!("the audio isn't 16-bit samples of at most a minute");
+    }
+    Ok(bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect())
+}
+
+pub async fn dictate(hub: &HubRef, session: &str, audio: DictatedAudio) -> Result<()> {
+    let pcm = samples(&audio.pcm)?;
+    let wanted = hub.settings().speech_model;
+    if hub.dictation().models.ready(wanted).is_none() {
+        bail!("the speech model isn't on the server yet");
+    }
+    let project = place_of(hub, audio.thread, audio.project)
+        .await?
+        .map(|(project, _)| project);
+    let (taken, answer) = oneshot::channel();
+    let piece = Piece {
+        from: audio.from,
+        pcm,
+        last: audio.last,
+        taken,
+    };
+    let key = (session.to_string(), audio.dictation);
+    {
+        let dictation = hub.dictation();
+        let mut talks = dictation.talks.lock().unwrap();
+        talks.retain(|_, l| !l.pieces.is_closed());
+        let line = talks.entry(key.clone()).or_insert_with(|| {
+            let (pieces, rx) = mpsc::unbounded_channel();
+            let talk = Talk::new(hub.clone(), key, project, piece.from);
+            Line {
+                pieces,
+                task: tokio::spawn(talk.run(rx)).abort_handle(),
+            }
+        });
+        if line.pieces.send(piece).is_err() {
+            bail!("that dictation has ended");
+        }
+    }
+    if !answer
+        .await
+        .map_err(|_| anyhow!("that dictation has ended"))?
+    {
+        bail!("some of the audio didn't arrive");
+    }
+    Ok(())
+}
+
+pub fn cancel(hub: &HubRef, session: &str, dictation: String) {
+    let key = (session.to_string(), dictation);
+    let line = hub.dictation().talks.lock().unwrap().remove(&key);
+    if let Some(line) = line {
+        line.task.abort();
+    }
+}
+
+struct Talk {
+    hub: HubRef,
+    session: String,
+    project: Option<ProjectId>,
+    voice: Voice,
+    ended: bool,
+    open: Option<Range<u64>>,
+    heard_to: u64,
+    told: Dictated,
+}
+
+enum Next {
+    Hear(Range<u64>),
+    Wait,
+    Done,
+}
+
+type Hearing = BoxFuture<'static, (Range<u64>, Result<String>)>;
+
+impl Talk {
+    fn new(
+        hub: HubRef,
+        (session, dictation): (String, String),
+        project: Option<ProjectId>,
+        start: u64,
+    ) -> Talk {
+        Talk {
+            hub,
+            session,
+            project,
+            voice: Voice::new(start),
+            ended: false,
+            open: None,
+            heard_to: start,
+            told: Dictated {
+                dictation,
+                start,
+                settled: String::new(),
+                settled_to: start,
+                rest: String::new(),
+                hearing: false,
+                done: false,
+                error: None,
+            },
+        }
+    }
+
+    fn tell(&self) {
+        self.hub.publish(Outbound::Session(
+            self.session.clone(),
+            HubToApp::Dictated(self.told.clone()),
+        ));
+    }
+
+    fn settle(&mut self, to: u64) {
+        let rest = std::mem::take(&mut self.told.rest);
+        self.told.settled.push_str(&rest);
+        self.told.settled_to = to;
+        self.open = None;
+        self.heard_to = to;
+        self.voice.forget_before(to);
+    }
+
+    fn again_within(&self) -> u64 {
+        let seconds = (self.hub.dictation().engine.speed() * HEARD_AGAIN).min(LONGEST_AGAIN);
+        (seconds * RATE as f32) as u64
+    }
+
+    fn next(&mut self) -> Next {
+        if let Some(phrase) = self.voice.next_phrase(self.heard_to, self.ended) {
+            let whole = self.open.as_ref().map(|o| o.start..phrase.end);
+            let whole = whole.filter(|w| w.end - w.start <= self.again_within());
+            if whole.is_none() && self.open.is_some() {
+                self.settle(self.heard_to);
+            }
+            return Next::Hear(whole.unwrap_or(phrase));
+        }
+        if self.ended {
+            self.settle(self.voice.end());
+            return Next::Done;
+        }
+        let quiet = self.voice.quiet_to(self.heard_to);
+        if quiet >= self.heard_to + QUIET_FOR {
+            self.settle(quiet);
+            self.tell();
+        }
+        Next::Wait
+    }
+
+    fn hear(&self, range: Range<u64>) -> Hearing {
+        let hub = self.hub.clone();
+        let sound = self.voice.sound(range.clone());
+        Box::pin(async move {
+            let settings = hub.settings();
+            let said = match hub.dictation().models.ready(settings.speech_model) {
+                Some((_, model)) => {
+                    let engine = hub.dictation().engine.clone();
+                    engine.hear(model, sound, settings.speech_language).await
+                }
+                None => Err(anyhow!("the speech model isn't on the server any more")),
+            };
+            (range, said)
+        })
+    }
+
+    fn heard(&mut self, range: Range<u64>, text: &str) {
+        let mut text = tidy::tidy(text);
+        if let Some(names) = self.hub.dictation().names_of(self.project) {
+            text = names.fix(&text);
+        }
+        self.told.rest = spaced(&self.told.settled, &text);
+        self.heard_to = range.end;
+        self.open = Some(range);
+    }
+
+    fn take(&mut self, piece: Piece) {
+        let whole = self.voice.hear(piece.from, &piece.pcm);
+        self.ended |= whole && piece.last;
+        if piece.taken.send(whole).is_err() {
+            tracing::debug!("the app left before its sound was taken");
+        }
+    }
+
+    async fn run(mut self, mut pieces: mpsc::UnboundedReceiver<Piece>) {
+        let mut hearing: Option<Hearing> = None;
+        loop {
+            if hearing.is_none() {
+                match self.next() {
+                    Next::Hear(range) => {
+                        hearing = Some(self.hear(range));
+                        self.told.hearing = true;
+                        self.tell();
+                    }
+                    Next::Wait => {}
+                    Next::Done => {
+                        self.told.done = true;
+                        self.tell();
+                        return;
+                    }
+                }
+            }
+            let heard = async {
+                match hearing.as_mut() {
+                    Some(h) => h.await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                piece = tokio::time::timeout(LEFT_ALONE, pieces.recv()) => match piece {
+                    Ok(Some(piece)) => self.take(piece),
+                    Ok(None) | Err(_) => return,
+                },
+                (range, said) = heard => {
+                    hearing = None;
+                    self.told.hearing = false;
+                    match said {
+                        Ok(text) => self.heard(range, &text),
+                        Err(e) => {
+                            tracing::warn!("couldn't hear a dictation: {e:#}");
+                            self.told.error = Some(format!("{e:#}"));
+                            self.told.done = true;
+                            self.tell();
+                            return;
+                        }
+                    }
+                    self.tell();
+                }
+            }
+        }
+    }
+}

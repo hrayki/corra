@@ -3,6 +3,7 @@ import { Match, Switch, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { Composer } from '../../src/ui/Composer'
 import { setState, state } from '../../src/lib/state'
+import { receiveDictated } from '../../src/lib/dictating'
 import type { Thread } from '../../src/proto/Thread'
 
 const thread = (id: string): Thread => ({
@@ -21,7 +22,13 @@ const thread = (id: string): Thread => ({
   nested: false,
 })
 
-setState({ hubLoaded: true, threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } } })
+setState({
+  hubLoaded: true,
+  speech: { ready: 'nano', sizes: [] },
+  threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } },
+})
+
+Object.assign(window, { dictated: receiveDictated, connect: () => setState('conn', 'open') })
 
 function Fixture() {
   const [open, setOpen] = createSignal('a')

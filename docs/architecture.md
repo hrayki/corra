@@ -333,6 +333,35 @@ to finish booting and draw its screen. It sleeps after the configured idle time 
 or keystroke from the panel, and never while its panel is open or a thread holds it. The Phone panel, beside Changes,
 Files and Terminal, shows the live screen, takes taps and typing, names the holder and lets you take it over.
 
+## Dictation
+
+The microphone in the message box turns speech into text on the hub (`dictation/`), the same way on every device. The
+speech model is Cohere Transcribe 2: Nano (335 MB) by default, or Large (1.4 GB) on a server with about 4 GB of memory,
+picked in Settings › General. The hub downloads it from Hugging Face the first time someone dictates or picks it
+(`model.rs`): a fixed version checked against its SHA-256, carried on after a cut or a restart, with its progress in
+every app. It keeps one model, and uses the old one until the new one is whole.
+
+`helpers/speech` runs the model: a small static program around
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), built for three levels of x86-64 (SSE4.2, AVX2 and
+AVX-512) and packed inside the hub, which unpacks the one its processor can run. `engine.rs` starts it when the
+microphone is tapped and stops it after 5 idle minutes, since an open model takes 0.6 to 1.6 GB of memory. It reads
+16-bit sound at 16 kHz on stdin and answers each piece with a line of JSON. It gets no environment variables.
+
+The app (`dictation.ts`) sends the sound in pieces of 0.3 seconds, each with its place in the recording, and keeps it
+until the hub has settled its words. So after a lost connection it sends the rest again, to a restarted hub too, and no
+word is lost or doubled. The hub (`voice.rs`) finds the pauses and transcribes at each one, or at the quietest moment
+when someone talks for 15 seconds without one. Words since the last settled ones are heard again together with the next
+phrase, as long as the server does that in about half a second, which gives better punctuation. `tidy.rs` drops ums and
+stutters, and changes nothing else.
+
+`names.rs` writes a project's own names the way the project does: "orbit cache dot ts" becomes `OrbitCache.ts`. The
+runner lists file and folder names, branches and packages when the microphone is tapped; the hub adds its projects and
+repos and keeps the list in its data folder for when the machine sleeps. Only an exact match counts, letter for letter
+without spaces, signs and case, and never one made of everyday words (`everyday.txt`), so ordinary speech stays as it is.
+
+A dictated message carries the part `dictated` before its text. The chat doesn't show it; the runner turns it into one
+line that tells the agent a word may be misheard. Runners from before API 11 don't get it.
+
 ## A project's setup
 
 A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub

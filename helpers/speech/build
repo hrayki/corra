@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$here/dist
+levels=("$@")
+((${#levels[@]})) || levels=(v2 v3 v4)
+source=https://github.com/handy-computer/transcribe.cpp
+commit=fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+git init -q "$work/src"
+git -C "$work/src" fetch -q --depth 1 "$source" "$commit"
+git -C "$work/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+
+{
+  echo 'constexpr const char * LICENSES[] = {'
+  for file in "$work"/src/{LICENSE,ggml/LICENSE,src/third_party/*/LICENSE}; do
+    printf 'R"LICENSE(%s\n\n)LICENSE",\n' "$(cat "$file")"
+  done
+  echo '};'
+} > "$work/licenses.h"
+
+mkdir "$work/bin"
+for tool in cc c++ ar ranlib; do
+  target=
+  [[ $tool == c* ]] && target=' -target x86_64-linux-musl'
+  printf '#!/bin/sh\nexec zig %s%s "$@"\n' "$tool" "$target" > "$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
+
+flags() {
+  case $1 in
+    v2) echo SSE42 ;;
+    v3) echo SSE42 AVX AVX2 BMI2 FMA F16C ;;
+    v4) echo SSE42 AVX AVX2 BMI2 FMA F16C AVX512 AVX512_VBMI AVX512_VNNI ;;
+    *) echo "no such level: $1" >&2 && exit 2 ;;
+  esac
+}
+
+for level in "${levels[@]}"; do
+  build=$work/$level
+  on=()
+  for flag in $(flags "$level"); do on+=("-DGGML_$flag=ON"); done
+  cmake -S "$work/src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+    -DCMAKE_C_COMPILER="$work/bin/cc" -DCMAKE_CXX_COMPILER="$work/bin/c++" \
+    -DCMAKE_AR="$work/bin/ar" -DCMAKE_RANLIB="$work/bin/ranlib" \
+    -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_INSTALL=OFF \
+    -DTRANSCRIBE_X86_CONSERVATIVE=ON "${on[@]}" > "$work/log" 2>&1 || { tail -40 "$work/log" >&2; exit 1; }
+  cmake --build "$build" --target transcribe -j "$(nproc)" > "$work/log" 2>&1 || { tail -40 "$work/log" >&2; exit 1; }
+  "$work/bin/c++" -O2 -std=c++17 -static -s -Wl,--gc-sections -I"$work/src/include" -I"$work" "$here/main.cpp" \
+    "$build/src/libtranscribe.a" "$build"/ggml/src/{libggml,libggml-cpu,libggml-base}.a -o "$work/corra-speech-$level"
+  gzip -9n "$work/corra-speech-$level"
+done
+mkdir -p "$out"
+mv "$work"/corra-speech-*.gz "$out/"
+ls -l "$out"

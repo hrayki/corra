@@ -407,6 +407,8 @@ pub fn after_note(parts: &[Value]) -> &[Value] {
     }
 }
 
+const DICTATED: &str = "(The message below was dictated, so a word may be misheard. Read names, commands and punctuation the way that makes sense here.)";
+
 pub fn content(
     note: Option<&str>,
     input: &[InputPart],
@@ -417,6 +419,7 @@ pub fn content(
     let said = input
         .iter()
         .flat_map(|p| match p {
+            InputPart::Dictated => vec![json!({ "type": "text", "text": DICTATED })],
             InputPart::Text { text } => vec![json!({ "type": "text", "text": text })],
             InputPart::StoredImage(i) => image_blocks(i, shelf, &image),
             InputPart::File {

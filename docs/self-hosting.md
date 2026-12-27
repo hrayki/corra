@@ -47,6 +47,8 @@ And if you need them:
   `<address>/download/<version>/<file>`). Default is Corra's GitHub releases.
 - `CORRA_THEMES`: where themes come from, as an `https://` address or a `file://` folder. Default is
   `https://themes.corra.build`. [Themes](themes.md) has the layout.
+- `CORRA_SPEECH_MODELS`: an address to fetch the [dictation](architecture.md#dictation) models from, instead of Hugging
+  Face. It holds the two files under the names they have there; the hub checks them all the same.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases from the start. Without it, the launcher rejects them
   once it has taken a signed one.

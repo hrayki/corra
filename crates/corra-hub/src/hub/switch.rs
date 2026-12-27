@@ -43,6 +43,7 @@ fn asked(input: &[InputPart]) -> String {
     let parts: Vec<String> = input
         .iter()
         .map(|p| match p {
+            InputPart::Dictated => "[dictated]".into(),
             InputPart::Text { text } => text.clone(),
             InputPart::StoredImage(i) => format!("[image {}]", i.name.as_deref().unwrap_or("")),
             InputPart::File { name, path, .. } => format!("[file {name}: {path}]"),

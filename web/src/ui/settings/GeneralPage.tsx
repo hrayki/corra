@@ -6,6 +6,7 @@ import { ThemePicker } from './ThemePicker'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, Toggle } from '../controls'
 import { Card, Page, Problem, Section, Setting } from '../kit'
+import { Dictation } from './Dictation'
 import { FlashNote, useFlash } from './shared'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
 import { useAction } from '../../lib/action'
@@ -21,6 +22,7 @@ export function GeneralPage() {
       </Section>
       <Show when={hubUp()}>
         <Notifications />
+        <Dictation />
       </Show>
     </Page>
   )

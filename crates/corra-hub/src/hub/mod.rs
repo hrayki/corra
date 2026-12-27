@@ -183,6 +183,7 @@ pub struct Hub {
     project_stages: Mutex<HashMap<ProjectId, String>>,
     project_icons: tokio::sync::Mutex<()>,
     machine_log: machine_log::MachineLogs,
+    dictation: Mutex<Arc<crate::dictation::Dictation>>,
     downloads: crate::downloads::Downloads,
     uploads: crate::uploads::Uploads,
     machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
@@ -307,6 +308,7 @@ impl Hub {
             project_stages: Mutex::new(HashMap::new()),
             project_icons: tokio::sync::Mutex::new(()),
             machine_log: machine_log::MachineLogs::default(),
+            dictation: Mutex::new(Arc::new(crate::dictation::Dictation::new(&data, host))),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
             machine_pairing: Mutex::new(HashMap::new()),
@@ -627,6 +629,14 @@ impl Hub {
 
     pub(crate) fn provider_http(&self) -> &reqwest::Client {
         &self.provider_http
+    }
+
+    pub(crate) fn dictation(&self) -> Arc<crate::dictation::Dictation> {
+        self.dictation.lock().unwrap().clone()
+    }
+
+    pub fn use_dictation(&self, dictation: crate::dictation::Dictation) {
+        *self.dictation.lock().unwrap() = Arc::new(dictation);
     }
 
     pub(crate) fn downloads(&self) -> &crate::downloads::Downloads {
@@ -1038,6 +1048,7 @@ impl Hub {
             servers: self.servers().await,
             choices: self.agent_choices().await,
             phone: Some(Box::new(crate::phone::status(self).await)),
+            speech: Some(Box::new(self.speech())),
         };
         Ok((snap, sent))
     }

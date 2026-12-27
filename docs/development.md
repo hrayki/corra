@@ -28,6 +28,10 @@ For a local hub:
 - Without a bucket, the hub keeps its blobs (images, their thumbnails and session file chunks) in `blobs/` beside
   `corra.db` in the data folder. Litestream runs only with a bucket; `scripts/release build DIR litestream` fetches the
   version releases pin.
+- Dictation needs its speech program, which `helpers/speech/build` makes in about 3 minutes; it needs Zig and CMake.
+  `CORRA_SPEECH_BIN` points at another one. `scripts/dev-hub` has no speech model unless `CORRA_SPEECH_MODELS` is the
+  address of a folder with one, so a throwaway hub doesn't download it each time. Chromium speaks a recording with
+  `--use-fake-device-for-media-stream --use-file-for-fake-audio-capture=FILE.wav`.
 
 ## Trying a change
 

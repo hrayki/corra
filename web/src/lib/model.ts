@@ -17,6 +17,7 @@ import type { PhoneStatus } from '../proto/PhoneStatus'
 import type { DeletedProject } from '../proto/DeletedProject'
 import type { Project } from '../proto/Project'
 import type { ProviderInfo } from '../proto/ProviderInfo'
+import type { Speech } from '../proto/Speech.ts'
 import type { Queued } from '../proto/Queued'
 import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
@@ -95,6 +96,7 @@ export type State = {
   servers: Server[]
   choices: AgentChoices[]
   phone: PhoneStatus | null
+  speech: Speech | null
   pending: Record<string, Pending[]>
   restore: Record<string, DraftRestore | undefined>
 }
@@ -138,6 +140,7 @@ export function initialState(): State {
     servers: [],
     choices: [],
     phone: null,
+    speech: null,
     pending: {},
     restore: {},
   }
@@ -155,6 +158,7 @@ export type StateMessage = Exclude<
       | 'term_output'
       | 'term_exit'
       | 'phone_video'
+      | 'dictated'
       | 'phone_frame'
       | 'reply'
       | 'signed_out'
@@ -263,7 +267,7 @@ export const textOf = (parts: InputPart[]) =>
     .map((p) => (p.type === 'text' ? p.text : ''))
     .join('\n')
 
-const hasParts = (parts: InputPart[]) => parts.some((p) => p.type !== 'text' || p.text.trim())
+const hasParts = (parts: InputPart[]) => parts.some((p) => (p.type === 'text' ? !!p.text.trim() : p.type !== 'dictated'))
 
 export function restoreDraft(s: State, thread: string, parts: InputPart[][], replace = false) {
   const clean = parts.filter(hasParts)
@@ -353,6 +357,7 @@ export function reduce(s: State, m: StateMessage) {
       s.servers = m.servers ?? []
       if (m.choices?.length) s.choices = m.choices
       if (m.phone !== undefined) s.phone = m.phone
+      if (m.speech !== undefined) s.speech = m.speech
       return
     }
     case 'project':
@@ -428,6 +433,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'chatgpt_auth':
       s.chatgpt = m.auth
+      return
+    case 'speech':
+      s.speech = m.speech
       return
     case 'phone_status':
       s.phone = m.status

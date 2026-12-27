@@ -407,6 +407,19 @@ impl Event {
         }
     }
 
+    pub(crate) fn forget_dictated(&mut self) {
+        let said = if let Event::TurnStarted { input, .. } = self {
+            input
+        } else if let Event::ItemStarted { item, .. } | Event::ItemCompleted { item, .. } = self
+            && let ItemBody::UserMessage { content } = &mut item.body
+        {
+            content
+        } else {
+            return;
+        };
+        said.retain(|p| *p != InputPart::Dictated);
+    }
+
     pub fn blobs(&self) -> Vec<(String, u64)> {
         let shown = if let Event::ItemCompleted { item, .. } = self
             && let ItemBody::Shown { file, .. } = &item.body
@@ -427,7 +440,7 @@ impl Event {
             .into_iter()
             .filter_map(|p| match p {
                 InputPart::StoredImage(i) => Some(i),
-                InputPart::Text { .. } | InputPart::File { .. } => None,
+                InputPart::Dictated | InputPart::Text { .. } | InputPart::File { .. } => None,
             })
             .collect()
     }

@@ -373,6 +373,8 @@ async fn read_sub_frames(
             | HubToApp::PhoneStatus { .. }
             | HubToApp::PhoneVideo { .. }
             | HubToApp::PhoneFrame { .. }
+            | HubToApp::Speech { .. }
+            | HubToApp::Dictated(_)
             | HubToApp::Reply { .. } => {}
         }
     }

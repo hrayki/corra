@@ -166,6 +166,7 @@ export function NewThread(props: { project?: string }) {
     return { ...last, ...(gone ? { account: MAIN } : {}), ...picked() }
   })
   const input = useInput(() => 'new')
+  const dictatedIn = () => ({ project: project()?.id })
   const { error, setError } = input
   const [starting, setStarting] = createSignal(false)
   const busy = () => starting() || !!uploading()
@@ -218,7 +219,7 @@ export function NewThread(props: { project?: string }) {
             throw e
           })
           .finally(() => setUploading(null))
-        const parts = partsOf(sent.text, [...sent.uploaded, ...saved])
+        const parts = partsOf(sent.text, [...sent.uploaded, ...saved], sent.dictated)
         showSent(sent.images, saved)
         const client = crypto.randomUUID()
         const pending = addPending(thread.id, parts, false, client)
@@ -241,7 +242,7 @@ export function NewThread(props: { project?: string }) {
           throw e
         }
       } else {
-        const parts = partsOf(sent.text, sent.uploaded)
+        const parts = partsOf(sent.text, sent.uploaded, sent.dictated)
         const thread = await call(createOpts(parts)).catch((e: unknown) => {
           keep(sent, e)
           throw e
@@ -492,13 +493,15 @@ export function NewThread(props: { project?: string }) {
               autofocus
               placeholder="What should the agent do?"
               onSubmit={() => void start()}
+              place={dictatedIn}
               left={pickers.mode}
-              right={
+              right={(mic) => (
                 <>
                   {pickers.model}
+                  {mic}
                   <SendButton label="Start" disabled={!input.hasContent() || !project() || busy()} onClick={start} />
                 </>
-              }
+              )}
             />
           </div>
         </div>

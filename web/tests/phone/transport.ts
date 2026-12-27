@@ -27,6 +27,8 @@ const settings: HubSettings = {
   idle_minutes: 15,
   max_temporary_machines_per_project: 3,
   max_temporary_machines_total: 6,
+  speech_model: 'nano',
+  speech_language: null,
   agents: {
     rules: '',
     skills: [],

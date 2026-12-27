@@ -754,6 +754,7 @@ impl Runner {
             | RunnerRequest::StreamFile { .. }
             | RunnerRequest::ReceiveUpload { .. }
             | RunnerRequest::Git { .. }
+            | RunnerRequest::Names { .. }
             | RunnerRequest::Prepare { .. }
             | RunnerRequest::Rewind { .. }
             | RunnerRequest::Secret { .. }

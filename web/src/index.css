@@ -1054,3 +1054,34 @@ input:focus-visible,
 [data-theme='dark'] .shiki span {
   color: var(--shiki-dark);
 }
+
+[data-ui='dictation'] {
+  --heron-bird: light-dark(#33455a, #eceae5);
+  --heron-beak: light-dark(#f2712b, #ff8a4c);
+  --heron-eye: light-dark(#fff, #1d1d1b);
+}
+
+.dictation-water {
+  color: light-dark(#5b7fa6, #86b4e0);
+  caret-color: light-dark(#f2712b, #ff9a5c);
+  outline-color: var(--line);
+}
+
+.dictation-neck {
+  fill: none;
+  stroke: var(--heron-bird);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.dictation-plume {
+  fill: var(--heron-bird);
+}
+
+.dictation-beak {
+  fill: var(--heron-beak);
+}
+
+.dictation-eye {
+  fill: var(--heron-eye);
+}

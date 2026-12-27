@@ -39,6 +39,9 @@ pub async fn handle_with_git_proxy(
             name,
         } => receive_upload(hub_url, token, &transfer, thread, &name).await,
         RunnerRequest::Git { cwd, args } => to_value(git(&expand(&cwd), &args).await?),
+        RunnerRequest::Names { cwd } => {
+            Ok(json!({ "names": crate::names::of(&expand(&cwd)).await }))
+        }
         RunnerRequest::Prepare { setup, force } => {
             crate::setup::prepare(
                 &setup,

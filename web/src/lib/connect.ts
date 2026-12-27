@@ -5,6 +5,7 @@ import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin, sync
 import { desktop } from './bridge'
 import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCachedSnapshot, type SnapshotMessage } from './cache'
 import { Conn, deviceQuery, type ConnSocket } from './conn'
+import { receiveDictated } from './dictating'
 import { receiveEnv } from './envs'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
@@ -87,6 +88,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'not_sent':
     case 'taken_back':
     case 'phone_status':
+    case 'speech':
       return false
   }
 }
@@ -111,6 +113,7 @@ function scheduleSnapshotSave(immediate = false) {
         accounts: state.accounts,
         servers: state.servers,
         choices: state.choices,
+        speech: state.speech ? { ...state.speech, getting: undefined, error: undefined } : undefined,
       })
       void saveCachedSnapshot(scope, {
         snapshot,
@@ -173,6 +176,8 @@ function receive(m: HubToApp) {
       return receiveFeed(m)
     case 'env_vars':
       return receiveEnv(m.env)
+    case 'dictated':
+      return receiveDictated(m)
     case 'notify':
       for (const f of noticeListeners) f(m.notice)
       return
