@@ -265,6 +265,14 @@ main
     linear-gradient(to bottom, transparent 2.375rem, black 3.25rem);
 }
 
+@supports (-webkit-touch-callout: none) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
 [data-ui='timeline'] {
   position: relative;
   isolation: isolate;

@@ -107,6 +107,8 @@ memory.
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
 `relative`, so absolutely positioned children such as `sr-only` labels stay inside it.
 
+iPhones zoom into a field whose text is smaller than 16 px and stay zoomed, so `index.css` makes every field 16 px there.
+
 The runner makes its HTTP clients in crates/corra-runner/src/tls.rs: hub_http_client for the hub,
 third_party_http_builder for anything else. Clippy refuses reqwest::Client::new and its relatives anywhere else in the
 runner.
