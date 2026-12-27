@@ -39,6 +39,7 @@ pub struct Ask {
     pub query: String,
     pub since: Option<i64>,
     pub until: Option<i64>,
+    pub said_by: Option<Speaker>,
     pub page: usize,
     pub per_page: usize,
     pub hits: usize,
@@ -63,7 +64,15 @@ struct Shelf<'a> {
     thread: &'a Thread,
     first: i64,
     end: i64,
+    said_by: Option<Speaker>,
     title: Vec<Option<Grade>>,
+}
+
+impl Shelf<'_> {
+    fn holds(&self, id: i64) -> bool {
+        let who = Place::of(id).who;
+        id >= self.first && id < self.end && self.said_by.is_none_or(|w| w == who)
+    }
 }
 
 struct Candidate<'a> {
@@ -149,6 +158,7 @@ fn shelves<'a>(
                 thread,
                 first: Place::first_id(row, from),
                 end: Place::first_id(row, to),
+                said_by: ask.said_by,
                 title: vec![],
             },
         );
@@ -186,7 +196,7 @@ fn matching(
                 on
             }
         };
-        if on.is_some_and(|s| id >= s.first && id < s.end) {
+        if on.is_some_and(|s| s.holds(id)) {
             out.push(id);
         }
     }
@@ -270,8 +280,13 @@ fn look_up(
 fn candidates<'a>(
     found: &[Found],
     shelves: &'a HashMap<i64, Shelf<'a>>,
-    now: i64,
+    ask: &Ask,
 ) -> Vec<Candidate<'a>> {
+    let kept = if ask.hits > PER_THREAD {
+        ask.hits * 2
+    } else {
+        PER_THREAD
+    };
     let mut heads = vec![0; found.len()];
     let mut out: Vec<Candidate> = vec![];
     let worth: Vec<Worth> = found.iter().map(|f| f.worth).collect();
@@ -309,17 +324,17 @@ fn candidates<'a>(
         for (best, this) in of.covers.iter_mut().zip(&covers) {
             *best = (*best).max(*this);
         }
-        let full = of.ids.get(PER_THREAD - 1);
+        let full = of.ids.get(kept - 1);
         if full.is_none_or(|least| least.0 <= score) {
             let at = of.ids.partition_point(|i| i.0 > score);
             of.ids.insert(at, (score, id));
-            of.ids.truncate(PER_THREAD);
+            of.ids.truncate(kept);
         }
     }
     for one in &mut out {
         let best = one.ids.first().map_or(0.0, |i| i.0);
         one.score = whole_thread(best, &one.covers, &one.shelf.title, &worth)
-            * fresh(one.shelf.thread.updated_at, now);
+            * fresh(one.shelf.thread.updated_at, ask.now);
     }
     out
 }
@@ -461,7 +476,7 @@ pub fn search(c: &Connection, among: &[Thread], ask: &Ask) -> rusqlite::Result<F
     for shelf in shelves.values_mut() {
         shelf.title = rank::covers(&shelf.thread.title, &asked);
     }
-    let mut ranked = candidates(&found, &shelves, ask.now);
+    let mut ranked = candidates(&found, &shelves, ask);
     let covered = |one: &Candidate| covered(one, &common);
     let most = ranked.iter().map(covered).fold(0.0, f32::max);
     ranked.retain(|one| covered(one) >= most * ENOUGH);

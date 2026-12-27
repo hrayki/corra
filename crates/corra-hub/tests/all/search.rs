@@ -450,7 +450,7 @@ async fn no_text_breaks_a_search() {
         let found = corra_hub::tools::call(&hub, new_id(), caller, "t", "threads.search", input)
             .await
             .unwrap();
-        assert_eq!(found["threads"][0]["id"], t.to_string(), "{word}");
+        assert!(listed(&found)[0].starts_with(&short(*t)), "{word}: {found}");
     }
     let odd = [
         "\u{3000}",
@@ -506,6 +506,16 @@ async fn a_thread_started_by_another_before_senders_were_kept_says_so_of_its_fir
     };
     assert_eq!(who(true), [Speaker::Thread]);
     assert!(!who(false).contains(&Speaker::Thread));
+}
+
+fn short(id: ThreadId) -> String {
+    let id = id.to_string();
+    id[id.len() - 6..].to_string()
+}
+
+fn listed(found: &Value) -> Vec<String> {
+    let lines = found.as_str().unwrap().lines();
+    lines.map(str::to_string).collect()
 }
 
 async fn search_as_if(
@@ -618,50 +628,72 @@ async fn agents_page_and_filter_results_and_open_them_with_threads_read() {
     )
     .await
     .unwrap();
-    let one = &found["threads"][0];
-    assert_eq!(one["id"], t.to_string());
-    assert_eq!(one["project"], "orchard");
-    let hit = &one["matches"][0];
-    assert_eq!(hit["said_by"], "user");
-    assert_eq!(hit["text"], "When is the tide lowest?");
-    let read = call(
-        "threads.read",
-        json!({ "thread": one["id"], "turn": hit["turn"] }),
-    )
-    .await
-    .unwrap();
+    let lines = listed(&found);
+    assert_eq!(lines[0], format!("{} Tides (orchard)", short(t)));
+    assert!(
+        lines[1].starts_with("  turn 2, ")
+            && lines[1].ends_with(", user: When is the tide lowest?"),
+        "{lines:?}"
+    );
+    let read = call("threads.read", json!({ "thread": short(t), "turn": 2 }))
+        .await
+        .unwrap();
     assert_eq!(read["asked"], "When is the tide lowest?");
 
+    let ids = |found: &Value| -> Vec<String> {
+        let lines = listed(found).into_iter();
+        let heads = lines.filter(|l| l.contains(" (orchard") || l.contains(" (harbor"));
+        heads.map(|l| l[..6].to_string()).collect()
+    };
     let mut seen = std::collections::HashSet::new();
     for page in [1, 2] {
         let found = call("threads.search", json!({ "query": "tide", "page": page }))
             .await
             .unwrap();
-        assert_eq!(found["pages"], 2);
-        for one in found["threads"].as_array().unwrap() {
-            assert!(seen.insert(one["id"].to_string()), "{one} came twice");
+        assert_eq!(
+            listed(&found).last().unwrap(),
+            &format!("Page {page} of 2.")
+        );
+        for id in ids(&found) {
+            assert!(seen.insert(id.clone()), "{id} came twice");
         }
     }
     assert_eq!(seen.len(), 12);
-    let old = call(
+    for (range, many) in [
+        (json!({ "query": "tide", "until": "2023-11-14" }), 10),
+        (json!({ "query": "tide", "until": "2023-11-13" }), 0),
+        (json!({ "query": "tide", "since": "2024-01-01" }), 1),
+    ] {
+        let found = call("threads.search", range.clone()).await.unwrap();
+        assert_eq!(ids(&found).len(), many, "{range}: {found}");
+    }
+
+    for n in 0..30 {
+        let (asks, says) = (format!("Tide table {n}?"), format!("Tide table {n} is up."));
+        turn(&hub, caller, &asks, &says).await;
+    }
+    let mine = call(
         "threads.search",
-        json!({ "query": "tide", "until": "2023-11-14" }),
+        json!({ "query": "tide table", "thread": "me" }),
     )
     .await
     .unwrap();
-    assert_eq!(old["threads"].as_array().unwrap().len(), 10);
-    let none = call(
+    let lines = listed(&mine);
+    assert_eq!(
+        lines[0],
+        format!("{} Caller (orchard, this thread)", short(caller))
+    );
+    assert_eq!(lines.len(), 21, "{mine}");
+    for (who, other) in [("user", ", agent: "), ("agent", ", user: ")] {
+        let of = json!({ "query": "tide", "said_by": who });
+        let found = call("threads.search", of).await.unwrap();
+        assert!(ids(&found).contains(&short(caller)), "{found}");
+        assert!(!found.as_str().unwrap().contains(other), "{found}");
+    }
+    let wrong = call(
         "threads.search",
-        json!({ "query": "tide", "until": "2023-11-13" }),
+        json!({ "query": "tide", "said_by": "bob" }),
     )
-    .await
-    .unwrap();
-    assert_eq!(none["threads"], json!([]));
-    let new = call(
-        "threads.search",
-        json!({ "query": "tide", "since": "2024-01-01" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(new["threads"].as_array().unwrap().len(), 1);
+    .await;
+    assert!(wrong.unwrap_err().to_string().contains("bob"));
 }
