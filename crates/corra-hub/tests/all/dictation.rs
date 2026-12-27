@@ -23,7 +23,7 @@ const WORDS: [&str; 9] = [
 ];
 
 const SPEECH: &str = r#"#!/usr/bin/env python3
-import json, math, struct, sys
+import json, math, os, struct, sys, time
 WORDS = "zero one two three four five six seven eight".split()
 if len(open(sys.argv[1], "rb").read()) != 3000000:
     sys.exit("not the model")
@@ -31,6 +31,9 @@ print('{"ready":true}', flush=True)
 read = sys.stdin.buffer.read
 while head := read(16):
     id, n = struct.unpack("<II", head[:8])
+    if id == 2 and os.path.exists(freeze := sys.argv[1] + ".freeze"):
+        os.remove(freeze)
+        time.sleep(600)
     pcm = struct.unpack(f"<{n}h", read(2 * n))
     said, loudest = [], 0
     for at in range(0, n, 320):
@@ -240,6 +243,29 @@ async fn dictation_downloads_its_model_and_loses_no_word_when_the_connection_dro
     };
     assert_eq!(done["settled"], WORDS.join(" "));
     assert_eq!(done["settled_to"].as_u64().unwrap() as usize, said.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_speech_program_that_freezes_is_replaced_and_its_words_still_come() {
+    let source = models_cut_off_once(Arc::default()).await;
+    let (dir, _hub, url) = serve(source, "").await;
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("nano.gguf"), model()).unwrap();
+    let freeze = models.join("nano.gguf.freeze");
+    std::fs::write(&freeze, "").unwrap();
+
+    let mut app = App::open(&url).await;
+    app.speak(0, &burst(3, 0.9), true).await;
+    let done = loop {
+        let d = app.next("dictated").await;
+        if d["done"] == true {
+            break d;
+        }
+    };
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["settled"], "three");
+    assert!(!freeze.exists(), "the program never froze");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -27,6 +27,7 @@ use voice::{RATE, Voice};
 
 const LONGEST_PIECE: usize = 60 * RATE;
 const LEFT_ALONE: Duration = Duration::from_secs(120);
+const STILL_HEARING: Duration = Duration::from_secs(10);
 const HEARD_AGAIN: f32 = 0.6;
 const LONGEST_AGAIN: f32 = 15.0;
 const QUIET_FOR: u64 = 3 * RATE as u64;
@@ -471,6 +472,7 @@ impl Talk {
                 }
             };
             tokio::select! {
+                () = tokio::time::sleep(STILL_HEARING), if self.told.hearing => self.tell(),
                 piece = tokio::time::timeout(LEFT_ALONE, pieces.recv()) => match piece {
                     Ok(Some(piece)) => self.take(piece),
                     Ok(None) | Err(_) => return,

@@ -13,9 +13,9 @@ use super::voice::RATE;
 
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const TO_START: Duration = Duration::from_secs(60);
-const TO_ANSWER: Duration = Duration::from_secs(90);
+const SPARE_TO_ANSWER: f32 = 3.0;
+const TIMES_AS_LONG: f32 = 3.0;
 const MOST_THREADS: usize = 4;
-const SPEED_AT_FIRST: f32 = 4.0;
 const LEAST_TIMED: usize = RATE;
 
 #[derive(Embed)]
@@ -127,6 +127,16 @@ struct Answer {
     error: Option<String>,
 }
 
+fn seconds(pcm: &[i16]) -> f32 {
+    pcm.len() as f32 / RATE as f32
+}
+
+impl Answer {
+    fn speed(&self, pcm: &[i16]) -> f32 {
+        seconds(pcm) / (self.ms.max(1) as f32 / 1000.0)
+    }
+}
+
 struct Running {
     model: PathBuf,
     child: Child,
@@ -184,7 +194,7 @@ impl Engine {
             threads: cores.clamp(1, MOST_THREADS),
             running: tokio::sync::Mutex::new(None),
             used: Mutex::new(Instant::now()),
-            speed: Mutex::new(SPEED_AT_FIRST),
+            speed: Mutex::new(1.0),
         }
     }
 
@@ -194,6 +204,11 @@ impl Engine {
 
     pub fn speed(&self) -> f32 {
         *self.speed.lock().unwrap()
+    }
+
+    fn patience(&self, pcm: &[i16]) -> Duration {
+        let expected = seconds(pcm) / self.speed();
+        Duration::from_secs_f32(SPARE_TO_ANSWER + TIMES_AS_LONG * expected)
     }
 
     fn start(&self, model: &Path) -> Result<Running> {
@@ -247,6 +262,16 @@ impl Engine {
             if !ready.ready {
                 bail!("the speech program didn't say it's ready");
             }
+            let quiet = [0; RATE];
+            let timed = tokio::time::timeout(TO_START, new.ask(&quiet, None))
+                .await
+                .map_err(|_| {
+                    anyhow!("the speech model took too long over a second of silence")
+                })??;
+            if let Some(e) = timed.error {
+                bail!("the speech model failed on a second of silence: {e}");
+            }
+            *self.speed.lock().unwrap() = timed.speed(&quiet);
             *running = Some(new);
             self.stop_when_idle();
         }
@@ -293,11 +318,11 @@ impl Engine {
         language: Option<&str>,
     ) -> Result<String> {
         let mut running = self.running.lock().await;
-        let mut again = true;
+        let mut tries = 1;
         loop {
             let asked = async {
                 let r = self.started(&mut running, model).await?;
-                tokio::time::timeout(TO_ANSWER, r.ask(pcm, language))
+                tokio::time::timeout(self.patience(pcm) * tries, r.ask(pcm, language))
                     .await
                     .map_err(|_| anyhow!("the speech model took too long"))?
             }
@@ -307,19 +332,17 @@ impl Engine {
                 Ok(Answer { error: Some(e), .. }) => bail!("the speech model failed: {e}"),
                 Ok(answer) => {
                     if pcm.len() >= LEAST_TIMED {
-                        let seconds = pcm.len() as f32 / RATE as f32;
-                        let speed = seconds / (answer.ms.max(1) as f32 / 1000.0);
                         let mut known = self.speed.lock().unwrap();
-                        *known = *known * 0.6 + speed * 0.4;
+                        *known = *known * 0.6 + answer.speed(pcm) * 0.4;
                     }
                     return Ok(answer.text.unwrap_or_default());
                 }
                 Err(e) => {
                     *running = None;
-                    if !again {
+                    if tries == 2 {
                         return Err(e);
                     }
-                    again = false;
+                    tries = 2;
                     tracing::warn!("starting the speech program again: {e:#}");
                 }
             }

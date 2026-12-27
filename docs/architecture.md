@@ -367,7 +367,11 @@ again after a redeploy.
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), built for three levels of x86-64 (SSE4.2, AVX2 and
 AVX-512) and packed inside the hub, which unpacks the one its processor can run. `engine.rs` starts it when the
 microphone is tapped and stops it after 5 idle minutes, since an open model takes 0.6 to 1.6 GB of memory. It reads
-16-bit sound at 16 kHz on stdin and answers each piece with a line of JSON. It gets no environment variables.
+16-bit sound at 16 kHz on stdin and answers each piece with a line of JSON. It gets no environment variables. Each time
+it opens a model it is timed on a second of silence, since one server hears a phrase in half a second and another in
+fifteen. A phrase gets 3 seconds more than three times what it should take at that speed, or at the speed of the latest
+ones; then the program is replaced and the phrase tried once more with twice as long. While it waits the hub tells the
+app every 10 seconds that it is still at it, as the app gives up after 45 without news.
 
 The app (`dictation.ts`) sends the sound in pieces of 0.3 seconds, each with its place in the recording, and keeps it
 until the hub has settled its words. So after a lost connection it sends the rest again, to a restarted hub too, and no
