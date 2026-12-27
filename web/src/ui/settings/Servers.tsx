@@ -258,7 +258,7 @@ function Rent(props: { done: () => void }) {
         title="Rent a server"
         detail="Corra makes it on your own account there and sets it up. It runs, and costs money, until you delete it here."
       >
-        <Btn small kind="ghost" class="max-md:h-10" onClick={props.done}>
+        <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={props.done}>
           Cancel
         </Btn>
       </Row>

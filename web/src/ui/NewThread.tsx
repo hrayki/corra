@@ -192,6 +192,10 @@ export function NewThread(props: { project?: string }) {
   const { error, setError } = input
   const [starting, setStarting] = createSignal(false)
   const busy = () => starting() || !!uploading()
+  const waking = () => {
+    const m = state.machines[state.threads[uploading() ?? '']?.machine ?? '']
+    return m?.status === 'connected' ? null : (m?.name ?? 'the machine')
+  }
   createEffect(() => {
     if (project() && !makes()) setFresh(false)
   })
@@ -201,6 +205,8 @@ export function NewThread(props: { project?: string }) {
     if (!input.hasContent() || !p || busy()) return
     setError('')
     setStarting(true)
+    const from = route()
+    const here = () => route() === from
     let release = () => {}
     try {
       prefs.lastAgent.set(agent())
@@ -254,10 +260,10 @@ export function NewThread(props: { project?: string }) {
             client_id: client,
           })
           settlePending(thread.id, pending, sentReply.queued)
-          if (route().kind === 'new') replaceRoute({ kind: 'thread', id: thread.id })
+          if (here()) replaceRoute({ kind: 'thread', id: thread.id })
         } catch (e) {
           dropPending(thread.id, pending)
-          if (route().kind === 'new') {
+          if (here()) {
             await dropEmpty()
             giveBack('new', sent, true)
           } else restoreDraft(thread.id, [parts])
@@ -270,7 +276,7 @@ export function NewThread(props: { project?: string }) {
           throw e
         })
         addPending(thread.id, parts, false, createId, true)
-        replaceRoute({ kind: 'thread', id: thread.id })
+        if (here()) replaceRoute({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)
       setAgentRaw(undefined)
@@ -437,7 +443,7 @@ export function NewThread(props: { project?: string }) {
           <div class="mx-auto max-w-3xl">
             <InputError text={error()} onClose={() => setError('')} />
             <Show when={uploadOf(uploading() ?? '')}>
-              {(p) => <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />}
+              {(p) => <UploadBar progress={p()} waking={waking()} onCancel={() => cancelUpload(uploading()!)} />}
             </Show>
             <Show when={waitsForHub(making()?.id ?? '')}>
               <div role="status" class="mb-1.5 flex items-center gap-1 rounded-xl border border-line bg-panel py-1 pr-1 pl-3 text-[13px]">

@@ -2,6 +2,7 @@ import { batch } from 'solid-js'
 import type { Thread } from '../proto/Thread'
 import { setState, state } from './state'
 import { call } from './transport'
+import { go } from './nav'
 
 type Change = { title?: string; pinned?: boolean; settled?: boolean; hidden?: boolean }
 type Shown = Pick<Thread, 'title' | 'pinned_at' | 'settled_at' | 'hidden_at'>
@@ -25,5 +26,17 @@ export async function changeThread(thread: string, change: Change): Promise<void
   } catch (e) {
     if (state.threads[thread]) show(before, (key) => state.threads[thread]![key] === next[key])
     throw e
+  }
+}
+
+let forking = false
+
+export async function forkThread(thread: string, turn?: string): Promise<void> {
+  if (forking) return
+  forking = true
+  try {
+    go({ kind: 'thread', id: (await call({ op: 'fork_thread', thread, turn })).id })
+  } finally {
+    forking = false
   }
 }

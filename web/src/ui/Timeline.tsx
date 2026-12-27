@@ -19,6 +19,7 @@ import { ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
+import { forkThread } from '../lib/changeThread'
 import {
   hubNote,
   readNote,
@@ -450,9 +451,11 @@ const actionRow = `flex flex-wrap items-center gap-0.5 ${onHover}`
 function NotRead(props: { thread: string; input: InputPart[] }) {
   const [error, setError] = createSignal('')
   const [sent, setSent] = createSignal(false)
+  const [sending, setSending] = createSignal(false)
   const again = () => {
     const s = state.threads[props.thread]?.status
     setError('')
+    setSending(true)
     call({
       op: 'send',
       thread: props.thread,
@@ -462,11 +465,12 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
     })
       .then(() => setSent(true))
       .catch((e) => setError(errorText(e)))
+      .finally(() => setSending(false))
   }
   return (
     <div class="flex items-center justify-end gap-1 text-[12.5px] text-faint">
       <span>{error() || 'Not read'}</span>
-      <button data-ui="button" type="button" class={actionBtn} disabled={sent()} onClick={again}>
+      <button data-ui="button" type="button" class={actionBtn} disabled={sent() || sending()} onClick={again}>
         <RotateCcw size={13} />
         {sent() ? 'Sent again' : 'Send again'}
       </button>
@@ -667,7 +671,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   class={actionBtn}
                   disabled={!props.turn.outcome}
                   title="Start a new thread from this point"
-                  onClick={() => void forkAt(props.thread, props.turn.id)}
+                  onClick={() => void forkThread(props.thread, props.turn.id).catch((e) => pushToast(errorText(e)))}
                 >
                   <GitFork size={13} />
                   Fork
@@ -697,15 +701,6 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
       </div>
     </Show>
   )
-}
-
-async function forkAt(thread: string, turn: string) {
-  try {
-    const t = await call({ op: 'fork_thread', thread, turn })
-    go({ kind: 'thread', id: t.id })
-  } catch (e) {
-    pushToast(errorText(e))
-  }
 }
 
 export function EntryView(props: { thread: string; entry: Entry; kids?: Map<string, ItemView[]>; cwd?: string; ended?: boolean }) {
