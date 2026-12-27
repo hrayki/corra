@@ -376,9 +376,12 @@ app every 10 seconds that it is still at it, as the app gives up after 45 withou
 The app (`dictation.ts`) sends the sound in pieces of 0.3 seconds, each with its place in the recording, and keeps it
 until the hub has settled its words. So after a lost connection it sends the rest again, to a restarted hub too, and no
 word is lost or doubled. The hub (`voice.rs`) finds the pauses and transcribes at each one, or at the quietest moment
-when someone talks for 15 seconds without one. Words since the last settled ones are heard again together with the next
-phrase, as long as the server does that in about half a second, which gives better punctuation. `tidy.rs` drops ums and
-stutters, and changes nothing else.
+when someone talks for 15 seconds without one. A pause says nothing about the sentence, since people stop to think in
+the middle of one: silence is cut to a breath before the model hears it, and each phrase is heard again together with
+what follows it. A sentence is settled (`sentence.rs`) once its full stop is still there after three more words, so only
+the last one changes on screen. A sentence too long for the server to hear again in 2.5 seconds is cut at a pause and
+goes on without a capital. A pause of more than 5 minutes settles everything. `tidy.rs` drops ums and stutters, puts
+back a space the model left out after a full stop, and changes nothing else.
 
 `names.rs` writes a project's own names the way the project does: "orbit cache dot ts" becomes `OrbitCache.ts`. The
 runner lists file and folder names, branches and packages when the microphone is tapped; the hub adds its projects and

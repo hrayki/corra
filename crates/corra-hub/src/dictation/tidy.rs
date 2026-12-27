@@ -25,10 +25,35 @@ fn upper_first(word: &str) -> String {
         .unwrap_or_default()
 }
 
+const ENDINGS: [&str; 24] = [
+    "app", "com", "conf", "css", "csv", "dev", "env", "exe", "html", "ini", "jpg", "json", "lock",
+    "log", "mjs", "net", "org", "pdf", "png", "sql", "svg", "toml", "txt", "yaml",
+];
+
+fn apart(word: &str) -> impl Iterator<Item = &str> {
+    let stop = word.find(['.', '?', '!']).filter(|&at| {
+        let (before, after) = (&word[..at], &word[at + 1..]);
+        let next = after.trim_end_matches(|c: char| !c.is_alphanumeric());
+        before
+            .chars()
+            .rev()
+            .take(2)
+            .filter(|c| c.is_lowercase())
+            .count()
+            == 2
+            && next.starts_with(char::is_uppercase)
+            && (next == "I" || next.starts_with("I'") || next.len() > 2)
+            && !ENDINGS.contains(&next.to_lowercase().as_str())
+            && next[1..].chars().all(|c| c.is_lowercase() || c == '\'')
+    });
+    let (first, second) = stop.map_or((word, None), |at| (&word[..=at], Some(&word[at + 1..])));
+    std::iter::once(first).chain(second)
+}
+
 pub fn tidy(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut raise = false;
-    for word in text.split_whitespace() {
+    for word in text.split_whitespace().flat_map(apart) {
         let plain = bare(word);
         let starts = out.last().is_none_or(|w| ends_sentence(w));
         if FILLERS.contains(&plain.as_str()) {
@@ -92,6 +117,14 @@ mod tests {
             (
                 "No, no, it is very, very good.",
                 "No, no, it is very, very good.",
+            ),
+            (
+                "Something like that.Yeah, it was. Is it on?I'm sure.",
+                "Something like that. Yeah, it was. Is it on? I'm sure.",
+            ),
+            (
+                "Open Cargo.Toml, client.Rs and corra.build in the U.S.A.",
+                "Open Cargo.Toml, client.Rs and corra.build in the U.S.A.",
             ),
             ("Um.", ""),
             ("Open the uh-oh page.", "Open the uh-oh page."),

@@ -2,12 +2,13 @@ use std::ops::Range;
 
 pub const RATE: usize = 16_000;
 const FRAME: usize = RATE / 50;
-const PAUSE: usize = 25;
+const PAUSE: usize = 15;
 const LONGEST: usize = 15 * 50;
 const CUT_FROM: usize = 8 * 50;
 const CUT_WIDTH: usize = 6;
 const LEAST_SPEECH: usize = 6;
 const PAD: usize = 12;
+const BREATH: usize = 8;
 const QUIETEST_SPEECH: f32 = 0.004;
 const OVER_NOISE: f32 = 3.0;
 const NOISE_RISES: f32 = 1.004;
@@ -129,9 +130,43 @@ impl Voice {
         from + at + CUT_WIDTH / 2
     }
 
+    fn at(&self, sample: u64) -> usize {
+        (sample.saturating_sub(self.start) as usize).min(self.samples.len())
+    }
+
+    fn without_silence(&self, range: Range<u64>) -> Vec<Range<usize>> {
+        let mut kept = vec![];
+        let mut from = self.at(range.start);
+        let end = self.at(range.end);
+        let mut quiet = 0;
+        let first = self.frame(range.start);
+        let frames = &self.frames[first..self.frame(range.end).max(first)];
+        for (i, frame) in (first..).zip(frames) {
+            if !frame.speech {
+                quiet += 1;
+                continue;
+            }
+            if quiet > 2 * BREATH {
+                kept.push(from..((i - quiet + BREATH) * FRAME).max(from));
+                from = (i - BREATH) * FRAME;
+            }
+            quiet = 0;
+        }
+        kept.push(from..end);
+        kept
+    }
+
+    pub fn spoken_in(&self, range: Range<u64>) -> u64 {
+        let kept = self.without_silence(range);
+        kept.into_iter().map(|r| r.len() as u64).sum()
+    }
+
     pub fn sound(&self, range: Range<u64>) -> Vec<i16> {
-        let at = |s: u64| (s.saturating_sub(self.start) as usize).min(self.samples.len());
-        self.samples[at(range.start)..at(range.end)].to_vec()
+        let kept = self.without_silence(range);
+        kept.into_iter()
+            .flat_map(|r| &self.samples[r])
+            .copied()
+            .collect()
     }
 
     pub fn forget_before(&mut self, sample: u64) {
@@ -178,9 +213,9 @@ mod tests {
         let said = [
             noise(1.0, 0.001),
             tone(2.0, 0.2),
-            noise(0.3, 0.001),
+            noise(0.2, 0.001),
             tone(1.0, 0.2),
-            noise(0.4, 0.001),
+            noise(0.2, 0.001),
         ]
         .concat();
         assert!(v.hear(0, &said));
@@ -249,5 +284,19 @@ mod tests {
         v.forget_before(20_000);
         assert_eq!(v.end(), end);
         assert_eq!(v.sound(20_000..end).len(), (end - 20_000) as usize);
+    }
+
+    #[test]
+    fn a_long_silence_is_left_out_of_the_sound_and_no_speech_is() {
+        let mut v = Voice::new(500);
+        let (a, b) = (tone(1.0, 0.2), tone(2.0, 0.3));
+        let said = [a.clone(), noise(10.0, 0.001), b.clone(), noise(0.2, 0.001)].concat();
+        assert!(v.hear(500, &said));
+        let sound = v.sound(500..v.end());
+        let left = sound.len() as f32 / RATE as f32 - 3.2;
+        assert!((0.3..0.4).contains(&left), "{left}");
+        assert!(sound.starts_with(&a));
+        assert!(sound.windows(b.len()).any(|w| w == b));
+        assert_eq!(v.spoken_in(500..v.end()), sound.len() as u64);
     }
 }

@@ -1,6 +1,7 @@
 mod engine;
 mod model;
 mod names;
+mod sentence;
 mod tidy;
 mod voice;
 
@@ -23,14 +24,16 @@ use engine::{Engine, Program};
 use model::Models;
 pub use model::{Kind, LARGE, NANO};
 use names::Names;
+use sentence::{Over, Sentence};
 use voice::{RATE, Voice};
 
 const LONGEST_PIECE: usize = 60 * RATE;
 const LEFT_ALONE: Duration = Duration::from_secs(120);
 const STILL_HEARING: Duration = Duration::from_secs(10);
-const HEARD_AGAIN: f32 = 0.6;
-const LONGEST_AGAIN: f32 = 15.0;
+const HEARD_AGAIN: f32 = 2.5;
+const LONGEST_AGAIN: f32 = 20.0;
 const QUIET_FOR: u64 = 3 * RATE as u64;
+const THINKING_FOR: u64 = 5 * 60 * RATE as u64;
 const KEPT_NAMES: usize = 3;
 
 struct Piece {
@@ -330,7 +333,8 @@ struct Talk {
     project: Option<ProjectId>,
     voice: Voice,
     ended: bool,
-    open: Option<Range<u64>>,
+    open: Option<u64>,
+    sentence: Sentence,
     heard_to: u64,
     told: Dictated,
 }
@@ -357,6 +361,7 @@ impl Talk {
             voice: Voice::new(start),
             ended: false,
             open: None,
+            sentence: Sentence::default(),
             heard_to: start,
             told: Dictated {
                 dictation,
@@ -383,8 +388,35 @@ impl Talk {
         self.told.settled.push_str(&rest);
         self.told.settled_to = to;
         self.open = None;
+        self.sentence.clear();
         self.heard_to = to;
         self.voice.forget_before(to);
+    }
+
+    fn settle_part(&mut self, over: Over) {
+        let text = spaced(&self.told.settled, &over.text);
+        self.told.settled.push_str(&text);
+        self.told.settled_to = over.to;
+        self.open = Some(over.to);
+        self.voice.forget_before(over.to);
+        self.show_rest();
+    }
+
+    fn show_rest(&mut self) {
+        self.told.rest = spaced(&self.told.settled, self.sentence.text());
+    }
+
+    fn make_room(&mut self, end: u64) {
+        let most = self.again_within();
+        while let Some(start) = self.open
+            && self.voice.spoken_in(start..end) > most
+        {
+            let fits = |from| self.voice.spoken_in(from..end) <= most;
+            match self.sentence.shorten(fits) {
+                Some(over) => self.settle_part(over),
+                None => self.settle(self.heard_to),
+            }
+        }
     }
 
     fn again_within(&self) -> u64 {
@@ -394,19 +426,20 @@ impl Talk {
 
     fn next(&mut self) -> Next {
         if let Some(phrase) = self.voice.next_phrase(self.heard_to, self.ended) {
-            let whole = self.open.as_ref().map(|o| o.start..phrase.end);
-            let whole = whole.filter(|w| w.end - w.start <= self.again_within());
-            if whole.is_none() && self.open.is_some() {
-                self.settle(self.heard_to);
-            }
-            return Next::Hear(whole.unwrap_or(phrase));
+            self.make_room(phrase.end);
+            return Next::Hear(self.open.unwrap_or(phrase.start)..phrase.end);
         }
         if self.ended {
             self.settle(self.voice.end());
             return Next::Done;
         }
         let quiet = self.voice.quiet_to(self.heard_to);
-        if quiet >= self.heard_to + QUIET_FOR {
+        let patience = if self.open.is_some() {
+            THINKING_FOR
+        } else {
+            QUIET_FOR
+        };
+        if quiet >= self.heard_to + patience {
             self.settle(quiet);
             self.tell();
         }
@@ -434,9 +467,12 @@ impl Talk {
         if let Some(names) = self.hub.dictation().names_of(self.project) {
             text = names.fix(&text);
         }
-        self.told.rest = spaced(&self.told.settled, &text);
         self.heard_to = range.end;
-        self.open = Some(range);
+        self.open = Some(range.start);
+        match self.sentence.heard(range.end, text) {
+            Some(over) => self.settle_part(over),
+            None => self.show_rest(),
+        }
     }
 
     fn take(&mut self, piece: Piece) {
