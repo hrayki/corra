@@ -19,7 +19,6 @@ Apps and runners connect to your hub. By default, Corra also connects to:
 | Hub | `themes.corra.build` | themes, when an app opens or you pick one | set `CORRA_THEMES` to a `file://` folder |
 | Hub | `huggingface.co` | the speech model, when someone first dictates or picks another | point `CORRA_SPEECH_MODELS` at a copy |
 | Desktop | `github.com` | the runner, update checks at launch and every 3 hours | `CORRA_RELEASES` |
-| Desktop | `redirector.gvt1.com` (Google) | Electron's spelling dictionary | no setting; block it |
 | Runner | `downloads.claude.ai`, `registry.npmjs.org`, Antigravity's update server | agents, and hourly checks for newer ones | no setting |
 
 These happen only when you use the feature:
@@ -128,7 +127,7 @@ protect against prompt injection, a hostile repo, your cloud provider or a compr
 | What | How long |
 | --- | --- |
 | Threads | until you delete them; the trash empties after 30 days, or as set in **Settings › Threads** |
-| Images and session files | 7 days after nothing uses them |
+| Images and session files | 7 days after nothing uses them; a machine's own copy of an image, 30 days |
 | Deleted rows in a bucket's database history | about 2 days |
 | What you dictate | the sound isn't kept, and never leaves your hub; the text is part of your message |
 | Token counts and costs | forever, even for deleted threads |

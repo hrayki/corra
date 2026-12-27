@@ -40,7 +40,7 @@ For a local hub:
     scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
     scripts/dev-hub down          # stops what up started
 
-`CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_BACKEND` point the hub's Sign in with ChatGPT and Codex usage polling at
+`CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_BACKEND` point the hub's ChatGPT sign-in and Codex usage polling at
 stand-ins for `https://auth.openai.com` and `https://chatgpt.com/backend-api`; `scripts/dev-hub up` passes them on to
 its hub.
 

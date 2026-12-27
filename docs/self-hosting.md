@@ -16,7 +16,7 @@ It needs:
 - a health check on `/healthz`, allowing some time for the first start;
 - an S3-compatible bucket for its data, or a volume at `/data`;
 - for a deploy without downtime, the new container started and answering `/healthz` while the old one still runs, then
-  SIGTERM to the old one with 30 seconds to finish.
+  SIGTERM to the old one with 45 seconds to finish.
 
 Set:
 
@@ -52,7 +52,7 @@ And if you need them:
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases from the start. Without it, the launcher rejects them
   once it has taken a signed one.
-- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's
+- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App the hub signs in to GitHub with, instead of Corra's
   own. The app needs Device Flow on; Corra sends no client secret.
 
 Open the address, sign in with the key, and in Settings add:
@@ -66,9 +66,9 @@ Open the address, sign in with the key, and in Settings add:
   menu, where each account and agent has its own icon.
 - `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
-- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo`,
-  `workflow`, `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes, and the hub refreshes the
-  sign-in on its own. It is the hub's only way to GitHub.
+- GitHub: press Sign in beside GitHub in Settings › Accounts and enter the code it shows at github.com/login/device. It
+  asks for the `repo`, `workflow`, `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes, and the
+  hub refreshes the sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B,
   `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail. `digitalocean.token` (read and
@@ -90,13 +90,13 @@ itself, once per hub; a computer removed in Settings › Machines stays unpaired
 Hub. You can also add one from the hub CLI with `corra-hub machine add NAME --token-file FILE` and start `corra-runner`
 with `CORRA_HUB` and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
-Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
-Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra
-run projects' setup scripts and install the shared skills there. Either way it clones the repos of the projects that run
+Paired machines use their own agent logins by default; turn on "Use the hub's agent logins" per machine in Settings ›
+Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra run
+projects' setup scripts and install the shared skills there. Either way it clones the repos of the projects that run
 there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner as a user service
 with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass `--local-socket PATH`,
-or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process with nothing
-running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings › Machines removes a
+or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle agent process with nothing running in
+the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find Claude Code. Settings › Machines removes a
 paired machine and revokes its token.
 
 ## A server split into machines
@@ -125,8 +125,8 @@ A project is a name, where it runs, and what its machine needs: its repos, its r
 Corra clones the repos and installs the tools their own `mise.toml` names. The setup script is bash for the rest, like
 `apt-get install -y ffmpeg` or `mise use -g node@22`; it runs on every new machine and again when it changes, so it has
 to be safe to run twice, and it stops at the first command that fails. Make a project from New project; its page changes
-it, and an awake machine applies a change at once. Its page also takes an icon, a PNG of up to 2 MB, shown wherever the
-project is.
+it, and an awake machine applies a change at once. Its page also takes an icon, a PNG, JPEG, WebP or SVG of up to 2 MB,
+shown wherever the project is.
 
 You rarely need to write any of that. Every agent can see its own project's settings, change and run its setup script,
 and save an env var for it from a file, so a key you type into a card once is there for the next thread too. A manager

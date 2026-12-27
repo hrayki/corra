@@ -282,11 +282,11 @@ A paired computer gets its own project, named after it, when it pairs (or, added
 first connects), running there with its folder at `~`; other projects can run on it too. Pairing the same computer again
 (matched by its `computer_id`, or the token it already had) reuses its machine, project and threads, keeps its settings
 and replaces its token; one removed in Settings › Machines is destroyed, so pairing it again makes a fresh one. Threads
-Desktop starts on it while the hub is away join its own project. Agents use that computer's own installs and logins
-unless "Use the hub's agent logins" is on for it in Settings. With "Apply Corra's setup on this computer" off, Corra
-clones the repos of the projects that run there and, when the computer has mise, installs the tools those repos' own
-mise files name; a project's setup script and the shared skills wait until it's on. The shared rules and the settings an
-agent takes per session reach Corra's threads either way.
+Desktop starts on it while the hub is away join its own project. Agents use that computer's own logins unless "Use the
+hub's agent logins" is on for it in Settings. With "Apply Corra's setup on this computer" off, Corra clones the repos of
+the projects that run there and, when the computer has mise, installs the tools those repos' own mise files name; a
+project's setup script and the shared skills wait until it's on. The shared rules and the settings an agent takes per
+session reach Corra's threads either way.
 
 ### A server split into machines
 
@@ -465,19 +465,18 @@ login rechecks that agent's usage. The hub keeps no key outside the registry.
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
 pastes it in Settings › Accounts, and the hub saves it as `claude.token`.
 
-Codex signs in once for every machine with Sign in with ChatGPT using OpenAI's device-code OAuth
-(`crates/corra-hub/src/chatgpt.rs`). Settings › Accounts shows a short code and link to `auth.openai.com/codex/device`
-while the hub polls OpenAI in the background, exchanges the approved code with its PKCE verifier, extracts account and
-plan metadata from the token claims, and stores the tokens. The hub hands out access tokens with at least ten minutes
-left; below that (or on a forced refresh after a 401, deduplicated per token/recent refresh) it refreshes one at a time
-under a 15-second timeout and saves each rotated pair in one write. A background check also refreshes a sign-in whose
-tokens are more than seven days old or have expired, so an unused one stays alive. A refresh answered with 401 or a
-permanent token error ends the sign-in, and Settings asks to continue with ChatGPT again. The refresh token never leaves
-the hub: a machine that uses the hub's logins gets `CORRA_CHATGPT_AUTH=1`, and its Codex driver asks the runner
-in-process for fresh credentials (`Hub::agent_token`), passing them to `codex app-server` via `account/login/start`
-(`chatgptAuthTokens`) and serving `account/chatgptAuthTokens/refresh` callbacks on demand. When ChatGPT isn't signed in,
-`codex.access_token` (`CODEX_ACCESS_TOKEN`) uses the same `chatgptAuthTokens` login path before falling back to
-`openai.api_key`.
+Codex signs in once on the hub, through OpenAI's device-code OAuth (`crates/corra-hub/src/chatgpt.rs`). Settings ›
+Accounts shows a short code and link to `auth.openai.com/codex/device` while the hub polls OpenAI in the background,
+exchanges the approved code with its PKCE verifier, extracts account and plan metadata from the token claims, and stores
+the tokens. The hub hands out access tokens with at least ten minutes left; below that (or on a forced refresh after a
+401, deduplicated per token/recent refresh) it refreshes one at a time under a 15-second timeout and saves each rotated
+pair in one write. A background check also refreshes a sign-in whose tokens are more than seven days old or have
+expired, so an unused one stays alive. A refresh answered with 401 or a permanent token error ends the sign-in, and
+Settings asks to continue with ChatGPT again. The refresh token never leaves the hub: a machine that uses the hub's
+logins gets `CORRA_CHATGPT_AUTH=1`, and its Codex driver asks the runner in-process for fresh credentials
+(`Hub::agent_token`), passing them to `codex app-server` via `account/login/start` (`chatgptAuthTokens`) and serving
+`account/chatgptAuthTokens/refresh` callbacks on demand. When ChatGPT isn't signed in, `codex.access_token`
+(`CODEX_ACCESS_TOKEN`) uses the same `chatgptAuthTokens` login path before falling back to `openai.api_key`.
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
 channel, and the hub forwards fetches and pushes with its own token for the project's repos, and for a repo the user
@@ -954,10 +953,11 @@ the harness offers stays. A mode from another harness becomes the one here with 
 than the source mode's, by the access levels in `HarnessInfo.modes`; a thread can't start when there is none. An unknown
 mode stays on a harness whose modes can be the user's own (OpenCode's agents), and otherwise counts as the least access.
 No mode becomes the harness's `default_mode`. Claude Code's Auto on a model without auto mode becomes Accept edits, and
-an effort the model doesn't offer becomes the nearest lower one it does. A thread an agent starts takes the calling
-thread's effort and permission mode, fitted when it runs another agent, and the caller's model only when it runs the
-same agent; otherwise it takes the pick's model, or the agent's default. Each change shows as one notice on the thread,
-with the next message when the thread was idle, and `threads.start` lists them in its result. The runner fails a turn whose mode its harness doesn't offer, and says so.
+an effort the model doesn't offer becomes the nearest lower one it does, or else its lowest. A thread an agent starts
+takes the calling thread's effort and permission mode, fitted when it runs another agent, and the caller's model only
+when it runs the same agent; otherwise it takes the pick's model, or the agent's default. Each change shows as one
+notice on the thread, with the next message when the thread was idle, and `threads.start` lists them in its result. The
+runner fails a turn whose mode its harness doesn't offer, and says so.
 
 The composer accepts arbitrary file attachments, and local images referenced by an agent render inline in thread
 markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, shows as a link to it, and markdown drops

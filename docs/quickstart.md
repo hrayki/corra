@@ -96,7 +96,7 @@ To use the plans you pay for, sign in to them under **Settings › Accounts**. F
 on any computer that has it and paste the token. For Codex, press **Continue with ChatGPT**. A paired computer uses the
 logins it already has.
 
-To work on a repo, press **Sign in with GitHub** under **Settings › Accounts**, then **New project**.
+To work on a repo, press **Sign in** beside GitHub under **Settings › Accounts**, then **New project**.
 
 ## What it costs
 

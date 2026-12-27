@@ -150,7 +150,7 @@ markup changes, so select on these, not on class names:
 | `user-message`, `agent-message` | one message |
 | `tool-call`, `code-block` | a tool call and a code block in a message |
 | `composer` | the box you type in |
-| `side-panel`, `changes-panel`, `files-panel`, `terminal-panel` | the panel beside a thread and its three tabs |
+| `side-panel`, `changes-panel`, `files-panel`, `terminal-panel` | the panel beside a thread, and its Changes, Files and Terminal tabs |
 | `command-palette`, `dialog`, `menu` | what opens over the page |
 | `button`, `input` | every button and text field |
 
@@ -181,7 +181,7 @@ scene(({ canvas, files, mode, layer, still, move }) => {
 | `canvas`, `width`, `height`, `ratio` | the canvas, the window's size, and canvas pixels for each of its pixels |
 | `mode` | `light` or `dark` |
 | `layer` | `back`, or `front` for the second copy that `"front": true` starts in front of the app |
-| `files` | what `scene.files` names: pictures as `ImageBitmap`, `js`, `glsl` and `json` as text, the rest as `ArrayBuffer` |
+| `files` | what `scene.files` names: `webp`, `avif`, `png` and `jpg` as `ImageBitmap`, `js`, `glsl` and `json` as text, the rest as `ArrayBuffer` |
 | `still` | `true` when the system asks for reduced motion; the scene is then drawn only when something changes |
 | `move(id, { x, y, tilt, glow })` | sets `--scene-x`, `--scene-y`, `--scene-tilt` and `--scene-glow` on a surface, for `theme.css` to use |
 
