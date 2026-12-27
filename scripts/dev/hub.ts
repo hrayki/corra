@@ -1673,8 +1673,8 @@ function resetMachines() {
 }
 
 function routes() {
-  const list = ["#/", "#/new", "#/new-project", "#/import", "#/usage"];
-  for (const page of ["general", "agents", "keys", "machines", "hub"])
+  const list = ["#/", "#/new", "#/new-project", "#/usage"];
+  for (const page of ["general", "accounts", "agents", "threads", "machines", "hub"])
     list.push(`#/settings/${page}`);
   for (const p of PROJECTS) list.push(`#/project/${id("b", p.n)}`);
   for (const t of THREADS) if (!t.hidden) list.push(`#/t/${id("c", t.n)}`);

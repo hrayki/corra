@@ -118,7 +118,7 @@ export function ProjectPage(props: { id: string }) {
                     title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra"
                   >
                     <KeyRound size={12} />
-                    Manager
+                    <span class="max-sm:sr-only">Manager</span>
                   </span>
                 </Show>
                 <a

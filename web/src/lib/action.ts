@@ -2,7 +2,10 @@ import { createSignal } from 'solid-js'
 
 export function errorText<E>(e: E extends (...args: never[]) => unknown ? never : E): string {
   const text = e instanceof Error ? e.message : typeof e === 'string' ? e : String(e)
-  return text.replace(/^Error invoking remote method '[^']*': /, '').replace(/^(?:Error: )+/, '')
+  return text
+    .replace(/^Error invoking remote method '[^']*': /, '')
+    .replace(/^(?:Error: )+/, '')
+    .replace(/^[a-z](?=[a-z']* )/, (first) => first.toUpperCase())
 }
 
 export type Action = {

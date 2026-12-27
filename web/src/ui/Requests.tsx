@@ -400,7 +400,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
           <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
             Deny
           </Btn>
-          <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
+          <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
         </div>
       </>
     )
@@ -454,7 +454,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
           <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
             Deny
           </Btn>
-          <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
+          <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
         </div>
       </>
     )
@@ -482,7 +482,7 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
           Deny
         </Btn>
-        <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
+        <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
       </div>
     </>
   )
