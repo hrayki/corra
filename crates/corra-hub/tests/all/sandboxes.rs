@@ -202,7 +202,7 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
     );
     assert_eq!(
         reqs[0].json(),
-        json!({ "name": name, "labels": [format!("corra-hub-{}", hub_tag(&hub).await)],
+        json!({ "name": name, "labels": [format!("corra-hub-{}", hub_tag(&hub).await.unwrap())],
             "config": { "auto_idle": false, "max_cpus": 8, "max_ram_gb": 8 } })
     );
     let service = reqs[1].json();
@@ -397,7 +397,7 @@ async fn only_a_missing_or_ended_sandbox_counts_as_gone() {
 async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]).await;
-    let ours = format!("corra-hub-{}", hub_tag(&hub).await);
+    let ours = format!("corra-hub-{}", hub_tag(&hub).await.unwrap());
     let tries = Arc::new(Mutex::new(0));
     let t = tries.clone();
     let label = ours.clone();
@@ -586,7 +586,7 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     let (url, log) = fake(daytona_cloud(
         builds.clone(),
         base.clone(),
-        hub_tag(&hub).await,
+        hub_tag(&hub).await.unwrap(),
     ))
     .await;
     *base.lock().unwrap() = url.clone();
@@ -624,7 +624,7 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     assert_eq!(made["memory_max_mib"], 8192);
     assert_eq!(
         made["labels"],
-        json!({ "corra-hub": hub_tag(&hub).await, "corra-machine": machine.to_string() })
+        json!({ "corra-hub": hub_tag(&hub).await.unwrap(), "corra-machine": machine.to_string() })
     );
     assert_eq!(
         made["lifecycle_policy"],
@@ -725,7 +725,7 @@ async fn a_daytona_sandbox_that_never_starts_ends_the_wake() {
 async fn daytona_lists_this_hubs_sandboxes_through_search() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]).await;
-    let tag = hub_tag(&hub).await;
+    let tag = hub_tag(&hub).await.unwrap();
     let t = tag.clone();
     let (url, log) = fake(move |r| match r.query.get("cursor") {
         None => ok(json!({
@@ -855,7 +855,7 @@ async fn an_e2b_sandbox_starts_the_runner_through_envd_pauses_and_resumes() {
     assert_eq!(made["autoPause"], true);
     assert_eq!(
         made["metadata"],
-        json!({ "corra-hub": hub_tag(&hub).await, "corra-machine": machine.to_string() })
+        json!({ "corra-hub": hub_tag(&hub).await.unwrap(), "corra-machine": machine.to_string() })
     );
     assert_eq!(made["envVars"]["CORRA_TOKEN"], "cm_secret");
     assert_eq!(made["envVars"]["IS_SANDBOX"], "1");
@@ -1109,7 +1109,7 @@ async fn e2b_lists_this_hubs_sandboxes_page_by_page() {
     assert_eq!(reqs[0].path, "/v2/sandboxes");
     assert_eq!(
         reqs[0].query["metadata"],
-        format!("corra-hub={}", hub_tag(&hub).await)
+        format!("corra-hub={}", hub_tag(&hub).await.unwrap())
     );
     assert_eq!(reqs[1].query["nextToken"], "n2");
 }

@@ -656,7 +656,7 @@ impl Provider for Agent37 {
             _ => "vm",
         };
         let disk = instance_disk_gb(&req.kind, req.size.memory_gb, req.disk_gb);
-        let name = instance_name(&req.name, &hub_tag(hub).await);
+        let name = instance_name(&req.name, &hub_tag(hub).await?);
         let fingerprint = env_fingerprint(&req.env);
         let env: serde_json::Map<String, Value> =
             req.env.into_iter().map(|(k, v)| (k, json!(v))).collect();
@@ -798,13 +798,13 @@ impl Provider for Agent37 {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let suffix = format!("-{}", hub_tag(hub).await);
+        let suffix = format!("-{}", hub_tag(hub).await?);
         self.named(hub, |n| n.starts_with("corra-") && n.ends_with(&suffix))
             .await
     }
 
     async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
-        let name = instance_name(&m.name, &hub_tag(hub).await);
+        let name = instance_name(&m.name, &hub_tag(hub).await?);
         Ok(self.named(hub, |n| n == name).await?.pop())
     }
 

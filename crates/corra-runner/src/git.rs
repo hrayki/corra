@@ -487,13 +487,10 @@ fn hub_remote_base<'a>(remote: &'a str, gh: &str) -> Option<&'a str> {
     }
     let trimmed = remote.trim().trim_end_matches('/');
     let no_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let after_scheme = if no_git.len() >= 8 && no_git[..8].eq_ignore_ascii_case("https://") {
-        &no_git[8..]
-    } else if no_git.len() >= 7 && no_git[..7].eq_ignore_ascii_case("http://") {
-        &no_git[7..]
-    } else {
-        return None;
-    };
+    let after_scheme = ["https://", "http://"].iter().find_map(|scheme| {
+        let (start, rest) = no_git.split_at_checked(scheme.len())?;
+        start.eq_ignore_ascii_case(scheme).then_some(rest)
+    })?;
     let (authority, _) = after_scheme.split_once('/')?;
     let host_port = authority
         .rsplit_once('@')
@@ -1050,5 +1047,16 @@ mod tests {
         ] {
             assert_eq!(repo_of_url(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_remote_that_isnt_a_hubs_address_is_left_alone() {
+        for remote in ["/home/jérôme/shop.git", "/homes/é/shop", "é"] {
+            assert_eq!(hub_remote_base(remote, "acme/shop"), None, "{remote}");
+        }
+        assert_eq!(
+            hub_remote_base("HTTPS://hub.example/git/acme/shop.git", "acme/shop"),
+            Some("HTTPS://hub.example")
+        );
     }
 }

@@ -223,7 +223,10 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Request
 impl Modal {
     async fn start(&self, hub: &Hub, image: &str, req: CreateRequest) -> Result<String> {
         let v: SandboxReply = self
-            .call(hub, &create_request(image, &req, &super::hub_id(hub).await))
+            .call(
+                hub,
+                &create_request(image, &req, &super::hub_id(hub).await?),
+            )
             .await?;
         Ok(v.sandbox_id)
     }
@@ -388,7 +391,7 @@ impl Provider for Modal {
             .call(
                 hub,
                 &Request::List {
-                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub).await)]),
+                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub).await?)]),
                 },
             )
             .await?;
@@ -401,7 +404,7 @@ impl Provider for Modal {
                 hub,
                 &Request::List {
                     tags: BTreeMap::from([
-                        ("corra-hub".to_string(), super::hub_id(hub).await),
+                        ("corra-hub".to_string(), super::hub_id(hub).await?),
                         ("corra-machine".to_string(), m.id.to_string()),
                     ]),
                 },

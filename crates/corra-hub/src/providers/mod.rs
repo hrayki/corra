@@ -246,11 +246,10 @@ pub fn effective_wake_disk(current: Option<u32>, desired: Option<u32>) -> Option
     }
 }
 
-pub async fn hub_id(hub: &Hub) -> String {
+pub async fn hub_id(hub: &Hub) -> Result<String> {
     hub.db()
         .read(|c| c.query_row("SELECT hub_id FROM hub", [], |r| r.get(0)))
         .await
-        .expect("the hub row is made with the schema")
 }
 
 async fn saved_base_image(db: &Db, provider: &str, recipe: &str) -> Result<Option<String>> {
@@ -640,8 +639,8 @@ pub async fn tell_stage(hub: &Hub, machine: MachineId, stage: &str) {
     }
 }
 
-pub async fn runner_label(hub: &Hub) -> String {
-    format!("corra-hub-{}", hub_tag(hub).await)
+pub async fn runner_label(hub: &Hub) -> Result<String> {
+    Ok(format!("corra-hub-{}", hub_tag(hub).await?))
 }
 
 pub fn dns_name(name: &str, max: usize) -> String {
@@ -1576,9 +1575,9 @@ impl Providers {
     }
 }
 
-pub async fn hub_tag(hub: &Hub) -> String {
-    let id = hub_id(hub).await;
-    id[id.len().saturating_sub(8)..].to_string()
+pub async fn hub_tag(hub: &Hub) -> Result<String> {
+    let id = hub_id(hub).await?;
+    Ok(id[id.len().saturating_sub(8)..].to_string())
 }
 
 #[cfg(test)]

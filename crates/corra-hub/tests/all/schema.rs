@@ -1130,7 +1130,7 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
         corra_proto::app::AutoCompact::Tokens(600_000)
     );
     assert_eq!(
-        corra_hub::providers::hub_id(&hub).await,
+        corra_hub::providers::hub_id(&hub).await.unwrap(),
         "0123456789abcdef0123456789abcdef"
     );
     let pick = hub.pick(AgentKind::Claude).await.unwrap();

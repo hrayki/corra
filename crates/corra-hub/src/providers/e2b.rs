@@ -428,7 +428,7 @@ impl Provider for E2b {
         let template = optional_secret(hub, "e2b.template")
             .await?
             .unwrap_or(DEFAULT_TEMPLATE.into());
-        let tag = hub_tag(hub).await;
+        let tag = hub_tag(hub).await?;
         let sandbox = self
             .post_for_longest(hub, "/v2/sandboxes", |timeout| {
                 create_request(&template, &req, &tag, timeout)
@@ -499,12 +499,12 @@ impl Provider for E2b {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let metadata = format!("corra-hub={}", hub_tag(hub).await);
+        let metadata = format!("corra-hub={}", hub_tag(hub).await?);
         self.with_metadata(hub, metadata).await
     }
 
     async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
-        let metadata = format!("corra-hub={}&corra-machine={}", hub_tag(hub).await, m.id);
+        let metadata = format!("corra-hub={}&corra-machine={}", hub_tag(hub).await?, m.id);
         Ok(self.with_metadata(hub, metadata).await?.pop())
     }
 

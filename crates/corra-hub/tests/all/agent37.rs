@@ -795,7 +795,7 @@ async fn long_machine_names_keep_the_hub_tag_and_are_listed_as_ours() {
         .and_then(|s| s.split(" env=").next())
         .unwrap();
     assert!(
-        name.ends_with(&format!("-{}", hub_tag(&hub).await)),
+        name.ends_with(&format!("-{}", hub_tag(&hub).await.unwrap())),
         "{name}"
     );
     assert!(name.len() <= 60, "{name}");

@@ -406,7 +406,7 @@ impl Provider for Daytona {
                 Method::POST,
                 "/sandboxes",
                 &[],
-                Some(create_request(&image, &req, &hub_tag(hub).await)),
+                Some(create_request(&image, &req, &hub_tag(hub).await?)),
             )
             .await?;
         let id = op["id"]
@@ -465,13 +465,13 @@ impl Provider for Daytona {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        self.labelled_so(hub, json!({ "corra-hub": hub_tag(hub).await }))
+        self.labelled_so(hub, json!({ "corra-hub": hub_tag(hub).await? }))
             .await
     }
 
     async fn find(&self, hub: &Hub, m: &Machine) -> Result<Option<String>> {
         let labels = json!({
-            "corra-hub": hub_tag(hub).await,
+            "corra-hub": hub_tag(hub).await?,
             "corra-machine": m.id.to_string(),
         });
         Ok(self.labelled_so(hub, labels).await?.pop())

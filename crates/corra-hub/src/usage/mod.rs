@@ -475,6 +475,8 @@ mod tests {
             Some(1_775_890_800_000)
         );
         assert_eq!(parse_rfc3339_ms("not-a-timestamp"), None);
+        assert_eq!(parse_rfc3339_ms("2026-01-01T00:00:0é"), None);
+        assert_eq!(parse_rfc3339_ms("2026-01-01T00:00:00+0é0"), None);
     }
 
     #[test]

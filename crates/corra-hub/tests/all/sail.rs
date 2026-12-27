@@ -237,7 +237,7 @@ async fn a_machine_is_made_paused_woken_at_its_new_size_and_deleted() {
             "POST /sailboxes/sb_1/exec"
         ]
     );
-    let tag = hub_tag(&t.hub).await;
+    let tag = hub_tag(&t.hub).await.unwrap();
     assert_eq!(reqs[0].json()["name"], format!("corra-{tag}"));
     let made = reqs[1].json();
     assert_eq!(made["region"], "us-east");

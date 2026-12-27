@@ -245,7 +245,7 @@ impl Provider for Sprites {
                 Method::POST,
                 "/v1/sprites",
                 &[],
-                Some(create_request(&name, &runner_label(hub).await)),
+                Some(create_request(&name, &runner_label(hub).await?)),
             )
             .await?;
         let name = made["name"].as_str().unwrap_or(&name).to_string();
@@ -292,7 +292,7 @@ impl Provider for Sprites {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let label = runner_label(hub).await;
+        let label = runner_label(hub).await?;
         let label = &label;
         every_page(|next| {
             Box::pin(async move {

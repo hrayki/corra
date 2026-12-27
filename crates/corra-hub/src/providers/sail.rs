@@ -130,7 +130,7 @@ impl Sail {
         let key = secret(hub, KEY).await?;
         let url = format!("{}/apps/find", self.apps);
         let body = json!({
-            "name": format!("corra-{}", hub_tag(hub).await),
+            "name": format!("corra-{}", hub_tag(hub).await?),
             "mint_if_missing": make,
         });
         let found = self
