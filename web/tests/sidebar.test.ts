@@ -115,6 +115,25 @@ test('sub-threads stay under their parent whichever of them is settled', async (
   }
 })
 
+test('looking for a sub-thread shows it, though its parent matches too and is closed', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    const rows = page.locator('nav a[href^="#/t/"]')
+    await page.locator('nav a[href="#/t/plain-open"]').waitFor()
+    assert.equal(await page.locator('nav a[href="#/t/open-child"]').count(), 0)
+    await page.getByRole('textbox', { name: 'Find a thread' }).fill('open')
+    await page.locator('nav a[href="#/t/open-child"]').waitFor()
+    await page.locator('nav a[href="#/t/settled-child"]').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('nav a[href="#/t/open-child"]').waitFor({ state: 'detached' })
+    assert.ok((await rows.count()) > 0)
+  } finally {
+    await context.close()
+  }
+})
+
 test('the Ctrl+N shortcut opens the thread whose row shows N after another project loads', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

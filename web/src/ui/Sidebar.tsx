@@ -157,6 +157,9 @@ export function Sidebar() {
     setNestOpenRaw(next)
     prefs.sidebarNested.set(next)
   }
+  const searching = () => !!q().trim()
+  const nestShown = (key: string) => searching() || !!nestOpen()[key]
+  const foldedNow = (g: { foldKey: string }) => !searching() && !!folded()[g.foldKey]
   const current = () => {
     const r = route()
     return r.kind === 'thread' ? r.id : undefined
@@ -179,9 +182,7 @@ export function Sidebar() {
   const settledKids = (t: Thread) => childrenOf(t).filter((w) => w.settled_at)
   const foldsSettled = (t: Thread) => settledKids(t).length > 0 && !familySettled(t, childrenOf(t))
   const listedKids = (t: Thread) =>
-    childrenOf(t).filter(
-      (w) => w.id === current() || (nestOpen()[t.id] && (!w.settled_at || !foldsSettled(t) || nestOpen()[settledKey(t)])),
-    )
+    childrenOf(t).filter((w) => w.id === current() || (nestShown(t.id) && (!w.settled_at || !foldsSettled(t) || nestShown(settledKey(t)))))
   const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
@@ -228,10 +229,8 @@ export function Sidebar() {
   )
   const settledShown = () => (settledOpen() || !!q().trim()) && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
-    more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
-  const order = createMemo(() =>
-    [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
-  )
+    searching() || more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
+  const order = createMemo(() => [...pinned(), ...groups().flatMap((g) => (foldedNow(g) ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id))
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
   const shortcutIds = createMemo(() => new Set(order()))
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
@@ -260,14 +259,14 @@ export function Sidebar() {
         height,
         thread: t,
         nested: false,
-        aside: kids.length > 0,
+        aside: kids.length > 0 && !searching(),
         quiet,
         separator,
         place: placeOf(t),
       })
       offset += height
       first = false
-      let folds = !!nestOpen()[t.id] && foldsSettled(t)
+      let folds = !searching() && !!nestOpen()[t.id] && foldsSettled(t)
       const addFold = () => {
         folds = false
         const height = moreHeight()
@@ -330,16 +329,15 @@ export function Sidebar() {
       const key = g.key
       const blockKey = `group:${key}`
       const top = blocks.length === 0 ? y : y + BLOCK_GAP
-      const foldedNow = !!folded()[g.foldKey]
       let items: FlatItem[] = []
       let childrenHeight = 0
-      if (!foldedNow) {
+      if (!foldedNow(g)) {
         const listed = listedOf(g)
         const fam = familyItems(listed, '', () => 'folder')
         items = fam.items
         childrenHeight = fam.height
         const hidden = g.open.length - listed.length
-        if (hidden > 0 || more()[g.foldKey]) {
+        if (hidden > 0 || (more()[g.foldKey] && !searching())) {
           items.push({
             key: `more:${key}`,
             kind: 'more',
@@ -495,7 +493,7 @@ export function Sidebar() {
     })
     const GroupHeader = () => {
       const g = createMemo(() => groupOf().get(b().groupKey ?? '')!)
-      const open = () => !folded()[g().foldKey]
+      const open = () => !foldedNow(g())
       const p = () => hubProject(g().name)
       const machine = () => (p() ? projectMachine(p()!) : undefined)
       const onProjectPage = () => {
@@ -511,7 +509,7 @@ export function Sidebar() {
           count={open() ? undefined : g().open.length}
           flag={open() ? undefined : g().flag}
           activeTitle={!open() ? g().currentTitle : undefined}
-          onFold={() => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
+          onFold={searching() ? undefined : () => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
           newHref={href({ kind: 'new', project: g().name })}
           settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
           trusted={!!p()?.trusted}
@@ -569,7 +567,7 @@ export function Sidebar() {
           quiet={!!item().quiet}
           separator={!!item().separator}
         />
-        <Show when={kids().length > 0}>
+        <Show when={item().aside}>
           <NestToggle nested={kids()} shown={shown} open={!!nestOpen()[t().id]} onToggle={() => toggleNest(t().id)} />
         </Show>
       </div>
@@ -672,9 +670,11 @@ export function Sidebar() {
             enterkeyhint="search"
             onInput={(e) => setQ(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.isComposing || !q().trim()) return
+              if (e.isComposing || !searching()) return
+              if (e.key === 'Escape') setQ('')
+              else if (e.key === 'Enter') openPaletteWith(q().trim())
+              else return
               e.preventDefault()
-              openPaletteWith(q().trim())
             }}
           />
           <button
