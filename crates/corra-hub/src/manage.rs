@@ -55,27 +55,43 @@ fn kinds_line(providers: &[ProviderInfo]) -> String {
     )
 }
 
-fn size_line(providers: &[ProviderInfo]) -> String {
+fn sizes_text(l: &SizeLimits) -> String {
+    if let Some(sizes) = l.sizes.as_ref().filter(|s| !s.is_empty()) {
+        return sizes.join(", ");
+    }
     let list = |xs: &[u32]| {
         xs.iter()
             .map(|x| x.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     };
+    format!("CPUs {}; GB {}", list(&l.cpus), list(&l.memory_gb))
+}
+
+fn size_line(providers: &[ProviderInfo]) -> String {
     let mut out = "Cores x GB of memory, like 4x8. A new size applies at the next wake, on daytona to the next machine.".to_string();
     for p in providers {
-        if let Some(l) = p.kinds.iter().find_map(|k| k.limits.as_ref()) {
+        let kinds: Vec<(&str, String)> = p
+            .kinds
+            .iter()
+            .filter_map(|k| Some((k.name.as_str(), sizes_text(k.limits.as_ref()?))))
+            .collect();
+        if let Some((_, first)) = kinds.first() {
+            let sizes = if kinds.iter().all(|(_, sizes)| sizes == first) {
+                first.clone()
+            } else {
+                kinds
+                    .iter()
+                    .map(|(kind, sizes)| format!("{kind} {sizes}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
             let paid = if crate::pricing::bills_use(&p.name) {
                 "a ceiling, billed by use"
             } else {
                 "the exact size, billed whole while awake"
             };
-            out.push_str(&format!(
-                " On {}, {paid}: CPUs {}; GB {}.",
-                p.name,
-                list(&l.cpus),
-                list(&l.memory_gb)
-            ));
+            out.push_str(&format!(" On {}, {paid}: {sizes}.", p.name));
         }
     }
     out
@@ -109,7 +125,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, or mise use -g node@22. A repo's own mise.toml is installed anyway." },
                 "env": { "type": "array", "items": env_ref },
                 "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." },
-                "icon": { "type": "string", "description": "Path to an image file on the caller's machine (PNG, JPEG, WebP, or GIF, up to 2 MB, resized to 128×128 PNG), or empty string to remove the icon." }
+                "icon": { "type": "string", "description": "Path to a 128×128 PNG on this machine, or an empty string to remove the icon." }
             }),
             &["project"],
         ),
