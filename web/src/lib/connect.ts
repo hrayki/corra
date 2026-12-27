@@ -256,7 +256,6 @@ type StartConn = {
   socket?: () => ConnSocket
   via: Via
   scope: string
-  retry: boolean
 }
 
 function startConn(opts: StartConn): number {
@@ -292,7 +291,6 @@ function startConn(opts: StartConn): number {
               setState('hubFailed', true)
               if (!state.hubLoaded) {
                 setHub('unreachable')
-                if (!opts.retry) useConn(null)
               } else {
                 setState('connDown', true)
               }
@@ -336,7 +334,7 @@ function startConn(opts: StartConn): number {
 function loadCached(scope: string, gen: number) {
   void loadCachedSnapshot(scope).then((cached) => {
     if (!cached || gen !== connGen || state.hubLoaded) return
-    if (state.hub === 'signin' || state.hub === 'unreachable') return
+    if (state.hub === 'signin') return
     setState(
       produce((s) =>
         hydrateSnapshot(s, cached.snapshot, {
@@ -346,12 +344,12 @@ function loadCached(scope: string, gen: number) {
         }),
       ),
     )
-    if (state.hub === 'checking') setHub('open')
+    if (state.hub === 'checking' || state.hub === 'unreachable') setHub('open')
     if (state.conn !== 'open') armDownNotice(gen)
   })
 }
 
-function connectHub(httpOrigin: string, retry: boolean) {
+function connectHub(httpOrigin: string) {
   const scope = cacheScope(httpOrigin)
   const wsBase = wsOriginFrom(httpOrigin)
   const gen = startConn({
@@ -362,7 +360,6 @@ function connectHub(httpOrigin: string, retry: boolean) {
     },
     via: 'hub',
     scope,
-    retry,
   })
   loadCached(scope, gen)
 }
@@ -376,7 +373,6 @@ function connectRunner(linked: boolean) {
     socket: () => new RunnerPipeSocket(d.local, linked),
     via: linked ? 'runner-linked' : 'runner-local',
     scope,
-    retry: false,
   })
   if (linked) loadCached(scope, gen)
 }
@@ -413,7 +409,7 @@ function followRunner(local: LocalState | null) {
     connectRunner(true)
   } else if (choice.kind === 'hub' && state.connection === 'runner-linked') {
     setState('connection', 'hub')
-    connectHub(active, true)
+    connectHub(active)
   }
 }
 
@@ -457,7 +453,7 @@ export async function boot() {
   const d = desktop()
   if (!d) {
     setHubOrigin('')
-    connectHub(location.origin, false)
+    connectHub(location.origin)
     return
   }
   d.local.onChanged(followRunner)
@@ -489,7 +485,7 @@ export async function boot() {
       setState('connection', 'hub')
       setHubOrigin(choice.hubUrl)
       await syncDeviceToken()
-      connectHub(choice.hubUrl, true)
+      connectHub(choice.hubUrl)
       return
     case 'none':
       setState('connection', null)

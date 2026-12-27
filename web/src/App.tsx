@@ -57,7 +57,9 @@ export default function App() {
   return (
     <Switch>
       <Match when={screen() === 'loading'}>
-        <div class="h-full" />
+        <div class="flex h-full items-center justify-center">
+          <img src="/favicon.svg" alt="Loading" class="appear-late size-8 [animation-delay:1s]" />
+        </div>
       </Match>
       <Match when={screen() === 'setup'}>
         <LazyPane what="hub setup" class="h-full">
