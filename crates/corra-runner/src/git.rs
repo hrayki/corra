@@ -221,9 +221,10 @@ pub async fn snapshot(repo: &Path) -> Result<String> {
             && git(repo, &["ls-files", "-v", "-z"], &env)
                 .await
                 .is_ok_and(|files| {
-                    !files
+                    files
                         .split('\0')
-                        .any(|f| f.starts_with(|c: char| c.is_ascii_lowercase()))
+                        .filter(|f| !f.is_empty())
+                        .all(|f| f.starts_with("H "))
                 })
             && git(repo, &add, &env).await.is_ok();
         if !quick {
@@ -912,7 +913,6 @@ mod tests {
         let first = snapshot(&repo).await.unwrap();
         assert!(git_sync(&repo, &["ls-tree", "--name-only", &first]).contains("same-size"));
         git_sync(&repo, &["commit", "-q", "-m", "start"]);
-        git_sync(&repo, &["update-index", "--assume-unchanged", "kept.log"]);
         date(".git/index");
 
         write("same-size", "two");
@@ -933,6 +933,22 @@ mod tests {
         for (name, text) in [("same-size", "two"), ("kept.log", "b"), ("new", "n")] {
             assert_eq!(git_sync(&repo, &["show", &format!("{now}:{name}")]), text);
         }
+
+        for (on, off, text) in [
+            ("--assume-unchanged", "--no-assume-unchanged", "c"),
+            ("--skip-worktree", "--no-skip-worktree", "d"),
+        ] {
+            git_sync(&repo, &["update-index", on, "kept.log"]);
+            write("kept.log", text);
+            let flagged = snapshot(&repo).await.unwrap();
+            assert_eq!(
+                git_sync(&repo, &["show", &format!("{flagged}:kept.log")]),
+                text,
+                "{on}"
+            );
+            git_sync(&repo, &["update-index", off, "kept.log"]);
+        }
+        write("kept.log", "b");
 
         std::fs::write(repo.join(".git/index"), "broken").unwrap();
         let again = snapshot(&repo).await.unwrap();
