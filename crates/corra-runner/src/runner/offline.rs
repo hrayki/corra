@@ -458,7 +458,7 @@ impl Runner {
             return vec![];
         };
         let mut items = vec![];
-        for row in copy.queued_sends(Some(thread)).unwrap_or_default() {
+        for row in super::linked::or_none("waiting messages", copy.queued_sends(Some(thread))) {
             if let AppCall::Send { input, .. } = row.call {
                 items.push(Queued {
                     id: row.id,

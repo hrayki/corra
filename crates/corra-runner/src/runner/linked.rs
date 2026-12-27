@@ -61,6 +61,13 @@ impl Pending {
     }
 }
 
+pub(super) fn or_none<T>(what: &str, read: anyhow::Result<Vec<T>>) -> Vec<T> {
+    read.unwrap_or_else(|e| {
+        tracing::warn!("couldn't read the {what} in this computer's copy, so none show: {e:#}");
+        vec![]
+    })
+}
+
 impl Runner {
     pub(super) fn on_local(&mut self, cmd: LocalCommand, tx: Option<&OutTx>) {
         match cmd {
@@ -261,9 +268,9 @@ impl Runner {
     pub(super) fn copy_snapshot(&self, hub_connected: bool) -> HubToApp {
         let (mut projects, mut machines, mut threads) = match &self.copy {
             Some(copy) => (
-                copy.projects().unwrap_or_default(),
-                copy.machines().unwrap_or_default(),
-                copy.threads().unwrap_or_default(),
+                or_none("projects", copy.projects()),
+                or_none("machines", copy.machines()),
+                or_none("threads", copy.threads()),
             ),
             None => (vec![], vec![], vec![]),
         };

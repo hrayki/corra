@@ -18,6 +18,7 @@ const PROGRAM: &str = "/usr/local/libexec/corra/corra-runner";
 const REPAIR_EVERY: Duration = Duration::from_secs(10);
 const FACTS_EVERY: Duration = Duration::from_secs(60);
 const SILENT_FOR: Duration = Duration::from_secs(60);
+const CHECK_TAKES: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 
@@ -133,6 +134,17 @@ fn facts_from(text: &str) -> ServerFacts {
         disk_mb: number("disk_mb"),
         disk_free_mb: number("disk_free_mb"),
     }
+}
+
+enum Checked {
+    Network,
+    Facts(Result<ServerFacts>),
+}
+
+async fn in_time<T>(check: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(CHECK_TAKES, check)
+        .await
+        .map_err(|_| anyhow!("it took over {} s", CHECK_TAKES.as_secs()))?
 }
 
 async fn facts() -> Result<ServerFacts> {
@@ -403,6 +415,8 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
     let mut news = tokio::time::interval(FACTS_EVERY);
     news.reset();
     let mut newer: Option<String> = None;
+    let mut checks = tokio::task::JoinSet::new();
+    let mut repaired = true;
     loop {
         if turns.idle()
             && let Some(want) = newer.take()
@@ -427,15 +441,26 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
                 sink.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
             }
             _ = ping.tick() => sink.send(Message::Ping(Default::default())).await?,
-            _ = repair.tick() => {
-                if let Err(e) = done(&["network"], "").await {
-                    tracing::warn!("couldn't check the machines' network: {e:#}");
-                }
+            _ = repair.tick(), if repaired => {
+                repaired = false;
+                checks.spawn(async {
+                    if let Err(e) = in_time(done(&["network"], "")).await {
+                        tracing::warn!("couldn't check the machines' network: {e:#}");
+                    }
+                    Checked::Network
+                });
             }
             _ = news.tick() => {
-                let msg = ServerToHub::Facts { facts: facts().await? };
-                sink.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+                checks.spawn(async { Checked::Facts(in_time(facts()).await) });
             }
+            Some(checked) = checks.join_next() => match checked? {
+                Checked::Network => repaired = true,
+                Checked::Facts(Ok(facts)) => {
+                    let msg = ServerToHub::Facts { facts };
+                    sink.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+                }
+                Checked::Facts(Err(e)) => tracing::warn!("couldn't read this server's facts: {e:#}"),
+            },
         }
     }
 }

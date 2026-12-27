@@ -173,10 +173,9 @@ impl PrCache {
     }
 
     pub(crate) fn keep(&self, key: (String, String), v: Option<BranchPr>) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(key, (std::time::Instant::now(), v));
+        let mut kept = self.0.lock().unwrap();
+        kept.retain(|_, (at, _)| at.elapsed() < PR_CACHE_TTL);
+        kept.insert(key, (std::time::Instant::now(), v));
     }
 }
 

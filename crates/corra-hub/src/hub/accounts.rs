@@ -237,10 +237,7 @@ impl Hub {
         if !login.on_hub && value.is_none() {
             bail!("paste the account's key");
         }
-        let taken = self.stored_accounts().await?;
-        if taken.iter().any(|a| a.agent == agent && a.name == name) {
-            bail!("{} already has an account called {name}", agent.name());
-        }
+        self.free_name(agent, &name, None).await?;
         let id = new_id().to_string();
         if let Some(value) = value {
             self.secrets.set(&crate::keys::account(&id), &value).await?;
@@ -269,6 +266,15 @@ impl Hub {
         Ok(self.shown(stored).await)
     }
 
+    async fn free_name(&self, agent: AgentKind, name: &str, but: Option<&str>) -> Result<()> {
+        let accounts = self.stored_accounts().await?;
+        let taken = |a: &Stored| a.agent == agent && a.name == name && Some(a.id.as_str()) != but;
+        if accounts.iter().any(taken) {
+            bail!("{} already has an account called {name}", agent.name());
+        }
+        Ok(())
+    }
+
     pub async fn change_account(
         &self,
         id: &str,
@@ -276,8 +282,13 @@ impl Hub {
         value: Option<&str>,
     ) -> Result<()> {
         let a = self.stored_account(id).await?;
+        let value = pasted(value);
+        if a.login.on_hub && value.is_some() {
+            bail!("{} signs in with ChatGPT, not a key", a.name);
+        }
         if let Some(name) = name {
             let (id, name) = (a.id.clone(), named(name)?);
+            self.free_name(a.agent, &name, Some(&id)).await?;
             self.db
                 .write(move |c| {
                     c.execute(
@@ -287,10 +298,7 @@ impl Hub {
                 })
                 .await?;
         }
-        if let Some(value) = pasted(value) {
-            if a.login.on_hub {
-                bail!("{} signs in with ChatGPT, not a key", a.name);
-            }
+        if let Some(value) = value {
             self.secrets
                 .set(&crate::keys::account(&a.id), &value)
                 .await?;
