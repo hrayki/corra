@@ -67,6 +67,7 @@ export async function refreshChanges(thread: string) {
     if (b?.branch) {
       void refreshPr(thread, repoName(b), b.branch)
     } else {
+      prInFlight.delete(thread)
       setPrs(thread, null)
     }
   } catch (e) {
@@ -79,6 +80,7 @@ export async function refreshChanges(thread: string) {
 
 export async function refreshPr(thread: string, repo: string | undefined, branch: string) {
   if (!branch || branch === 'HEAD' || branch === 'main' || branch === 'master') {
+    prInFlight.delete(thread)
     setPrs(thread, null)
     return
   }
@@ -88,7 +90,7 @@ export async function refreshPr(thread: string, repo: string | undefined, branch
   try {
     const r = await call({ op: 'thread_pr', thread, ...(repo ? { repo } : {}), branch })
     keep('pr', prKey(thread, repo, branch), r)
-    setPrs(thread, r ?? null)
+    if (prInFlight.get(thread) === key) setPrs(thread, r ?? null)
   } catch {
     const last = await recall<BranchPr | null>('pr', prKey(thread, repo, branch))
     if (prInFlight.get(thread) === key) setPrs(thread, last?.value ?? null)

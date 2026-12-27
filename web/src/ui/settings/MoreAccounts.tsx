@@ -140,6 +140,7 @@ function OneAccount(props: { account: AgentAccount }) {
   const paste = () => loginOf(props.account)?.paste
   const waiting = () => (props.account.sign_in?.state === 'waiting' ? (props.account.sign_in as Waiting) : undefined)
   const save = async () => {
+    if (busy()) return
     const ok = await run(() => call({ op: 'change_account', account: props.account.id, value: value() }))
     if (!ok) return
     setValue('')
@@ -188,7 +189,12 @@ function OneAccount(props: { account: AgentAccount }) {
             </Show>
           }
         >
-          <Btn small kind={replacing() ? 'ghost' : 'plain'} class="min-w-[4.5rem] max-md:h-10" onClick={() => setReplacing(!replacing())}>
+          <Btn
+            small
+            kind={replacing() ? 'ghost' : 'plain'}
+            class="min-w-[4.5rem] max-md:h-10"
+            onClick={() => (setValue(''), setReplacing(!replacing()))}
+          >
             {replacing() ? 'Cancel' : 'Replace'}
           </Btn>
         </Show>

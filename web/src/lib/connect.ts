@@ -271,6 +271,7 @@ function startConn(opts: StartConn): number {
     clearDownNotice()
     void clearDeviceToken()
     void clearCache(scope)
+    setState('hubLoaded', false)
     setHub('signin')
   }
   const onRefused =

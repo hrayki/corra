@@ -54,6 +54,8 @@ export function cardShown(thread: string, path: string): () => void {
 const began = new Map<string, { at: number; got: number }>()
 
 function follow(next: Downloading) {
+  waiting.get(next.id)?.()
+  waiting.delete(next.id)
   if (next.status === 'cancelled') {
     began.delete(next.id)
     setSaved(next.id, undefined)
@@ -71,6 +73,15 @@ function follow(next: Downloading) {
   if (next.status === 'done') pushToast(`${next.name} is in your Downloads folder`, 'info')
   if (next.status === 'failed') pushToast(`${next.name} stopped downloading`)
 }
+
+const BEGINS_MS = 15_000
+const waiting = new Map<string, () => void>()
+const heardOf = (id: string) =>
+  new Promise<void>((done) => {
+    if (saved[id]?.status === 'running') return done()
+    waiting.set(id, done)
+    setTimeout(done, BEGINS_MS)
+  })
 
 const app = desktop()?.downloads
 if (app) {
@@ -91,6 +102,7 @@ export async function download(thread: string, path: string, name = path.split('
     if (starting[k] !== mine) return
     if (app) {
       await app.start({ id: k, url })
+      await heardOf(k)
       return
     }
     const a = document.createElement('a')
