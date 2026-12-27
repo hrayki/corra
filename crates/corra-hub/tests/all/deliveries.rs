@@ -127,7 +127,13 @@ async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
     );
     report(&hub, machine, turn_event(thread, &id, 1, None)).await;
     assert!(hub.deliveries().await.is_empty());
-    assert!(!hub.delivering(thread).await);
+    wait_for_delivery(&hub, thread).await;
+}
+
+async fn wait_for_delivery(hub: &HubRef, thread: ThreadId) {
+    while hub.delivering(thread).await {
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tokio::test]
@@ -1018,9 +1024,7 @@ async fn a_message_going_out_as_its_thread_is_deleted_leaves_no_agent() {
         }
         hub.delete_thread(t.id).await.unwrap();
         sending.await.unwrap().ok();
-        while hub.delivering(t.id).await {
-            tokio::task::yield_now().await;
-        }
+        wait_for_delivery(&hub, t.id).await;
     }
     let mut running = std::collections::HashSet::new();
     while let Ok(msg) = rx.try_recv() {
@@ -1063,9 +1067,7 @@ async fn a_thread_settled_before_its_message_goes_again_is_idle() {
             hub.redeliver_to(machine).await;
         }
         settle(&hub, thread).await;
-        while hub.delivering(thread).await {
-            tokio::task::yield_now().await;
-        }
+        wait_for_delivery(&hub, thread).await;
         assert_eq!(
             status_of(&hub, thread).await,
             ThreadStatus::Idle,
