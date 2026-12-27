@@ -47,6 +47,7 @@ import { prefs } from '../lib/prefs'
 import { holdSending } from '../lib/drafts'
 import { href } from '../lib/route'
 import { go, replaceRoute, route } from '../lib/nav'
+import { atBottom } from '../lib/bottom'
 import { errorText } from '../lib/action'
 
 const [uploading, setUploading] = createSignal<string | null>(null)
@@ -439,7 +440,7 @@ export function NewThread(props: { project?: string }) {
             </Show>
           </div>
         </div>
-        <div class="shrink-0 px-4 pt-1 pb-3 max-md:pb-1.5 sm:px-6">
+        <div ref={atBottom} class="shrink-0 px-4 pt-1 pb-3 max-md:pb-1.5 sm:px-6">
           <div class="mx-auto max-w-3xl">
             <InputError text={error()} onClose={() => setError('')} />
             <Show when={uploadOf(uploading() ?? '')}>

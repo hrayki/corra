@@ -470,10 +470,12 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
   return (
     <div class="flex items-center justify-end gap-1 text-[12.5px] text-faint">
       <span>{error() || 'Not read'}</span>
-      <button data-ui="button" type="button" class={actionBtn} disabled={sent() || sending()} onClick={again}>
-        <RotateCcw size={13} />
-        {sent() ? 'Sent again' : 'Send again'}
-      </button>
+      <Show when={!state.threads[props.thread]?.hidden_at}>
+        <button data-ui="button" type="button" class={actionBtn} disabled={sent() || sending()} onClick={again}>
+          <RotateCcw size={13} />
+          {sent() ? 'Sent again' : 'Send again'}
+        </button>
+      </Show>
     </div>
   )
 }
@@ -582,6 +584,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
     const s = state.threads[props.thread]?.status
     return !!s && holdsTurn(s)
   }
+  const trashed = () => !!state.threads[props.thread]?.hidden_at
   const [whole, setWhole] = createSignal(false)
   const [confirmRewind, setConfirmRewind] = createSignal(false)
   const latest = () => state.views[props.thread]?.turns.at(-1)?.id === props.turn.id
@@ -677,7 +680,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   Fork
                 </button>
               </Show>
-              <Show when={!props.readonly && ours() && threadCaps(props.thread).supports_rewind}>
+              <Show when={!props.readonly && !trashed() && ours() && threadCaps(props.thread).supports_rewind}>
                 <button
                   data-ui="button"
                   type="button"

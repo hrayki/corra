@@ -90,6 +90,13 @@ export function dayLabel(ms: number, now = Date.now(), locale: Intl.LocalesArgum
   })
 }
 
+export function goneAfter(ms: number, now = Date.now()): string {
+  if (ms <= now) return "It's about to be deleted for good."
+  const day = new Date(ms)
+  const year = day.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric'
+  return `It's deleted for good after ${day.toLocaleDateString([], { month: 'long', day: 'numeric', year })}.`
+}
+
 export const agoText = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
 export const epochMs = (t: number) => (t < 1e12 ? t * 1000 : t)

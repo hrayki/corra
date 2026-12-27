@@ -230,7 +230,9 @@ async fn fire(hub: &HubRef, r: &Reminder) -> Result<bool> {
         return Ok(false);
     };
     if t.hidden_at.is_some() {
-        drop_reminder(hub, r).await?;
+        if crate::hub::threads::in_trash_for_good(&t, now_ms()) {
+            drop_reminder(hub, r).await?;
+        }
         return Ok(false);
     }
     if let Some(m) = hub.removed_computer(r.thread).await? {

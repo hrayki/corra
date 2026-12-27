@@ -7,6 +7,7 @@ import { compactsWhen } from '../../lib/compaction'
 import { agoText } from '../../lib/format'
 import { updateSettings } from '../../lib/hub'
 import { useAction } from '../../lib/action'
+import { changeThread } from '../../lib/changeThread'
 import type { AutoCompact } from '../../proto/AutoCompact'
 import type { HubSettings } from '../../proto/HubSettings'
 import type { Thread } from '../../proto/Thread'
@@ -240,7 +241,7 @@ function Trashed(props: { t: Thread; onError: (e: string) => void }) {
           kind="ghost"
           class="max-md:h-10"
           disabled={busy()}
-          onClick={() => void run(() => call({ op: 'update_thread', thread: props.t.id, hidden: false }))}
+          onClick={() => void run(() => changeThread(props.t.id, { hidden: false }))}
         >
           <Undo2 size={14} />
           Restore

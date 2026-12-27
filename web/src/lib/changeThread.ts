@@ -1,6 +1,7 @@
 import { batch } from 'solid-js'
 import type { Thread } from '../proto/Thread'
 import { setState, state } from './state'
+import { forgetUndo } from './toast'
 import { call } from './transport'
 import { go } from './nav'
 
@@ -21,6 +22,7 @@ export async function changeThread(thread: string, change: Change): Promise<void
   const show = (from: Partial<Shown>, only: (key: keyof Shown) => boolean = () => true) =>
     batch(() => keys.filter(only).forEach((key) => setState('threads', thread, key, from[key])))
   if (state.threads[thread]) show(next)
+  if (change.hidden === false) forgetUndo(thread)
   try {
     await call({ op: 'update_thread', thread, ...change })
   } catch (e) {

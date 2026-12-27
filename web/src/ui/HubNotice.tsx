@@ -1,6 +1,7 @@
 import { Match, Show, Switch } from 'solid-js'
 import { hubConfigured, hubDown, localActive, localUnsynced } from '../lib/state'
 import { href } from '../lib/route'
+import { atBottom } from '../lib/bottom'
 
 type Hub = 'here' | 'reconnecting' | 'offline' | 'none'
 
@@ -47,6 +48,7 @@ export function HubRow() {
   return (
     <Show when={hub() !== 'here'}>
       <a
+        ref={atBottom}
         href={href({ kind: 'settings', page: 'hub' })}
         role="status"
         class={`${text} shrink-0 border-t border-sidebar-border px-4 py-2.5 hover:bg-ink/[0.03]`}

@@ -35,6 +35,7 @@ pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 const MACHINES_PER_MESSAGE: i64 = 3;
+const TIME_TO_UNDO: Duration = Duration::from_secs(15);
 pub(super) const AGENT_GONE: &str = "The agent was cut off mid-turn. Send a message to carry on.";
 
 pub enum Cwd {
@@ -77,6 +78,11 @@ impl NewThread {
             carried: vec![],
         }
     }
+}
+
+pub(crate) fn in_trash_for_good(t: &Thread, now: i64) -> bool {
+    t.hidden_at
+        .is_some_and(|at| now - at >= TIME_TO_UNDO.as_millis() as i64)
 }
 
 impl Hub {
@@ -1710,25 +1716,46 @@ impl Hub {
         fields: &[String],
     ) {
         let changed = |field: &str| fields.iter().any(|f| f == field);
-        if changed("hidden") && c.hidden == Some(true) {
-            crate::reminders::clear_thread(self, thread).await;
-        }
         self.publish_thread(t.id).await;
         if changed("settled") || changed("hidden") {
             self.github_recheck().await;
         }
-        if (changed("settled") && c.settled == Some(true))
-            || (changed("hidden") && c.hidden == Some(true))
+        let settled = changed("settled") && c.settled == Some(true);
+        let trashed = changed("hidden") && c.hidden == Some(true);
+        if (settled || trashed)
+            && let Err(e) = self.drop_access(thread).await
         {
+            tracing::warn!(%thread, "couldn't end the thread's access: {e:#}");
+        }
+        if settled {
             self.close_term(t);
-            if let Err(e) = self.drop_access(thread).await {
-                tracing::warn!(%thread, "couldn't end the thread's access: {e:#}");
-            }
             let hub = self.clone();
             tokio::spawn(async move {
                 crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
             });
+        } else if trashed {
+            let hub = Arc::downgrade(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(TIME_TO_UNDO).await;
+                if let Some(hub) = hub.upgrade() {
+                    hub.let_go_of_trashed(thread, now_ms()).await;
+                }
+            });
         }
+    }
+
+    pub async fn let_go_of_trashed(self: &Arc<Self>, thread: ThreadId, now: i64) {
+        let t = match self.db.thread(thread).await {
+            Ok(Some(t)) if in_trash_for_good(&t, now) => t,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't look at a trashed thread: {e:#}");
+                return;
+            }
+        };
+        crate::reminders::clear_thread(self, thread).await;
+        self.close_term(&t);
+        crate::lifecycle::retire_thread_ephemeral(self, thread).await;
     }
 
     pub async fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {

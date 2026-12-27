@@ -4,6 +4,7 @@ import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
 import { ContextMenuHost } from '../../src/ui/menus'
+import { ToastHost } from '../../src/ui/Overlays'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
 import { blankHarness } from '../../src/lib/harness'
@@ -109,6 +110,7 @@ function Fixture() {
         <ThreadPane id={shown} />
       </main>
       <ContextMenuHost />
+      <ToastHost />
     </div>
   )
 }

@@ -103,3 +103,21 @@ test('fork shows in the thread menu and on the timeline for the same threads', a
       assert.deepEqual([inMenu, onTimeline > 0], [forks, forks], id)
     })
 })
+
+test('Ctrl+Z brings a trashed thread back, but not while there is a draft to undo', () =>
+  withPage({ width: 1326, height: 644 }, '#/t/a', async (page) => {
+    const rows = page.locator('aside a[href="#/t/b"]')
+    await rows.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Move to trash' }).click()
+    await rows.waitFor({ state: 'detached' })
+    const draft = page.locator('[data-composer]')
+    await draft.click()
+    await page.keyboard.type('half a thought')
+    await page.keyboard.press('Control+z')
+    assert.notEqual(await draft.inputValue(), 'half a thought')
+    assert.equal(await rows.count(), 0)
+    await draft.fill('')
+    await page.keyboard.press('Control+z')
+    await rows.waitFor()
+    assert.equal(await page.getByRole('button', { name: /^Undo/ }).count(), 0)
+  }))

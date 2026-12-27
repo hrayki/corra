@@ -176,6 +176,13 @@ A dialog takes `ref={modal}` (`modal.ts`), which keeps Tab inside it and gives f
 form opens with takes `ref={takesFocus}`, since the browser ignores `autofocus` once something has focus. A control that
 looks smaller than 44 px gets the `tap` class, which makes it that big for a finger only.
 
+Notes that pass (`toast.ts`) stay above what stands at the bottom of the window: the message box and the sidebar's last
+rows say where they are with `ref={atBottom}` (`bottom.ts`). One with an Undo stays 8 seconds and also answers to Ctrl+Z.
+
+A thread in the trash can be read, forked, renamed and restored, and its agent stopped, but takes no messages or answers.
+The hub ends its access at once, and lets go of its reminders, terminal and temporary machine 15 seconds later
+(`let_go_of_trashed`), so an Undo finds them there.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its

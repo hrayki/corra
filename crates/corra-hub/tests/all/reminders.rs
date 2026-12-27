@@ -234,7 +234,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
 }
 
 #[tokio::test]
-async fn a_reminder_reaches_a_busy_agent_at_once_and_clears_when_its_thread_is_hidden() {
+async fn a_reminder_reaches_a_busy_agent_at_once_and_outlives_an_undone_trip_to_the_trash() {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
@@ -312,30 +312,35 @@ async fn a_reminder_reaches_a_busy_agent_at_once_and_clears_when_its_thread_is_h
     };
     assert!(said.contains("follow up"), "{said}");
 
-    let r2 = corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "dropped", now)
+    let r2 = corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "later", now)
         .await
         .unwrap();
-    corra_hub::calls::exec_call(
-        &hub,
-        AppCall::UpdateThread {
+    let trash = async |hidden: bool| {
+        let change = AppCall::UpdateThread {
             thread: thread.id,
             title: None,
             pinned: None,
             settled: None,
-            hidden: Some(true),
+            hidden: Some(hidden),
             settings: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        corra_hub::reminders::list(&hub, thread.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+        };
+        corra_hub::calls::exec_call(&hub, change).await.unwrap();
+    };
+    let left = async || {
+        let left = corra_hub::reminders::list(&hub, thread.id).await.unwrap();
+        left.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    trash(true).await;
     assert_eq!(
         corra_hub::reminders::fire_due(&hub, r2.at).await.unwrap(),
         0
     );
+    hub.let_go_of_trashed(thread.id, now_ms()).await;
+    trash(false).await;
+    hub.let_go_of_trashed(thread.id, now_ms() + 60_000).await;
+    assert_eq!(left().await, [r2.id]);
+
+    trash(true).await;
+    hub.let_go_of_trashed(thread.id, now_ms() + 60_000).await;
+    assert!(left().await.is_empty());
 }

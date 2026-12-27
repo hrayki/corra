@@ -292,6 +292,26 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         hub.db().machine(m3).await.unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
+
+    let trash = AppCall::UpdateThread {
+        thread: t3.id,
+        title: None,
+        pinned: None,
+        settled: None,
+        hidden: Some(true),
+        settings: None,
+    };
+    corra_hub::calls::exec_call(&hub, trash).await.unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_ne!(
+        hub.db().machine(m3).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    hub.let_go_of_trashed(t3.id, now_ms() + 60_000).await;
+    assert_eq!(
+        hub.db().machine(m3).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
 }
 
 async fn removed_cloud_machine(hub: &HubRef, project: ProjectId, token: &str) -> Machine {

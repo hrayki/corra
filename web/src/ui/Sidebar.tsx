@@ -26,6 +26,7 @@ import { StatusMark } from './status'
 import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
 import { contextMenu } from './menus'
 import { HubRow } from './HubNotice'
+import { atBottom } from '../lib/bottom'
 import { UsageMeter } from './UsagePopover'
 import { LazyPane } from './controls'
 import { lazyPart } from '../lib/version'
@@ -751,7 +752,10 @@ export function Sidebar() {
       </Show>
       <OutsideCard />
       <HubRow />
-      <div class="grid h-[52px] shrink-0 grid-cols-[minmax(auto,1fr)_minmax(0,auto)_minmax(auto,1fr)] items-center border-t border-sidebar-border px-2.5">
+      <div
+        ref={atBottom}
+        class="grid h-[52px] shrink-0 grid-cols-[minmax(auto,1fr)_minmax(0,auto)_minmax(auto,1fr)] items-center border-t border-sidebar-border px-2.5"
+      >
         <div class="flex">
           <button
             data-ui="button"

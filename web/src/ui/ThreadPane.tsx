@@ -25,11 +25,13 @@ import { recallChanges, refreshChanges } from '../lib/changes'
 import { FindBar, createFind } from './Find'
 import { passage } from '../lib/search'
 import { poppedOut } from '../lib/layout'
+import { atBottom } from '../lib/bottom'
 import { href } from '../lib/route'
 import { NONE, WHOLE, heldBack, oneMore, type Held } from '../lib/fill'
 import { prefs, type ThreadPlace } from '../lib/prefs'
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
+const InTrash = lazy(lazyPart(() => import('./InTrash').then((m) => ({ default: m.InTrash }))))
 const SetupFailed = lazy(lazyPart(() => import('./SetupFailed').then((m) => ({ default: m.SetupFailed }))))
 
 function rememberPlace(thread: string, place: ThreadPlace) {
@@ -62,6 +64,7 @@ export function ThreadPane(props: { id: string }) {
   openThread(props.id)
   onMount(() => {
     void SidePanel.preload().catch((e) => console.warn('could not load the side panel early', e))
+    void InTrash.preload().catch((e) => console.warn('could not load the trash line early', e))
   })
   onCleanup(() => {
     closeThread(props.id)
@@ -488,6 +491,9 @@ export function ThreadPane(props: { id: string }) {
               {error()}
             </button>
           </Show>
+          <Show when={thread()!.hidden_at}>
+            <InTrash thread={thread()!} onError={setError} />
+          </Show>
           <Show when={setupFailure()}>{(f) => <SetupFailed project={thread()!.project} failure={f()} onError={setError} />}</Show>
           <div data-ui="timeline" class="@container/thread relative min-h-0 flex-1">
             <ThreadCorners facts={facts} onFind={find.show} onError={setError} />
@@ -628,18 +634,20 @@ export function ThreadPane(props: { id: string }) {
               </button>
             </div>
           </Show>
-          <div class="relative">
-            <Show when={nowhereToRun(thread()!)} fallback={<Composer thread={thread()!} waiting={waiting()} />}>
-              {(why) => (
-                <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 pt-2 pb-5 text-[13px] text-mute sm:px-6">
-                  <p class="min-w-0 flex-1 basis-64">{why()}</p>
-                  <Show when={canMove(thread()!)}>
-                    <Btn class="max-md:h-10" onClick={() => setMoving(thread()!)}>
-                      Move to project
-                    </Btn>
-                  </Show>
-                </div>
-              )}
+          <div ref={atBottom} class="relative">
+            <Show when={!thread()!.hidden_at}>
+              <Show when={nowhereToRun(thread()!)} fallback={<Composer thread={thread()!} waiting={waiting()} />}>
+                {(why) => (
+                  <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 pt-2 pb-5 text-[13px] text-mute sm:px-6">
+                    <p class="min-w-0 flex-1 basis-64">{why()}</p>
+                    <Show when={canMove(thread()!)}>
+                      <Btn class="max-md:h-10" onClick={() => setMoving(thread()!)}>
+                        Move to project
+                      </Btn>
+                    </Show>
+                  </div>
+                )}
+              </Show>
             </Show>
             <Gutter side="left" onScroll={scrollBy} />
             <Gutter side="right" onScroll={scrollBy} />

@@ -6,8 +6,9 @@ import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
 import { openRename, setMoving, setSettling } from '../lib/dialogs'
-import { goUp, route } from '../lib/nav'
+import { go, goUp, route } from '../lib/nav'
 import { errorText } from '../lib/action'
+import { pushToast } from '../lib/toast'
 import { changeThread, forkThread } from '../lib/changeThread'
 
 type Act = Exclude<MenuItem, string | { heading: string }>
@@ -15,13 +16,18 @@ type Act = Exclude<MenuItem, string | { heading: string }>
 const childrenAtWork = (t: Thread) =>
   startedBy(Object.values(state.threads), t.id).filter((k) => k.nested && !k.settled_at && holdsTurn(k.status)).length
 
-export type ThreadActs = { pin: Act; settle: Act; rename: Act; unread: Act; fork?: Act; move?: Act; trash: Act }
+export type ThreadActs = { pin?: Act; settle?: Act; rename: Act; unread?: Act; fork?: Act; move?: Act; trash: Act }
 
 export const canMove = (t: Thread) =>
   (!t.nested || !state.projects[t.project]) && Object.keys(state.projects).some((id) => id !== t.project)
 
 export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
+  const rename: Act = { label: 'Rename', onSelect: () => openRename(t) }
+  if (t.hidden_at) {
+    const restore = () => run(changeThread(t.id, { hidden: false }))
+    return { rename, trash: { label: 'Restore', onSelect: restore } }
+  }
   return {
     pin: { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => run(changeThread(t.id, { pinned: !t.pinned_at })) },
     settle: {
@@ -34,7 +40,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
         else run(changeThread(t.id, { settled: !t.settled_at }))
       },
     },
-    rename: { label: 'Rename', onSelect: () => openRename(t) },
+    rename,
     unread: {
       label: 'Mark as unread',
       disabled: t.status !== 'idle' || !t.last_reply_seq || unread(t),
@@ -61,9 +67,21 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
       label: 'Move to trash',
       danger: true,
       onSelect: () => {
-        run(changeThread(t.id, { hidden: true }))
+        const { id } = t
         const r = route()
-        if (r.kind === 'thread' && r.id === t.id) goUp({ kind: 'home' })
+        const open = r.kind === 'thread' && r.id === id
+        const failed = (e: unknown) => pushToast(errorText(e))
+        changeThread(id, { hidden: true }).catch(failed)
+        if (open) goUp({ kind: 'home' })
+        pushToast(
+          'Moved to trash',
+          'info',
+          () => {
+            changeThread(id, { hidden: false }).catch(failed)
+            if (open) go({ kind: 'thread', id })
+          },
+          id,
+        )
       },
     },
   }
@@ -71,5 +89,5 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
   const { pin, settle, rename, unread, fork, move, trash } = threadActs(t, onError)
-  return [pin, settle, rename, unread, ...(fork ? [fork] : []), ...(move ? [move] : []), 'sep', trash]
+  return [...[pin, settle, rename, unread, fork, move].filter((a) => !!a), 'sep', trash]
 }

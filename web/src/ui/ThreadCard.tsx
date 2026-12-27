@@ -78,11 +78,11 @@ export function ThreadCard(props: {
     return [
       ...(props.onFind ? [{ label: 'Find', icon: Search, act: { label: 'Find in thread', onSelect: leaving(props.onFind) } }] : []),
       { label: 'Rename', icon: Pencil, act: { ...a.rename, onSelect: leaving(a.rename.onSelect) } },
-      { label: a.pin.label, icon: thread().pinned_at ? PinOff : Pin, act: a.pin },
-      { label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle },
+      ...(a.pin ? [{ label: a.pin.label, icon: thread().pinned_at ? PinOff : Pin, act: a.pin }] : []),
+      ...(a.settle ? [{ label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle }] : []),
       ...(a.fork ? [{ label: 'Fork', icon: GitFork, act: a.fork }] : []),
       ...(a.move ? [{ label: 'Move', icon: MoveTo, act: { ...a.move, onSelect: leaving(a.move.onSelect) } }] : []),
-      { label: 'Trash', icon: Trash, act: a.trash },
+      thread().hidden_at ? { label: 'Restore', icon: RotateCcw, act: a.trash } : { label: 'Trash', icon: Trash, act: a.trash },
     ]
   }
   return (
