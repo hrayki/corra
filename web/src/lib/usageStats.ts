@@ -159,6 +159,7 @@ export function byMachine(spans: MachineSpend[]): MachineTotal[] {
     had.awake_ms += m.awake_ms
     had.asleep_ms += m.asleep_ms
     had.at_most ||= m.at_most
+    had.billed ||= m.billed
     if (!had.sizes.includes(size)) had.sizes.push(size)
   }
   return [...out.values()]

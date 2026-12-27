@@ -1094,8 +1094,9 @@ list prices in `pricing.rs`, which names each price's source and date; asleep, o
 bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona, Sail) is
 priced at the machine's full size and shown as "up to", unless it tells what it billed (`Provider::tells_its_bill`,
 Modal so far). Then `bills.rs` reads the bill by the hour into `machine_bills`, once an hour, with the last two days
-again since they can still change. The bill is for all of Corra's machines there together, so each machine gets the same
-share of its full price, and hours not billed yet get that share too. Paired computers cost nothing and don't show, and
+again since they can still change. The bill is for all of Corra's machines there together, so each billed hour
+(including $0 hours) is shared among the machines awake in that hour by their full price; hours the provider hasn't
+billed yet stay estimated at list price and keep "up to". Paired computers cost nothing and don't show, and
 a machine with no project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in
 `exa_calls` with its thread, project and list price.
 

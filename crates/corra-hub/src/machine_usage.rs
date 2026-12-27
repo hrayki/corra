@@ -161,7 +161,7 @@ pub(crate) fn insert_exa_call(
     Ok(())
 }
 
-pub struct SpanTotal {
+pub struct Span {
     pub machine: String,
     pub name: String,
     pub project: Option<String>,
@@ -171,34 +171,38 @@ pub struct SpanTotal {
     pub disk_gb: Option<u32>,
     pub state: String,
     pub info: Option<MachineInfo>,
-    pub ms: i64,
+    pub start_at: i64,
+    pub end_at: i64,
 }
 
-pub fn span_totals(
+pub fn spans(
     c: &Connection,
     since: Option<i64>,
     until: i64,
     project: Option<ProjectId>,
-) -> rusqlite::Result<Vec<SpanTotal>> {
+    provider: Option<&str>,
+) -> rusqlite::Result<Vec<Span>> {
     let project = project.map(|p| p.to_string());
     let floor = since.unwrap_or(i64::MIN);
     let mut st = c.prepare(
         "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
-                SUM(MAX(0, MIN(COALESCE(u.end_at, ?2), ?2) - MAX(u.start_at, ?1))) AS ms
+                MAX(u.start_at, ?1) AS from_at, MIN(u.end_at, ?2) AS to_at
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
-         WHERE u.end_at > ?1 AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
-         GROUP BY u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state
-         HAVING ms > 0
+         WHERE u.end_at > ?1 AND u.start_at < ?2
+           AND (?3 IS NULL OR u.project = ?3)
+           AND (?4 IS NULL OR u.provider = ?4)
+           AND MIN(u.end_at, ?2) > MAX(u.start_at, ?1)
          UNION ALL
          SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
-                SUM(MAX(0, ?2 - MAX(u.start_at, ?1))) AS ms
+                MAX(u.start_at, ?1) AS from_at, ?2 AS to_at
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
-         WHERE u.end_at IS NULL AND u.start_at < ?2 AND (?3 IS NULL OR u.project = ?3)
-         GROUP BY u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state
-         HAVING ms > 0",
+         WHERE u.end_at IS NULL AND u.start_at < ?2
+           AND (?3 IS NULL OR u.project = ?3)
+           AND (?4 IS NULL OR u.provider = ?4)
+           AND ?2 > MAX(u.start_at, ?1)",
     )?;
-    st.query_map(params![floor, until, project], |r| {
-        Ok(SpanTotal {
+    st.query_map(params![floor, until, project, provider], |r| {
+        Ok(Span {
             machine: r.get(0)?,
             name: r.get(1)?,
             project: r.get(2)?,
@@ -210,7 +214,8 @@ pub fn span_totals(
             info: r
                 .get::<_, Option<String>>(8)?
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
-            ms: r.get(9)?,
+            start_at: r.get(9)?,
+            end_at: r.get(10)?,
         })
     })?
     .collect()

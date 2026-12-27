@@ -35,7 +35,7 @@ test('deleted projects add up into one row, and a single one keeps its own', () 
 })
 
 test('a machine that changed size is one row with its whole cost', () => {
-  const span = (size: string, usd: number, at_most: boolean): MachineSpend => ({
+  const span = (size: string, usd: number, at_most: boolean, billed = false): MachineSpend => ({
     machine: 'm1',
     name: 'box',
     provider: 'modal',
@@ -45,9 +45,9 @@ test('a machine that changed size is one row with its whole cost', () => {
     asleep_ms: 0,
     usd,
     at_most,
-    billed: false,
+    billed,
   })
-  const [box, ...rest] = byMachine([span('4x8', 2, false), span('4x32', 3, true), span('4x8', 1, false)])
+  const [box, ...rest] = byMachine([span('4x8', 2, false), span('4x32', 3, true), span('4x8', 0, false, true)])
   assert.equal(rest.length, 0)
-  assert.deepEqual([box.usd, box.awake_ms, box.at_most, box.sizes.length], [6, 3000, true, 2])
+  assert.deepEqual([box.usd, box.awake_ms, box.at_most, box.billed, box.sizes.length], [5, 3000, true, true, 2])
 })

@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 
 use crate::hub::HubRef;
-use crate::machine_usage::span_totals;
+use crate::machine_usage::spans;
 use crate::pricing;
 
 const HOUR_MS: i64 = 3600 * 1000;
@@ -96,53 +96,100 @@ pub async fn read_new(hub: &HubRef, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn most(c: &Connection, provider: &str, from: i64, to: i64) -> rusqlite::Result<f64> {
-    let spans = span_totals(c, Some(from), to, None)?;
-    Ok(spans
-        .iter()
-        .filter(|s| s.provider == provider && s.state != "asleep")
-        .filter_map(|s| {
-            let size = pricing::shape(provider, &s.size, s.info.as_ref());
-            pricing::machine_cost(provider, s.kind.as_deref(), &size, s.disk_gb, false, s.ms)
-        })
-        .sum())
+pub struct ProviderBills {
+    shares: Vec<(i64, f64)>,
 }
 
-fn share_between(
-    c: &Connection,
-    provider: &str,
-    from: i64,
-    to: i64,
-) -> rusqlite::Result<Option<f64>> {
-    let billed: f64 = c.query_row(
-        "SELECT COALESCE(SUM(usd), 0) FROM machine_bills WHERE provider = ?1 AND hour >= ?2 AND hour < ?3",
-        params![provider, from, to],
-        |r| r.get(0),
-    )?;
-    let most = most(c, provider, from, to)?;
-    Ok((billed > 0.0 && most > 0.0).then(|| (billed / most).min(1.0)))
+pub struct Split {
+    pub usd: f64,
+    pub billed: bool,
+    pub unbilled: bool,
 }
 
-pub fn share(
+impl ProviderBills {
+    pub fn price(&self, start_at: i64, end_at: i64, full_cost: f64) -> Split {
+        let total_ms = end_at - start_at;
+        let mut billed_ms = 0i64;
+        let mut billed_weight = 0.0f64;
+        let mut i = self
+            .shares
+            .partition_point(|&(h, _)| h + HOUR_MS <= start_at);
+        while i < self.shares.len() && self.shares[i].0 < end_at {
+            let (hour, share) = self.shares[i];
+            let ms = end_at.min(hour + HOUR_MS) - start_at.max(hour);
+            if ms > 0 {
+                billed_ms += ms;
+                billed_weight += ms as f64 * share;
+            }
+            i += 1;
+        }
+        let unbilled_ms = total_ms - billed_ms;
+        let usd = if total_ms > 0 {
+            full_cost * ((billed_weight + unbilled_ms as f64) / total_ms as f64)
+        } else {
+            0.0
+        };
+        Split {
+            usd,
+            billed: billed_ms > 0,
+            unbilled: unbilled_ms > 0,
+        }
+    }
+}
+
+pub fn load(
     c: &Connection,
     provider: &str,
     since: Option<i64>,
     until: i64,
-) -> rusqlite::Result<Option<f64>> {
-    let Some(read) = billed_until(c, provider)? else {
+) -> rusqlite::Result<Option<ProviderBills>> {
+    let from = since.map_or(i64::MIN, hour_of);
+    let billed: Vec<(i64, f64)> = c
+        .prepare(
+            "SELECT hour, usd FROM machine_bills
+              WHERE provider = ?1 AND hour >= ?2 AND hour < ?3
+              ORDER BY hour",
+        )?
+        .query_map(params![provider, from, until], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let Some((first_h, _)) = billed.first().copied() else {
         return Ok(None);
     };
-    let first: i64 = c.query_row(
-        "SELECT MIN(hour) FROM machine_bills WHERE provider = ?1",
-        [provider],
-        |r| r.get(0),
-    )?;
-    let from = since.map_or(first, hour_of).max(first);
-    let to = hour_of(until).min(read);
-    if from < to
-        && let Some(share) = share_between(c, provider, from, to)?
-    {
-        return Ok(Some(share));
+    let last_h = billed.last().unwrap().0 + HOUR_MS;
+    let mut hour_most = vec![0.0f64; billed.len()];
+    for s in spans(c, Some(first_h), last_h, None, Some(provider))? {
+        if s.state == "asleep" {
+            continue;
+        }
+        let size = pricing::shape(provider, &s.size, s.info.as_ref());
+        let mut i = billed.partition_point(|&(h, _)| h + HOUR_MS <= s.start_at);
+        while i < billed.len() && billed[i].0 < s.end_at {
+            let hour = billed[i].0;
+            let ms = s.end_at.min(hour + HOUR_MS) - s.start_at.max(hour);
+            if ms > 0
+                && let Some(cost) =
+                    pricing::machine_cost(provider, s.kind.as_deref(), &size, s.disk_gb, false, ms)
+            {
+                hour_most[i] += cost;
+            }
+            i += 1;
+        }
     }
-    share_between(c, provider, read - AT_ONCE_MS, read)
+    let shares = billed
+        .into_iter()
+        .zip(hour_most)
+        .map(|((hour, usd), most)| {
+            let share = if usd <= 0.0 {
+                0.0
+            } else if most > 0.0 {
+                (usd / most).min(1.0)
+            } else {
+                1.0
+            };
+            (hour, share)
+        })
+        .collect();
+    Ok(Some(ProviderBills { shares }))
 }
