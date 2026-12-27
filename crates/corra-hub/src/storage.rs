@@ -104,6 +104,7 @@ pub trait LeaseStore: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct Timing {
     pub renew: Duration,
+    pub retry: Duration,
     pub give_up: Duration,
     pub stale_ms: i64,
     pub poll: Duration,
@@ -111,6 +112,7 @@ pub struct Timing {
 
 pub const TIMING: Timing = Timing {
     renew: Duration::from_secs(5),
+    retry: Duration::from_secs(1),
     give_up: Duration::from_secs(15),
     stale_ms: 30_000,
     poll: Duration::from_secs(2),
@@ -253,8 +255,12 @@ pub async fn keep(
         if released.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
+        let mut wait = t.retry;
         match attempt {
-            Ok(Ok(Ok(()))) => last_ok = began,
+            Ok(Ok(Ok(()))) => {
+                last_ok = began;
+                wait = t.renew;
+            }
             Ok(Ok(Err(other))) => return Some(Lost::TakenBy(other)),
             Ok(Err(e)) => tracing::warn!("couldn't renew the storage lease: {e:#}"),
             Err(_) => tracing::warn!("renewing the storage lease timed out"),
@@ -262,7 +268,7 @@ pub async fn keep(
         if last_ok.elapsed() >= t.give_up {
             return Some(Lost::Unreachable);
         }
-        let next = (tokio::time::Instant::now() + t.renew).min(last_ok + t.give_up);
+        let next = (tokio::time::Instant::now() + wait).min(last_ok + t.give_up);
         tokio::select! {
             () = tokio::time::sleep_until(next) => {}
             () = st.ends().grew.notified() => {}

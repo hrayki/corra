@@ -11,6 +11,7 @@ use corra_hub::storage::{
 
 #[derive(Default)]
 struct Bucket {
+    fails: std::sync::atomic::AtomicUsize,
     object: Mutex<Option<(Lease, String)>>,
     down: AtomicBool,
     hangs: AtomicBool,
@@ -36,7 +37,11 @@ impl LeaseStore for Bucket {
         if self.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
-        if self.down.load(Ordering::SeqCst) {
+        let fail = |n: usize| n.checked_sub(1);
+        let failing = self
+            .fails
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, fail);
+        if self.down.load(Ordering::SeqCst) || failing.is_ok() {
             bail!("unreachable");
         }
         let object = self.object.lock().unwrap().clone();
@@ -70,7 +75,8 @@ impl LeaseStore for Bucket {
 }
 
 const FAST: Timing = Timing {
-    renew: Duration::from_millis(20),
+    renew: Duration::from_millis(50),
+    retry: Duration::from_millis(10),
     give_up: Duration::from_millis(150),
     stale_ms: 300,
     poll: Duration::from_millis(10),
@@ -164,6 +170,28 @@ async fn a_hub_whose_bucket_hangs_stops_as_soon_as_one_that_cant_reach_it() {
     b.hangs.store(true, Ordering::SeqCst);
     let stopped = tokio::time::timeout(FAST.give_up + FAST.poll, keeping).await;
     assert_eq!(stopped.unwrap().unwrap(), Some(Lost::Unreachable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_outlasts_a_few_failed_renewals_in_a_row() {
+    let b = Arc::new(Bucket::default());
+    take(b.as_ref(), "one", FAST).await.unwrap();
+    let mut puts = b.puts.subscribe();
+    let taken = *puts.borrow_and_update();
+    let kept = b.clone();
+    let keeping = tokio::spawn(async move {
+        let never = AtomicBool::new(false);
+        keep(kept.as_ref(), "one", FAST, &never).await
+    });
+    puts.wait_for(|n| *n > taken).await.unwrap();
+    b.fails.store(5, Ordering::SeqCst);
+    let again = puts.wait_for(|n| *n > taken + 1);
+    tokio::time::timeout(FAST.give_up * 2, again)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!keeping.is_finished(), "a hub stopped over a short hiccup");
+    keeping.abort();
 }
 
 #[tokio::test(start_paused = true)]
