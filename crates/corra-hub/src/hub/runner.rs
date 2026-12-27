@@ -1520,7 +1520,6 @@ impl Hub {
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
-        let waited = self.waiting_on(machine).await?;
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
         let handing = self.github_out.lock().await;
@@ -1557,11 +1556,11 @@ impl Hub {
         {
             tracing::warn!(%machine, "couldn't sort out the machine's terminals: {e:#}");
         }
-        self.welcomed(machine, waited).await;
+        self.welcomed(machine).await;
         Ok(())
     }
 
-    async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
+    async fn welcomed(self: &Arc<Self>, machine: MachineId) {
         self.redeliver_if_current(machine).await;
         let hub = self.clone();
         tokio::spawn(async move {
@@ -1569,7 +1568,7 @@ impl Hub {
                 tracing::warn!(%machine, "couldn't place what the user allowed: {e:#}");
             }
         });
-        self.computer_back(machine, waited).await;
+        self.computer_back(machine).await;
         self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await

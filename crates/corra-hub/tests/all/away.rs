@@ -591,3 +591,42 @@ async fn a_message_sent_while_away_goes_after_the_ones_already_queued() {
     ends_turn(&o, &delivery).await;
     assert_eq!(prompt(&mut ws).await.0, "B");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_sent_just_as_the_computer_connects_all_reach_it() {
+    let o = computer(ThreadStatus::Idle).await;
+    let like = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    let mut threads = vec![];
+    for _ in 0..60 {
+        let t = Thread {
+            id: new_id(),
+            ..like.clone()
+        };
+        o.hub.db().insert_thread(&t).await.unwrap();
+        threads.push(t.id);
+    }
+    let (began, sending) = tokio::sync::oneshot::channel();
+    let sender = tokio::spawn({
+        let (hub, threads) = (o.hub.clone(), threads.clone());
+        async move {
+            let mut began = Some(began);
+            for (i, t) in threads.into_iter().enumerate() {
+                if i == 10 {
+                    began.take().unwrap().send(()).unwrap();
+                }
+                hub.send(t, text(&t.to_string()), None, false)
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    sending.await.unwrap();
+    let mut ws = back(&o).await;
+    let mut missing: std::collections::HashSet<_> =
+        threads.iter().map(ToString::to_string).collect();
+    while !missing.is_empty() {
+        let (said, _) = prompt(&mut ws).await;
+        missing.remove(&said);
+    }
+    sender.await.unwrap();
+}

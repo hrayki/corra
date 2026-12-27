@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -704,6 +704,7 @@ impl Hub {
             }
         };
         self.publish_thread(t.id).await;
+        self.back_already(waits_for);
         match saved {
             Some(Accepted::Now(id, d, _)) => drop(self.dispatch(id, d, None)),
             Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued(_))) => {
@@ -737,6 +738,7 @@ impl Hub {
         if self.accepted(thread, saved).await {
             self.set_thread_status(thread, ThreadStatus::Idle).await?;
         }
+        self.back_already(waits_for);
         Ok(())
     }
 }
@@ -763,59 +765,57 @@ impl Hub {
         )
     }
 
-    pub(crate) async fn waiting_on(&self, machine: MachineId) -> Result<Vec<(ThreadId, String)>> {
-        let mut first = vec![];
-        for t in self.db.threads_on_machine(machine).await? {
-            if self.busy(t.id).await || self.delivering(t.id).await {
-                continue;
-            }
-            let queue = self.queued(t.id).await;
-            let Some(waiting) = queue.iter().find(|q| q.waits_for == Some(machine)) else {
-                continue;
-            };
-            let held = self.db.last_outcome(t.id).await? == Some(TurnOutcome::Failed);
-            let next = if held { waiting } else { &queue[0] };
-            first.push((t.id, next.id.clone()));
-        }
-        Ok(first)
-    }
-
-    pub(crate) async fn computer_back(
-        self: &Arc<Self>,
-        machine: MachineId,
-        first: Vec<(ThreadId, String)>,
-    ) {
-        match self.stop_waiting_for(machine).await {
-            Ok(threads) => {
-                for thread in threads {
-                    self.publish_queue(thread).await;
-                }
-            }
+    pub(crate) async fn computer_back(self: &Arc<Self>, machine: MachineId) {
+        let waited = match self.stop_waiting_for(machine).await {
+            Ok(waited) => waited,
             Err(e) => {
                 tracing::warn!(%machine, "couldn't send the messages that waited for the computer: {e:#}");
                 return;
             }
+        };
+        for thread in waited.keys() {
+            self.publish_queue(*thread).await;
         }
-        for (thread, id) in first {
-            if let Err(e) = self.promote_queued(thread, Some(&id)).await {
+        for (thread, first) in waited {
+            if let Err(e) = self.promote_waited(thread, &first).await {
                 tracing::warn!(%thread, "couldn't send a message that waited for the computer: {e:#}");
             }
         }
     }
 
-    async fn stop_waiting_for(&self, machine: MachineId) -> Result<HashSet<ThreadId>> {
+    async fn promote_waited(self: &Arc<Self>, thread: ThreadId, first: &str) -> Result<()> {
+        let held = self.db.last_outcome(thread).await? == Some(TurnOutcome::Failed);
+        self.promote_queued(thread, held.then_some(first)).await
+    }
+
+    fn back_already(self: &Arc<Self>, waits_for: Option<MachineId>) {
+        if let Some(machine) = waits_for.filter(|m| self.runner_connected(*m)) {
+            let hub = self.clone();
+            tokio::spawn(async move { hub.computer_back(machine).await });
+        }
+    }
+
+    async fn stop_waiting_for(&self, machine: MachineId) -> Result<HashMap<ThreadId, String>> {
         self.db
-            .write(move |tx| {
-                tx.prepare(
-                    "UPDATE queue SET waits_for = NULL WHERE waits_for = ?1 RETURNING thread",
-                )?
-                .query_map([machine.to_string()], |r| Ok(uuid(r.get(0)?)))?
-                .collect::<rusqlite::Result<HashSet<_>>>()
+            .write(move |tx| -> rusqlite::Result<_> {
+                let waited = tx
+                    .prepare("SELECT thread, id FROM queue WHERE waits_for = ?1 ORDER BY seq DESC")?
+                    .query_map([machine.to_string()], |r| Ok((uuid(r.get(0)?), r.get(1)?)))?
+                    .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+                tx.execute(
+                    "UPDATE queue SET waits_for = NULL WHERE waits_for = ?1",
+                    [machine.to_string()],
+                )?;
+                Ok(waited)
             })
             .await
     }
 
-    async fn wait_for_computer(&self, thread: ThreadId, machine: MachineId) -> Result<()> {
+    async fn wait_for_computer(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        machine: MachineId,
+    ) -> Result<()> {
         let waiting = self
             .db
             .write(move |c| {
@@ -827,6 +827,7 @@ impl Hub {
             .await?;
         if waiting > 0 {
             self.publish_queue(thread).await;
+            self.back_already(Some(machine));
         }
         Ok(())
     }
@@ -1064,6 +1065,7 @@ impl Hub {
             if catch_up {
                 self.send_what_waited_for_the_start(thread);
             }
+            self.back_already(waits_for);
             Ok(queued)
         })
     }
