@@ -8,6 +8,14 @@ export type Route =
   | { kind: 'usage' }
   | { kind: 'pair'; code: string }
 
+function decoded(part: string): string | undefined {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return undefined
+  }
+}
+
 export function parse(h: string): Route {
   let m = h.match(/^#\/t\/([0-9a-f-]+)/)
   if (m) return { kind: 'thread', id: m[1] }
@@ -29,7 +37,7 @@ export function parse(h: string): Route {
   m = h.match(/^#\/project\/([0-9a-f-]+)/)
   if (m) return { kind: 'project', id: m[1] }
   m = h.match(/^#\/new(?:\/(.+))?$/)
-  if (m) return { kind: 'new', project: m[1] ? decodeURIComponent(m[1]) : undefined }
+  if (m) return { kind: 'new', project: m[1] && decoded(m[1]) }
   m = h.match(/^#\/pair\/([A-Za-z0-9-]+)/)
   if (m) return { kind: 'pair', code: m[1] }
   return { kind: 'home' }
