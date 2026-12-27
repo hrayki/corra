@@ -47,16 +47,6 @@ web() {
   [[ -f web/dist/index.html ]] || (cd web && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
 }
 
-speech() {
-  local dir=helpers/speech level
-  for level in v2 v3 v4; do
-    [[ $dir/dist/corra-speech-$level.gz -nt $dir/build && $dir/dist/corra-speech-$level.gz -nt $dir/main.cpp ]] || {
-      $dir/build
-      return
-    }
-  done
-}
-
 dictionaries() {
   local to=$1 zip sum version
   local electron=desktop/node_modules/electron
@@ -126,10 +116,10 @@ build() {
   (($#)) || usage
   for part in "$@"; do
     case $part in
-      speech) speech ;;
+      speech) helpers/speech/build --if-changed ;;
       hub)
         web
-        speech
+        helpers/speech/build --if-changed
         musl "$out" corra-hub
         ;;
       runner) musl "$out" corra-runner ;;

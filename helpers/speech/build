@@ -2,6 +2,14 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/dist
+source_sum() { cat "$here/build" "$here/main.cpp" | sha256sum | cut -d" " -f1; }
+[[ ${1:-} == --if-changed ]] && {
+  shift
+  [[ $(cat "$out/SOURCE" 2>/dev/null) == "$(source_sum)" ]] && exit
+}
+for tool in zig cmake; do
+  command -v $tool >/dev/null || { echo "helpers/speech/build needs $tool, as in: mise x $tool@latest -- helpers/speech/build" >&2; exit 1; }
+done
 levels=("$@")
 ((${#levels[@]})) || levels=(v2 v3 v4)
 source=https://github.com/handy-computer/transcribe.cpp
@@ -55,4 +63,5 @@ for level in "${levels[@]}"; do
 done
 mkdir -p "$out"
 mv "$work"/corra-speech-*.gz "$out/"
+source_sum > "$out/SOURCE"
 ls -l "$out"
