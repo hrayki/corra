@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
 import KeyRound from '~glyph/key'
 import GitMerge from '~glyph/git-merge'
 import GitBranch from '~glyph/git-branch'
@@ -128,7 +128,7 @@ function Answered(props: { r: RequestView; cwd?: string }) {
 
 export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
-  const pending = () => !props.r.response
+  const pending = createMemo(() => !props.r.response)
   const access = () => accessAsk(req())
   const isSecret = () => req().type === 'hub_action' && (req() as { action: string }).action === 'secret.request'
   const isSignIn = () => req().type === 'hub_action' && (req() as { action: string }).action === 'agent.sign_in'
@@ -155,9 +155,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       setError(errorText(e))
     })
   }
-  onMount(() => {
-    if (card) still = answersOnlyWhenStill(card)
-    const looks = setTimeout(() => pending() && tookThemeOff(), SETTLED_MS)
+  createEffect(() => {
+    if (!pending() || !card) return
+    still = answersOnlyWhenStill(card)
+    const looks = setTimeout(tookThemeOff, SETTLED_MS)
     onCleanup(() => clearTimeout(looks))
   })
   const allowEnter = () => pending() && req().type === 'tool_approval'
