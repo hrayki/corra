@@ -137,3 +137,17 @@ test('Enter before the answer to what is typed waits for it, and opens nothing o
     await answer(page, 'garden', { threads: [{ thread: 'c', hits: [hit(1, 'The garden gate', 'garden')] }] })
     await page.waitForFunction(() => location.hash === '#/t/c')
   }))
+
+test('keys typed while the switcher loads reach search', async () => {
+  const page = await browser.newPage()
+  try {
+    await page.route('**/CommandPalette.tsx*', async (route) => {
+      await page.keyboard.type('backup')
+      await route.continue()
+    })
+    await page.goto(`${base}tests/palette/index.html`)
+    assert.equal(await field(page).inputValue(), 'backup')
+  } finally {
+    await page.close()
+  }
+})

@@ -2,7 +2,7 @@ import '../../src/index.css'
 import { Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { ThreadPane } from '../../src/ui/ThreadPane'
-import { CommandPalette } from '../../src/ui/CommandPalette'
+import { Palette } from '../../src/ui/Palette'
 import { paletteOpen, setPaletteOpen } from '../../src/lib/dialogs'
 import { route } from '../../src/lib/nav'
 import { setState } from '../../src/lib/state'
@@ -73,7 +73,7 @@ function Fixture() {
         {(id) => <ThreadPane id={id} />}
       </Show>
       <Show when={paletteOpen()}>
-        <CommandPalette />
+        <Palette />
       </Show>
     </div>
   )

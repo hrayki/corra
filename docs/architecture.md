@@ -1187,7 +1187,8 @@ way back and the name instead. The side panel's button sits on the same spot whe
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 
-Ctrl+K also finds what was said in any thread, settled ones and the trash included, below the titles that match. Enter
+Ctrl+K takes keyboard input straight away, even while the switcher loads, so a search cannot go to the agent.
+It also finds what was said in any thread, settled ones and the trash included, below the titles that match. Enter
 opens the thread at that message with the words marked. The hub answers it, and `threads.search`, from a full-text index
 in its own database (`crates/corra-hub/src/search/`). The index covers the user's messages and the agents' replies. It
 leaves out tool calls, thoughts, subagents' messages, the notes the hub writes, and turns that run the compact command.

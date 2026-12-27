@@ -1,4 +1,5 @@
 import { Match, Show, Switch, createSignal, lazy, onCleanup, onMount } from 'solid-js'
+import { Palette, CommandPalette } from './ui/Palette'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
@@ -34,7 +35,6 @@ const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ defa
 const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
-const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
@@ -137,7 +137,7 @@ function Main() {
       </Show>
       <Show when={paletteOpen()}>
         <LazyPane what="the command palette" onClose={() => setPaletteOpen(false)} class="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs">
-          <CommandPalette />
+          <Palette />
         </LazyPane>
       </Show>
       <Show when={!poppedOut() && sidebarCollapsed()}>
@@ -186,6 +186,7 @@ function Main() {
         </div>
       </div>
       <main
+        inert={paletteOpen()}
         data-page={r().kind}
         class="flex min-w-0 flex-1 flex-col"
         classList={{

@@ -5,11 +5,11 @@ import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
 import { ToastHost } from '../../src/ui/Overlays'
-import { CommandPalette } from '../../src/ui/CommandPalette'
+import { Palette } from '../../src/ui/Palette'
 import { ContextMenuHost, Menu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import { buildView } from '../../src/lib/timeline'
-import { setPaletteOpen } from '../../src/lib/dialogs'
+import { paletteOpen, setPaletteOpen } from '../../src/lib/dialogs'
 import { setPanel } from '../../src/lib/panel'
 import { theme, themeReady } from '../../src/lib/theme'
 import Scene from '../../src/ui/Scene'
@@ -167,7 +167,9 @@ function Fixture() {
         </div>
       </Show>
       <ToastHost />
-      <CommandPalette />
+      <Show when={paletteOpen()}>
+        <Palette />
+      </Show>
       <ContextMenuHost />
     </div>
   )

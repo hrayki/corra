@@ -9,9 +9,9 @@ import SunMoon from '~glyph/circle-half'
 import PanelLeft from '~glyph/sidebar-simple'
 import Trash from '~glyph/trash'
 import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
-import { paletteOpen, setPaletteOpen, takePaletteQuery } from '../lib/dialogs'
+import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
 import { projectLabel } from '../lib/machines'
-import { closes, go, route } from '../lib/nav'
+import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
@@ -49,15 +49,14 @@ const speaker = (thread: Thread, hit: SearchHit) => {
   return hit.agent ? threadHarness(thread.id).name : 'Agent'
 }
 
-export function CommandPalette() {
-  const [query, setQuery] = createSignal(takePaletteQuery())
+export function CommandPalette(props: { initial: () => string }) {
+  const [query, setQuery] = createSignal(props.initial())
   const [picked, setPicked] = createSignal<string | null>(null)
   const [entering, setEntering] = createSignal<{ row: string | null } | null>(null)
   const { messages, answered, search } = createMessageSearch()
   let inputRef: HTMLInputElement | undefined
   let list: HTMLDivElement | undefined
 
-  closes(paletteOpen, () => setPaletteOpen(false), 'dialog')
   createEffect(() => search(query()))
   queueMicrotask(() => {
     inputRef?.focus()
