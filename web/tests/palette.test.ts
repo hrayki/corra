@@ -170,3 +170,25 @@ test('Tab stays in the switcher, and Escape gives the draft back its caret', () 
     await page.keyboard.type(' again')
     assert.equal(await draft.inputValue(), 'look again into it')
   }))
+
+test('on a phone, the quick switcher has a 44 px close button in place of Esc', async () => {
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  try {
+    const page = await phone.newPage()
+    await page.goto(`${base}tests/palette/index.html`)
+    await page.getByRole('dialog', { name: 'Quick switcher' }).waitFor()
+    const close = page.getByRole('button', { name: 'Close' })
+    await close.waitFor({ timeout: 2000 })
+    const box = await close.boundingBox()
+    assert.ok(box && box.width >= 44 && box.height >= 44, `close button was ${JSON.stringify(box)}`)
+    assert.equal(await page.locator('[role="dialog"] kbd').isVisible(), false)
+    await close.click()
+    await page.getByRole('dialog', { name: 'Quick switcher' }).waitFor({ state: 'detached' })
+  } finally {
+    await phone.close()
+  }
+  await withPalette(async (page) => {
+    assert.equal(await page.locator('[role="dialog"] kbd').isVisible(), true)
+    assert.equal(await page.getByRole('button', { name: 'Close' }).isVisible(), false)
+  })
+})

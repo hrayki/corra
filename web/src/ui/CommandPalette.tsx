@@ -8,6 +8,7 @@ import Folder from '~glyph/folder'
 import SunMoon from '~glyph/circle-half'
 import PanelLeft from '~glyph/sidebar-simple'
 import Trash from '~glyph/trash'
+import X from 'lucide-solid/icons/x'
 import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
 import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
 import { projectLabel } from '../lib/machines'
@@ -434,8 +435,8 @@ export function CommandPalette(props: { initial: () => string }) {
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onKeyDown}
           >
-            <label class="flex h-11 shrink-0 items-center gap-2.5 border-b border-line px-3.5 text-mute">
-              <Search size={15} class="shrink-0" />
+            <div role="search" class="flex h-11 shrink-0 items-center gap-2.5 border-b border-line pl-3.5 text-mute sm:pr-3.5">
+              <Search size={15} class="shrink-0" aria-hidden="true" />
               <input
                 data-ui="input"
                 ref={inputRef}
@@ -458,7 +459,17 @@ export function CommandPalette(props: { initial: () => string }) {
                 }}
               />
               <kbd class="rounded-sm border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint max-sm:hidden">Esc</kbd>
-            </label>
+              <button
+                data-ui="button"
+                type="button"
+                aria-label="Close"
+                title="Close"
+                class="flex size-11 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-100 hover:bg-ink/5 hover:text-ink sm:hidden"
+                onClick={() => setPaletteOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
             <div ref={list} id="palette-list" role="listbox" aria-label="Results" class="relative min-h-0 flex-1 overflow-y-auto p-1.5">
               <For
                 each={ids()}
