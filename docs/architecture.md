@@ -1029,19 +1029,21 @@ largest parts, each replaced by a notice the thread shows, and both hub sockets 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. Only a person's Enter, or `queue` in `threads.send`, queues: what the hub says by itself
 (CI results, reminders, news of other threads, answers) and what agents send each other goes now. A message sent now
-while the turn still starts, as when its machine wakes, waits in the queue marked `for_this_turn` (so it survives a hub
-restart) only until the turn has started; then all of those go into it, in order (`send_what_waited_for_the_start`). A message to a thread whose paired computer is offline
-goes into the same queue, marked as waiting for that computer. A turn there stays open while the computer is away, so
-its question can still be answered after the hub restarts. When the computer connects, the hub first closes any turn it
-left behind and sends again the message it hadn't taken; then the first waiting message goes, unless that redelivered
-message is still running, in which case it waits its turn as it would have online. The rest follow one per turn, and any
-of them can be edited or removed meanwhile. Removing the computer takes its waiting messages out of the queue and shows
-each one's text in a notice in its thread, and the thread then refuses new messages, since it has nowhere to run. The
-app's snapshot keeps a removed computer that any thread still names, so those threads go on saying it was removed after
-a reload; other removed machines are left out. The queue survives restarts and shows on every device. Stop shows while
-the thread is busy, even with a draft in the composer. It works like the harness's own: nothing runs after it, and
-anything queued, unread or not yet on the machine goes back to the composer with its attachments. The hub's own notes
-among them wait for the next turn instead.
+while the turn still starts, as when its machine wakes, or while its paired computer is offline, waits in the queue
+marked `for_this_turn` (so it survives a hub restart) only until the turn has started; then all of those go into it, in
+order (`send_what_waited_for_the_start`). While one of them waits, a later message waits behind it, and none goes while
+an earlier one is still being handed over. A message to a thread whose paired computer is offline is also marked as
+waiting for that computer. A turn there stays open while the computer is away, so its question can still be answered
+after the hub restarts. When the computer connects, the hub first closes any turn it left behind and sends again the
+message it hadn't taken; then the first waiting message starts a turn, unless that redelivered message already did. The
+rest go as they would have online: those sent now into that turn, those the user queued one per turn. Any of them can be
+edited or removed meanwhile. Removing the computer takes its waiting messages out of the queue and shows each one's text
+in a notice in its thread, and the thread then refuses new messages, since it has nowhere to run. The app's snapshot
+keeps a removed computer that any thread still names, so those threads go on saying it was removed after a reload; other
+removed machines are left out. The queue survives restarts and shows on every device. Stop shows while the thread is
+busy, even with a draft in the composer. It works like the harness's own: nothing runs after it, and anything queued,
+unread or not yet on the machine goes back to the composer with its attachments. The hub's own notes among them wait for
+the next turn instead.
 
 Each message has one id, made by the app or by the hub for its own, and keeps it in the app, the hub, the runner and the
 event that shows it, so one sent twice goes once. The hub keeps each message it sends a machine until the runner's copy

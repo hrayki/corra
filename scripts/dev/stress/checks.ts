@@ -379,8 +379,8 @@ function checkMessages(w: World, db: DatabaseSync) {
       for (const b of placed)
         if (
           a.m.app === b.m.app &&
-          a.m.queued === b.m.queued &&
           (b.m.queue || !a.m.queue) &&
+          (a.m.queued === b.m.queued || !b.m.queue) &&
           !a.m.moved &&
           !b.m.moved &&
           (a.m.answeredAt ?? Infinity) < b.m.sentAt &&

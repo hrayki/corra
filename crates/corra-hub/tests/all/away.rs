@@ -177,84 +177,98 @@ async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_
     assert!(queued(&o).await.is_empty());
 }
 
+async fn send(o: &Offline, words: &str, queue: bool) {
+    let sent = o.hub.send(o.thread, text(words), None, queue).await;
+    sent.unwrap();
+}
+
+async fn turn_began(ws: &mut Ws, o: &Offline, turn: &str) {
+    let began = RunnerMsg::Event {
+        thread: o.thread,
+        seq: 1,
+        ts: now_ms(),
+        event: Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    };
+    say(ws, &began).await;
+}
+
 #[tokio::test]
-async fn messages_sent_while_a_computer_is_offline_go_one_per_turn_when_it_is_back() {
+async fn messages_sent_while_a_computer_is_away_go_into_one_turn_in_order() {
     let o = computer(ThreadStatus::Idle).await;
-    o.hub
-        .send(o.thread, text("first"), None, false)
-        .await
-        .unwrap();
-    o.hub
-        .send(o.thread, text("second"), None, false)
-        .await
-        .unwrap();
-    assert_eq!(
-        queued(&o).await,
-        [
-            ("first".to_string(), Some(o.machine)),
-            ("second".to_string(), Some(o.machine)),
-        ]
-    );
+    send(&o, "first", false).await;
+    send(&o, "queued", true).await;
+    send(&o, "second", false).await;
+    send(&o, "dropped", false).await;
+    send(&o, "third", false).await;
+    let dropped = o.hub.queued(o.thread).await[3].id.clone();
+    o.hub.unqueue(o.thread, &dropped).await.unwrap().unwrap();
 
     let mut ws = back(&o).await;
-    let (first, id) = prompt(&mut ws).await;
+    let (first, turn) = prompt(&mut ws).await;
     assert_eq!(first, "first");
-    say(
-        &mut ws,
-        &RunnerMsg::Event {
-            thread: o.thread,
-            seq: 1,
-            ts: now_ms(),
-            event: Event::TurnStarted {
-                turn: id.clone(),
-                input: text("first"),
-                settings: AgentSettings::default(),
-                cause: None,
-            },
-        },
-    )
-    .await;
-    let (hub, thread) = (o.hub.clone(), o.thread);
-    crate::until(&o.hub, "the first turn started", move || {
-        let hub = hub.clone();
-        async move {
-            matches!(
-                hub.db().thread(thread).await,
-                Ok(Some(t)) if t.status == ThreadStatus::Running
-            )
-        }
-    })
-    .await;
+    send(&o, "later", false).await;
+    turn_began(&mut ws, &o, &turn).await;
+    for next in ["second", "third", "later"] {
+        assert_eq!(prompt(&mut ws).await.0, next);
+    }
+    assert_eq!(queued(&o).await, [("queued".to_string(), None)]);
     let heard = crate::heard_once_quiet(&mut ws).await;
-    assert!(
-        !heard
-            .iter()
-            .any(|t| matches!(serde_json::from_str::<HubMsg>(t), Ok(HubMsg::Prompt { .. }))),
-        "the second offline message slipped into the first turn: {heard:?}"
-    );
-    assert_eq!(queued(&o).await, [("second".to_string(), None)]);
+    let slipped = |t: &String| matches!(serde_json::from_str(t), Ok(HubMsg::Prompt { .. }));
+    assert!(!heard.iter().any(slipped), "{heard:?}");
+}
 
-    say(
-        &mut ws,
-        &RunnerMsg::Event {
-            thread: o.thread,
-            seq: 2,
-            ts: now_ms(),
-            event: Event::TurnCompleted {
-                turn: id,
-                outcome: TurnOutcome::Completed,
-                usage: None,
-                error: None,
-                anchor: None,
-                resets_at: None,
-                summary: None,
-                session_lost: false,
-            },
+#[tokio::test]
+async fn messages_keep_their_order_when_the_computer_drops_halfway_after_a_failed_turn() {
+    let o = computer(ThreadStatus::Error).await;
+    for event in [
+        Event::TurnStarted {
+            turn: "bad".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
         },
-    )
-    .await;
-    assert_eq!(prompt(&mut ws).await.0, "second");
-    assert!(queued(&o).await.is_empty());
+        Event::TurnCompleted {
+            turn: "bad".into(),
+            outcome: TurnOutcome::Failed,
+            usage: None,
+            error: Some("overloaded".into()),
+            anchor: None,
+            resets_at: None,
+            summary: None,
+            session_lost: false,
+        },
+    ] {
+        let failed = o.hub.append(o.thread, None, now_ms(), event);
+        failed.await.unwrap();
+    }
+    for words in ["a", "b", "c"] {
+        send(&o, words, false).await;
+    }
+    let mut ws = back(&o).await;
+    let (a, turn) = prompt(&mut ws).await;
+    assert_eq!(a, "a");
+    turn_began(&mut ws, &o, &turn).await;
+    let took = RunnerMsg::Took { delivery: turn };
+    say(&mut ws, &took).await;
+    assert_eq!(prompt(&mut ws).await.0, "b");
+    drop(ws);
+    connected(&o, false).await;
+    send(&o, "d", false).await;
+
+    let mut ws = back_running(&o, &[o.thread]).await;
+    let running = RunnerMsg::ThreadStatus {
+        thread: o.thread,
+        status: ThreadStatus::Running,
+    };
+    say(&mut ws, &running).await;
+    for next in ["b", "c", "d"] {
+        assert_eq!(prompt(&mut ws).await.0, next);
+    }
 }
 
 #[tokio::test]
