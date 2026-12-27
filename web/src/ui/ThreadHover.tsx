@@ -9,7 +9,7 @@ import { pushToast } from '../lib/toast'
 import { finderOf } from './Find'
 import { ThreadCard } from './cards'
 import { LazyPane } from './controls'
-import { learnUsage } from './usage/parts'
+import { learnUsage } from '../lib/askUsage'
 
 const REST_MS = 450
 const NEXT_MS = 140

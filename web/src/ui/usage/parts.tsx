@@ -1,7 +1,5 @@
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
-import { call } from '../../lib/transport'
 import { duration, tokens } from '../../lib/format'
-import { keep } from '../../lib/kept'
 import {
   allTokens,
   amountText,
@@ -15,22 +13,8 @@ import {
   priceOf,
   priceText,
 } from '../../lib/usageStats'
-import type { UsageFilter } from '../../proto/UsageFilter'
 import type { UsageGroup } from '../../proto/UsageGroup'
-import type { UsageRange } from '../../proto/UsageRange'
-import type { UsageReport } from '../../proto/UsageReport'
 import type { UsageTotals } from '../../proto/UsageTotals'
-
-const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
-
-export const usageOf = (range: UsageRange, filter: UsageFilter = {}, thread?: string) => ({ range, filter, thread, zone: zone() })
-
-export const askUsage = (asked: ReturnType<typeof usageOf>): Promise<UsageReport> => call({ op: 'usage_stats', ...asked })
-
-export async function learnUsage(thread: string) {
-  const asked = usageOf('all', {}, thread)
-  keep('usage', asked, await askUsage(asked))
-}
 
 export function width(el: () => HTMLElement | undefined) {
   const [w, setW] = createSignal(0)

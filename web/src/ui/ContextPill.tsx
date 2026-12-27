@@ -1,9 +1,12 @@
-import { Show, createSignal } from 'solid-js'
+import { Show, createSignal, lazy } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 import { threadFacts } from '../lib/threadFacts'
-import { ThreadCost } from './ThreadUsage'
+import { lazyPart } from '../lib/version'
+import { LazyPane } from './controls'
+
+const ThreadCost = lazy(lazyPart(() => import('./ThreadUsage').then((m) => ({ default: m.ThreadCost }))))
 
 const Bar = (props: { full: number; class: string }) => (
   <span class={`block overflow-hidden rounded-full bg-ink/15 ${props.class}`}>
@@ -31,6 +34,7 @@ export function ContextPill(props: { thread: string; class: string }) {
             aria-expanded={open()}
             class={props.class}
             classList={{ 'text-warn': (c().full ?? 0) >= 0.8, 'bg-ink/5 text-ink': open() }}
+            onPointerEnter={() => void ThreadCost.preload()}
             onClick={() => {
               setAt(btn.getBoundingClientRect())
               setOpen(!open())
@@ -61,7 +65,9 @@ export function ContextPill(props: { thread: string; class: string }) {
                 <Show when={c().full}>
                   {(full) => <Bar full={full()} class={`mt-2.5 h-1.5 w-full ${full() >= 0.8 ? 'text-warn' : 'text-ink/70'}`} />}
                 </Show>
-                <ThreadCost thread={props.thread} />
+                <LazyPane what="this thread's cost">
+                  <ThreadCost thread={props.thread} />
+                </LazyPane>
               </div>
             </Portal>
           </Show>
