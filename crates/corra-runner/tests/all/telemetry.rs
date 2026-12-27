@@ -43,6 +43,9 @@ async fn an_agents_short_runs_follow_the_telemetry_setting() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.path().join("log");
     env.set("HOME", dir.path());
+    for key in ["CORRA_CHATGPT_AUTH", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"] {
+        env.unset(key);
+    }
     env.set("FAKE_AGENT_LOG", &log);
     env.set("DISABLE_TELEMETRY", "");
     env.set("DISABLE_ERROR_REPORTING", "");
