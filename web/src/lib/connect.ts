@@ -5,6 +5,7 @@ import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin, sync
 import { desktop } from './bridge'
 import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCachedSnapshot, type SnapshotMessage } from './cache'
 import { Conn, deviceQuery, type ConnSocket } from './conn'
+import { receiveEnv } from './envs'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
 import { noteChatgptPush, refreshCatalogState } from './hub'
@@ -170,6 +171,8 @@ function receive(m: HubToApp) {
     case 'reset':
       flushQueued()
       return receiveFeed(m)
+    case 'env_vars':
+      return receiveEnv(m.env)
     case 'notify':
       for (const f of noticeListeners) f(m.notice)
       return

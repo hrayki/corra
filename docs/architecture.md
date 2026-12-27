@@ -416,7 +416,8 @@ the user allowed one of its threads. Whoever has the access key has the hub.
 Settings lists every signed-in device, and signing one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
-attached to the projects that use it.
+attached to the projects that use it. Every open app gets the new list when one is saved or removed, whether in Settings
+or by an agent.
 
 Every key the hub keeps has one kind in `crates/corra-hub/src/keys.rs`: an agent login (`AgentKind::logins` names each
 agent's, in order of preference, with the variable it sets), a cloud key (each provider declares its own), a hub service

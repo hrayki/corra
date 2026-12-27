@@ -1151,6 +1151,9 @@ pub enum HubToApp {
     Servers {
         servers: Vec<Server>,
     },
+    EnvVars {
+        env: Vec<crate::EnvSecret>,
+    },
     Logins {
         logins: Vec<AgentKind>,
     },

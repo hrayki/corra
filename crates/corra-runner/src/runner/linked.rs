@@ -1093,6 +1093,7 @@ impl Runner {
                 | HubToApp::Logins { .. }
                 | HubToApp::Accounts { .. }
                 | HubToApp::Servers { .. }
+                | HubToApp::EnvVars { .. }
                 | HubToApp::Choices { .. }
                 | HubToApp::Project { .. }
                 | HubToApp::ProjectRemoved { .. }

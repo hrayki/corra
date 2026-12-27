@@ -1,6 +1,6 @@
 use corra_hub::calls::exec_call;
-use corra_hub::hub::{HubRef, NewProject};
-use corra_proto::app::AppCall;
+use corra_hub::hub::{HubRef, NewProject, Outbound};
+use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::*;
 
 async fn test_hub(dir: &std::path::Path) -> HubRef {
@@ -225,6 +225,25 @@ async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value()
     .await
     .unwrap();
     assert_eq!(hub.env_secrets().await.unwrap().len(), 1);
+
+    let mut news = hub.subscribe();
+    let labels = async |news: &mut tokio::sync::broadcast::Receiver<_>| loop {
+        let out: std::sync::Arc<Outbound> = news.recv().await.unwrap();
+        if let Outbound::All(HubToApp::EnvVars { env }) = &*out {
+            return env.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
+        }
+    };
+    tool(
+        "env.set",
+        serde_json::json!({ "env": "Railway — atlas", "label": "Railway", "var": "RAILWAY_TOKEN" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(labels(&mut news).await, ["Railway"]);
+    tool("env.remove", serde_json::json!({ "env": "Railway" }))
+        .await
+        .unwrap();
+    assert!(labels(&mut news).await.is_empty());
 
     let (wm, wt) = thread_in(&hub, &web).await;
     assert!(

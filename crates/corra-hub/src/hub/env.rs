@@ -1,8 +1,9 @@
 use anyhow::{Result, anyhow, bail};
+use corra_proto::app::HubToApp;
 use corra_proto::*;
 use rusqlite::OptionalExtension;
 
-use super::Hub;
+use super::{Hub, Outbound};
 use corra_core::Readable;
 
 struct Meta {
@@ -252,11 +253,17 @@ impl Hub {
         } else {
             self.change_env(&key, AccessEnd::Changed, save).await?;
         }
-        self.env_secrets()
+        self.publish_env()
             .await?
             .into_iter()
             .find(|e| e.key == key)
             .ok_or_else(|| anyhow!("the env var didn't save"))
+    }
+
+    async fn publish_env(&self) -> Result<Vec<EnvSecret>> {
+        let env = self.env_secrets().await?;
+        self.publish(Outbound::All(HubToApp::EnvVars { env: env.clone() }));
+        Ok(env)
     }
 
     pub async fn delete_env(self: &std::sync::Arc<Self>, key: &str) -> Result<()> {
@@ -266,6 +273,7 @@ impl Hub {
             crate::secrets::forget(c, &crate::keys::env_value(&row))
         })
         .await?;
+        self.publish_env().await?;
         for p in self.db.projects().await? {
             if !p.env.iter().any(|e| e == key) {
                 continue;

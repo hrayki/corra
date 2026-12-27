@@ -145,7 +145,20 @@ export function initialState(): State {
 
 export type StateMessage = Exclude<
   HubToApp,
-  { t: 'events' | 'window' | 'reset' | 'notify' | 'term_output' | 'term_exit' | 'phone_video' | 'phone_frame' | 'reply' | 'signed_out' }
+  {
+    t:
+      | 'events'
+      | 'window'
+      | 'reset'
+      | 'env_vars'
+      | 'notify'
+      | 'term_output'
+      | 'term_exit'
+      | 'phone_video'
+      | 'phone_frame'
+      | 'reply'
+      | 'signed_out'
+  }
 >
 
 export function isLocalThread(s: State, id: string): boolean {
