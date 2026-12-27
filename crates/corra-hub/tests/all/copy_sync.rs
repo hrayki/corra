@@ -500,6 +500,47 @@ async fn copy_updates_follow_field_clocks_and_clamp_future_times() {
 }
 
 #[tokio::test]
+async fn a_machine_with_a_fast_clock_doesnt_hold_back_a_later_change_from_a_copy() {
+    let (_dir, hub, base) = serve().await;
+    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let p = project(&hub, "p").await;
+    let t = add_thread(&hub, p.id, Some(laptop.id), "start").await.id;
+    let in_an_hour = now_ms() + 3_600_000;
+    let notice = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "hi".into(),
+    };
+    hub.append(t, Some(1), in_an_hour, notice).await.unwrap();
+    hub.change_thread(
+        t,
+        ThreadChange {
+            title: Some("from the hub".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut ws = connect(&base, &token, true).await;
+    let at = Hlc {
+        wall: now_ms() + 1000,
+        count: 0,
+        node: "laptop".into(),
+    };
+    let refused = change(
+        &mut ws,
+        "c1",
+        at.to_string(),
+        title_change(t, "from the laptop"),
+    )
+    .await;
+    assert_eq!(refused, None);
+    assert_eq!(
+        hub.db().thread(t).await.unwrap().unwrap().title,
+        "from the laptop"
+    );
+}
+
+#[tokio::test]
 async fn a_change_on_another_machines_thread_is_refused_and_changes_nothing() {
     let (_dir, hub, base) = serve().await;
     let (_, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;

@@ -299,7 +299,7 @@ impl Hub {
                 ..
             }
         ) && !quiet;
-        let at = self.db.clock().now(ts);
+        let at = self.db.clock().now(ts.min(now_ms()));
         let appended = self
             .db
             .append_event_with(thread, runner_seq, ts, &event, move |tx, stored| {
