@@ -215,10 +215,16 @@ pub async fn snapshot(repo: &Path) -> Result<String> {
     let index_s = index.to_string_lossy().to_string();
     let env = [("GIT_INDEX_FILE", index_s.as_str())];
     let result = async {
-        if head.is_some() {
-            git(repo, &["read-tree", "HEAD"], &env).await?;
+        let add = ["add", "-A", "--", "."];
+        let quick = head.is_some()
+            && copy_index(repo, &index).await.is_ok()
+            && git(repo, &add, &env).await.is_ok();
+        if !quick {
+            if head.is_some() {
+                git(repo, &["read-tree", "HEAD"], &env).await?;
+            }
+            git(repo, &add, &env).await?;
         }
-        git(repo, &["add", "-A", "--", "."], &env).await?;
         let tree = git(repo, &["write-tree"], &env).await?;
         let mut args = vec!["commit-tree", tree.as_str(), "-m", "corra checkpoint"];
         if let Some(h) = &head {
@@ -240,6 +246,17 @@ pub async fn snapshot(repo: &Path) -> Result<String> {
     .await;
     let _ = std::fs::remove_file(&index);
     result
+}
+
+async fn copy_index(repo: &Path, to: &Path) -> Result<()> {
+    let from = repo.join(git(repo, &["rev-parse", "--git-path", "index"], &[]).await?);
+    let written = std::fs::metadata(&from)?.modified()?;
+    std::fs::copy(&from, to)?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(written)?;
+    Ok(())
 }
 
 fn tempdir() -> PathBuf {
@@ -867,6 +884,55 @@ mod tests {
             want: "https://old-hub.example.com/git/other/repo.git",
         },
     ];
+
+    #[tokio::test]
+    async fn a_snapshot_holds_every_file_as_it_is_now_and_leaves_the_index_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        init_repo_with_origin(&repo, "https://github.com/acme/app.git");
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+        write(".gitignore", "*.log\n");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        let date = |name: &str| {
+            let f = std::fs::File::options().write(true).open(repo.join(name));
+            f.unwrap().set_modified(long_ago).unwrap();
+        };
+        write("same-size", "one");
+        date("same-size");
+        write("gone", "x");
+        write("kept.log", "a");
+        git_sync(&repo, &["add", "-f", "."]);
+        let first = snapshot(&repo).await.unwrap();
+        assert!(git_sync(&repo, &["ls-tree", "--name-only", &first]).contains("same-size"));
+        git_sync(&repo, &["commit", "-q", "-m", "start"]);
+        date(".git/index");
+
+        write("same-size", "two");
+        date("same-size");
+        write("kept.log", "b");
+        write("new", "n");
+        write("skipped.log", "s");
+        std::fs::remove_file(repo.join("gone")).unwrap();
+        let index = || std::fs::read(repo.join(".git/index")).unwrap();
+        let before = index();
+        let now = snapshot(&repo).await.unwrap();
+        assert_eq!(index(), before);
+        let names = git_sync(&repo, &["ls-tree", "--name-only", &now]);
+        assert_eq!(
+            names.lines().collect::<Vec<_>>(),
+            [".gitignore", "kept.log", "new", "same-size"]
+        );
+        for (name, text) in [("same-size", "two"), ("kept.log", "b"), ("new", "n")] {
+            assert_eq!(git_sync(&repo, &["show", &format!("{now}:{name}")]), text);
+        }
+
+        std::fs::write(repo.join(".git/index"), "broken").unwrap();
+        let again = snapshot(&repo).await.unwrap();
+        assert_eq!(
+            git_sync(&repo, &["rev-parse", &format!("{again}^{{tree}}")]),
+            git_sync(&repo, &["rev-parse", &format!("{now}^{{tree}}")])
+        );
+    }
 
     #[tokio::test]
     async fn a_folder_with_files_where_a_repo_goes_is_never_cloned_over_or_removed() {
