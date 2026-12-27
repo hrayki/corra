@@ -91,6 +91,7 @@ fn thread_row(
         settled_at,
         hidden_at,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     }

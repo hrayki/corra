@@ -9,7 +9,7 @@ use crate::changes::{self, ChangeKind};
 use crate::clock::Hlc;
 use crate::helpers::{json, opt_uuid, parse, uuid};
 
-const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch FROM threads";
+const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, started_in FROM threads";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadChange {
@@ -142,7 +142,7 @@ pub fn insert_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<usize> {
     })
     .collect();
     let added = tx.execute(
-        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at, clocks) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
+        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at, clocks, started_in) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
         params![
             id,
             t.project.to_string(),
@@ -164,6 +164,7 @@ pub fn insert_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<usize> {
             t.pinned_at,
             t.hidden_at,
             json(&clocks),
+            t.started_in,
         ],
     )?;
     if added > 0 {
@@ -644,6 +645,7 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
             (Some(path), Some(branch)) => Some(Worktree { path, branch }),
             _ => None,
         },
+        started_in: r.get(21)?,
     })
 }
 
@@ -675,7 +677,8 @@ mod tests {
             nested INTEGER NOT NULL DEFAULT 0,
             worktree TEXT,
             branch TEXT,
-            clocks TEXT NOT NULL DEFAULT '{}'
+            clocks TEXT NOT NULL DEFAULT '{}',
+            started_in TEXT
         );
         CREATE TABLE thread_gone (
             thread TEXT PRIMARY KEY,
@@ -711,6 +714,7 @@ mod tests {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         }

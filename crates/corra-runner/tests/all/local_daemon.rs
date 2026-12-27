@@ -174,6 +174,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             settled_at: Some(now),
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         };

@@ -37,30 +37,18 @@ const thread = (id: string, created: number, extra: Partial<Thread> = {}): Threa
   ...extra,
 })
 
+const under = (id: string, parent: string, created: number, extra: Partial<Thread> = {}) =>
+  thread(id, created, { started_by: parent, nested: true, started_in: 'turn-2', ...extra })
+
 const threads = [
-  thread('open-parent', 100, { title: 'Open parent' }),
-  thread('open-child', 101, { title: 'Open child', started_by: 'open-parent', nested: true, status: 'error' }),
-  thread('settled-child', 102, {
-    title: 'Settled child of open',
-    started_by: 'open-parent',
-    nested: true,
-    status: 'waiting',
-    settled_at: 500,
-  }),
-  thread('settled-parent', 200, { title: 'Settled parent', settled_at: 400 }),
-  thread('settled-under-settled', 201, {
-    title: 'Settled child of settled',
-    started_by: 'settled-parent',
-    nested: true,
-    settled_at: 410,
-  }),
-  thread('open-under-settled', 202, {
-    title: 'Open child of settled',
-    started_by: 'settled-parent',
-    nested: true,
-    status: 'waiting',
-  }),
-  thread('plain-open', 300, { title: 'Plain open' }),
+  thread('lead', 300, { title: 'Lead' }),
+  under('old-helper', 'lead', 301, { title: 'Old helper', started_in: 'turn-1', settled_at: 500 }),
+  under('reads', 'lead', 302, { title: 'Reads', status: 'running' }),
+  under('writes', 'lead', 303, { title: 'Writes', status: 'running' }),
+  under('rests', 'lead', 304, { title: 'Rests' }),
+  thread('settled-lead', 200, { title: 'Settled lead', settled_at: 400 }),
+  under('works-on', 'settled-lead', 201, { title: 'Works on', status: 'running' }),
+  thread('plain', 100, { title: 'Plain' }),
 ]
 
 setState({
@@ -71,6 +59,6 @@ setState({
 
 render(() => <Sidebar />, document.getElementById('root')!)
 
-window.addEventListener('settle-thread', (e) => {
-  if (e instanceof CustomEvent && typeof e.detail === 'string') setState('threads', e.detail, 'settled_at', 600)
+window.addEventListener('change-thread', (e) => {
+  if (e instanceof CustomEvent) setState('threads', e.detail.id, e.detail.change)
 })

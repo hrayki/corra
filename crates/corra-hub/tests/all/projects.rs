@@ -76,6 +76,7 @@ async fn removing_a_repo_or_a_project_takes_only_what_is_its_own() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -260,6 +261,7 @@ async fn a_deleted_projects_threads_stay_and_carry_on_in_another() {
             settled_at: None,
             hidden_at: None,
             started_by: parent,
+            started_in: parent.map(|_| "t1".into()),
             nested: parent.is_some(),
             worktree: None,
         };

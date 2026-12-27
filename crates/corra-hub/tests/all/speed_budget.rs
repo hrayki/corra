@@ -92,6 +92,7 @@ async fn seed_realistic(hub: &HubRef) -> ThreadId {
             settled_at: (i > 10).then_some(1_700_000_100_000),
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         };
@@ -408,6 +409,7 @@ async fn empty_thread(hub: &HubRef, name: &str) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

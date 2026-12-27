@@ -118,7 +118,6 @@ export const prefs = {
   sidebarWidth: (min: number, max: number, fallback: number) => pref('sidebar-width', number(min, max), fallback, String),
   sidebarCollapsed: pref('sidebar-collapsed', flag, false, bit),
   sidebarFolded: pref<Record<string, boolean>>('sidebar-folded', json(isFlags), {}, JSON.stringify),
-  sidebarNested: pref<Record<string, boolean>>('sidebar-nested', json(isFlags), {}, JSON.stringify),
   panelTab: pref<PanelTab>('panel-tab', oneOf(PANEL_TABS), 'diff', text),
   panelWidth: pref('panel-width', number(0, 10_000), 560, String),
   settingsPage: optional('settings-page'),

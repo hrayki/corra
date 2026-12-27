@@ -34,6 +34,7 @@ async fn thread(hub: &HubRef, turns: usize) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -141,6 +142,7 @@ async fn blank(hub: &HubRef, name: &str) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

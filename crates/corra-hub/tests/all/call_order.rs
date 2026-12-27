@@ -64,6 +64,7 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

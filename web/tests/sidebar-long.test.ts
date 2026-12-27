@@ -59,33 +59,33 @@ const boxIn = (page: Page, selector: string) =>
     return { top: r.top - s.top, bottom: r.bottom - s.top, height: s.height }
   })
 
-test('a nested list with 100 threads renders only around the viewport and collapses cleanly', () =>
+test('a group of 100 threads renders only around the viewport and collapses cleanly', () =>
   withSidebar(async (page) => {
     assert.ok((await rows(page).count()) < 30)
-    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
-    await page.locator('nav a[href="#/t/c100"]').waitFor()
+    await page.getByRole('button', { name: /^100 threads working/ }).click()
+    await page.locator('nav a[href="#/t/c001"]').waitFor()
     assert.ok((await rows(page).count()) < 40)
-    assert.equal(await page.locator('nav a[href="#/t/c001"]').count(), 0)
+    assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
-      nav.scrollTop = 3700
+      nav.scrollTop = 5740 - nav.clientHeight / 2
       nav.dispatchEvent(new Event('scroll'))
     })
-    await page.locator('nav a[href="#/t/c001"]').waitFor()
-    const bottom = await boxIn(page, 'nav a[href="#/t/c001"]')
+    await page.locator('nav a[href="#/t/c100"]').waitFor()
+    const bottom = await boxIn(page, 'nav a[href="#/t/c100"]')
     assert.ok(bottom.top >= 0 && bottom.bottom <= bottom.height)
-    assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
+    assert.equal(await page.locator('nav a[href="#/t/c001"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
       nav.scrollTop = 0
       nav.dispatchEvent(new Event('scroll'))
     })
-    await page.locator('nav button[aria-label="Hide 100 threads under this one"]').click()
-    await page.locator('nav a[href="#/t/c100"]').waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: /^100 threads working/ }).click()
+    await page.locator('nav a[href="#/t/c001"]').waitFor({ state: 'detached' })
     assert.ok((await rows(page).count()) < 30)
   }))
 
 test('the open thread scrolls out of view like any other', () =>
   withSidebar(async (page) => {
-    await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
+    await page.getByRole('button', { name: /^100 threads working/ }).click()
     await page.evaluate(() => {
       location.hash = '#/t/c080'
     })

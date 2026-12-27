@@ -118,21 +118,7 @@ pub struct Facts<'a> {
 }
 
 fn clip(text: &str) -> String {
-    let flat = text
-        .lines()
-        .map(|l| l.trim().trim_start_matches(['#', '>', '-', '*']).trim())
-        .filter(|l| !l.is_empty() && !l.starts_with("```"))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("**", "")
-        .replace('`', "");
-    if flat.chars().count() > BODY_CHARS {
-        let mut s: String = flat.chars().take(BODY_CHARS - 1).collect();
-        s.push('…');
-        s
-    } else {
-        flat
-    }
+    corra_core::plain::start_of(text, BODY_CHARS)
 }
 
 fn asks(request: &AgentRequest) -> String {
@@ -539,6 +525,7 @@ mod tests {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         }

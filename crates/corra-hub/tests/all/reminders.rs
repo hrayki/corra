@@ -67,6 +67,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -292,6 +293,7 @@ async fn a_reminder_reaches_a_busy_agent_at_once_and_outlives_an_undone_trip_to_
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

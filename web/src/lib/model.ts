@@ -208,6 +208,7 @@ function putThread(s: State, t: Thread) {
     settled_at: undefined,
     hidden_at: undefined,
     started_by: undefined,
+    started_in: undefined,
     worktree: undefined,
     ...t,
   })

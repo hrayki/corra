@@ -124,6 +124,7 @@ async fn owner(hub: &Hub, project: ProjectId, machine: MachineId) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

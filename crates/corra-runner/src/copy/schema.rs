@@ -68,8 +68,25 @@ fn add_messages(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn add_started_in(tx: &Transaction) -> Result<()> {
+    let has: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('threads') WHERE name = 'started_in')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        tx.execute_batch("ALTER TABLE threads ADD COLUMN started_in TEXT;")?;
+    }
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[add_queued_sends, add_local_tables, add_messages];
+const MIGRATIONS: &[Migration] = &[
+    add_queued_sends,
+    add_local_tables,
+    add_messages,
+    add_started_in,
+];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

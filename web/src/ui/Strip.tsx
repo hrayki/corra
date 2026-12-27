@@ -10,12 +10,12 @@ import { keyLabel } from '../lib/keymap'
 import { toggleSidebar } from '../lib/layout'
 import { monograms } from '../lib/monogram'
 import { go, route } from '../lib/nav'
-import { nestUnder, nestedMark } from '../lib/nested'
+import { ask, families, kin, listedStatus } from '../lib/lists'
+import { hasOwnRow } from '../lib/nested'
 import { byProject } from '../lib/order'
 import { href } from '../lib/route'
-import { unread } from '../lib/seen'
-import { liveStatus, state, threadWord } from '../lib/state'
-import { shownStatus, statusTone, statusWord } from '../lib/status'
+import { state, threadWord } from '../lib/state'
+import { mostUrgent, statusTone, statusWord, working, type Shown } from '../lib/status'
 import { ProjectIcon, hueOf } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { StatusMark } from './status'
@@ -28,38 +28,37 @@ export function Strip() {
     const r = route()
     return r.kind === 'thread' ? r.id : undefined
   }
-  const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
+  const shown = (t: Thread) => listedStatus(t, current())
   const marks = createMemo(() => monograms([...Object.values(state.projects).map((p) => p.name), 'Other']))
   const groups = createMemo(() => {
-    const all = Object.values(state.threads)
-    const open = all.filter((t) => !t.hidden_at && !t.settled_at)
-    const { children, nested } = nestUnder(open)
-    const top = open.filter((t) => !nested.has(t.id))
-    return byProject(top, all, state.sent, (t) => state.projects[t.project]?.name ?? 'Other').map((g) => ({
-      ...g,
-      project: Object.values(state.projects).find((p) => p.name === g.name),
-      threads: g.open.flatMap((t) => [t, ...(children.get(t.id) ?? [])]),
-    }))
+    const { children } = kin()
+    const asking = ask(current())
+    return byProject(families().open, Object.values(state.threads), state.sent, (t) => state.projects[t.project]?.name ?? 'Other').map(
+      (g) => ({
+        ...g,
+        project: Object.values(state.projects).find((p) => p.name === g.name),
+        threads: g.open.flatMap((t) => [t, ...(children.get(t.id) ?? []).filter((k) => hasOwnRow(k, asking))]),
+      }),
+    )
   })
   const names = createMemo(() => groups().map((g) => g.name))
   const Tile = (props: { name: string }) => {
     const group = () => groups().find((g) => g.name === props.name)
     const threads = () => group()?.threads ?? []
     const project = () => group()?.project
-    const mark = () => nestedMark(threads().map(shown))
+    const mark = (): Shown => {
+      const all = threads().map(shown)
+      return mostUrgent(all) ?? (all.some(working) ? 'running' : 'idle')
+    }
     const here = () => {
       const r = route()
       return threads().some((t) => t.id === current()) || (r.kind === 'project' && r.id === project()?.id)
-    }
-    const listed = () => {
-      const top = new Set(group()?.open.map((t) => t.id))
-      return threads().filter((t) => top.has(t.id) || t.id === current() || shown(t) !== 'idle')
     }
     const items = (): MenuItem[] => {
       const p = project()
       return [
         { heading: props.name },
-        ...listed().map((t) => ({
+        ...threads().map((t) => ({
           label: t.title,
           icon: <StatusMark status={shown(t)} />,
           tail: <span class={statusTone[shown(t)] || 'text-faint'}>{threadWord(t, shown(t)) || ago(t.updated_at)}</span>,

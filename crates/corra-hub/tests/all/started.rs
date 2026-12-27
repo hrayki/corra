@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -78,6 +79,7 @@ async fn setup() -> Setup {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -464,6 +466,66 @@ async fn a_worktree_thread_gets_its_own_folder_and_branch_and_deleting_removes_i
     );
 }
 
+async fn turn_starts(hub: &HubRef, thread: ThreadId, turn: &str) {
+    let started = Event::TurnStarted {
+        turn: turn.into(),
+        input: vec![],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    hub.append(thread, None, now_ms(), started).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_remembers_the_turn_that_started_it_and_apps_get_the_start_of_its_answer() {
+    let s = setup().await;
+    let start = async |prompt: &str| {
+        let input = json!({ "under_me": true, "prompt": prompt });
+        started(&tool(&s, "threads.start", input).await.unwrap())[0]
+    };
+    turn_starts(&s.hub, s.lead.id, "t1").await;
+    let one = start("Review the parser").await;
+    let two = start("Check the docs").await;
+    turn_starts(&s.hub, s.lead.id, "t2").await;
+    let three = start("Fix what they found").await;
+    let mut turns = vec![];
+    for id in [one, two, three] {
+        turns.push(s.hub.db().thread(id).await.unwrap().unwrap().started_in);
+    }
+    assert_eq!(turns, ["t1", "t1", "t2"].map(|t| Some(t.to_string())));
+
+    finish_turn(&s.hub, one, "a", "First try.", TurnOutcome::Completed).await;
+    let long = format!(
+        "## Done\n\nThe **parser** is `right`.\n\n{}",
+        "x".repeat(900)
+    );
+    finish_turn(&s.hub, one, "b", &long, TurnOutcome::Completed).await;
+    finish_turn(&s.hub, two, "a", "Half way", TurnOutcome::Failed).await;
+    let call = AppCall::LastReplies {
+        threads: vec![one, two, new_id()],
+    };
+    let replies = corra_hub::calls::exec_call(&s.hub, call).await.unwrap();
+    let [reply] = &replies.as_array().unwrap()[..] else {
+        panic!("{replies}")
+    };
+    assert_eq!(reply["thread"], json!(one));
+    assert_eq!(
+        reply["seq"],
+        json!(
+            s.hub
+                .db()
+                .thread(one)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_reply_seq
+        )
+    );
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.starts_with("Done The parser is right. xxx"), "{text}");
+    assert_eq!(text.chars().count(), 240);
+}
+
 #[tokio::test]
 async fn a_nested_thread_cant_nest_threads_under_itself() {
     let s = setup().await;
@@ -628,6 +690,7 @@ async fn settling_a_thread_settles_a_nested_one_its_lost_machine_cant_stop() {
         title: "On a machine that's gone".into(),
         status: ThreadStatus::Running,
         started_by: Some(s.lead.id),
+        started_in: Some("t1".into()),
         nested: true,
         machine: None,
         created_at: now,

@@ -34,6 +34,7 @@ fn thread_row(
         settled_at: None,
         hidden_at: None,
         started_by: parent,
+        started_in: parent.map(|_| "t1".into()),
         nested: parent.is_some(),
         worktree: parent.map(|_| Worktree {
             path: "~/worktrees/builder".into(),

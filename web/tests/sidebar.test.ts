@@ -61,11 +61,6 @@ const holdCtrl = (page: Page) =>
 
 const loadProject = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('add-project')))
 
-const fire = (page: Page, event: string, id: string) =>
-  page.evaluate(([name, thread]) => window.dispatchEvent(new CustomEvent(name, { detail: thread })), [event, id])
-
-const nestedUnder = (page: Page, href: string) => page.locator(`aside a[href="${href}"]`).evaluate((a) => a.classList.contains('pl-7'))
-
 const numbered = (page: Page) =>
   page.locator('nav a[href^="#/t/"]').evaluateAll((links) =>
     links.flatMap((a) => {
@@ -82,56 +77,89 @@ async function sidebarWithLoadedProject(page: Page) {
   await page.locator('a[href="#/t/703"] kbd').waitFor()
 }
 
-test('sub-threads stay under their parent whichever of them is settled', async () => {
-  const context = await browser.newContext()
+const change = (page: Page, id: string, to: Record<string, unknown>) =>
+  page.evaluate((detail) => window.dispatchEvent(new CustomEvent('change-thread', { detail })), { id, change: to })
+
+const rowsOf = (page: Page) =>
+  page
+    .locator('nav [data-vkey]')
+    .evaluateAll((all) => all.map((el) => el.getAttribute('data-vkey')!).filter((key) => /^(row|all):/.test(key)))
+
+const tops = (page: Page) =>
+  page.locator('nav a[href^="#/t/"]').evaluateAll((all) => all.map((a) => Math.round(a.getBoundingClientRect().top)))
+
+async function nesting(run: (page: Page) => Promise<void>, size = { width: 300, height: 700 }) {
+  const context = await browser.newContext({ viewport: size })
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/sidebar/nesting.html`)
-    await page.locator('nav a[href="#/t/open-parent"]').waitFor()
-    const listed = () => page.locator('nav a[href^="#/t/"]').evaluateAll((links) => links.map((a) => a.getAttribute('href')))
-    assert.deepEqual(await listed(), ['#/t/plain-open', '#/t/settled-parent', '#/t/open-parent'])
-    const settled = page.locator('aside button', { hasText: /^Settled/ })
-    assert.equal(await settled.count(), 0)
-    const toggles = page.getByRole('button', { name: 'Show 2 threads under this one' })
-    assert.equal(await toggles.count(), 2)
-    await toggles.last().click()
-    await page.locator('nav a[href="#/t/open-child"]').waitFor()
-    assert.deepEqual((await listed()).slice(-2), ['#/t/open-parent', '#/t/open-child'])
-    await page.getByRole('button', { name: '1 settled' }).click()
-    await page.locator('nav a[href="#/t/settled-child"]').waitFor()
-    assert.deepEqual((await listed()).slice(-3), ['#/t/open-parent', '#/t/open-child', '#/t/settled-child'])
-    assert.equal(await nestedUnder(page, '#/t/settled-child'), true)
-
-    await fire(page, 'settle-thread', 'open-child')
-    assert.deepEqual((await listed()).slice(-3), ['#/t/open-parent', '#/t/settled-child', '#/t/open-child'])
-    assert.equal(await settled.count(), 0)
-
-    await fire(page, 'settle-thread', 'open-parent')
-    await page.locator('nav a[href="#/t/open-parent"]').waitFor({ state: 'detached' })
-    assert.equal((await settled.locator('.num').textContent())?.trim(), '1')
-    assert.deepEqual(await listed(), ['#/t/plain-open', '#/t/settled-parent'])
+    await page.locator('nav a[href="#/t/lead"]').waitFor()
+    await run(page)
   } finally {
     await context.close()
   }
+}
+
+test('a thread says how many of its sub-threads work, and shows only one that needs you', async () => {
+  await nesting(async (page) => {
+    assert.deepEqual(await rowsOf(page), ['row:lead', 'row:settled-lead', 'row:plain'])
+    const line = page.getByRole('button', { name: /^2 of 3 threads working/ })
+    await line.waitFor()
+    await change(page, 'reads', { status: 'waiting' })
+    await page.getByRole('button', { name: /^1 of 3 threads working/ }).waitFor()
+    assert.deepEqual(await rowsOf(page), ['row:lead', 'row:reads', 'row:settled-lead', 'row:plain'])
+    await change(page, 'reads', { status: 'idle' })
+    await change(page, 'writes', { status: 'idle' })
+    await page.getByRole('button', { name: /, started by Lead$/ }).waitFor({ state: 'detached' })
+    assert.deepEqual(await rowsOf(page), ['row:lead', 'row:settled-lead', 'row:plain'])
+    await change(page, 'works-on', { status: 'idle' })
+    await page.locator('nav a[href="#/t/settled-lead"]').waitFor({ state: 'detached' })
+  })
 })
 
-test('looking for a sub-thread shows it, though its parent matches too and is closed', async () => {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/sidebar/nesting.html`)
-    const rows = page.locator('nav a[href^="#/t/"]')
-    await page.locator('nav a[href="#/t/plain-open"]').waitFor()
-    assert.equal(await page.locator('nav a[href="#/t/open-child"]').count(), 0)
-    await page.getByRole('textbox', { name: 'Find a thread' }).fill('open')
-    await page.locator('nav a[href="#/t/open-child"]').waitFor()
-    await page.locator('nav a[href="#/t/settled-child"]').waitFor()
+test('the line unfolds the group by keyboard, and nothing moves while its threads finish', async () => {
+  await nesting(async (page) => {
+    await page.locator('nav a[href="#/t/lead"]').focus()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Enter')
+    const open = ['row:lead', 'row:reads', 'row:writes', 'row:rests', 'all:lead']
+    await page.locator('nav a[href="#/t/rests"]').waitFor()
+    assert.deepEqual((await rowsOf(page)).slice(0, 5), open)
+    const before = await tops(page)
+    await change(page, 'reads', { status: 'idle', settled_at: 900 })
+    await change(page, 'writes', { status: 'idle' })
+    await page.getByRole('button', { name: /^3 threads finished/ }).waitFor()
+    await change(page, 'lead', { status: 'running' })
+    await page.locator('nav a[href="#/t/lead"][data-status="running"]').waitFor()
+    assert.deepEqual((await rowsOf(page)).slice(0, 5), open)
+    assert.deepEqual(await tops(page), before)
+    await page.keyboard.press('Enter')
+    await page.locator('nav a[href="#/t/rests"]').waitFor({ state: 'detached' })
+  })
+})
+
+test('on a phone the line is a target of its own, 44 px high, beside the one that opens the thread', async () => {
+  await nesting(
+    async (page) => {
+      const line = await page.getByRole('button', { name: /^2 of 3 threads working/ }).boundingBox()
+      const title = await page.getByText('Lead', { exact: true }).boundingBox()
+      assert.ok(line && title)
+      assert.ok(line.height >= 44, `${line.height} px`)
+      assert.ok(line.y >= title.y + title.height, 'the line covers the title')
+    },
+    { width: 390, height: 844 },
+  )
+})
+
+test('looking for a sub-thread shows it, though its parent matches too', async () => {
+  await nesting(async (page) => {
+    const old = page.locator('nav a[href="#/t/old-helper"]')
+    assert.equal(await old.count(), 0)
+    await page.getByRole('textbox', { name: 'Find a thread' }).fill('l')
+    await old.waitFor()
     await page.keyboard.press('Escape')
-    await page.locator('nav a[href="#/t/open-child"]').waitFor({ state: 'detached' })
-    assert.ok((await rows.count()) > 0)
-  } finally {
-    await context.close()
-  }
+    await old.waitFor({ state: 'detached' })
+  })
 })
 
 test('the Ctrl+N shortcut opens the thread whose row shows N after another project loads', async () => {

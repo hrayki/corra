@@ -149,6 +149,7 @@ struct StartBatch<'a> {
     shares_folder: bool,
     locked: bool,
     access: Option<&'a str>,
+    started_in: String,
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
@@ -163,6 +164,11 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         shares_folder: placed.shares_folder,
         locked,
         access: placed.access.as_deref(),
+        started_in: hub
+            .db()
+            .latest_turn(caller.id)
+            .await?
+            .unwrap_or_else(|| new_id().to_string()),
     };
     let (out, ready) = if locked {
         hub.providers()
@@ -264,6 +270,7 @@ async fn start_one(
         settings,
         carried,
         started_by: Some(caller.id),
+        started_in: Some(batch.started_in.clone()),
         nested: batch.req.under_me,
         ..NewThread::new(batch.project.id, agent)
     };

@@ -212,6 +212,7 @@ async fn exa_tools_come_with_the_key_answer_and_are_paid_for() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

@@ -125,6 +125,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

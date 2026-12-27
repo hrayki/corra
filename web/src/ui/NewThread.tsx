@@ -32,6 +32,7 @@ import { UploadCancelled } from '../lib/upload'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
+import { kin } from '../lib/lists'
 import { FolderPicker } from './FolderPicker'
 import { MAIN } from '../lib/accounts'
 import { IconBtn, quietMenu } from './controls'
@@ -392,7 +393,7 @@ export function NewThread(props: { project?: string }) {
     if (!p) return []
     const shown = new Set(asking().map((x) => x.id))
     return Object.values(state.threads)
-      .filter((th) => !th.hidden_at && !shown.has(th.id) && th.project === p.id)
+      .filter((th) => !th.hidden_at && !shown.has(th.id) && !kin().nested.has(th.id) && th.project === p.id)
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, 3)
   })

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use corra_core::clock::{Clock, Hlc};
 use corra_core::threads::{Applied, ThreadChange};
-use corra_proto::app::AppCall;
+use corra_proto::app::{AppCall, LastReply};
 use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, RunnerMsg};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -134,8 +134,8 @@ fn write_thread(
     resume_at: Option<&str>,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks, resume_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks, resume_at, started_in)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT(id) DO UPDATE SET
            project = excluded.project,
            title = excluded.title,
@@ -158,7 +158,8 @@ fn write_thread(
            worktree = excluded.worktree,
            branch = excluded.branch,
            clocks = excluded.clocks,
-           resume_at = excluded.resume_at",
+           resume_at = excluded.resume_at,
+           started_in = excluded.started_in",
         params![
             t.id.to_string(),
             t.project.to_string(),
@@ -183,6 +184,7 @@ fn write_thread(
             t.worktree.as_ref().map(|w| w.branch.clone()),
             corra_core::json(clocks),
             resume_at,
+            t.started_in,
         ],
     )?;
     Ok(())
@@ -794,6 +796,15 @@ impl Copy {
 
     pub fn events(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
         self.events_after(thread, 0)
+    }
+
+    pub fn last_replies(&self, threads: &[ThreadId]) -> Result<Vec<LastReply>> {
+        let conn = self.lock();
+        let mut out = vec![];
+        for thread in threads {
+            out.extend(corra_core::events::last_reply(&conn, *thread)?);
+        }
+        Ok(out)
     }
 
     pub fn resume_at(&self, thread: ThreadId) -> Result<Option<String>> {

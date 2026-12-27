@@ -162,6 +162,7 @@ impl Hub {
             settled_at: s.settled_at,
             hidden_at: s.hidden_at,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         };

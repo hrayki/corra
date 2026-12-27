@@ -153,6 +153,20 @@ a tool call of any harness into words, a kind (reading, searching, editing, runn
 count. `step.tsx` draws a step, `agentmark.tsx` an agent with a ring that shows its status, and none when it is idle. A folded run of steps
 carries the names of its tools, for its icons.
 
+A thread's sub-threads show as its own work. Each keeps the turn of its starter it was started in (`started_in`), and
+the threads of one turn are a group. While a thread in a group works, the starter's row in a list looks like that of a
+working thread, with "3 of 6 threads working" where a step would be. Only such groups count, and several add up, so a
+thread that has started hundreds never counts its old ones. That line unfolds the group in the sidebar, which keeps its
+rows as threads finish until it's folded, or until a new group starts. Otherwise a sub-thread has a row only when it
+needs you, failed, is open or pinned, or answered a message you sent it; a settled thread stays in the list while one
+under it works or waits. These rules are in `nested.ts`, and `lists.ts` applies them to the store for every list: the
+sidebar, wide and narrow, Ctrl+K, the thread card, the project page and the new-thread page. They only change how lists
+show a thread. Its own header, Stop, the queue and its machine's sleep go by its own status.
+
+The side panel's Threads tab lists all that a thread started, by day and group, with the start of each one's last reply.
+The app asks for those with `last_replies`, for the rows it shows and again as threads finish, so they are in no
+snapshot; Desktop reads them from its copy without the hub.
+
 Icons come from Phosphor's duotone set: import `~glyph/NAME` and `web/glyphs.ts` puts that one drawing in the bundle.
 Arrows, chevrons, ticks and crosses are Lucide's. A file's icon is Material Icon Theme's, picked by name in
 `filekind.ts`. What moves all the time animates only `transform` and `opacity`, which cost no work on the main thread.
@@ -1179,22 +1193,21 @@ its project's folder on that project's machine; it can instead get its own git w
 folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
 stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
 commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
-is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and
-stays there whichever of them is settled; the family moves to Settled once all of it is settled. In an open group the
-settled ones wait behind one row with their number, and the parent's count leaves them out. Settling a thread settles
-what's nested under it, stopping what still works: the app asks first, and `threads.change` refuses. A thread nested
-under another can't nest threads under itself. The caller hears from what it started in one of three ways: from each
-thread as it finishes a turn or waits, by following it (the default for one thread); once, when every thread started in
-the call has ended its turn, or early when one fails (the default for several); or not at all. A thread started with
-others that starts a new turn after they all reported is reported on its own. The hub keeps who waits on which threads
-in its database, so a wait survives a restart. The end of a turn is saved in one transaction with a mark that nobody was
-told of it yet (`untold`), and what the waiting thread hears is saved as one of the hub's notes in one transaction with
-taking that mark away (`hub/news.rs`), so a hub that dies in between tells it once when it is back. A thread deleted
-before it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's own
-compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't notify
-you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh machine also
-shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub stops them
-and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its branch.
+is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it and stays there
+whichever of them is settled. Settling a thread settles what's nested under it, stopping what still works: the app asks
+first, and `threads.change` refuses. A thread nested under another can't nest threads under itself. The caller hears
+from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the default
+for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the default
+for several); or not at all. A thread started with others that starts a new turn after they all reported is reported on
+its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. The end of a turn is
+saved in one transaction with a mark that nobody was told of it yet (`untold`), and what the waiting thread hears is
+saved as one of the hub's notes in one transaction with taking that mark away (`hub/news.rs`), so a hub that dies in
+between tells it once when it is back. A thread deleted before it ends counts as ended, and one the caller stops counts
+as stopped only once the stop reaches it. The hub's own compaction of an idle thread doesn't count as a turn, and a
+thread another thread follows or waits on doesn't notify you; the one that waits does. `threads.read` of a thread the
+caller started with its own worktree or fresh machine also shows its commits and the files it changed. Deleting a thread
+deletes the threads nested under it: the hub stops them and deletes their fresh machines, and removes each worktree that
+has no uncommitted changes, keeping its branch.
 
 What's left of a worktree is cleaned up by a job per worktree in `worktree_chores` (`worktrees.rs`), which the hub does
 once its machine is connected, so a sleeping or offline machine is cleaned when it's back. Ten minutes after a thread

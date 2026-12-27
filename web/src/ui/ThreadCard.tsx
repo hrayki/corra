@@ -14,6 +14,7 @@ import { threadPlace } from '../lib/machines'
 import { go, route } from '../lib/nav'
 import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
+import { listedStatus, listedWord } from '../lib/lists'
 import { harnessOf, liveStatus } from '../lib/state'
 import { statusTone } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
@@ -63,6 +64,9 @@ export function ThreadCard(props: {
 }) {
   const f = () => props.facts
   const thread = () => f().thread()!
+  const helped = () => liveStatus(thread()) !== 'running' && listedStatus(thread(), thread().id) === 'running'
+  const status = () => (helped() ? 'running' : liveStatus(thread()))
+  const word = () => (helped() ? listedWord(thread(), 'running') : f().word())
   const acts = () => threadActs(thread(), props.onError)
   const leaving = (act: () => void) => () => {
     props.onLeave()
@@ -95,8 +99,8 @@ export function ThreadCard(props: {
       <div class="flex items-start gap-2 pt-1 pb-1.5 pl-2.5">
         <div class="min-w-0 flex-1 pr-2.5">
           <h2 class="text-[14px] leading-5 font-semibold wrap-anywhere">{thread().title}</h2>
-          <Show when={f().word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
-            <span class={statusTone[liveStatus(thread())]}>{f().word()}</span>
+          <Show when={word()} fallback={<span class="text-mute">{harnessOf(thread().agent).name}</span>}>
+            <span class={statusTone[status()]}>{word()}</span>
           </Show>
         </div>
         <PopOut thread={thread().id} />

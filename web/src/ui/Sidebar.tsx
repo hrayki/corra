@@ -7,18 +7,17 @@ import Search from '~glyph/magnifying-glass'
 import KeyRound from '~glyph/key'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import MessageSquareText from '~glyph/chat-text'
-import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Pin from '~glyph/push-pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from '~glyph/folder-plus'
 import SlidersHorizontal from '~glyph/sliders-horizontal'
 import ChartColumn from '~glyph/chart-bar'
-import { harnessOf, liveStatus, loaded, state } from '../lib/state'
+import { harnessOf, loaded, state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentMark, Doing } from './agentmark'
+import { AgentMark, Doing, DoingLine } from './agentmark'
 import { NoProjects } from './NewThread'
 import { OutsideCard } from './OutsideCard'
 import { ProjectIcon, ProviderIcon } from './icons'
@@ -33,19 +32,20 @@ import { lazyPart } from '../lib/version'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
 import { backCloses, go, route } from '../lib/nav'
-import { isLooking, markSeen, unread } from '../lib/seen'
+import { isLooking, markSeen } from '../lib/seen'
 import { toggleSidebar } from '../lib/layout'
-import { mostUrgent, needsYou, shownStatus, toneText, type Shown } from '../lib/status'
+import { mostUrgent, needsYou, toneText, working, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { byProject } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
 import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
-import { familySettled, nestUnder, nestedMark, nestedTally } from '../lib/nested'
+import { ask, atWorkUnder, kin, listedStatus, liveOf } from '../lib/lists'
+import { familySettled, groupLine, hasOwnRow, nestUnder, startedBy, unfold, type Unfolded } from '../lib/nested'
+import { setPanel, windowWidth } from '../lib/panel'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
-import { windowWidth } from '../lib/panel'
 import { clampScroll, scrollFor, type VirtualSpan } from '../lib/virtual'
 
 const UpdateButton = lazy(lazyPart(() => import('./UpdateButton').then((m) => ({ default: m.UpdateButton }))))
@@ -55,21 +55,26 @@ const NAV_TOP = 4
 const NAV_BOTTOM = 16
 const BLOCK_GAP = 8
 const OVERSCAN = 320
+const LINE = 20
+const TOUCH_ROOM = 12
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 
-type Place = 'thread' | 'folder' | 'branch'
+type Place = 'thread' | 'folder' | 'project'
+
+type Group = { line: string; live: boolean; open: boolean; owns: boolean }
 
 type FlatItem = {
   key: string
-  kind: 'row' | 'more' | 'settled'
+  kind: 'row' | 'more' | 'all'
   offset: number
   top: number
   height: number
   thread?: Thread
   nested?: boolean
-  aside?: boolean
+  group?: Group
   quiet?: boolean
+  finished?: boolean
   separator?: boolean
   place?: Place
   foldKey?: string
@@ -152,15 +157,7 @@ export function Sidebar() {
     setFoldedRaw(next)
     prefs.sidebarFolded.set(next)
   }
-  const [nestOpen, setNestOpenRaw] = createSignal(prefs.sidebarNested.get())
-  const toggleNest = (id: string) => {
-    const next = { ...nestOpen(), [id]: !nestOpen()[id] }
-    if (!next[id]) delete next[id]
-    setNestOpenRaw(next)
-    prefs.sidebarNested.set(next)
-  }
   const searching = () => !!q().trim()
-  const nestShown = (key: string) => searching() || !!nestOpen()[key]
   const foldedNow = (g: { foldKey: string }) => !searching() && !!folded()[g.foldKey]
   const current = () => {
     const r = route()
@@ -177,14 +174,34 @@ export function Sidebar() {
     if (!t || t.status !== 'idle' || !isLooking() || !t.last_reply_seq) return
     untrack(() => markSeen(t))
   })
-  const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current(), !!t.settled_at)
-  const nest = createMemo(() => nestUnder(threads()))
+  const shown = (t: Thread) => listedStatus(t, current())
+  const nest = createMemo(() => (searching() ? nestUnder(threads()) : kin()))
   const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
-  const settledKey = (t: Thread) => `${t.id}:settled`
-  const settledKids = (t: Thread) => childrenOf(t).filter((w) => w.settled_at)
-  const foldsSettled = (t: Thread) => settledKids(t).length > 0 && !familySettled(t, childrenOf(t))
-  const listedKids = (t: Thread) =>
-    childrenOf(t).filter((w) => w.id === current() || (nestShown(t.id) && (!w.settled_at || !foldsSettled(t) || nestShown(settledKey(t)))))
+  const settledFamily = (t: Thread) => familySettled(t, childrenOf(t), ask(current()))
+  const [unfoldedIds, setUnfoldedIds] = createSignal<string[]>([])
+  const unfolded = createMemo<Map<string, Unfolded>>(
+    (was) => new Map(unfoldedIds().map((id) => [id, unfold(atWorkUnder(id), liveOf, was.get(id))])),
+    new Map(),
+  )
+  const toggleGroup = (id: string) => setUnfoldedIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
+  const groupOf = (t: Thread) => {
+    if (searching()) return []
+    return (
+      unfolded()
+        .get(t.id)
+        ?.group.flatMap((id) => state.threads[id] ?? []) ?? atWorkUnder(t.id)
+    )
+  }
+  const rowsUnder = (t: Thread) => {
+    const kids = childrenOf(t)
+    if (searching()) return kids
+    const rows =
+      unfolded()
+        .get(t.id)
+        ?.rows.flatMap((id) => state.threads[id] ?? []) ?? []
+    const listed = new Set(rows.map((k) => k.id))
+    return [...rows, ...kids.filter((k) => !listed.has(k.id) && hasOwnRow(k, ask(current())))]
+  }
   const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
@@ -192,7 +209,7 @@ export function Sidebar() {
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
   const groups = createMemo(() => {
-    const top = threads().filter((t) => !t.pinned_at && topLevel(t) && !familySettled(t, childrenOf(t)))
+    const top = threads().filter((t) => !t.pinned_at && topLevel(t) && !settledFamily(t))
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
     const keep = (t: Thread) => own(t) || childrenOf(t).some(own)
     return byProject(top, Object.values(state.threads), state.sent, projectName).map(({ name, open }) => {
@@ -210,14 +227,14 @@ export function Sidebar() {
       }
     })
   })
-  const groupOf = createMemo(() => new Map(groups().map((g) => [g.key, g])))
+  const projectGroups = createMemo(() => new Map(groups().map((g) => [g.key, g])))
   const activeBlockKey = createMemo(() => {
     const g = groups().find((x) => x.hasCurrent)
     return g ? `group:${g.key}` : undefined
   })
   const settled = createMemo(() =>
     threads()
-      .filter((t) => !t.pinned_at && topLevel(t) && familySettled(t, childrenOf(t)))
+      .filter((t) => !t.pinned_at && topLevel(t) && settledFamily(t))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
   const onHome = () => route().kind === 'home'
@@ -242,7 +259,8 @@ export function Sidebar() {
 
   const narrow = () => windowWidth() < 768
   const headerHeight = () => (narrow() ? 44 : 36)
-  const rowHeight = (quiet: boolean) => (narrow() ? 44 : 36) + (quiet ? 0 : 20)
+  const rowHeight = (quiet: boolean, group?: Group) =>
+    (narrow() ? 44 : 36) + (quiet ? 0 : LINE) + (group ? (group.owns ? LINE : 0) + (narrow() ? TOUCH_ROOM : 0) : 0)
   const moreHeight = () => (narrow() ? 40 : 32)
 
   const familyItems = (list: Thread[], prefix: string, placeOf: (t: Thread) => Place) => {
@@ -250,10 +268,20 @@ export function Sidebar() {
     let offset = 0
     let first = true
     for (const t of list) {
-      const kids = childrenOf(t)
       const separator = !first
-      const quiet = shown(t) === 'idle'
-      const height = rowHeight(quiet) + (separator ? 1 : 0)
+      const together = groupOf(t)
+      const status = shown(t)
+      const live = together.some((k) => working(liveOf(k)))
+      const group = together.length
+        ? {
+            line: groupLine(together, liveOf),
+            live,
+            open: unfolded().has(t.id),
+            owns: needsYou(status) && status !== 'done',
+          }
+        : undefined
+      const quiet = status === 'idle' && !group
+      const height = rowHeight(quiet, group) + (separator ? 1 : 0)
       items.push({
         key: `${prefix}row:${t.id}`,
         kind: 'row',
@@ -262,23 +290,17 @@ export function Sidebar() {
         height,
         thread: t,
         nested: false,
-        aside: kids.length > 0 && !searching(),
+        group,
         quiet,
         separator,
         place: placeOf(t),
       })
       offset += height
       first = false
-      let folds = !searching() && !!nestOpen()[t.id] && foldsSettled(t)
-      const addFold = () => {
-        folds = false
-        const height = moreHeight()
-        items.push({ key: `${prefix}settled:${t.id}`, kind: 'settled', offset, top: offset, height, thread: t })
-        offset += height
-      }
-      for (const w of listedKids(t)) {
-        if (folds && w.settled_at) addFold()
-        const quiet = shown(w) === 'idle'
+      const inGroup = new Set(together.map((k) => k.id))
+      for (const w of rowsUnder(t)) {
+        const finished = shown(w) === 'idle' && !!group?.open && inGroup.has(w.id)
+        const quiet = shown(w) === 'idle' && !finished
         const nestedHeight = rowHeight(quiet) + 1
         items.push({
           key: `${prefix}row:${w.id}`,
@@ -288,14 +310,18 @@ export function Sidebar() {
           height: nestedHeight,
           thread: w,
           nested: true,
-          aside: false,
+          finished,
           quiet,
           separator: true,
-          place: 'branch',
+          place: w.project === t.project ? undefined : 'project',
         })
         offset += nestedHeight
       }
-      if (folds) addFold()
+      if (group?.open) {
+        const height = narrow() ? 44 : 32
+        items.push({ key: `${prefix}all:${t.id}`, kind: 'all', offset, top: offset, height, thread: t, hidden: together.length })
+        offset += height
+      }
     }
     return { items, height: offset }
   }
@@ -495,7 +521,7 @@ export function Sidebar() {
         .map((it) => it.key)
     })
     const GroupHeader = () => {
-      const g = createMemo(() => groupOf().get(b().groupKey ?? '')!)
+      const g = createMemo(() => projectGroups().get(b().groupKey ?? '')!)
       const open = () => !foldedNow(g())
       const p = () => hubProject(g().name)
       const machine = () => (p() ? projectMachine(p()!) : undefined)
@@ -540,23 +566,37 @@ export function Sidebar() {
           <Match when={item().kind === 'row'}>
             <RowView itemKey={props.itemKey} lookup={props.lookup} />
           </Match>
-          <Match when={item().kind === 'settled'}>
-            <SettledUnder
-              count={settledKids(item().thread!).length}
-              open={!!nestOpen()[settledKey(item().thread!)]}
-              onToggle={() => toggleNest(settledKey(item().thread!))}
-            />
+          <Match when={item().kind === 'all'}>
+            <button
+              data-ui="button"
+              type="button"
+              class="flex h-8 w-full items-center pl-[66px] text-left text-[12.5px] font-medium text-sidebar-mute hover:text-sidebar-text max-md:h-11"
+              onClick={() => showAll(item().thread!)}
+            >
+              {allWord(item().thread!, item().hidden ?? 0)}
+            </button>
           </Match>
         </Switch>
       </div>
     )
   }
 
+  const allWord = (t: Thread, listed: number) => {
+    const all = startedBy(Object.values(state.threads), t.id).length
+    return all > listed ? `All ${all} threads` : 'Open in Threads'
+  }
+  const showAll = (t: Thread) => {
+    go({ kind: 'thread', id: t.id })
+    setPanel({ kind: 'threads' })
+  }
+
   const RowView = (props: { itemKey: string; lookup: () => Map<string, FlatItem> }) => {
     const item = () => props.lookup().get(props.itemKey)!
     const t = () => item().thread!
-    const place = () => (item().place === 'thread' ? threadPlace(t()) : item().place === 'folder' ? ownFolder(t()) : t().worktree?.branch)
-    const kids = () => childrenOf(t())
+    const place = () => {
+      const from = item().place
+      return from === 'thread' ? threadPlace(t()) : from === 'folder' ? ownFolder(t()) : from === 'project' ? projectName(t()) : undefined
+    }
     return (
       <div class="relative">
         <Row
@@ -565,14 +605,14 @@ export function Sidebar() {
           place={place()}
           showPlace={!item().quiet || item().place === 'thread'}
           num={num(t())}
-          aside={!!item().aside}
+          status={shown(t())}
+          group={item().group}
+          finished={!!item().finished}
           nested={!!item().nested}
           quiet={!!item().quiet}
           separator={!!item().separator}
         />
-        <Show when={item().aside}>
-          <NestToggle nested={kids()} shown={shown} open={!!nestOpen()[t().id]} onToggle={() => toggleNest(t().id)} />
-        </Show>
+        <Show when={item().group}>{(g) => <GroupLine group={g()} of={t().title} onToggle={() => toggleGroup(t().id)} />}</Show>
       </div>
     )
   }
@@ -936,43 +976,20 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function SettledUnder(props: { count: number; open: boolean; onToggle: () => void }) {
+function GroupLine(props: { group: Group; of: string; onToggle: () => void }) {
   return (
     <button
       data-ui="button"
+      data-unfolds
       type="button"
-      class="relative flex h-8 w-full items-center gap-1.5 pr-3 pl-7 text-[12.5px] text-sidebar-mute before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border hover:text-sidebar-text max-md:h-10"
-      aria-expanded={props.open}
+      class="group/line absolute right-0 bottom-0 left-[46px] flex h-[27px] items-start pr-3 text-left text-[12px] text-sidebar-mute outline-none! max-md:h-11 max-md:pt-px"
+      aria-expanded={props.group.open}
+      aria-label={`${props.group.line}, started by ${props.of}`}
       onClick={props.onToggle}
     >
-      <span class="pl-[30px]">
-        <span class="num">{props.count}</span> settled
+      <span class="num -mx-1.5 flex h-5 min-w-0 items-center rounded-md px-1.5 outline-accent group-hover/line:bg-ink/[0.06] group-hover/line:text-sidebar-text group-focus-visible/line:outline-2">
+        <DoingLine kind="agent" live={props.group.live} text={props.group.line} />
       </span>
-      <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
-    </button>
-  )
-}
-
-function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
-  const states = () => props.nested.map(props.shown)
-  const n = () => props.nested.length
-  const live = () => props.nested.filter((t) => !t.settled_at).length
-  const what = () => `${n()} ${n() === 1 ? 'thread' : 'threads'} under this one`
-  return (
-    <button
-      data-ui="button"
-      type="button"
-      class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text max-md:top-0.5 max-md:h-10 max-md:px-2.5"
-      aria-expanded={props.open}
-      aria-label={`${props.open ? 'Hide' : 'Show'} ${what()}`}
-      title={`${what()}: ${nestedTally(states()).join(' · ')}`}
-      onClick={props.onToggle}
-    >
-      <StatusMark status={nestedMark(states())} class="-mx-[2px]" />
-      <Show when={live()}>
-        <span class="num">{live()}</span>
-      </Show>
-      <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
     </button>
   )
 }
@@ -983,12 +1000,14 @@ function Row(props: {
   place?: string
   showPlace: boolean
   num?: number
-  aside?: boolean
+  status: Shown
+  group?: Group
+  finished: boolean
   nested?: boolean
   quiet: boolean
   separator?: boolean
 }) {
-  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active, !!props.t.settled_at)
+  const shown = () => props.status
   const strong = () => shown() === 'waiting' || shown() === 'done'
   const place = () => (props.showPlace ? props.place : undefined)
   const when = () => (
@@ -1017,7 +1036,8 @@ function Row(props: {
       classList={{
         'border-t border-transparent': props.separator !== false,
         'pl-2.5': !props.nested,
-        'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
+        'max-md:pb-6': !!props.group,
+        'relative pl-[34px] before:absolute before:inset-y-0 before:left-[22px] before:w-px before:bg-sidebar-border': !!props.nested,
       }}
     >
       <AgentMark agent={props.t.agent} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
@@ -1027,26 +1047,27 @@ function Row(props: {
           <span
             class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
             classList={{
-              'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.active,
+              'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.nested && !props.active,
               'font-medium text-sidebar-text': strong() || props.active,
-              'text-sidebar-text/80 group-hover/card:text-sidebar-text': !props.t.settled_at && !strong() && !props.active,
+              'text-sidebar-text/80 group-hover/card:text-sidebar-text':
+                (!props.t.settled_at || !!props.nested) && !strong() && !props.active,
             }}
           >
             {props.t.title}
           </span>
           <Show when={props.quiet && place()}>{(p) => <span class="max-w-20 truncate text-[12px] text-faint">{p()}</span>}</Show>
-          <Show when={!props.aside} fallback={<span class="w-9 shrink-0" />}>
-            {when()}
-          </Show>
+          {when()}
         </span>
-        <Show when={!props.quiet}>
+        <Show when={!props.quiet && (!props.group || props.group.owns)}>
           <span class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute">
-            <Doing thread={props.t} status={shown()} context={{ waited: shown() === 'background' ? waitingWord(props.t) : undefined }} />
-            <Show when={place()}>{(p) => <span class="ml-auto max-w-24 shrink-0 truncate pl-1 text-faint">{p()}</span>}</Show>
-            <Show when={props.aside}>
-              <span class="ml-auto shrink-0">{when()}</span>
+            <Show when={!props.finished} fallback="Finished">
+              <Doing thread={props.t} status={shown()} context={{ waited: shown() === 'background' ? waitingWord(props.t) : undefined }} />
             </Show>
+            <Show when={place()}>{(p) => <span class="ml-auto max-w-24 shrink-0 truncate pl-1 text-faint">{p()}</span>}</Show>
           </span>
+        </Show>
+        <Show when={props.group}>
+          <span class="h-[18px]" />
         </Show>
       </span>
     </a>

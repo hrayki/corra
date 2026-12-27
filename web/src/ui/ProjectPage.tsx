@@ -29,7 +29,7 @@ import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from
 import { RepoPicker } from './RepoPicker'
 import { MainLine, SetupLines } from './SetupLines'
 import { Dot } from './status'
-import { families } from '../lib/nested'
+import { families } from '../lib/lists'
 import { ThreadLine } from './ThreadLine'
 
 const NEWEST = 5
@@ -79,7 +79,7 @@ export function ProjectPage(props: { id: string }) {
       goUp({ kind: 'home' })
     })
   const makes = () => !!providerOf(p()?.provider)?.creates_machines
-  const kin = createMemo(() => families(Object.values(state.threads).filter((t) => !t.hidden_at)))
+  const kin = createMemo(families)
   const openThreads = createMemo(() =>
     kin()
       .open.filter((t) => t.project === props.id)

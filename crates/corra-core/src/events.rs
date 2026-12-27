@@ -1,9 +1,11 @@
+use corra_proto::app::LastReply;
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::changes::{self, ChangeKind};
 use crate::helpers::json;
 
+const REPLY_CHARS: usize = 240;
 const COMPACT_TURN: &str = "COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0)";
 
 pub struct Appended {
@@ -455,6 +457,27 @@ pub fn last_message_between(
         |r| r.get(0),
     )
     .optional()
+}
+
+pub fn last_reply(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option<LastReply>> {
+    let seq: i64 = c.query_row(
+        "SELECT COALESCE((SELECT last_reply_seq FROM threads WHERE id = ?1), 0)",
+        [thread.to_string()],
+        |r| r.get(0),
+    )?;
+    Ok(
+        last_message_between(c, thread, 0, seq)?.map(|text| LastReply {
+            thread,
+            seq,
+            text: crate::plain::start_of(&text, REPLY_CHARS),
+        }),
+    )
+}
+
+pub fn latest_turn(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option<String>> {
+    Ok(last_turns_started(c, thread, 1)?
+        .pop()
+        .and_then(|e| crate::find::turn_of(&e.event).map(str::to_string)))
 }
 
 pub fn turn_end(

@@ -9,12 +9,12 @@ import SunMoon from '~glyph/circle-half'
 import PanelLeft from '~glyph/sidebar-simple'
 import Trash from '~glyph/trash'
 import X from 'lucide-solid/icons/x'
-import { liveStatus, state, threadHarness, threadWord } from '../lib/state'
+import { kin, listedStatus, listedWord, starterOf } from '../lib/lists'
+import { state, threadHarness } from '../lib/state'
 import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
 import { projectLabel } from '../lib/machines'
 import { go, route } from '../lib/nav'
-import { unread } from '../lib/seen'
-import { shownStatus, type Shown } from '../lib/status'
+import type { Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { computers, threadCount } from '../lib/outside'
@@ -201,17 +201,24 @@ export function CommandPalette(props: { initial: () => string }) {
     }
     const threads = Object.values(state.threads)
       .filter((t) => !t.hidden_at)
-      .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting') || b.updated_at - a.updated_at)
+      .sort(
+        (a, b) =>
+          Number(b.status === 'waiting') - Number(a.status === 'waiting') ||
+          Number(kin().nested.has(a.id)) - Number(kin().nested.has(b.id)) ||
+          b.updated_at - a.updated_at,
+      )
     for (const t of threads) {
       const proj = projectLabel(t.project) ?? ''
-      if (!matches(t.title, proj, t.agent)) continue
-      const shown = shownStatus(liveStatus(t), unread(t), t.id === cur, !!t.settled_at)
-      const word = threadWord(t, shown)
+      const starter = starterOf(t)
+      if (!matches(t.title, proj, t.agent, starter?.title)) continue
+      const shown = listedStatus(t, cur)
+      if (starter && !q && shown === 'idle') continue
+      const word = listedWord(t, shown)
       out.push({
         id: `t:${t.id}`,
         section: 'Threads',
         label: t.title,
-        hint: [proj, word || ago(t.updated_at)].filter(Boolean).join(' · '),
+        hint: [starter ? `for ${starter.title}` : proj, word || ago(t.updated_at)].filter(Boolean).join(' · '),
         status: shown,
         run: () => go({ kind: 'thread', id: t.id }),
       })
@@ -378,7 +385,7 @@ export function CommandPalette(props: { initial: () => string }) {
   const Said = (props: { id: string; message: NonNullable<PaletteEntry['message']> }) => {
     const thread = () => props.message.thread
     const hit = () => props.message.hit
-    const shown = () => shownStatus(liveStatus(thread()), unread(thread()), false, !!thread().settled_at)
+    const shown = () => listedStatus(thread())
     return (
       <button
         data-ui="button"

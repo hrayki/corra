@@ -73,7 +73,6 @@ export function SidePanel(props: { thread: string }) {
               onClick={() => setPanel({ kind: 'threads' })}
               icon={<Network size={15} />}
               label="Threads"
-              count={started().length}
             />
           </Show>
           <Tab
@@ -124,7 +123,7 @@ export function SidePanel(props: { thread: string }) {
         classList={{ 'overflow-hidden': tab() === 'threads' }}
       >
         <Show when={tab() === 'threads'}>
-          <StartedPanel parent={props.thread} threads={started()} />
+          <StartedPanel threads={started()} />
         </Show>
         <Show when={tab() === 'diff'}>
           <LazyPane what="the changes">

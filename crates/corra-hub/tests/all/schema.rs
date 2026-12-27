@@ -734,7 +734,7 @@ fn migrating_reads_none_of_the_event_bodies_it_leaves_alone() {
     drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {}).unwrap());
     let read = bytes_this_thread_read() - before;
     assert!(
-        read < 2 << 20,
+        read < 3 << 20,
         "migrating read {read} bytes, though the 12 MB of event bodies need no change at start"
     );
 }
@@ -2036,4 +2036,79 @@ async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
          $sudo apt-get update -qq\n\
          $sudo apt-get install -y -qq --no-install-recommends ripgrep\n"
     );
+}
+
+#[tokio::test]
+async fn threads_started_before_their_turn_was_kept_find_it_in_their_starters_history() {
+    let dir = fixture_of("corra-v82.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let (project, lead): (String, String) = c
+        .query_row(
+            "SELECT project, started_by FROM threads WHERE started_by IS NOT NULL LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    c.execute("DELETE FROM threads WHERE started_by = ?1", [&lead])
+        .unwrap();
+    c.execute("DELETE FROM events WHERE thread = ?1", [&lead])
+        .unwrap();
+    for (seq, ts, turn) in [(1, 1_000_000, "first"), (2, 2_000_000, "second")] {
+        c.execute(
+            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'turn_started', ?4)",
+            rusqlite::params![
+                lead,
+                seq,
+                ts,
+                json!({ "kind": "turn_started", "turn": turn, "input": [], "settings": {} })
+                    .to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let started = [
+        ("before any turn", 100_000),
+        ("a minute later", 150_000),
+        ("much later", 900_000),
+        ("in the first", 1_000_500),
+        ("late in the first", 1_999_000),
+        ("in the second", 2_000_100),
+    ]
+    .map(|(title, at)| {
+        let id = new_id().to_string();
+        c.execute(
+            "INSERT INTO threads(id, project, title, agent, cwd, status, created_at, updated_at, started_by, nested)
+             VALUES (?1, ?2, ?3, 'claude', '~', 'idle', ?4, ?4, ?5, 1)",
+            rusqlite::params![id, project, title, at, lead],
+        )
+        .unwrap();
+        id
+    });
+    drop(c);
+
+    let hub = migrate(dir.path()).await;
+    let mut groups = vec![];
+    for id in &started {
+        let t = hub.db().thread(id.parse().unwrap()).await.unwrap().unwrap();
+        groups.push(t.started_in.unwrap());
+    }
+    assert_eq!(
+        groups,
+        [
+            started[0].as_str(),
+            &started[0],
+            &started[2],
+            "first",
+            "first",
+            "second"
+        ]
+    );
+    let lead = hub
+        .db()
+        .thread(lead.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lead.started_in, None);
 }

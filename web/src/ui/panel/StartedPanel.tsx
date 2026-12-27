@@ -1,103 +1,111 @@
-import { For, Show, createMemo, type Accessor } from 'solid-js'
-import GitBranch from '~glyph/git-branch'
-import Cloud from '~glyph/cloud'
-import FolderOpen from '~glyph/folder-open'
+import { For, Show, createMemo, createSignal } from 'solid-js'
 import type { Thread } from '../../proto/Thread'
-import { harnessOf, liveStatus, state, threadWord } from '../../lib/state'
-import { unread } from '../../lib/seen'
-import { shownStatus, type Shown } from '../../lib/status'
-import { nestedTally } from '../../lib/nested'
-import { EFFORTS, modelLabel, offered } from '../../lib/choices'
-import { AgentMark, Doing } from '../agentmark'
-import { VirtualList } from '../VirtualList'
+import { dayKey, dayLabel } from '../../lib/format'
+import { learnReplies, replyOf } from '../../lib/lastReplies'
+import { liveOf } from '../../lib/lists'
+import { groupsOf, groupsWith } from '../../lib/nested'
+import { needsYou, working } from '../../lib/status'
+import { modelLabel, offered } from '../../lib/choices'
 import { href } from '../../lib/route'
+import { harnessOf, state } from '../../lib/state'
+import { AgentMark, Doing } from '../agentmark'
 
-const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false, !!t.settled_at)
-const wordOf = (t: Thread, s: Shown) => (s === 'idle' && !t.settled_at ? 'Finished' : threadWord(t, s, { settled: !!t.settled_at }))
+const FEW = 3
+const WHOLE = 6
+const NOW = 'now'
 
-export function StartedPanel(props: { parent: string; threads: Thread[] }) {
+type Day = { key: string; label: string; groups: Thread[][] }
+
+export function StartedPanel(props: { threads: Thread[] }) {
+  const now = createMemo<string[]>((was) => {
+    const group = groupsWith((s) => working(s) || (needsYou(s) && s !== 'error'), props.threads, liveOf)
+    const ids = group.map((t) => t.id)
+    if (was) return [...ids.filter((id) => !was.includes(id)), ...was]
+    const open = new Set(group.filter((t) => liveOf(t) !== 'idle').map((t) => t.id))
+    return [...ids.filter((id) => open.has(id)), ...ids.filter((id) => !open.has(id))]
+  })
   const byId = createMemo(() => new Map(props.threads.map((t) => [t.id, t])))
-  const keys = createMemo(() => props.threads.map((t) => t.id))
-  const tally = createMemo(() => nestedTally(props.threads.map(shownOf)))
-  const render = (key: string) => <StartedRow id={key} parent={props.parent} byId={byId} separator={() => keys()[0] !== key} />
+  const days = createMemo(() => {
+    const top = new Set(now())
+    const out: Day[] = []
+    for (const group of groupsOf(props.threads.filter((t) => !top.has(t.id))).sort((a, b) => b[0].created_at - a[0].created_at)) {
+      const key = dayKey(group[0].created_at)
+      if (out.at(-1)?.key === key) out.at(-1)!.groups.push(group)
+      else out.push({ key, label: dayLabel(group[0].created_at), groups: [group] })
+    }
+    const live = now().flatMap((id) => byId().get(id) ?? [])
+    return live.length ? [{ key: NOW, label: 'Now', groups: [live] }, ...out] : out
+  })
+  const keys = createMemo(() => days().map((d) => d.key))
   return (
-    <div class="flex h-full min-h-0 flex-col gap-2 p-3">
-      <p class="flex shrink-0 flex-wrap gap-x-1 px-1 text-[12.5px] text-mute">
-        <span>Started from this thread</span>
-        <For each={tally()}>{(part) => <span class="whitespace-nowrap">· {part}</span>}</For>
-      </p>
-      <div class="min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-raised">
-        <VirtualList
-          keys={keys()}
-          height={(key, index) => (byId().get(key)?.worktree ? 83.5 : 84.25) + (index === 0 ? 0 : 1)}
-          class="h-full overflow-y-auto"
-          render={render}
-        />
-      </div>
+    <div class="@container/list relative h-full overflow-y-auto px-3 pb-6">
+      <For each={keys()}>
+        {(key) => {
+          const day = () => days().find((d) => d.key === key)
+          const groups = createMemo(() => day()?.groups.map((g) => (key === NOW ? NOW : g[0].id)) ?? [])
+          return (
+            <section>
+              <h2 class="sticky top-0 z-10 bg-bg px-3 pt-4 pb-2 text-[12.5px] font-semibold text-mute">{day()?.label}</h2>
+              <div class="space-y-2">
+                <For each={groups()}>{(_, i) => <Together threads={day()?.groups[i()] ?? []} whole={key === NOW} />}</For>
+              </div>
+            </section>
+          )
+        }}
+      </For>
     </div>
   )
 }
 
-function StartedRow(props: { id: string; parent: string; byId: Accessor<Map<string, Thread>>; separator: () => boolean }) {
-  const t = () => props.byId().get(props.id)!
-  const shown = () => shownOf(t())
-  const harness = () => {
-    const effort = t().settings.effort
-    return [
-      harnessOf(t().agent).name,
-      modelLabel(t().settings.model, offered(state.choices, t().agent, machine()).models),
-      effort && EFFORTS[effort],
-    ]
-      .filter(Boolean)
-      .join(' · ')
-  }
-  const machine = () => (t().machine ? state.machines[t().machine!] : undefined)
-  const shares = () => t().cwd === state.threads[props.parent]?.cwd && t().machine === state.threads[props.parent]?.machine
+function Together(props: { threads: Thread[]; whole: boolean }) {
+  const [all, setAll] = createSignal(false)
+  const cut = () => !props.whole && !all() && props.threads.length > WHOLE
+  const listed = createMemo(() => (cut() ? props.threads.slice(0, FEW) : props.threads))
+  learnReplies(listed)
+  return (
+    <div class="overflow-hidden rounded-xl border border-line bg-raised">
+      <For each={listed()}>{(t) => <StartedRow t={t} />}</For>
+      <Show when={cut()}>
+        <button
+          data-ui="button"
+          type="button"
+          class="flex h-9 w-full items-center border-t border-line/60 pl-[46px] text-[12.5px] font-medium text-mute hover:text-ink max-md:h-11"
+          onClick={() => setAll(true)}
+        >
+          {props.threads.length - FEW} more started with these
+        </button>
+      </Show>
+    </div>
+  )
+}
+
+function StartedRow(props: { t: Thread }) {
+  const status = () => liveOf(props.t)
+  const machine = () => (props.t.machine ? state.machines[props.t.machine] : undefined)
+  const model = () => modelLabel(props.t.settings.model, offered(state.choices, props.t.agent, machine()).models)
   return (
     <a
-      href={href({ kind: 'thread', id: props.id })}
+      href={href({ kind: 'thread', id: props.t.id })}
       data-ui="thread-row"
-      class="flex min-w-0 flex-col gap-1 px-3 py-2.5"
-      classList={{ 'border-t border-line/60': props.separator() }}
+      class="flex min-w-0 items-start gap-2.5 border-line/60 px-3 py-2.5 [&+&]:border-t"
     >
-      <span class="flex min-w-0 items-center gap-2.5">
-        <AgentMark agent={t().agent} status={shown()} size={26} />
-        <span class="min-w-0 flex-1">
-          <span class="flex min-w-0 items-center gap-2">
-            <span class="min-w-0 truncate text-[13.5px] font-medium text-ink">{t().title}</span>
-            <span class="ml-auto flex max-w-1/2 shrink-0 text-[12px] text-mute">
-              <Show when={shown() !== 'idle'} fallback={<span class="font-medium">{wordOf(t(), shown())}</span>}>
-                <Doing thread={t()} status={shown()} />
-              </Show>
-            </span>
-          </span>
-          <span class="block truncate text-[12px] text-mute">{harness()}</span>
+      <AgentMark agent={props.t.agent} status={status()} size={24} class="mt-0.5" />
+      <span class="sr-only">{harnessOf(props.t.agent).name}</span>
+      <span class="min-w-0 flex-1">
+        <span class="flex items-baseline gap-3">
+          <span class="line-clamp-2 min-w-0 flex-1 text-[13.5px] leading-5 font-medium text-ink">{props.t.title}</span>
+          <span class="max-w-1/3 shrink-0 truncate text-[12px] text-faint @max-[440px]/list:hidden">{model()}</span>
         </span>
-      </span>
-      <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-faint">
-        <Show when={t().worktree}>
-          {(w) => (
-            <>
-              <GitBranch size={12} class="shrink-0" />
-              <span class="max-w-full truncate font-mono text-[11.5px]">{w().branch}</span>
-              <span class="max-w-full truncate font-mono text-[11.5px]" title={w().path}>
-                {w().path}
-              </span>
-            </>
-          )}
-        </Show>
-        <Show when={!t().worktree && machine()?.ephemeral}>
-          <Cloud size={12} class="shrink-0" />
-          <span class="truncate">Fresh machine {machine()?.name}</span>
-        </Show>
-        <Show when={!t().worktree && !machine()?.ephemeral}>
-          <FolderOpen size={12} class="shrink-0" />
-          <Show when={!shares()} fallback={<span>This thread's folder</span>}>
-            <span class="truncate font-mono text-[11.5px]" title={t().cwd}>
-              {t().cwd}
-            </span>
+        <span class="mt-0.5 flex min-h-[38px] min-w-0 items-start text-[12.5px] leading-[19px] text-mute">
+          <Show
+            when={status() !== 'idle'}
+            fallback={
+              <span class="line-clamp-2 wrap-anywhere">{replyOf(props.t)?.text || (replyOf(props.t) && 'Ended without an answer')}</span>
+            }
+          >
+            <Doing thread={props.t} status={status()} />
           </Show>
-        </Show>
+        </span>
       </span>
     </a>
   )

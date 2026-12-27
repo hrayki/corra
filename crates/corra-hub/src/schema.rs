@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::time::Instant;
 
@@ -195,6 +197,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_bills,
     dictation,
     queue_for_this_turn,
+    turns_threads_started_in,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2616,6 +2619,73 @@ fn dictation(tx: &Transaction) -> Result<()> {
 
 fn queue_for_this_turn(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE queue ADD COLUMN for_this_turn INTEGER NOT NULL DEFAULT 0;")?;
+    Ok(())
+}
+
+const STARTED_TOGETHER_MS: i64 = 60_000;
+
+fn turns_threads_started_in(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE threads ADD COLUMN started_in TEXT;")?;
+    let started: Vec<(String, String, i64)> = tx
+        .prepare(
+            "SELECT started_by, id, created_at FROM threads WHERE started_by IS NOT NULL
+              ORDER BY started_by, created_at, id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    for of_one in started.chunk_by(|a, b| a.0 == b.0) {
+        let starts: Vec<i64> = tx
+            .prepare_cached(
+                "SELECT seq FROM events INDEXED BY events_by_kind
+                  WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq",
+            )?
+            .query_map([&of_one[0].0], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut turns: HashMap<i64, (i64, Option<String>)> = HashMap::new();
+        let mut alone: Option<(String, i64)> = None;
+        for (starter, id, at) in of_one {
+            let (mut low, mut high) = (0, starts.len());
+            let mut turn = None;
+            while low < high {
+                let middle = usize::midpoint(low, high);
+                let seq = starts[middle];
+                if let Entry::Vacant(v) = turns.entry(seq) {
+                    v.insert(tx.query_row(
+                        "SELECT ts, CASE WHEN json_valid(data) THEN json_extract(data, '$.turn') END
+                           FROM events WHERE thread = ?1 AND seq = ?2",
+                        params![starter, seq],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?);
+                }
+                let (ts, name) = &turns[&seq];
+                if ts <= at {
+                    turn.clone_from(name);
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            let group = turn.unwrap_or_else(|| {
+                let first = match alone.take() {
+                    Some((first, last)) if at - last <= STARTED_TOGETHER_MS => first,
+                    _ => id.clone(),
+                };
+                alone = Some((first.clone(), *at));
+                first
+            });
+            n += 1;
+            tx.execute(
+                "UPDATE threads SET started_in = ?2 WHERE id = ?1",
+                params![id, group],
+            )?;
+            tx.execute(
+                "INSERT INTO changes(kind, id, n) VALUES ('thread', ?1, ?2)
+                 ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+                params![id, n],
+            )?;
+        }
+    }
     Ok(())
 }
 

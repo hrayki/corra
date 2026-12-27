@@ -69,6 +69,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -221,6 +222,7 @@ async fn offline_computer_with(
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

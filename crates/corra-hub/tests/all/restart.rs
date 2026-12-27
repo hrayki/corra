@@ -113,6 +113,7 @@ async fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> 
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -312,6 +313,7 @@ async fn rig() -> (Rig, String, HubRef) {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         })

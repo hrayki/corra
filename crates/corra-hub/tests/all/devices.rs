@@ -260,6 +260,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -462,6 +463,7 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

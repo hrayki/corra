@@ -33,6 +33,7 @@ async fn long_thread(hub: &HubRef) -> Thread {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -380,6 +381,7 @@ async fn settle_thread(
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -508,6 +510,7 @@ async fn blank_thread(hub: &HubRef, name: &str, status: ThreadStatus) -> Thread 
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

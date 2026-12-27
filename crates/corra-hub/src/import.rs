@@ -530,6 +530,7 @@ async fn bring_one(hub: &HubRef, machine: MachineId, s: FoundSession) -> Result<
         settled_at: old.then_some(now),
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

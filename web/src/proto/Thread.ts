@@ -4,4 +4,4 @@ import type { AgentSettings } from "./AgentSettings";
 import type { ThreadStatus } from "./ThreadStatus";
 import type { Worktree } from "./Worktree";
 
-export type Thread = { id: string, project: string, title: string, agent: AgentKind, machine?: string, session_id?: string, cwd: string, settings: AgentSettings, status: ThreadStatus, last_seq: number, last_reply_seq: number, seen_seq: number, created_at: number, updated_at: number, pinned_at?: number, settled_at?: number, hidden_at?: number, started_by?: string, nested: boolean, worktree?: Worktree, };
+export type Thread = { id: string, project: string, title: string, agent: AgentKind, machine?: string, session_id?: string, cwd: string, settings: AgentSettings, status: ThreadStatus, last_seq: number, last_reply_seq: number, seen_seq: number, created_at: number, updated_at: number, pinned_at?: number, settled_at?: number, hidden_at?: number, started_by?: string, started_in?: string, nested: boolean, worktree?: Worktree, };

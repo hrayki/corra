@@ -46,6 +46,7 @@ async fn thread(
         settled_at: None,
         hidden_at: hidden_days_ago.map(|d| now - d * DAY),
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

@@ -1511,7 +1511,7 @@ function putThread(db, t, now) {
   db.prepare("DELETE FROM events WHERE thread = ?").run(tid);
   db.prepare("DELETE FROM threads WHERE id = ?").run(tid);
   db.prepare(
-    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, started_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     tid,
     id("b", p.n),
@@ -1536,6 +1536,7 @@ function putThread(db, t, now) {
     w ? 1 : 0,
     worktree,
     worktree ? `corra/${short}` : null,
+    t.startedBy ? `turn-${t.startedBy}-1` : null,
   );
   const ins = db.prepare(
     "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)",

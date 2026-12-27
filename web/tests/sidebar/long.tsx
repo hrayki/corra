@@ -44,6 +44,8 @@ const children = Array.from({ length: 100 }, (_, i) =>
   thread(`c${String(i + 1).padStart(3, '0')}`, `Child ${i + 1}`, 1000 + i + 1, {
     started_by: root.id,
     nested: true,
+    started_in: 'turn-1',
+    status: 'running',
   }),
 )
 const others = Array.from({ length: 120 }, (_, i) => thread(`d${String(i + 1).padStart(3, '0')}`, `Other ${i + 1}`, 50000 - i))

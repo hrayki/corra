@@ -57,6 +57,7 @@ pub struct NewThread {
     pub settings: AgentSettings,
     pub fresh: Option<Fresh>,
     pub started_by: Option<ThreadId>,
+    pub started_in: Option<String>,
     pub nested: bool,
     pub worktree: Option<Worktree>,
     pub carried: Vec<corra_proto::settings::Change>,
@@ -73,6 +74,7 @@ impl NewThread {
             settings: AgentSettings::default(),
             fresh: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
             carried: vec![],
@@ -588,6 +590,7 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: n.started_by,
+            started_in: n.started_in,
             nested: n.nested,
             worktree: n.worktree,
         };
@@ -2121,6 +2124,7 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
             ..t.clone()

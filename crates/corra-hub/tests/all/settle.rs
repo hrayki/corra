@@ -119,6 +119,7 @@ async fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &st
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use corra_core::threads::{Applied, ThreadChange};
+use corra_proto::app::LastReply;
 use corra_proto::runner::{CopiedEvent, CopyItem, RunnerMsg};
 use corra_proto::{Machine, MachineId, Project, StoredEvent, Thread, ThreadId};
 
@@ -45,6 +46,10 @@ impl Sync {
 
     pub fn thread(&self, thread: ThreadId) -> Result<Option<Thread>> {
         self.copy.thread(thread)
+    }
+
+    pub fn last_replies(&self, threads: &[ThreadId]) -> Result<Vec<LastReply>> {
+        self.copy.last_replies(threads)
     }
 
     pub fn events(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {

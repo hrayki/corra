@@ -226,6 +226,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
         c @ AppCall::Search { .. } => to(search_call(hub, c), |r| r.search),
+        c @ AppCall::LastReplies { .. } => to(last_replies(hub, c), |r| r.last_replies),
         call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
         c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
         c @ AppCall::RemoveRepo { .. } => to(remove_repo(hub, c), |r| r.remove_repo),
@@ -502,6 +503,18 @@ async fn search_call(hub: &HubRef, call: AppCall) -> Result<Searched> {
         return Err(misrouted());
     };
     hub.search(query).await
+}
+
+async fn last_replies(hub: &HubRef, call: AppCall) -> Result<Vec<corra_proto::app::LastReply>> {
+    let AppCall::LastReplies { threads } = call else {
+        return Err(misrouted());
+    };
+    let mut out = vec![];
+    for thread in threads {
+        hub.thread_ready(thread).await?;
+        out.extend(hub.db().last_reply(thread).await?);
+    }
+    Ok(out)
 }
 
 async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {

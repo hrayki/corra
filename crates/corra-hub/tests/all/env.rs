@@ -135,6 +135,7 @@ async fn thread_in(hub: &HubRef, p: &Project) -> (MachineId, ThreadId) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };

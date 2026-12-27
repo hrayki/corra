@@ -51,6 +51,7 @@ async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
@@ -1342,6 +1343,7 @@ async fn a_thread_whose_starter_is_deleted_tells_apps_and_copies_it_has_none() {
     let started = Thread {
         id: new_id(),
         started_by: Some(starter),
+        started_in: Some("t1".into()),
         ..row
     };
     hub.db().insert_thread(&started).await.unwrap();

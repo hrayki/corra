@@ -1152,6 +1152,9 @@ pub struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub started_by: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub started_in: Option<String>,
     #[serde(default)]
     pub nested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

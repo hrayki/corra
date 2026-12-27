@@ -87,6 +87,7 @@ impl OldThread {
             settled_at: self.settled_at,
             hidden_at: self.hidden_at,
             started_by: None,
+            started_in: None,
             nested: false,
             worktree: None,
         }

@@ -1915,6 +1915,19 @@ impl Db {
             .await
     }
 
+    pub async fn latest_turn(&self, thread: ThreadId) -> Result<Option<String>> {
+        self.read(move |c| corra_core::events::latest_turn(c, thread))
+            .await
+    }
+
+    pub async fn last_reply(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<corra_proto::app::LastReply>> {
+        self.read(move |c| corra_core::events::last_reply(c, thread))
+            .await
+    }
+
     pub async fn turn_end(
         &self,
         thread: ThreadId,

@@ -169,6 +169,12 @@ impl Runner {
                     .and_then(|s| Ok(corra_core::find::find(&s, thread, &query)?)),
             );
         }
+        if let AppCall::LastReplies { threads } = call {
+            return client.answer(match &self.copy {
+                Some(copy) => copy.last_replies(&threads),
+                None => Ok(vec![]),
+            });
+        }
         needs_hub(client);
     }
 
@@ -269,6 +275,7 @@ impl Runner {
                 | AppCall::EventDetail { .. }
                 | AppCall::FoldEvents { .. }
                 | AppCall::Find { .. }
+                | AppCall::LastReplies { .. }
         ) {
             return self.offline_read_call(client, subs, call);
         }

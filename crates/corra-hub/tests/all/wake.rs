@@ -388,6 +388,7 @@ pub(crate) async fn thread(hub: &HubRef, p: &Project, machine: MachineId) -> Thr
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        started_in: None,
         nested: false,
         worktree: None,
     };
