@@ -20,6 +20,8 @@ own, and they carry on when you close the laptop.
   to the default branch or a tag, and merging, wait for your approval. You can turn that off for a project.
 - **Works without a connection.** When the hub is out of reach, the desktop app keeps running agents on your own
   computer and syncs once the hub is back.
+- **Takes dictation.** Tap the microphone and talk. Your own hub turns it into text, spells your project's names right,
+  and doesn't keep the sound.
 - **Wears themes.** A theme can change anything you see, down to moving scenes.
 
 ## Install the desktop app
