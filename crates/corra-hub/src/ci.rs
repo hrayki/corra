@@ -30,17 +30,23 @@ fn place(repo: &str, sha: &str, of: &str) -> String {
     }
 }
 
-async fn unfinished(gh: &Gh<'_>, sha: &str) -> bool {
+async fn unfinished(gh: &Gh<'_>, sha: &str) -> Result<bool> {
     let path = format!("/actions/runs?per_page=100&head_sha={}", path_part(sha));
     match gh.get(&path).await {
-        Ok(v) => v["workflow_runs"]
+        Ok(v) => Ok(v["workflow_runs"]
             .as_array()
-            .is_some_and(|runs| runs.iter().any(|r| r["status"] != "completed")),
-        Err(e) => {
-            tracing::debug!("couldn't list a commit's workflow runs: {e:#}");
-            false
+            .is_some_and(|runs| runs.iter().any(|r| r["status"] != "completed"))),
+        Err(e) if off_limits(&e.to_string()) => {
+            tracing::debug!("a commit's workflow runs can't be listed: {e:#}");
+            Ok(false)
         }
+        Err(e) => Err(e),
     }
+}
+
+fn off_limits(error: &str) -> bool {
+    error.contains("answered 404")
+        || error.contains("answered 403") && !error.to_lowercase().contains("rate limit")
 }
 
 fn verdict(place: &str, checks: &Value) -> String {
@@ -84,29 +90,26 @@ pub async fn wake_when_done(
         .to_string();
     let mut checks = checks_summary(gh, &sha).await?;
     let started = checks["total"].as_u64().unwrap_or(0) > 0;
-    if started && checks["pending"] == 0 && !unfinished(gh, &sha).await {
+    if started && checks["pending"] == 0 && !unfinished(gh, &sha).await? {
         return Ok(checks);
     }
     let now = now_ms();
     let repo = gh.repo().to_string();
-    let (old_repo, old_sha) = (repo.clone(), sha.clone());
+    let message = format!("Waiting for CI on {}", place(&repo, &sha, of));
+    let of = of.to_string();
+    let waits = crate::reminders::Reminder::new(thread, now + GIVE_UP_MS, &message, now)?;
     hub.db()
-        .write(move |c| {
+        .write(move |c| -> Result<()> {
             c.execute(
                 "DELETE FROM reminders WHERE thread = ?1 AND id IN (SELECT reminder FROM ci_waits WHERE repo = ?2 AND sha = ?3)",
-                params![thread.to_string(), old_repo, old_sha],
-            )
-        })
-        .await?;
-    let message = format!("Waiting for CI on {}", place(&repo, &sha, of));
-    let r = crate::reminders::schedule(hub, thread, now + GIVE_UP_MS, &message, now).await?;
-    let of = of.to_string();
-    hub.db()
-        .write(move |c| {
+                params![thread.to_string(), repo, sha],
+            )?;
+            waits.keep(c)?;
             c.execute(
                 "INSERT INTO ci_waits (reminder, repo, sha, ref, next_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![r.id, repo, sha, of, now + LOOK_EVERY_MS],
-            )
+                params![waits.id, repo, sha, of, now + LOOK_EVERY_MS],
+            )?;
+            Ok(())
         })
         .await?;
     crate::reminders::publish(hub, thread).await;
@@ -148,7 +151,7 @@ async fn result(hub: &HubRef, w: &Wait, now: i64) -> Result<Option<String>> {
     let gh = Gh::new(hub, &repos, &json!({ "repo": w.repo })).await?;
     let place = place(&w.repo, &w.sha, &w.of);
     let checks = checks_summary(&gh, &w.sha).await?;
-    let busy = checks["pending"] != 0 || unfinished(&gh, &w.sha).await;
+    let busy = checks["pending"] != 0 || unfinished(&gh, &w.sha).await?;
     Ok(if busy {
         None
     } else if checks["total"].as_u64().unwrap_or(0) > 0 {

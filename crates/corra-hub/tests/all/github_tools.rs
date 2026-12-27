@@ -39,7 +39,15 @@ async fn issue(Path(n): Path<u64>) -> Json<Value> {
     Json(i)
 }
 
-type Ci = Arc<Mutex<(Vec<(&'static str, Option<&'static str>)>, bool)>>;
+#[derive(Default)]
+enum Runs {
+    #[default]
+    Going,
+    Done,
+    RateLimited,
+}
+
+type Ci = Arc<Mutex<(Vec<(&'static str, Option<&'static str>)>, Runs)>>;
 type Counted = Arc<Mutex<Vec<String>>>;
 
 async fn count_what_github_counts(
@@ -81,13 +89,17 @@ async fn check_runs(State(ci): State<Ci>) -> Json<Value> {
     Json(json!({ "check_runs": runs }))
 }
 
-async fn workflow_runs(State(ci): State<Ci>) -> Json<Value> {
-    let status = if ci.lock().unwrap().1 {
-        "completed"
-    } else {
-        "in_progress"
+async fn workflow_runs(State(ci): State<Ci>) -> (StatusCode, Json<Value>) {
+    let status = match ci.lock().unwrap().1 {
+        Runs::Done => "completed",
+        Runs::Going => "in_progress",
+        Runs::RateLimited => {
+            let why = json!({ "message": "API rate limit exceeded for user ID 1." });
+            return (StatusCode::FORBIDDEN, Json(why));
+        }
     };
-    Json(json!({ "workflow_runs": [{ "status": status }] }))
+    let runs = json!({ "workflow_runs": [{ "status": status }] });
+    (StatusCode::OK, Json(runs))
 }
 
 async fn commit() -> Json<Value> {
@@ -265,7 +277,7 @@ async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
     let waits = async || corra_hub::reminders::list(&hub, t.id).await.unwrap().len();
     let minute = |n: i64| now_ms() + n * 60_000;
 
-    *ci.lock().unwrap() = (vec![("lint", Some("success"))], false);
+    *ci.lock().unwrap() = (vec![("lint", Some("success"))], Runs::Going);
     assert!(ask().await.unwrap().get("wakes_you").is_some());
     ask().await.unwrap();
     assert_eq!(waits().await, 1, "asking twice waits twice");
@@ -277,11 +289,14 @@ async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
     let again = counted.lock().unwrap().split_off(asked);
     assert!(again.is_empty(), "unchanged answers counted: {again:?}");
 
+    ci.lock().unwrap().1 = Runs::RateLimited;
+    assert_eq!(woken(&hub, &t, minute(5)).await, None);
+
     *ci.lock().unwrap() = (
         vec![("lint", Some("success")), ("web", Some("failure"))],
-        true,
+        Runs::Done,
     );
-    let said = woken(&hub, &t, minute(5)).await.unwrap();
+    let said = woken(&hub, &t, minute(7)).await.unwrap();
     assert!(said.contains("web") && said.contains("42"), "{said}");
     assert!(!said.contains("lint"), "{said}");
     assert_eq!(waits().await, 0);
@@ -303,13 +318,13 @@ async fn a_wait_for_ci_that_never_starts_or_ends_still_wakes_the_thread() {
         )
     };
     let minute = |n: i64| now_ms() + n * 60_000;
-    ci.lock().unwrap().1 = true;
+    ci.lock().unwrap().1 = Runs::Done;
     ask().await.unwrap();
     assert_eq!(woken(&hub, &t, minute(1)).await, None);
     let said = woken(&hub, &t, minute(4)).await.unwrap();
     assert!(said.contains("o/r"), "{said}");
 
-    *ci.lock().unwrap() = (vec![("slow", None)], false);
+    *ci.lock().unwrap() = (vec![("slow", None)], Runs::Going);
     ask().await.unwrap();
     let said = woken(&hub, &t, minute(181)).await.unwrap();
     assert!(said.contains("o/r"), "{said}");

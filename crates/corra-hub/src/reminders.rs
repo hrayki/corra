@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -87,6 +87,55 @@ pub async fn publish(hub: &Hub, thread: ThreadId) {
         .await;
 }
 
+impl Reminder {
+    pub fn new(thread: ThreadId, at: i64, message: &str, now: i64) -> Result<Reminder> {
+        let message = message.trim();
+        if message.is_empty() {
+            bail!("message is required");
+        }
+        if message.chars().count() > MAX_MESSAGE_CHARS {
+            bail!("message must be at most {MAX_MESSAGE_CHARS} characters");
+        }
+        if at < now + MIN_DELAY_MS {
+            bail!("reminder must be at least 10 seconds in the future");
+        }
+        if at > now + MAX_DELAY_MS {
+            bail!("reminder cannot be more than 30 days in the future");
+        }
+        Ok(Reminder {
+            id: new_id().to_string(),
+            thread,
+            at,
+            message: message.to_string(),
+            created_at: now,
+            ci: false,
+            said: None,
+        })
+    }
+
+    pub fn keep(&self, c: &Connection) -> Result<()> {
+        let pending: i64 = c.query_row(
+            "SELECT COUNT(*) FROM reminders WHERE thread = ?1",
+            [self.thread.to_string()],
+            |r| r.get(0),
+        )?;
+        if pending >= MAX_PER_THREAD as i64 {
+            bail!("at most {MAX_PER_THREAD} pending reminders per thread");
+        }
+        c.execute(
+            "INSERT INTO reminders (id, thread, at, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                self.id,
+                self.thread.to_string(),
+                self.at,
+                self.message,
+                self.created_at
+            ],
+        )?;
+        Ok(())
+    }
+}
+
 pub async fn schedule(
     hub: &Hub,
     thread: ThreadId,
@@ -94,45 +143,9 @@ pub async fn schedule(
     message: &str,
     now: i64,
 ) -> Result<Reminder> {
-    let message = message.trim();
-    if message.is_empty() {
-        bail!("message is required");
-    }
-    if message.chars().count() > MAX_MESSAGE_CHARS {
-        bail!("message must be at most {MAX_MESSAGE_CHARS} characters");
-    }
-    if at < now + MIN_DELAY_MS {
-        bail!("reminder must be at least 10 seconds in the future");
-    }
-    if at > now + MAX_DELAY_MS {
-        bail!("reminder cannot be more than 30 days in the future");
-    }
-    if list(hub, thread).await?.len() >= MAX_PER_THREAD {
-        bail!("at most {MAX_PER_THREAD} pending reminders per thread");
-    }
-    let reminder = Reminder {
-        id: new_id().to_string(),
-        thread,
-        at,
-        message: message.to_string(),
-        created_at: now,
-        ci: false,
-        said: None,
-    };
+    let reminder = Reminder::new(thread, at, message, now)?;
     let row = reminder.clone();
-    hub.db().write(move |c| {
-        let reminder = row;
-        c.execute(
-            "INSERT INTO reminders (id, thread, at, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                reminder.id,
-                thread.to_string(),
-                reminder.at,
-                reminder.message,
-                reminder.created_at
-            ],
-        )
-    }).await?;
+    hub.db().write(move |c| row.keep(c)).await?;
     publish(hub, thread).await;
     Ok(reminder)
 }
