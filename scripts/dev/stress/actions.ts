@@ -194,12 +194,23 @@ const stop: Act = async (w, r, app) => {
   return `stopped ${t.id.slice(-6)}`;
 };
 
+function nestedIn(w: World, thread: string): string[] {
+  return w.watch
+    .threads()
+    .filter((t) => t.nested && t.started_by === thread)
+    .flatMap((t) => [t.id, ...nestedIn(w, t.id)]);
+}
+
 const settle: Act = async (w, r, app) => {
   const t = some(app, r, (x) => open(x) && (r.chance(0.3) || !busy(x)));
   if (!t) return "no thread";
+  const nested = nestedIn(w, t.id).map((id) =>
+    w.ledger.excuse(id, "settled with its parent"),
+  );
   await excusing(w, t.id, "settled", () =>
     app.call({ op: "update_thread", thread: t.id, settled: true }),
   );
+  for (const x of nested) x.until = Date.now();
   return `settled ${t.id.slice(-6)}`;
 };
 
@@ -216,10 +227,7 @@ const reopen: Act = async (_w, r, app) => {
 };
 
 export async function remove(w: World, app: App, thread: string) {
-  const nested = w.watch
-    .threads()
-    .filter((t) => t.nested && t.started_by === thread)
-    .map((t) => t.id);
+  const nested = nestedIn(w, thread);
   for (const id of nested) w.ledger.excuse(id, "deleted with its parent");
   await excusing(w, thread, "deleted", async () => {
     await app.call({ op: "update_thread", thread, hidden: true });
