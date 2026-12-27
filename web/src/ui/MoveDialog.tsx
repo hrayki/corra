@@ -11,6 +11,7 @@ import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
 import { Btn } from './controls'
 import { ProjectIcon } from './icons'
+import { modal } from './modal'
 
 const runsOn = (p: Project) => (paired(p.provider) ? projectMachine(p)?.name : undefined) ?? providerLabel(p.provider)
 
@@ -56,6 +57,7 @@ export function MoveDialog() {
         <Portal>
           <div class="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-[1px]" onClick={close}>
             <div
+              ref={modal}
               role="dialog"
               aria-label="Move to a project"
               data-ui="dialog"

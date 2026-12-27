@@ -7,6 +7,7 @@ import { call } from '../lib/transport'
 import { closes } from '../lib/nav'
 import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
+import { takesFocus } from './controls'
 
 export function RepoPicker(props: {
   value?: string
@@ -18,6 +19,7 @@ export function RepoPicker(props: {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal('')
   let box!: HTMLDivElement
+  let button!: HTMLButtonElement
   const listed = createKept(
     'repos',
     () => open() && {},
@@ -40,20 +42,25 @@ export function RepoPicker(props: {
       .filter((r) => !needle || r.full_name.toLowerCase().includes(needle) || (r.description ?? '').toLowerCase().includes(needle))
       .slice(0, 100)
   })
+  const close = () => {
+    setOpen(false)
+    if (button.isConnected) button.focus()
+  }
   const pick = (r: string) => {
     props.onPick(r)
-    setOpen(false)
+    close()
     setQ('')
   }
   const onDoc = (e: PointerEvent) => {
     if (open() && !box.contains(e.target as Node)) setOpen(false)
   }
-  closes(open, () => setOpen(false))
+  closes(open, close)
   onMount(() => document.addEventListener('pointerdown', onDoc, true))
   onCleanup(() => document.removeEventListener('pointerdown', onDoc, true))
   return (
     <div ref={box} class={`relative ${props.compact ? 'w-56 max-w-full' : 'w-full sm:max-w-md'}`}>
       <button
+        ref={button}
         data-ui="button"
         type="button"
         class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint max-md:h-10"
@@ -76,7 +83,7 @@ export function RepoPicker(props: {
               data-ui="input"
               class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-faint"
               placeholder="Find a repo, or type owner/name"
-              autofocus
+              ref={takesFocus}
               value={q()}
               onInput={(e) => setQ(e.currentTarget.value)}
               onKeyDown={(e) => {

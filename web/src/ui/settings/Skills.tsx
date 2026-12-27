@@ -23,7 +23,7 @@ import {
   type SkillFileView,
   type SkillUpload,
 } from '../../lib/skills'
-import { AddLabel, AddRow, Btn, InlineConfirm, addRowClass, inputClass } from '../controls'
+import { AddLabel, AddRow, Btn, InlineConfirm, addRowClass, inputClass, takesFocus } from '../controls'
 import { Card, Line, Problem, Section } from '../kit'
 import { Menu } from '../menus'
 import { TextBox, moveUnsaved } from '../SetupFields'
@@ -127,7 +127,7 @@ export function Skills() {
               class={`${inputClass} max-md:h-10`}
               aria-label="Skill name"
               placeholder="Name, like code-review"
-              autofocus
+              ref={takesFocus}
               spellcheck={false}
               value={newName()}
               onInput={(e) => changeName(e.currentTarget.value)}
@@ -348,7 +348,7 @@ function PathForm(props: {
         class={`${inputClass} min-w-48 flex-1 font-mono text-[12.5px] max-md:h-10`}
         aria-label="File path"
         placeholder="Path, like notes.md"
-        autofocus
+        ref={takesFocus}
         spellcheck={false}
         value={props.path}
         onInput={(e) => props.onInput(e.currentTarget.value)}

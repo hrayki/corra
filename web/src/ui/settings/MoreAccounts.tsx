@@ -6,7 +6,7 @@ import type { AgentAccount } from '../../proto/AgentAccount'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
 import type { Tone } from '../../lib/status'
-import { Btn, InlineConfirm, inputClass } from '../controls'
+import { Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Row } from '../kit'
 import { Dot } from '../status'
 import { SignInCode } from './shared'
@@ -88,7 +88,7 @@ function AddAccount(props: { agent: AgentKind; done: () => void }) {
         <input
           data-ui="input"
           class={field}
-          autofocus
+          ref={takesFocus}
           autocomplete="off"
           aria-label="Account name"
           placeholder="Name, like Work"
@@ -209,7 +209,7 @@ function OneAccount(props: { account: AgentAccount }) {
             class={field}
             type="password"
             autocomplete="off"
-            autofocus
+            ref={takesFocus}
             aria-label={paste()}
             placeholder={paste()}
             value={value()}

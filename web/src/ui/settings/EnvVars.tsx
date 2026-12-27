@@ -1,7 +1,7 @@
 import { For, Show, createSignal, type JSX } from 'solid-js'
 import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
-import { AddRow, Btn, InlineConfirm, inputClass } from '../controls'
+import { AddRow, Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Card, Fold, Problem, Section } from '../kit'
 import { errorText, useAction } from '../../lib/action'
 import { counted, listed } from './shared'
@@ -15,6 +15,7 @@ function Fields(props: { draft: Draft; change: (d: Partial<Draft>) => void; keep
     <div class="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-2 sm:pl-[var(--indent,1rem)]">
       <input
         data-ui="input"
+        ref={(el) => props.keep || takesFocus(el)}
         class={field}
         aria-label="Label"
         placeholder="Label, like Railway — corra"

@@ -6,7 +6,7 @@ import { NewThread } from './ui/NewThread'
 import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
-import { RenameDialog, ToastHost } from './ui/Overlays'
+import { ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { Strip } from './ui/Strip'
 import { HubNote } from './ui/HubNotice'
@@ -17,7 +17,7 @@ import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
 import { loadThreadsEarly } from './lib/early'
-import { moving, settling } from './lib/dialogs'
+import { moving, renaming, settling } from './lib/dialogs'
 import { lazyPart } from './lib/version'
 import { takeOffTheme, theme } from './lib/theme'
 import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth } from './lib/layout'
@@ -29,6 +29,7 @@ import { href } from './lib/route'
 import { pressed, useKeys } from './lib/keymap'
 
 const MoveDialog = lazy(lazyPart(() => import('./ui/MoveDialog').then((m) => ({ default: m.MoveDialog }))))
+const RenameDialog = lazy(lazyPart(() => import('./ui/RenameDialog').then((m) => ({ default: m.RenameDialog }))))
 const SettleDialog = lazy(lazyPart(() => import('./ui/SettleDialog').then((m) => ({ default: m.SettleDialog }))))
 const Scene = lazy(lazyPart(() => import('./ui/Scene')))
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
@@ -38,7 +39,7 @@ const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) =>
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
-const SOON = [Settings, CommandPalette, ProjectPage, UsagePage, NewProject]
+const SOON = [Settings, CommandPalette, RenameDialog, ProjectPage, UsagePage, NewProject]
 const SOON_MS = 2000
 
 const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
@@ -128,7 +129,9 @@ function Main() {
       <PictureViewer />
       <ContextMenuHost />
       <ToastHost />
-      <RenameDialog />
+      <Show when={renaming()}>
+        <RenameDialog />
+      </Show>
       <Show when={moving()}>
         <MoveDialog />
       </Show>

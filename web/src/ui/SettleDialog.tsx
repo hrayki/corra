@@ -4,6 +4,7 @@ import { call } from '../lib/transport'
 import { pushToast } from '../lib/toast'
 import { setSettling, settling } from '../lib/dialogs'
 import { Btn } from './controls'
+import { modal } from './modal'
 import { closes } from '../lib/nav'
 import { errorText } from '../lib/action'
 
@@ -24,6 +25,7 @@ export function SettleDialog() {
         <Portal>
           <div class="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-[1px]" onClick={close}>
             <div
+              ref={modal}
               role="alertdialog"
               aria-label="Settle this thread"
               data-ui="dialog"

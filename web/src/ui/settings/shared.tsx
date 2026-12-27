@@ -12,7 +12,7 @@ import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { Reach } from '../../proto/Reach'
 import type { SharedAgentSettings } from '../../proto/SharedAgentSettings'
 import type { SharedReach } from '../../proto/SharedReach'
-import { Btn, InlineConfirm, inputClass } from '../controls'
+import { Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Row } from '../kit'
 import { Dot } from '../status'
 
@@ -152,7 +152,7 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
             class={`${inputClass} min-w-48 flex-1 max-md:h-10`}
             type="password"
             autocomplete="off"
-            autofocus
+            ref={takesFocus}
             aria-label={props.label}
             placeholder="Paste the value"
             value={value()}

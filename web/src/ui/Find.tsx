@@ -308,8 +308,10 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     void go()
   }
 
+  let from: Element | null = null
   const show = () => {
     const was = open()
+    if (!was) from = document.activeElement
     leave()
     setOpen(true)
     queueMicrotask(() => {
@@ -320,6 +322,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   }
 
   const close = () => {
+    const within = document.activeElement?.closest('[role="search"]')
     leave()
     next = null
     moves++
@@ -329,6 +332,8 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     setIndex(-1)
     setFindTarget(null)
     clear()
+    if (within && from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true })
+    from = null
   }
 
   backCloses(open, close)

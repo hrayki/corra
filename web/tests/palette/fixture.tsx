@@ -79,6 +79,7 @@ function Fixture() {
   )
 }
 
+window.openSwitcher = () => setPaletteOpen(true)
 render(() => <Fixture />, document.getElementById('root')!)
 receiveFeed({ t: 'window', thread: 'b', events, from_seq: 1, earlier: false })
 setPaletteOpen(true)

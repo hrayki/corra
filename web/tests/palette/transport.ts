@@ -6,6 +6,7 @@ declare global {
   interface Window {
     asked: string[]
     answer(query: string, found: Searched): void
+    openSwitcher(): void
   }
 }
 

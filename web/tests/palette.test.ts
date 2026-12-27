@@ -151,3 +151,22 @@ test('keys typed while the switcher loads reach search', async () => {
     await page.close()
   }
 })
+
+test('Tab stays in the switcher, and Escape gives the draft back its caret', () =>
+  withPalette(async (page) => {
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => (location.hash = '#/t/b'))
+    const draft = page.locator('[data-composer]')
+    await draft.fill('look into it')
+    await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(4, 4))
+    await page.evaluate(() => window.openSwitcher())
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'combobox')
+    for (const key of ['Tab', 'Tab', 'Shift+Tab']) {
+      await page.keyboard.press(key)
+      assert.ok(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]')))
+    }
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.activeElement?.matches('[data-composer]'))
+    await page.keyboard.type(' again')
+    assert.equal(await draft.inputValue(), 'look again into it')
+  }))

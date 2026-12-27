@@ -172,6 +172,10 @@ notification or a link has the thread list beneath it. Use `go` for a new page, 
 is done with (a thread that was just started), and `goUp` for the page above. Chrome's Back skips history entries added
 before the person has tapped anything, so until then a `CloseWatcher` catches Back instead.
 
+A dialog takes `ref={modal}` (`modal.ts`), which keeps Tab inside it and gives focus back when it closes. A field that a
+form opens with takes `ref={takesFocus}`, since the browser ignores `autofocus` once something has focus. A control that
+looks smaller than 44 px gets the `tap` class, which makes it that big for a finger only.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its

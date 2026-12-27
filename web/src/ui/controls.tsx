@@ -71,6 +71,8 @@ export function IconBtn(props: {
 
 export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised px-2.5 text-[13px] placeholder:text-faint focus:border-faint'
 
+export const takesFocus = (el: HTMLElement) => void (matchMedia('(pointer: coarse)').matches || queueMicrotask(() => el.focus()))
+
 export const addRowClass =
   'flex w-full items-center gap-3 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12'
 

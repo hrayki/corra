@@ -23,6 +23,7 @@ import { threadActions } from './actions'
 import { pushToast } from '../lib/toast'
 import { createMessageSearch, markedWords, setPassage } from '../lib/search'
 import { ProjectIcon } from './icons'
+import { modal } from './modal'
 import type { Project } from '../proto/Project'
 import type { SearchHit } from '../proto/SearchHit'
 import type { Thread } from '../proto/Thread'
@@ -107,7 +108,9 @@ export function CommandPalette(props: { initial: () => string }) {
         icon: 'sidebar',
         run: () => toggleSidebar(),
       },
-      {
+    ]
+    if (themes().length > 1) {
+      actions.push({
         id: 'act:theme',
         section: 'Actions',
         label: 'Next theme',
@@ -117,8 +120,8 @@ export function CommandPalette(props: { initial: () => string }) {
           const all = themes()
           putOn(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length])
         },
-      },
-    ]
+      })
+    }
     if (theme().id !== 'corra') {
       actions.push({
         id: 'act:plain',
@@ -353,6 +356,7 @@ export function CommandPalette(props: { initial: () => string }) {
       data-ui="button"
       type="button"
       role="option"
+      tabindex="-1"
       id={optionId(props.entry.id)}
       aria-selected={selected() === props.entry.id}
       data-entry={props.entry.id}
@@ -365,7 +369,7 @@ export function CommandPalette(props: { initial: () => string }) {
       {renderIcon(props.entry)}
       <span class="min-w-0 flex-1 truncate font-medium">{props.entry.label}</span>
       <Show when={props.entry.hint}>
-        <span class="shrink-0 truncate text-[12px] text-mute">{props.entry.hint}</span>
+        <span class="max-w-1/2 min-w-0 truncate text-[12px] text-mute">{props.entry.hint}</span>
       </Show>
     </button>
   )
@@ -379,6 +383,7 @@ export function CommandPalette(props: { initial: () => string }) {
         data-ui="button"
         type="button"
         role="option"
+        tabindex="-1"
         id={optionId(props.id)}
         aria-selected={selected() === props.id}
         data-entry={props.id}
@@ -420,6 +425,7 @@ export function CommandPalette(props: { initial: () => string }) {
           onClick={() => setPaletteOpen(false)}
         >
           <div
+            ref={modal}
             role="dialog"
             aria-label="Quick switcher"
             data-ui="command-palette"
