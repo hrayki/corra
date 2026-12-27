@@ -226,12 +226,21 @@ function MachineCost(props: { report: UsageReport }) {
   const sum = (all: { usd: number }[]) => all.reduce((n, x) => n + x.usd, 0)
   const exa = () => sum(props.report.exa ?? [])
   const atMost = () => machines().some((m) => m.at_most && m.usd > 0)
+  const note = () => {
+    const paid = machines().filter((m) => m.usd > 0)
+    const billers = [...new Set(paid.filter((m) => m.billed).map((m) => m.provider_label))].join(' and ')
+    const all = paid.every((m) => m.billed) && !exa()
+    const spent = exa() > 0 && `${money(sum(machines()))} machines, ${money(exa())} Exa searches`
+    if (!billers) return spent ? `${spent}, at list prices.` : 'At list prices.'
+    const source = all ? `As ${billers} billed it.` : `${billers} as billed, the rest at list prices.`
+    return spent ? `${spent}. ${source}` : source
+  }
   return (
     <Headline
       label={exa() > 0 ? 'Machines and searches' : 'Machines'}
       value={upTo(sum(machines()) + exa(), atMost())}
       size="second"
-      note={exa() > 0 ? `${money(sum(machines()))} machines, ${money(exa())} Exa searches, at list prices.` : 'At list prices.'}
+      note={note()}
     />
   )
 }

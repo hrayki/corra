@@ -55,6 +55,10 @@ pub enum Request {
     Snapshot {
         sandbox_id: String,
     },
+    Bill {
+        from: i64,
+        to: i64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,6 +66,17 @@ pub enum Request {
 pub enum Runtime {
     Vm,
     Gvisor,
+}
+
+#[derive(Deserialize)]
+struct BilledHour {
+    at: i64,
+    usd: f64,
+}
+
+#[derive(Deserialize)]
+struct BillReply {
+    hours: Vec<BilledHour>,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +333,15 @@ impl Provider for Modal {
         Ok(id)
     }
 
+    fn tells_its_bill(&self) -> bool {
+        true
+    }
+
+    async fn bill(&self, hub: &Hub, from: i64, to: i64) -> Result<Vec<(i64, f64)>> {
+        let v: BillReply = self.call(hub, &Request::Bill { from, to }).await?;
+        Ok(v.hours.into_iter().map(|h| (h.at, h.usd)).collect())
+    }
+
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
         let image = self.base_image(hub).await?;
         self.start(hub, &image, req).await
@@ -468,6 +492,7 @@ mod tests {
                 Request::Create { .. } => check_reply::<SandboxReply>(case),
                 Request::List { .. } => check_reply::<ListReply>(case),
                 Request::Status { .. } => check_reply::<StatusReply>(case),
+                Request::Bill { .. } => check_reply::<BillReply>(case),
                 Request::DeleteImage { .. } | Request::Terminate { .. } => {
                     check_reply::<IgnoredAny>(case)
                 }

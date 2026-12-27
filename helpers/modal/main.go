@@ -55,6 +55,21 @@ type sandboxRequest struct {
 	SandboxID string `json:"sandbox_id"`
 }
 
+type billRequest struct {
+	header
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+type billedHour struct {
+	At  int64   `json:"at"`
+	USD float64 `json:"usd"`
+}
+
+type billReply struct {
+	Hours []billedHour `json:"hours"`
+}
+
 type imageReply struct {
 	ImageID string `json:"image_id"`
 }
@@ -104,6 +119,7 @@ var ops = map[string]op{
 	"status":       handle(status),
 	"terminate":    handle(terminate),
 	"snapshot":     handle(snapshot),
+	"bill":         handle(bill),
 }
 
 func decodeStrict(data []byte, v any) error {

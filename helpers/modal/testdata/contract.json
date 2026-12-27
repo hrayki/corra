@@ -90,6 +90,11 @@
     "response": { "image_id": "im-snap" }
   },
   {
+    "name": "read what the app cost by the hour",
+    "request": { "op": "bill", "from": 1796083200, "to": 1796090400 },
+    "response": { "hours": [{ "at": 1796083200, "usd": 0.25 }, { "at": 1796086800, "usd": 0.5 }] }
+  },
+  {
     "name": "any op that fails",
     "response": { "error": "sandbox sb-9 not found" }
   }

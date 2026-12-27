@@ -1,6 +1,7 @@
 pub mod access;
 pub mod auth;
 pub mod batch;
+pub mod bills;
 pub mod blobs;
 pub mod calls;
 pub mod chatgpt;

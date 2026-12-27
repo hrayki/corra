@@ -489,6 +489,7 @@ fn machine_spend(
     }
     let rows = crate::machine_usage::span_totals(c, since, until, project)?;
     let mut grouped: HashMap<Key, MachineSpend> = HashMap::new();
+    let mut shares: HashMap<String, Option<f64>> = HashMap::new();
     for row in rows {
         let Some(label) = pricing::label(&row.provider) else {
             continue;
@@ -515,6 +516,14 @@ fn machine_spend(
         ) else {
             continue;
         };
+        let share = match shares.get(&row.provider) {
+            Some(share) => *share,
+            None => {
+                let share = crate::bills::share(c, &row.provider, since, until)?;
+                shares.insert(row.provider.clone(), share);
+                share
+            }
+        };
         let key = Key {
             machine: row.machine.clone(),
             project: row.project.clone().unwrap_or_default(),
@@ -535,14 +544,15 @@ fn machine_spend(
             awake_ms: 0,
             asleep_ms: 0,
             usd: 0.0,
-            at_most: pricing::bills_use(&row.provider),
+            at_most: share.is_none() && pricing::bills_use(&row.provider),
+            billed: share.is_some(),
         });
         if asleep {
             entry.asleep_ms += row.ms as u64;
         } else {
             entry.awake_ms += row.ms as u64;
         }
-        entry.usd += cost;
+        entry.usd += cost * share.unwrap_or(1.0);
     }
     let mut out: Vec<MachineSpend> = grouped.into_values().collect();
     out.sort_by(|a, b| {

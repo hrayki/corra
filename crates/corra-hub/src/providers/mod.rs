@@ -341,6 +341,12 @@ pub trait Provider: Send + Sync {
     fn billed(&self) -> String {
         String::new()
     }
+    fn tells_its_bill(&self) -> bool {
+        false
+    }
+    async fn bill(&self, _hub: &Hub, _from: i64, _to: i64) -> Result<Vec<(i64, f64)>> {
+        bail!("{} doesn't tell what it billed", self.name())
+    }
     async fn verify(&self, _hub: &Hub, _name: &str, _value: &str) -> Result<()> {
         Ok(())
     }
@@ -717,6 +723,14 @@ impl Providers {
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Provider>> {
         self.by_name.read().unwrap().get(name).cloned()
+    }
+
+    pub fn that_tell_their_bill(&self) -> Vec<Arc<dyn Provider>> {
+        let all = self.by_name.read().unwrap();
+        all.values()
+            .filter(|p| p.tells_its_bill())
+            .cloned()
+            .collect()
     }
 
     pub fn is_starting(&self, m: MachineId) -> bool {

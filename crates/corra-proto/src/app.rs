@@ -959,6 +959,8 @@ pub struct MachineSpend {
     pub usd: f64,
     #[serde(default)]
     pub at_most: bool,
+    #[serde(default)]
+    pub billed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

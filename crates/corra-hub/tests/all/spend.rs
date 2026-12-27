@@ -194,3 +194,49 @@ async fn sprites_and_e2b_are_priced_at_the_machine_they_made_not_the_projects_si
         assert!(after.usd > before.usd, "{after:?} vs {before:?}");
     }
 }
+
+#[tokio::test]
+async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = open(&path).await;
+    for (name, size, from) in [("big", "4x8", T0), ("small", "2x4", T0 + HOUR)] {
+        let id = machine(&db, name, "modal", "vm", size, MachineStatus::Creating).await;
+        db.set_machine_awake(id, Some(from)).await.unwrap();
+    }
+    let most = |size, hours| {
+        pricing::machine_cost("modal", Some("vm"), size, None, false, hours * HOUR).unwrap()
+    };
+    let before = report(&db, T0 + 2 * HOUR).await;
+    assert!(before.machines.iter().all(|m| m.at_most && !m.billed));
+
+    let bill = |hour: i64, usd: f64| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO machine_bills (provider, hour, usd) VALUES ('modal', ?1, ?2)",
+                rusqlite::params![T0 + hour * HOUR, usd],
+            )
+            .unwrap();
+    };
+    bill(0, most("4x8", 1) * 0.25);
+    bill(1, (most("4x8", 1) + most("2x4", 1)) * 0.25);
+    let cost = |r: &corra_proto::app::UsageReport, name: &str| {
+        let m = r.machines.iter().find(|m| m.name == name).unwrap();
+        assert!(m.billed && !m.at_most, "{m:?}");
+        m.usd
+    };
+    for hours in [2, 4] {
+        let got = report(&db, T0 + hours * HOUR).await;
+        for (name, want) in [
+            ("big", most("4x8", hours) * 0.25),
+            ("small", most("2x4", hours - 1) * 0.25),
+        ] {
+            let is = cost(&got, name);
+            assert!(
+                (is - want).abs() < 1e-9,
+                "{name} after {hours} h: {is}, not {want}"
+            );
+        }
+    }
+}

@@ -45,6 +45,7 @@ test('a machine that changed size is one row with its whole cost', () => {
     asleep_ms: 0,
     usd,
     at_most,
+    billed: false,
   })
   const [box, ...rest] = byMachine([span('4x8', 2, false), span('4x32', 3, true), span('4x8', 1, false)])
   assert.equal(rest.length, 0)

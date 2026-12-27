@@ -192,6 +192,7 @@ const MIGRATIONS: &[Migration] = &[
     threads_from_outside,
     one_setup_script,
     deleted_projects_keep_their_threads,
+    machine_bills,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2587,6 +2588,18 @@ fn deleted_projects_keep_their_threads(tx: &Transaction) -> Result<()> {
          DROP TABLE projects;
          ALTER TABLE new_projects RENAME TO projects;
          CREATE UNIQUE INDEX projects_by_name ON projects(name) WHERE deleted_at IS NULL;",
+    )?;
+    Ok(())
+}
+
+fn machine_bills(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE machine_bills (
+             provider TEXT NOT NULL,
+             hour INTEGER NOT NULL,
+             usd REAL NOT NULL,
+             PRIMARY KEY (provider, hour)
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }
