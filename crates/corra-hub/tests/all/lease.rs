@@ -5,13 +5,16 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use corra_hub::storage::{
-    AccessEnds, Cond, Lease, LeaseStore, Lost, Put, Timing, holding, keep, release, take,
+    AccessEnds, Cond, Held, Lease, LeaseStore, Lost, Put, Taken, Timing, catch_up, holding, keep,
+    release, take,
 };
 
 #[derive(Default)]
 struct Bucket {
     object: Mutex<Option<(Lease, String)>>,
     down: AtomicBool,
+    hangs: AtomicBool,
+    lost_answers: AtomicBool,
     puts: tokio::sync::watch::Sender<usize>,
     ends: AccessEnds,
 }
@@ -29,11 +32,19 @@ impl LeaseStore for Bucket {
         &self.ends
     }
 
-    async fn get(&self) -> Result<Option<(Lease, String)>> {
+    async fn get(&self) -> Result<Option<Held>> {
+        if self.hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.down.load(Ordering::SeqCst) {
             bail!("unreachable");
         }
-        Ok(self.object.lock().unwrap().clone())
+        let object = self.object.lock().unwrap().clone();
+        Ok(object.map(|(lease, tag)| Held {
+            age_ms: corra_proto::now_ms() - lease.at,
+            lease,
+            tag,
+        }))
     }
 
     async fn put(&self, lease: &Lease, cond: Cond) -> Result<Put> {
@@ -51,6 +62,9 @@ impl LeaseStore for Bucket {
         }
         *obj = Some((lease.clone(), content_tag(lease)));
         self.puts.send_modify(|n| *n += 1);
+        if self.lost_answers.swap(false, Ordering::SeqCst) {
+            bail!("the answer was lost");
+        }
         Ok(Put::Done)
     }
 }
@@ -134,6 +148,88 @@ async fn a_hub_that_cant_renew_stops_before_its_lease_goes_stale() {
     )
     .await;
     assert_eq!(stopped, Ok(Some(Lost::Unreachable)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_whose_bucket_hangs_stops_as_soon_as_one_that_cant_reach_it() {
+    let b = Arc::new(Bucket::default());
+    take(b.as_ref(), "one", FAST).await.unwrap();
+    let mut puts = b.puts.subscribe();
+    let kept = b.clone();
+    let keeping = tokio::spawn(async move {
+        let never = AtomicBool::new(false);
+        keep(kept.as_ref(), "one", FAST, &never).await
+    });
+    puts.wait_for(|n| *n >= 4).await.unwrap();
+    b.hangs.store(true, Ordering::SeqCst);
+    let stopped = tokio::time::timeout(FAST.give_up + FAST.poll, keeping).await;
+    assert_eq!(stopped.unwrap().unwrap(), Some(Lost::Unreachable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_starts_though_the_bucket_fails_for_a_moment() {
+    let b = Arc::new(Bucket::default());
+    b.lost_answers.store(true, Ordering::SeqCst);
+    let taken = tokio::time::timeout(FAST.give_up, take(b.as_ref(), "one", FAST)).await;
+    assert_eq!(taken.unwrap().unwrap().from, None);
+    assert_eq!(holder(&b).as_deref(), Some("one"));
+
+    let b = Arc::new(Bucket::default());
+    b.down.store(true, Ordering::SeqCst);
+    take(b.as_ref(), "one", FAST).await.unwrap_err();
+}
+
+fn a_database(path: &std::path::Path, says: &str) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch("CREATE TABLE said (what TEXT)").unwrap();
+    c.execute("INSERT INTO said VALUES (?1)", [says]).unwrap();
+}
+
+fn said(path: &std::path::Path) -> String {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.query_row("SELECT what FROM said", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_hub_that_comes_back_after_another_ran_takes_that_ones_data() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let litestream = bin.path().join("litestream");
+    std::fs::write(
+        &litestream,
+        "#!/bin/sh\nfor a; do [ \"$last\" = -o ] && out=$a; last=$a; done\n\
+         [ -n \"$out\" ] || out=$last\n[ -e \"$out\" ] || cp \"$(dirname \"$0\")/bucket.db\" \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&litestream, std::fs::Permissions::from_mode(0o755)).unwrap();
+    a_database(&bin.path().join("bucket.db"), "newer");
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_LITESTREAM", &litestream);
+
+    let db = dir.path().join("corra.db");
+    a_database(&db, "older");
+    let starting = corra_hub::starting::Starting::default();
+    let start = async |from: Option<&str>, holder| {
+        let taken = Taken {
+            access_ends: 0,
+            from: from.map(str::to_string),
+        };
+        let config = dir.path().join("config.yml");
+        catch_up(dir.path(), &config, &taken, holder, &starting)
+            .await
+            .unwrap();
+        said(&db)
+    };
+    assert_eq!(
+        start(Some("before the holder was kept"), "one").await,
+        "older"
+    );
+    assert_eq!(start(Some("one"), "two").await, "older");
+    std::fs::write(dir.path().join("corra.db-wal"), "left over").unwrap();
+    assert_eq!(start(Some("another"), "three").await, "newer");
+    assert!(!dir.path().join("corra.db-wal").exists());
 }
 
 #[tokio::test(start_paused = true)]
@@ -223,13 +319,13 @@ async fn a_hub_cant_release_a_lease_it_lost() {
 #[tokio::test]
 async fn the_lease_carries_how_often_access_ended_to_the_next_hub() {
     let st = Bucket::default();
-    assert_eq!(take(&st, "one", FAST).await.unwrap(), 0);
-    let (mut lease, tag) = st.get().await.unwrap().unwrap();
+    assert_eq!(take(&st, "one", FAST).await.unwrap().access_ends, 0);
+    let Held { mut lease, tag, .. } = st.get().await.unwrap().unwrap();
     lease.access_ends = 7;
     st.put(&lease, Cond::Match(tag)).await.unwrap();
     release(&st, "one").await.unwrap();
-    assert_eq!(take(&st, "two", FAST).await.unwrap(), 7);
-    let (held, _) = st.get().await.unwrap().unwrap();
+    assert_eq!(take(&st, "two", FAST).await.unwrap().access_ends, 7);
+    let held = st.get().await.unwrap().unwrap().lease;
     assert_eq!((held.holder.as_str(), held.access_ends), ("two", 7));
 }
 
@@ -253,6 +349,6 @@ async fn ended_access_reaches_the_lease_at_once_and_not_at_the_next_renewal() {
         .await
         .expect("the lease waited for its next renewal")
         .unwrap();
-    assert_eq!(st.get().await.unwrap().unwrap().0.access_ends, 9);
+    assert_eq!(st.get().await.unwrap().unwrap().lease.access_ends, 9);
     keeping.abort();
 }

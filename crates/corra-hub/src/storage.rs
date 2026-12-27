@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::now_ms;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use serde::{Deserialize, Serialize};
 
 pub const CHILD: &str = "CORRA_STORAGE_CHILD";
 const HOLDER: &str = "CORRA_STORAGE_HOLDER";
+const LAST_HOLDER: &str = "lease-holder";
 const SOCKET: &str = "/tmp/corra-litestream.sock";
 const WAL_TRUNCATE_PAGES: u32 = 4096;
 
@@ -80,9 +81,22 @@ pub enum Put {
     Conflict,
 }
 
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub lease: Lease,
+    pub tag: String,
+    pub age_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken {
+    pub access_ends: i64,
+    pub from: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait LeaseStore: Send + Sync {
-    async fn get(&self) -> Result<Option<(Lease, String)>>;
+    async fn get(&self) -> Result<Option<Held>>;
     async fn put(&self, lease: &Lease, cond: Cond) -> Result<Put>;
     fn ends(&self) -> &AccessEnds;
 }
@@ -133,47 +147,79 @@ pub fn access_ends_seen() -> Option<i64> {
     std::env::var(SEEN_ENDS).ok()?.parse().ok()
 }
 
-pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<i64> {
-    let mut said = false;
-    loop {
-        let last = st.get().await?;
-        let seen = last.as_ref().map_or(0, |(l, _)| l.access_ends);
-        let cond = match last {
-            None => Some(Cond::Absent),
-            Some((l, tag)) if l.released => Some(Cond::Match(tag)),
-            Some((l, tag)) if now_ms() - l.at > t.stale_ms => {
-                tracing::warn!(
-                    "the last hub stopped without handing over; carrying on from its last copy"
-                );
-                Some(Cond::Match(tag))
-            }
-            Some(_) => None,
-        };
-        if let Some(cond) = cond {
-            let lease = Lease {
-                holder: holder.to_string(),
-                at: now_ms(),
-                released: false,
-                access_ends: seen,
-            };
-            if st.put(&lease, cond).await? == Put::Done
-                && st.get().await?.is_some_and(|(l, _)| l.holder == holder)
-            {
-                return Ok(seen);
-            }
-            tokio::time::sleep(t.poll).await;
-            continue;
+enum Turn {
+    Ours(Taken),
+    Written,
+    Theirs,
+}
+
+async fn try_take(
+    st: &dyn LeaseStore,
+    holder: &str,
+    t: Timing,
+    asked: &mut Option<Taken>,
+) -> Result<Turn> {
+    let last = st.get().await?;
+    if last.as_ref().is_some_and(|h| h.lease.holder == holder)
+        && let Some(taken) = asked.take()
+    {
+        return Ok(Turn::Ours(taken));
+    }
+    let cond = match &last {
+        None => Cond::Absent,
+        Some(h) if h.lease.released => Cond::Match(h.tag.clone()),
+        Some(h) if h.age_ms > t.stale_ms => {
+            tracing::warn!(
+                "the last hub stopped without handing over; carrying on from its last copy"
+            );
+            Cond::Match(h.tag.clone())
         }
-        if !said {
-            tracing::info!("waiting for the running hub to hand over its data");
-            said = true;
+        Some(_) => return Ok(Turn::Theirs),
+    };
+    let taken = Taken {
+        access_ends: last.as_ref().map_or(0, |h| h.lease.access_ends),
+        from: last.map(|h| h.lease.holder).filter(|h| !h.is_empty()),
+    };
+    let lease = Lease {
+        holder: holder.to_string(),
+        at: now_ms(),
+        released: false,
+        access_ends: taken.access_ends,
+    };
+    *asked = Some(taken);
+    Ok(match st.put(&lease, cond).await? {
+        Put::Done => Turn::Written,
+        Put::Conflict => Turn::Theirs,
+    })
+}
+
+pub async fn take(st: &dyn LeaseStore, holder: &str, t: Timing) -> Result<Taken> {
+    let mut said = false;
+    let mut asked = None;
+    let mut last_ok = tokio::time::Instant::now();
+    loop {
+        match try_take(st, holder, t, &mut asked).await {
+            Ok(Turn::Ours(taken)) => return Ok(taken),
+            Ok(Turn::Written) => {
+                last_ok = tokio::time::Instant::now();
+                continue;
+            }
+            Ok(Turn::Theirs) => {
+                last_ok = tokio::time::Instant::now();
+                if !said {
+                    tracing::info!("waiting for the running hub to hand over its data");
+                    said = true;
+                }
+            }
+            Err(e) if last_ok.elapsed() >= t.give_up => return Err(e),
+            Err(e) => tracing::warn!("couldn't reach the storage lease, trying again: {e:#}"),
         }
         tokio::time::sleep(t.poll).await;
     }
 }
 
 async fn renew(st: &dyn LeaseStore, holder: &str) -> Result<std::result::Result<(), String>> {
-    let Some((l, tag)) = st.get().await? else {
+    let Some(Held { lease: l, tag, .. }) = st.get().await? else {
         return Ok(Err("nobody".into()));
     };
     if l.holder != holder {
@@ -202,12 +248,13 @@ pub async fn keep(
         if released.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        let attempt = tokio::time::timeout(t.give_up, renew(st, holder)).await;
+        let began = tokio::time::Instant::now();
+        let attempt = tokio::time::timeout_at(last_ok + t.give_up, renew(st, holder)).await;
         if released.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
         match attempt {
-            Ok(Ok(Ok(()))) => last_ok = tokio::time::Instant::now(),
+            Ok(Ok(Ok(()))) => last_ok = began,
             Ok(Ok(Err(other))) => return Some(Lost::TakenBy(other)),
             Ok(Err(e)) => tracing::warn!("couldn't renew the storage lease: {e:#}"),
             Err(_) => tracing::warn!("renewing the storage lease timed out"),
@@ -215,8 +262,9 @@ pub async fn keep(
         if last_ok.elapsed() >= t.give_up {
             return Some(Lost::Unreachable);
         }
+        let next = (tokio::time::Instant::now() + t.renew).min(last_ok + t.give_up);
         tokio::select! {
-            () = tokio::time::sleep(t.renew) => {}
+            () = tokio::time::sleep_until(next) => {}
             () = st.ends().grew.notified() => {}
         }
     }
@@ -240,7 +288,7 @@ pub async fn holding<T>(
 }
 
 pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
-    let Some((l, tag)) = st.get().await? else {
+    let Some(Held { lease: l, tag, .. }) = st.get().await? else {
         return Ok(());
     };
     if l.holder != holder {
@@ -285,6 +333,12 @@ fn iso_ms(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
+}
+
+fn written_ago_ms(answer: &reqwest::header::HeaderMap) -> Option<i64> {
+    let at = |name| httpdate::parse_http_date(answer.get(name)?.to_str().ok()?).ok();
+    let ago = at(reqwest::header::DATE)?.duration_since(at(reqwest::header::LAST_MODIFIED)?);
+    Some(ago.map_or(0, |d| d.as_millis() as i64))
 }
 
 impl Storage {
@@ -526,7 +580,7 @@ impl LeaseStore for Storage {
         &self.ends
     }
 
-    async fn get(&self) -> Result<Option<(Lease, String)>> {
+    async fn get(&self) -> Result<Option<Held>> {
         let url = self
             .bucket
             .get_object(Some(&self.creds), &self.lease_key())
@@ -544,8 +598,9 @@ impl LeaseStore for Storage {
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| anyhow!("the storage bucket gave the lease no ETag"))?
             .to_string();
+        let written_ago = written_ago_ms(r.headers());
         let bytes = r.bytes().await?;
-        let lease = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        let lease: Lease = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
             tracing::warn!("the storage lease file is unreadable ({e}); replacing it");
             Lease {
                 holder: String::new(),
@@ -554,7 +609,8 @@ impl LeaseStore for Storage {
                 access_ends: 0,
             }
         });
-        Ok(Some((lease, tag)))
+        let age_ms = written_ago.unwrap_or_else(|| now_ms() - lease.at);
+        Ok(Some(Held { lease, tag, age_ms }))
     }
 
     async fn put(&self, lease: &Lease, cond: Cond) -> Result<Put> {
@@ -599,7 +655,7 @@ pub async fn run_under_litestream(
 ) -> Result<()> {
     starting.phase("waiting for the storage lease");
     let holder = format!("hold_{}", corra_proto::new_id().simple());
-    let seen = take(st.as_ref(), &holder, TIMING).await?;
+    let taken = take(st.as_ref(), &holder, TIMING).await?;
     let db = data.join("corra.db");
     let config = std::env::temp_dir().join("corra-litestream.yml");
     std::fs::write(&config, st.litestream_config(&db))?;
@@ -608,7 +664,7 @@ pub async fn run_under_litestream(
         st.as_ref(),
         &holder,
         TIMING,
-        restore(&config, &db, starting),
+        catch_up(data, &config, &taken, &holder, starting),
     )
     .await
     {
@@ -626,9 +682,83 @@ pub async fn run_under_litestream(
         .arg(format!("{} serve", exe.display()))
         .env(CHILD, "1")
         .env(HOLDER, &holder)
-        .env(SEEN_ENDS, seen.to_string())
+        .env(SEEN_ENDS, taken.access_ends.to_string())
         .exec();
     Err(anyhow!("couldn't start litestream: {err}"))
+}
+
+pub async fn catch_up(
+    data: &Path,
+    config: &Path,
+    taken: &Taken,
+    holder: &str,
+    starting: &crate::starting::Starting,
+) -> Result<()> {
+    let db = data.join("corra.db");
+    if !behind(data, taken)? {
+        remember_holder(data, holder)?;
+        return restore(config, &db, starting).await;
+    }
+    tracing::warn!(
+        "another hub wrote to the bucket since this one stopped, so its newer data replaces this disk's"
+    );
+    replace_with_newer(config, &db, starting).await?;
+    remember_holder(data, holder)
+}
+
+fn behind(data: &Path, taken: &Taken) -> Result<bool> {
+    let mine = match std::fs::read_to_string(data.join(LAST_HOLDER)) {
+        Ok(mine) => mine,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).context("reading which hub this disk's data is from"),
+    };
+    Ok(data.join("corra.db").exists() && taken.from.as_deref().is_some_and(|h| h != mine.trim()))
+}
+
+fn remember_holder(data: &Path, holder: &str) -> Result<()> {
+    let saved = data.join(LAST_HOLDER);
+    let part = data.join(format!("{LAST_HOLDER}.part"));
+    std::fs::write(&part, holder)
+        .and_then(|()| std::fs::rename(&part, &saved))
+        .context("noting which hub this disk's data is from")
+}
+
+async fn replace_with_newer(
+    config: &Path,
+    db: &Path,
+    starting: &crate::starting::Starting,
+) -> Result<()> {
+    let newer = db.with_extension("db.newer");
+    remove_database(&newer)?;
+    litestream_restore(config, db, &["-o".as_ref(), newer.as_os_str()], starting).await?;
+    if !newer.exists() {
+        tracing::warn!("the bucket has no copy of the database, so this disk's is kept");
+        return Ok(());
+    }
+    refuse_newer_schema(&newer)?;
+    remove_database(db)?;
+    std::fs::rename(&newer, db).context("putting the newer database in place")?;
+    remove_database(&newer)
+}
+
+fn remove_database(db: &Path) -> Result<()> {
+    let name = db.file_name().unwrap_or_default().to_string_lossy();
+    for suffix in ["", "-wal", "-shm", ".tmp"] {
+        let file = db.with_file_name(format!("{name}{suffix}"));
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", file.display()));
+            }
+            _ => {}
+        }
+    }
+    let copied = db.with_file_name(format!(".{name}-litestream"));
+    match std::fs::remove_dir_all(&copied) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", copied.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn restored_bytes(db: &Path) -> u64 {
@@ -647,11 +777,29 @@ fn restored_bytes(db: &Path) -> u64 {
 
 async fn restore(config: &Path, db: &Path, starting: &crate::starting::Starting) -> Result<()> {
     tracing::info!("restoring the hub's data if needed");
+    litestream_restore(config, db, &["-if-db-not-exists".as_ref()], starting).await?;
+    refuse_newer_schema(db)
+}
+
+fn refuse_newer_schema(db: &Path) -> Result<()> {
+    match crate::schema::schema_of(db)? {
+        Some(v) if v > crate::schema::SCHEMA_VERSION => Err(crate::schema::NewerDatabase(v).into()),
+        _ => Ok(()),
+    }
+}
+
+async fn litestream_restore(
+    config: &Path,
+    db: &Path,
+    how: &[&std::ffi::OsStr],
+    starting: &crate::starting::Starting,
+) -> Result<()> {
     let running = tokio::process::Command::new(litestream_bin())
         .arg("restore")
         .arg("-config")
         .arg(config)
-        .args(["-if-db-not-exists", "-if-replica-exists"])
+        .arg("-if-replica-exists")
+        .args(how)
         .arg(db)
         .kill_on_drop(true)
         .output();
@@ -681,12 +829,15 @@ async fn restore(config: &Path, db: &Path, starting: &crate::starting::Starting)
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    if let Some(v) = crate::schema::schema_of(db)?
-        && v > crate::schema::SCHEMA_VERSION
-    {
-        return Err(crate::schema::NewerDatabase(v).into());
-    }
     Ok(())
+}
+
+fn stop_litestream() {
+    let litestream = std::os::unix::process::parent_id() as i32;
+    if litestream > 1 && unsafe { libc::kill(litestream, libc::SIGKILL) } != 0 {
+        let why = std::io::Error::last_os_error();
+        tracing::error!("couldn't stop litestream, so it may still write to the bucket: {why}");
+    }
 }
 
 pub fn hold(st: Arc<Storage>) -> String {
@@ -703,6 +854,7 @@ pub fn hold(st: Arc<Storage>) -> String {
                     TIMING.give_up.as_secs()
                 ),
             }
+            stop_litestream();
             std::process::exit(1);
         }
     });

@@ -255,7 +255,17 @@ fn respond(
     match *method {
         Method::PUT => put(b, &mut objects, key, headers, body),
         Method::GET => match objects.get(&key) {
-            Some(o) => o.bytes.clone().into_response(),
+            Some(o) => {
+                let at = std::time::UNIX_EPOCH + Duration::from_millis(o.modified_ms as u64);
+                (
+                    [
+                        ("etag", format!("\"{}\"", sha256_hex(&o.bytes))),
+                        ("last-modified", httpdate::fmt_http_date(at)),
+                    ],
+                    o.bytes.clone(),
+                )
+                    .into_response()
+            }
             None => StatusCode::NOT_FOUND.into_response(),
         },
         Method::HEAD => match objects.get(&key) {
@@ -762,4 +772,31 @@ async fn a_chunk_adopted_or_stored_again_while_the_sweeper_lists_it_stays_in_the
         assert_eq!(blob_rows(&old, &sha), 1);
         assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
     }
+}
+
+#[tokio::test]
+async fn a_lease_ages_by_the_buckets_clock_not_by_each_hubs_own() {
+    use corra_hub::storage::{Cond, Lease, LeaseStore, Put};
+    let bucket = FakeBucket::new(true);
+    let st = serve(bucket.clone()).await;
+    let slow_clock = Lease {
+        holder: "one".into(),
+        at: now_ms() - 600_000,
+        released: false,
+        access_ends: 0,
+    };
+    assert_eq!(st.put(&slow_clock, Cond::Absent).await.unwrap(), Put::Done);
+    let age = st.get().await.unwrap().unwrap().age_ms;
+    assert!((0..60_000).contains(&age), "{age}");
+
+    let key = "hub/lease.json";
+    bucket
+        .objects
+        .lock()
+        .unwrap()
+        .get_mut(key)
+        .unwrap()
+        .modified_ms -= 600_000;
+    let age = st.get().await.unwrap().unwrap().age_ms;
+    assert!(age >= 600_000, "{age}");
 }

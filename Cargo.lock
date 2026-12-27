@@ -616,6 +616,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hkdf",
+ "httpdate",
  "icu_normalizer",
  "jiff",
  "libc",

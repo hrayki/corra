@@ -762,8 +762,12 @@ answered 409 or 412, the hub checks the object that is there. The hub keeps its 
 a time, up to 256 in a transaction, while the uploads go on.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
-its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from the
-moment it takes it, through the restore and the migrations, and stops if it loses it or can't renew for 15.
+its ETag. A starting hub waits until the lease is released or 30 seconds old by the bucket's own clock, so hubs whose
+clocks disagree still wait for each other. The hub renews it every 5 seconds from the moment it takes it, through the
+restore and the migrations. If it loses it or hasn't renewed it for 15, it kills Litestream and stops, since a
+Litestream left running would copy over what the next hub wrote. Each hub notes the lease it held in `lease-holder` in
+the data folder. When the lease it takes was last held by another hub, the disk's database is behind the bucket's, and
+the bucket's replaces it before the hub opens it.
 
 A hub listens before it does anything slow. Until it is ready, `/healthz` answers 200 without the version header, naming
 the step it is on (waiting for the lease, restoring from the bucket, opening and migrating the database, and so on) in
