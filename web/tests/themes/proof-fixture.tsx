@@ -128,6 +128,8 @@ const started = ['Check the tide table', 'Draw the harbour map', 'Read the old l
   ...makeThread(`aa000000-0000-4000-8000-0000000000${10 + i}`, title),
   started_by: threadA,
   nested: true,
+  started_in: 'turn-1',
+  status: i ? 'idle' : 'running',
 }))
 const working: Thread = { ...makeThread('aa000000-0000-4000-8000-000000000005', 'A working thread'), status: 'running' }
 

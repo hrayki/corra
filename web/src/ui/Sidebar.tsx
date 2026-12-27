@@ -1011,7 +1011,14 @@ function Row(props: {
   const strong = () => shown() === 'waiting' || shown() === 'done'
   const place = () => (props.showPlace ? props.place : undefined)
   const when = () => (
-    <Show when={hints() && props.num} fallback={<span class="num block shrink-0 text-[12px] text-faint">{ago(props.t.updated_at)}</span>}>
+    <Show
+      when={hints() && props.num}
+      fallback={
+        <span class="num block shrink-0 text-[12px]" classList={{ 'text-faint': !props.active, 'text-sidebar-mute': props.active }}>
+          {ago(props.t.updated_at)}
+        </span>
+      }
+    >
       <kbd
         class="num flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-sidebar-border bg-raised px-1 font-mono text-[11px] text-sidebar-text shadow-[0_1px_0_var(--line)]"
         title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}

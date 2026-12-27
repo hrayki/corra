@@ -265,26 +265,30 @@ test("a scene that never stops leaves the app running, and one that breaks doesn
 })
 
 test('Corra and the test themes keep text readable on the pixels behind it', async () => {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   const looks = ['corra light', 'corra dark', 'harbor light', 'harbor dark', 'proof dark']
-  try {
-    const found = await Promise.all(
-      looks.map(async (look) => {
-        const [theme, mode] = look.split(' ')
+  const found = await Promise.all(
+    looks.map(async (look) => {
+      const [theme, mode] = look.split(' ')
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+      try {
         const page = await context.newPage()
         await page.goto(`${base}tests/themes/proof.html?theme=${theme}&mode=${mode}`)
         await page.locator('.shiki').first().waitFor()
         await page.evaluate(() => document.fonts.ready.then(() => {}))
         await answerable(page)
+        assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.themeName, document.documentElement.dataset.theme]), [
+          theme,
+          mode,
+        ])
         const seen = await textOnScreen(page)
         assert.ok(seen.length >= 5, `${look}: only ${seen.length} texts found`)
         return (await unreadable(page, seen)).map((p) => `${look}: ${p}`)
-      }),
-    )
-    assert.deepEqual(found.flat(), [])
-  } finally {
-    await context.close()
-  }
+      } finally {
+        await context.close()
+      }
+    }),
+  )
+  assert.deepEqual(found.flat(), [])
 })
 
 test('a request stays solid under a theme made of glass', async () => {
