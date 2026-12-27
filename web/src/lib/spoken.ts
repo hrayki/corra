@@ -12,7 +12,7 @@ export function joined(a: string, b: string): string {
 }
 
 export const continued = (before: string, said: string) =>
-  /[\p{L}\p{N},;:(]\s*$/u.test(before) && /^\p{Lu}\p{Ll}+(?=[\s,.?!]|$)/u.test(said) ? said[0].toLowerCase() + said.slice(1) : said
+  /[\p{L}\p{N},;:(][^\S\n]*$/u.test(before) && /^\p{Lu}\p{Ll}+(?=[\s,.?!]|$)/u.test(said) ? said[0].toLowerCase() + said.slice(1) : said
 
 export type Piece = { from: number; pcm: Int16Array; last: boolean }
 

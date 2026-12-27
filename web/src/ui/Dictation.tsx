@@ -9,7 +9,8 @@ export const DICTATE = 'mod+shift+d'
 
 export const DictationStrip = lazy(() => import('./DictationStrip'))
 
-function prepare() {
+export function prepareDictation() {
+  if (!canDictate()) return
   readyToDictate()
   void DictationStrip.preload()
 }
@@ -24,8 +25,8 @@ export function MicButton(props: { onClick: () => void }) {
         aria-label="Dictate"
         title={`Dictate (${keyLabel(DICTATE)})`}
         class="flex size-8 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink disabled:pointer-events-none disabled:opacity-40 max-md:size-9"
-        onPointerEnter={prepare}
-        onFocus={prepare}
+        onPointerEnter={prepareDictation}
+        onFocus={prepareDictation}
         onClick={() => props.onClick()}
       >
         <Microphone size={17} />
@@ -48,11 +49,17 @@ export function useDictation(of: { key: () => string; page: () => Page; place: (
       if (before !== undefined && before !== now && dictating(before)) void finishDictation()
     }),
   )
-  onCleanup(() => talk() && void finishDictation())
+  let here = true
+  onCleanup(() => {
+    here = false
+    if (talk()) void finishDictation()
+  })
   const toggle = () => {
     if (talk()) void finish()
-    else if (canDictate()) void startDictation(of.page(), of.place())
-    else return false
+    else if (canDictate()) {
+      const page = of.page()
+      startDictation(page, of.place(), () => here && of.key() === page.key)
+    } else return false
     return true
   }
   return { talk, finish, toggle }

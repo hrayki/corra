@@ -4,6 +4,7 @@ import { Sidebar } from './ui/Sidebar'
 import { ThreadCard } from './ui/cards'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
+import { prepareDictation } from './ui/Dictation'
 import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
@@ -47,6 +48,7 @@ const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: 
 
 async function loadSoon() {
   for (const screen of SOON) await screen.preload()
+  prepareDictation()
 }
 
 export default function App() {

@@ -243,6 +243,7 @@ export function useInput(key?: () => string) {
       key: name,
       before: whole.slice(0, at),
       after: at === undefined ? '' : whole.slice(at),
+      read: () => draft.text[0](),
       write: (t, on) => {
         draft.text[1](t)
         draft.dictated[1]((was) => (was || on) && !!t.trim())
@@ -573,6 +574,7 @@ export function InputBox(props: {
               void submit(false)
               return
             }
+            if (talk()) return
             const list = continueList(ta.value, ta.selectionStart, ta.selectionEnd)
             if (!list) return
             e.preventDefault()

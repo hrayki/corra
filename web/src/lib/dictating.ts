@@ -5,11 +5,11 @@ const recorder = () => import('./dictation')
 
 export const readyToDictate = () => void recorder().catch((e) => console.warn("couldn't load dictation", e))
 
-export function startDictation(page: Page, place: Place) {
+export function startDictation(page: Page, place: Place, wanted: () => boolean) {
   const context = typeof AudioContext === 'undefined' ? undefined : new AudioContext()
   context?.resume().catch((e) => console.warn("couldn't wake the sound", e))
   recorder().then(
-    (r) => r.start(page, place, context),
+    (r) => (wanted() ? r.start(page, place, context) : void context?.close()),
     () => page.fail("Dictation didn't load. Check the connection and try again."),
   )
 }

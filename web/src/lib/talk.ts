@@ -9,6 +9,7 @@ export type Page = {
   key: string
   before: string
   after: string
+  read: () => string
   write: (text: string, dictated: boolean) => void
   fail: (why: string) => void
 }
@@ -28,6 +29,7 @@ export type Talk = {
   mic?: Mic
   screen?: WakeLockSentinel
   text: string
+  wrote: string
   caret: number
   level: number
   landed: number

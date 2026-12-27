@@ -335,8 +335,8 @@ const pieces = (page: Page) =>
 
 const push = (page: Page, d: object) => page.evaluate((d) => (window as unknown as Dictating).dictated(d), d)
 
-async function dictate(page: Page) {
-  await page.goto(`${base}tests/composer/index.html`)
+async function dictate(page: Page, load = true) {
+  if (load) await page.goto(`${base}tests/composer/index.html`)
   await page.waitForFunction(() => 'connect' in window)
   await page.evaluate(() => (window as unknown as Dictating).connect())
   await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 5000 })
@@ -389,6 +389,59 @@ test('leaving a thread while dictating keeps its last words in its own box', asy
     assert.equal(await page.locator('[data-composer]').inputValue(), 'Water the plants.')
     assert.equal(await page.locator('[data-ui=dictation]').count(), 0)
   } finally {
+    await context.close()
+  }
+})
+
+test('a message that comes back while you dictate the next one is kept, with what you say after it', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.waitForFunction(() => 'connect' in window)
+    await page.evaluate(() => {
+      const w = window as unknown as { replies: Record<string, unknown>; refuse: () => void }
+      w.replies.send = () => new Promise((_, reject) => (w.refuse = () => reject(new Error('no room'))))
+    })
+    const draft = page.locator('[data-composer]')
+    await draft.fill('The first message')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => 'refuse' in window)
+    const said = await dictate(page, false)
+    await push(page, { ...said, rest: 'Then the' })
+    await page.evaluate(() => (window as unknown as { refuse: () => void }).refuse())
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-composer]')!.value.includes('first'))
+    await push(page, { ...said, settled: 'Then the second.', settled_to: 1, done: true })
+    assert.equal(await draft.inputValue(), 'The first message\n\nThen the second.')
+  } finally {
+    await context.close()
+  }
+})
+
+test('leaving a thread before dictation has loaded never opens the microphone', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  let load = () => {}
+  const loads = new Promise<void>((done) => (load = done))
+  try {
+    await page.route('**/src/lib/dictation.ts*', async (route) => {
+      await loads
+      await route.continue()
+    })
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.waitForFunction(() => 'connect' in window)
+    await page.evaluate(() => (window as unknown as Dictating).connect())
+    await page.getByRole('button', { name: 'Dictate' }).click()
+    await page.getByRole('button', { name: 'Open b' }).click()
+    load()
+    await page.evaluate(async () => {
+      await import('/src/lib/dictation.ts' as string)
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    })
+    const ops = await page.evaluate(() => (window as unknown as Dictating).calls.map((c) => c.op))
+    assert.ok(!ops.includes('prepare_dictation'), ops.join(', '))
+  } finally {
+    load()
     await context.close()
   }
 })

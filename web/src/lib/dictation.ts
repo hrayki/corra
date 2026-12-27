@@ -32,6 +32,7 @@ function begin(page: Page, place: Place, context: AudioContext): Talk {
     ended,
     end,
     text: '',
+    wrote: page.before + page.after,
     caret: page.before.length,
     level: 0,
     landed: -Infinity,
@@ -56,15 +57,35 @@ function fail(t: Talk, why: string) {
   t.page.fail(why)
 }
 
+function put(t: Talk, whole: string, dictated: boolean) {
+  t.wrote = whole
+  t.page.write(whole, dictated)
+}
+
+function keepWhatCameBack(t: Talk) {
+  const now = t.page.read()
+  if (now === t.wrote) return
+  const wrote = t.wrote.trimEnd()
+  const at = wrote ? now.indexOf(wrote) : -1
+  if (at < 0) {
+    t.page.before = `${now}\n\n`
+    t.page.after = ''
+  } else {
+    t.page.before = now.slice(0, at) + t.page.before
+    t.page.after += now.slice(at + wrote.length)
+  }
+}
+
 function write(t: Talk) {
-  const { before, after } = t.page
   const said = t.spoken.text()
   if (said === t.text) return
+  keepWhatCameBack(t)
+  const { before, after } = t.page
   if (said.length > t.text.length) t.landed = performance.now()
   const upto = joined(before, continued(before, said))
   t.text = said
   t.caret = upto.length
-  t.page.write(said ? joined(upto, after) : before + after, !!said)
+  put(t, said ? joined(upto, after) : before + after, !!said)
 }
 
 function pump(t: Talk) {
@@ -195,8 +216,9 @@ export function cancel() {
   close(t, false)
   if (t.phase() === 'listening' || t.phase() === 'finishing')
     call({ op: 'cancel_dictation', dictation: t.id }).catch((e) => console.warn("couldn't tell the hub to stop listening", e))
-  const { before, after } = t.page
   if (!t.text) return
+  keepWhatCameBack(t)
+  const { before, after } = t.page
   const said = joined(joined(before, continued(before, t.text)), after)
   t.page.write(before + after, false)
   const gone = {
