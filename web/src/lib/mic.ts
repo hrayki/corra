@@ -1,5 +1,7 @@
 import worklet from './mic.worklet.js?url'
 
+const TO_START = 8_000
+
 export type Heard = (pcm: Int16Array, loud: number) => void
 export type Mic = { stop: () => void }
 
@@ -29,6 +31,16 @@ function why(e: unknown): string {
 
 const letGo = (stream: MediaStream) => stream.getTracks().forEach((t) => t.stop())
 
+function started(context: AudioContext): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error('this device has no working sound output, which the browser needs')), TO_START)
+    context
+      .resume()
+      .then(resolve, reject)
+      .finally(() => clearTimeout(late))
+  })
+}
+
 async function listenTo(): Promise<MediaStream> {
   try {
     return await navigator.mediaDevices.getUserMedia({
@@ -45,7 +57,7 @@ export async function openMic(context: AudioContext, heard: Heard, lost: () => v
   const stream = await listenTo()
   try {
     await context.audioWorklet.addModule(worklet)
-    await context.resume()
+    await started(context)
     const from = context.createMediaStreamSource(stream)
     const node = new AudioWorkletNode(context, 'corra-mic', { numberOfOutputs: 0 })
     node.port.onmessage = (e: MessageEvent<{ pcm: Int16Array; loud: number }>) => heard(e.data.pcm, e.data.loud)
