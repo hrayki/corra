@@ -902,7 +902,6 @@ impl UsageWindow {
         const DAY: u64 = 24 * 60;
         match minutes {
             None | Some(0) => fallback.into(),
-            Some(m) if m <= 6 * 60 => "5-hour".into(),
             Some(m) if m < 20 * 60 => format!("{}-hour", m.div_ceil(60)),
             Some(m) => match (m + DAY / 2) / DAY {
                 0 | 1 => "Daily".into(),
