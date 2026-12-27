@@ -23,42 +23,74 @@ fn billed_until(c: &Connection, provider: &str) -> rusqlite::Result<Option<i64>>
     .map(|hour| hour.map(|h| h + HOUR_MS))
 }
 
-fn missing_from(c: &Connection, provider: &str) -> rusqlite::Result<Option<i64>> {
-    let read = billed_until(c, provider)?;
-    let from = read.map_or(i64::MIN, |to| to - MAY_STILL_CHANGE_MS);
+fn next_window(
+    c: &Connection,
+    provider: &str,
+    after: i64,
+    now: i64,
+) -> rusqlite::Result<Option<(i64, i64)>> {
     let first: Option<i64> = c.query_row(
         "SELECT MIN(MAX(start_at, ?2)) FROM machine_usage
-          WHERE provider = ?1 AND state = 'awake' AND (end_at IS NULL OR end_at > ?2)",
-        params![provider, from],
+          WHERE provider = ?1 AND state = 'awake'
+            AND (end_at IS NULL OR (end_at > ?2 AND end_at > start_at))",
+        params![provider, after],
         |r| r.get(0),
     )?;
-    Ok(first.map(hour_of))
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    let from = hour_of(first);
+    let cap = hour_of(now).min(from.saturating_add(AT_ONCE_MS));
+    if from >= cap {
+        return Ok(None);
+    }
+    let last: Option<i64> = c.query_row(
+        "SELECT MAX(COALESCE(end_at, ?4)) FROM machine_usage
+          WHERE provider = ?1 AND state = 'awake' AND start_at < ?3
+            AND (end_at IS NULL OR (end_at > ?2 AND end_at > start_at))",
+        params![provider, after, cap, now],
+        |r| r.get(0),
+    )?;
+    let Some(last) = last else {
+        return Ok(None);
+    };
+    let until = cap.min(hour_of(last.saturating_sub(1)) + HOUR_MS);
+    Ok((from < until).then_some((from, until)))
 }
 
 fn keep(c: &Connection, provider: &str, hours: &[(i64, f64)]) -> rusqlite::Result<()> {
     let mut put = c.prepare(
         "INSERT INTO machine_bills (provider, hour, usd) VALUES (?1, ?2, ?3)
-         ON CONFLICT(provider, hour) DO UPDATE SET usd = excluded.usd",
+         ON CONFLICT(provider, hour) DO UPDATE SET usd = excluded.usd WHERE usd != excluded.usd",
     )?;
+    let mut changed = 0;
     for (at, usd) in hours {
-        put.execute(params![provider, at * 1000, usd])?;
+        changed += put.execute(params![provider, at * 1000, usd])?;
     }
-    c.execute("UPDATE usage_revision SET revision = revision + 1", [])
-        .map(drop)
+    if changed > 0 {
+        c.execute("UPDATE usage_revision SET revision = revision + 1", [])?;
+    }
+    Ok(())
 }
 
 pub async fn read_new(hub: &HubRef, now: i64) -> Result<()> {
     for provider in hub.providers().that_tell_their_bill() {
         let name = provider.name();
-        let Some(mut from) = hub.db().read(move |c| missing_from(c, name)).await? else {
-            continue;
-        };
-        let to = hour_of(now);
-        while from < to {
-            let until = to.min(from + AT_ONCE_MS);
+        let mut after = hub
+            .db()
+            .read(move |c| {
+                billed_until(c, name)
+                    .map(|read| read.map_or(i64::MIN, |to| to - MAY_STILL_CHANGE_MS))
+            })
+            .await?;
+        while let Some((from, until)) = hub
+            .db()
+            .read(move |c| next_window(c, name, after, now))
+            .await?
+        {
             let hours = provider.bill(hub, from / 1000, until / 1000).await?;
             hub.db().write(move |c| keep(c, name, &hours)).await?;
-            from = until;
+            after = until;
         }
     }
     Ok(())

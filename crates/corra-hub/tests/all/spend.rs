@@ -240,3 +240,105 @@ async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_u
         }
     }
 }
+
+#[tokio::test]
+async fn reading_bills_skips_long_idle_gaps_and_unchanged_bills_keep_usage_cache() {
+    use std::sync::{Arc, Mutex};
+    struct Biller {
+        asked: Mutex<Vec<(i64, i64)>>,
+        hours: Vec<(i64, f64)>,
+    }
+    #[async_trait::async_trait]
+    impl corra_hub::providers::Provider for Biller {
+        fn name(&self) -> &'static str {
+            "modal"
+        }
+        fn describe(&self) -> corra_hub::providers::Description {
+            corra_hub::providers::Description {
+                label: "Modal",
+                about: "",
+                keys_url: None,
+                credentials: &[],
+                kinds: vec![],
+                listed: true,
+            }
+        }
+        fn tells_its_bill(&self) -> bool {
+            true
+        }
+        fn creates_machines(&self) -> bool {
+            true
+        }
+        async fn bill(
+            &self,
+            _hub: &corra_hub::hub::Hub,
+            from: i64,
+            to: i64,
+        ) -> anyhow::Result<Vec<(i64, f64)>> {
+            self.asked.lock().unwrap().push((from, to));
+            Ok(self
+                .hours
+                .iter()
+                .copied()
+                .filter(|(at, _)| *at >= from && *at < to)
+                .collect())
+        }
+    }
+    let day = 24 * HOUR;
+    let first = T0;
+    let second = T0 + 30 * day;
+    let biller = Arc::new(Biller {
+        asked: Mutex::default(),
+        hours: vec![(first / 1000, 0.25), (second / 1000, 0.5)],
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub;
+    hub.providers().add(biller.clone());
+    let id = machine(hub.db(), "box", "modal", "vm", "4x8", MachineStatus::Asleep).await;
+    let path = dir.path().join("corra.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO machine_usage (machine, provider, kind, size, state, start_at, end_at)
+             VALUES (?1, 'modal', 'vm', '4x8', 'awake', ?2, ?3),
+                    (?1, 'modal', 'vm', '4x8', 'awake', ?4, ?5)",
+            rusqlite::params![id.to_string(), first, first + HOUR, second, second + HOUR],
+        )
+        .unwrap();
+
+    corra_hub::bills::read_new(&hub, second + 2 * HOUR)
+        .await
+        .unwrap();
+    assert_eq!(
+        *biller.asked.lock().unwrap(),
+        [
+            (first / 1000, (first + HOUR) / 1000),
+            (second / 1000, (second + HOUR) / 1000),
+        ]
+    );
+    biller.asked.lock().unwrap().clear();
+
+    let rev = || -> i64 {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT revision FROM usage_revision", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = rev();
+    corra_hub::bills::read_new(&hub, second + 60 * day)
+        .await
+        .unwrap();
+    assert_eq!(
+        *biller.asked.lock().unwrap(),
+        [(second / 1000, (second + HOUR) / 1000)]
+    );
+    assert_eq!(rev(), before);
+}
