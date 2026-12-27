@@ -582,7 +582,7 @@ pub async fn await_runner(
 macro_rules! fetch_runner {
     ($bin:literal) => {
         concat!(
-            "h=$(sha256sum \"", $bin, "\" 2>/dev/null | cut -c1-64); rm -f \"", $bin, ".new\"; ",
+            "h=; if [ -x \"", $bin, "\" ]; then h=$(sha256sum \"", $bin, "\" 2>/dev/null | cut -c1-64); fi; rm -f \"", $bin, ".new\"; ",
             "curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner?have=$h\" -o \"", $bin, ".new\"; ",
             "if [ -s \"", $bin, ".new\" ]; then chmod +x \"", $bin, ".new\"; mv -f \"", $bin, ".new\" \"", $bin, "\"; fi; "
         )

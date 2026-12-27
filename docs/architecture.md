@@ -202,7 +202,7 @@ providers that it doesn't know.
 
 A disk that was just restored is slow until each part of it has been read once: on Modal a plain read gets about 65 MB/s
 then, and several GB/s after. So a wake reads as little as it can and asks for the rest early. The start script sends
-the hash of the runner it has (`/dist/runner?have=`), and the hub answers with one only when it differs. The runner
+the hash of its executable runner, if any (`/dist/runner?have=`), and the hub answers with one only when it differs. The runner
 keeps the version of each agent Corra installed in `~/.corra/agent-versions.json`, with the program's size and times,
 and runs `--version` again only when those change; a program someone else installed may be a shim that stays the same
 while what it starts changes, so it's asked every time. When a thread starts on a cloud machine, `warm.rs` has Linux
