@@ -6,6 +6,7 @@ import { chatgpt, refreshUsage } from '../lib/hub'
 import { limitedNow, usageProviders } from '../lib/usage'
 import { MAIN, seatsOf } from '../lib/accounts'
 import { closes } from '../lib/nav'
+import { now } from '../lib/now'
 import { lazyPart } from '../lib/version'
 import type { Limits } from './UsageLimits'
 
@@ -18,7 +19,6 @@ export function UsageMeter() {
     }
   })
   const [open, setOpen] = createSignal(false)
-  const [now, setNow] = createSignal(Date.now())
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
@@ -43,7 +43,6 @@ export function UsageMeter() {
 
   const toggle = () => {
     if (open()) return close()
-    setNow(Date.now())
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)

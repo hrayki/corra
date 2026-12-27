@@ -55,10 +55,12 @@ export function bytes(n: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
 }
 
-export function clock(ms: number): string {
-  return ms - Date.now() > 20 * 3600_000
-    ? new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
-    : new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+export function clock(ms: number, now = Date.now()): string {
+  const time = { hour: 'numeric', minute: '2-digit' } as const
+  const ahead = ms - now
+  if (dayKey(ms) === dayKey(now) || (ahead > 0 && ahead <= 20 * 3600_000)) return timeOfDay(ms)
+  if (ahead > 0 && ahead < 6 * 86_400_000) return new Date(ms).toLocaleString([], { weekday: 'short', ...time })
+  return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', ...time })
 }
 
 export function timeOfDay(ms: number): string {

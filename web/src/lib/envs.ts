@@ -22,6 +22,8 @@ export function envSecrets(): EnvSecret[] | undefined {
   return saved.value()
 }
 
+export const envFailed = () => (saved.value() ? undefined : saved.error())
+
 export const receiveEnv = (env: EnvSecret[]) => saved.set(env)
 
 export const savedEnv = (key: string) => envSecrets()?.find((e) => e.key === key)

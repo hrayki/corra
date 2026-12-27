@@ -1,5 +1,5 @@
 import { For, Show, createSignal, type JSX } from 'solid-js'
-import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
+import { deleteEnv, envFailed, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import { AddRow, Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Card, Fold, Problem, Section } from '../kit'
@@ -69,6 +69,9 @@ export function EnvVars() {
   return (
     <Section title="Env vars" hint="Attach them on a project's page.">
       <Card>
+        <Show when={!envSecrets()}>
+          <p class="px-4 py-3 text-[13px] text-mute">{envFailed() ? errorText(envFailed()) : 'Loading…'}</p>
+        </Show>
         <For each={list()}>{(e) => <EnvRow e={e} />}</For>
         <Show when={adding()} fallback={<AddRow label="Add a variable" onClick={() => setAdding(true)} />}>
           <div class="bg-panel">

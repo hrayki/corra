@@ -95,7 +95,7 @@ export function PhonePanel() {
   let watching = false
   let generation = 0
 
-  const send = (input: PhoneInput) => void call({ op: 'phone_input', input }).catch((e) => console.warn("couldn't send phone input", e))
+  const send = (input: PhoneInput) => void call({ op: 'phone_input', input }).catch((e) => setError(errorText(e)))
 
   const clearTimers = () => {
     clearInterval(poll)
@@ -313,7 +313,7 @@ export function PhonePanel() {
     if (live()) return send({ kind: 'touch', action: 'up', ...p })
     const moved = Math.hypot(p.x - from.x, p.y - from.y) > 12
     const action: PhoneOp = moved ? { do: 'swipe', x1: from.x, y1: from.y, x2: p.x, y2: p.y } : { do: 'tap', x: p.x, y: p.y }
-    void call({ op: 'phone', action }).catch((e) => console.warn("couldn't tap the phone", e))
+    void call({ op: 'phone', action }).catch((e) => setError(errorText(e)))
   }
   const onWheel = (e: WheelEvent) => {
     if (heldByThread()) return
@@ -324,7 +324,7 @@ export function PhonePanel() {
   }
   const type = (text: string) => {
     if (live()) return send({ kind: 'text', text })
-    void call({ op: 'phone', action: { do: 'text', text } }).catch((e) => console.warn("couldn't type on the phone", e))
+    void call({ op: 'phone', action: { do: 'text', text } }).catch((e) => setError(errorText(e)))
   }
   const onKey = (e: KeyboardEvent) => {
     const shortcut = (e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState('AltGraph')
@@ -344,7 +344,7 @@ export function PhonePanel() {
   const press = (key: string) => {
     if (heldByThread()) return
     if (live()) return send({ kind: 'key', key })
-    void call({ op: 'phone', action: { do: 'key', key } }).catch((e) => console.warn("couldn't press a phone key", e))
+    void call({ op: 'phone', action: { do: 'key', key } }).catch((e) => setError(errorText(e)))
   }
 
   const takeOver = () =>
@@ -466,6 +466,11 @@ export function PhonePanel() {
       <Match when={true}>
         <div class="flex h-full flex-col">
           {holderBar()}
+          <Show when={shown() && error()}>
+            <p role="alert" class="shrink-0 border-b border-line px-3 py-2 text-[12.5px] text-bad">
+              {error()}
+            </p>
+          </Show>
           <div
             ref={box}
             role="application"
