@@ -179,9 +179,9 @@ function Codex() {
   )
   const about = () => {
     const a = auth()
-    if (a?.state === 'signed_in') return `${a.email}. Every machine uses this sign-in.`
+    if (a?.state === 'signed_in') return `${a.email}. Used before a key.`
     if (a?.state === 'ended') return `The sign-in as ${a.email} ended. Continue with ChatGPT to use your plan again.`
-    return 'One sign-in for every machine, used before a key.'
+    return 'One sign-in on the hub, used before a key.'
   }
   return (
     <>
@@ -220,7 +220,7 @@ function Codex() {
                 danger
                 kind="plain"
                 class="min-w-[4.5rem] max-md:h-10"
-                detail="Every machine loses this ChatGPT sign-in. Threads can use a Codex access token or an OpenAI API key instead."
+                detail="Agents lose this ChatGPT sign-in. Threads can use a Codex access token or an OpenAI API key instead."
                 onConfirm={() => act('chatgpt_sign_out')}
               />
             </Match>

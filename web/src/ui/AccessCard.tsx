@@ -16,7 +16,7 @@ import { Btn } from './controls'
 
 const ICONS = { env: KeyRound, repo: GitBranch, computer: Laptop }
 
-const REPO_READS = 'Fetch it, and work with its issues, pull requests and workflow runs.'
+const REPO_READS = 'Fetch, and work with issues, pull requests and workflow runs.'
 
 function lets(things: AccessThing[]): JSX.Element {
   const [first] = things
@@ -32,8 +32,8 @@ function lets(things: AccessThing[]): JSX.Element {
       </>
     )
   return first.push
-    ? `${REPO_READS} Push branches, which can run workflows with the repo's secrets. The default branch, tags and merges still ask you.`
-    : `${REPO_READS} Corra's GitHub account can't push to it.`
+    ? `${REPO_READS} Push branches, which can run workflows with repo secrets. The default branch, tags and merges still ask you.`
+    : `${REPO_READS} Corra's GitHub account can't push.`
 }
 
 const BECAUSE: Record<AccessEnd, string> = {

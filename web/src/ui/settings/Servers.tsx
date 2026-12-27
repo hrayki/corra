@@ -6,7 +6,7 @@ import { hubConnected, state } from '../../lib/state'
 import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { errorText, useAction } from '../../lib/action'
-import { providerOf } from '../../lib/catalog'
+import { cpuLabel, providerOf } from '../../lib/catalog'
 import { href } from '../../lib/route'
 import { machineLook } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
@@ -90,7 +90,7 @@ function OneServer(props: { server: Server }) {
   }
   const size = () => {
     const f = props.server.facts
-    return f && `${f.cpus} CPUs, ${gb(f.memory_mb + 512)} GB of memory, ${gb(f.disk_mb)} GB of disk`
+    return f && `${cpuLabel(f.cpus)}, ${gb(f.memory_mb + 512)} GB of memory, ${gb(f.disk_mb)} GB of disk`
   }
   const about = () => {
     const r = props.server.rented
@@ -105,7 +105,7 @@ function OneServer(props: { server: Server }) {
     const files = names.length ? `Deletes the machines of ${listed(names)} with their files.` : 'It has no machines.'
     if (props.server.rented) return `${files} The server itself is deleted at ${props.server.rented.label}, which ends its bill.`
     if (props.server.connected) return `${files} Corra is removed from the server; the rest of it stays as it is.`
-    return `${files} It isn't connected, so Corra stays installed there until you run corra-runner server leave on it.`
+    return `${files} It isn't connected, so Corra stays installed there until you run /usr/local/libexec/corra/corra-runner server leave on it.`
   }
   const saveName = async () => {
     const next = name().trim()

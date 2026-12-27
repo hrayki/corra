@@ -92,7 +92,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
           <Match when={mode() === 'pair'}>
             <h1 class="text-[20px] font-semibold tracking-tight">Pair this device</h1>
             <p class="mt-1.5 text-[13.5px] text-mute">
-              On a device that's signed in, open Settings and press Add a device. Scan its QR code, or type the code here.
+              On a device that's signed in, open Settings › Hub and press Add a device. Scan its QR code, or type the code here.
             </p>
             <input
               data-ui="input"

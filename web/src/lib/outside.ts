@@ -30,9 +30,11 @@ const tell = (e: unknown) => pushToast(errorText(e))
 
 export const bringThreads = (m: Machine) => void call({ op: 'bring_threads', machine: m.id }).catch(tell)
 
-export const leaveThreads = (m: Machine) =>
+export const leaveThreads = (m: Machine) => {
+  const n = m.outside?.count ?? 0
   void call({ op: 'leave_threads', machine: m.id })
-    .then(() => pushToast(`They stay on ${m.name}. Bring them in any time from Settings › Threads.`, 'info'))
+    .then(() => pushToast(`${pick(n, 'It stays', 'They stay')} on ${m.name}. ${bringWords(n)} any time from Settings › Threads.`, 'info'))
     .catch(tell)
+}
 
 export const lookForThreads = (m: Machine) => void call({ op: 'look_for_threads', machine: m.id }).catch(tell)

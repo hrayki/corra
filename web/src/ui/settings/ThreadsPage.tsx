@@ -129,7 +129,7 @@ function Behaviour(props: { settings: HubSettings }) {
               unit: 'tokens',
               start: props.settings.compact_over.toLocaleString('en-US'),
               read: (raw) => tokenCount(raw, LEAST_IDLE),
-              wrong: 'A number of tokens, like 200000.',
+              wrong: 'At least 1,000 tokens, like 200000.',
             }}
             save={setIdle}
             onError={setError}

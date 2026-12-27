@@ -7,7 +7,7 @@ import Server from '~glyph/hard-drives'
 import { renderSVG } from 'uqr'
 import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
-import { hubAround, hubConnected, localConnected, thisComputer } from '../../lib/state'
+import { hubAround, hubConfigured, hubConnected, localConnected, thisComputer } from '../../lib/state'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { openHubSetup } from '../../lib/connect'
 import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
@@ -27,7 +27,7 @@ export function HubPage() {
   const hubUp = hubAround
   return (
     <Page title="Hub">
-      <Show when={!hubConnected()}>
+      <Show when={hubConfigured() && !hubConnected()}>
         <p class="text-[13px] text-mute">The hub isn't answering. Corra keeps trying to reach it.</p>
       </Show>
       <Show when={hubUp() || desktop()}>
