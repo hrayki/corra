@@ -235,13 +235,13 @@ async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_u
         );
     }
 
-    let mixed = report(&db, T0 + 4 * HOUR).await;
+    let later = report(&db, T0 + 4 * HOUR).await;
     for (name, want) in [
-        ("big", most("4x8", 2) * 0.25 + most("4x8", 2)),
-        ("small", most("2x4", 1) * 0.25 + most("2x4", 2)),
+        ("big", most("4x8", 4) * 0.25),
+        ("small", most("2x4", 3) * 0.25),
     ] {
-        let m = mixed.machines.iter().find(|m| m.name == name).unwrap();
-        assert!(m.billed && m.at_most, "{m:?}");
+        let m = later.machines.iter().find(|m| m.name == name).unwrap();
+        assert!(m.billed && !m.at_most, "{m:?}");
         assert!(
             (m.usd - want).abs() < 1e-9,
             "{name} after 4 h: {}, not {want}",
@@ -251,7 +251,7 @@ async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_u
 }
 
 #[tokio::test]
-async fn zero_dollar_billed_hours_count_as_billed_and_unbilled_hours_stay_at_list_price() {
+async fn a_free_machine_shows_no_cost_and_neither_do_its_newest_hours() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
     let db = open(&path).await;
@@ -267,9 +267,6 @@ async fn zero_dollar_billed_hours_count_as_billed_and_unbilled_hours_stay_at_lis
     .await;
     db.set_machine_awake(first, Some(T0)).await.unwrap();
     db.set_machine_awake(second, Some(T0 + HOUR)).await.unwrap();
-    let most = |size, hours| {
-        pricing::machine_cost("modal", Some("vm"), size, None, false, hours * HOUR).unwrap()
-    };
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute(
         "UPDATE machine_usage SET end_at = ?2 WHERE machine = ?1",
@@ -284,25 +281,14 @@ async fn zero_dollar_billed_hours_count_as_billed_and_unbilled_hours_stay_at_lis
         .unwrap();
     }
 
-    let billed = report(&db, T0 + 2 * HOUR).await;
-    for name in ["early", "ongoing"] {
-        let m = billed.machines.iter().find(|m| m.name == name).unwrap();
-        assert!(m.billed && !m.at_most, "{m:?}");
-        assert_eq!(m.usd, 0.0, "{m:?}");
+    for hours in [2, 4] {
+        let got = report(&db, T0 + hours * HOUR).await;
+        assert_eq!(got.machines.len(), 2);
+        for m in &got.machines {
+            assert!(m.billed && !m.at_most, "{m:?}");
+            assert_eq!(m.usd, 0.0, "{m:?}");
+        }
     }
-
-    let mixed = report(&db, T0 + 4 * HOUR).await;
-    let early = mixed.machines.iter().find(|m| m.name == "early").unwrap();
-    assert!(early.billed && !early.at_most, "{early:?}");
-    assert_eq!(early.usd, 0.0);
-    let ongoing = mixed.machines.iter().find(|m| m.name == "ongoing").unwrap();
-    assert!(ongoing.billed && ongoing.at_most, "{ongoing:?}");
-    assert!(
-        (ongoing.usd - most("2x4", 2)).abs() < 1e-9,
-        "ongoing: {}, not {}",
-        ongoing.usd,
-        most("2x4", 2)
-    );
 }
 
 #[tokio::test]

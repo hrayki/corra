@@ -1095,8 +1095,8 @@ bills it and the hub knows its disk. A provider that bills use rather than size 
 priced at the machine's full size and shown as "up to", unless it tells what it billed (`Provider::tells_its_bill`,
 Modal so far). Then `bills.rs` reads the bill by the hour into `machine_bills`, once an hour, with the last two days
 again since they can still change. The bill is for all of Corra's machines there together, so each billed hour
-(including $0 hours) is shared among the machines awake in that hour by their full price; hours the provider hasn't
-billed yet stay estimated at list price and keep "up to". Paired computers cost nothing and don't show, and
+(including $0 hours) is shared among the machines awake in that hour by their full price; hours it hasn't billed
+yet are priced at the share of the last billed week. Paired computers cost nothing and don't show, and
 a machine with no project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in
 `exa_calls` with its thread, project and list price.
 

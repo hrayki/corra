@@ -96,45 +96,79 @@ pub async fn read_new(hub: &HubRef, now: i64) -> Result<()> {
     Ok(())
 }
 
-pub struct ProviderBills {
-    shares: Vec<(i64, f64)>,
+struct Hour {
+    at: i64,
+    usd: f64,
+    most: f64,
 }
 
-pub struct Split {
+pub struct ProviderBills {
+    hours: Vec<Hour>,
+    usual: Option<f64>,
+}
+
+pub struct Priced {
     pub usd: f64,
-    pub billed: bool,
-    pub unbilled: bool,
+    pub at_most: bool,
 }
 
 impl ProviderBills {
-    pub fn price(&self, start_at: i64, end_at: i64, full_cost: f64) -> Split {
-        let total_ms = end_at - start_at;
-        let mut billed_ms = 0i64;
-        let mut billed_weight = 0.0f64;
-        let mut i = self
-            .shares
-            .partition_point(|&(h, _)| h + HOUR_MS <= start_at);
-        while i < self.shares.len() && self.shares[i].0 < end_at {
-            let (hour, share) = self.shares[i];
-            let ms = end_at.min(hour + HOUR_MS) - start_at.max(hour);
-            if ms > 0 {
-                billed_ms += ms;
-                billed_weight += ms as f64 * share;
-            }
-            i += 1;
+    pub fn price(&self, start_at: i64, end_at: i64, full_cost: f64) -> Priced {
+        let first = self.hours.partition_point(|h| h.at + HOUR_MS <= start_at);
+        let (mut unbilled, mut weight) = (end_at - start_at, 0.0);
+        for hour in self.hours[first..].iter().take_while(|h| h.at < end_at) {
+            let ms = end_at.min(hour.at + HOUR_MS) - start_at.max(hour.at);
+            unbilled -= ms;
+            weight += ms as f64 * share(hour.usd, hour.most).unwrap_or(1.0);
         }
-        let unbilled_ms = total_ms - billed_ms;
-        let usd = if total_ms > 0 {
-            full_cost * ((billed_weight + unbilled_ms as f64) / total_ms as f64)
-        } else {
-            0.0
-        };
-        Split {
-            usd,
-            billed: billed_ms > 0,
-            unbilled: unbilled_ms > 0,
+        weight += unbilled as f64 * self.usual.unwrap_or(1.0);
+        Priced {
+            usd: full_cost * weight / (end_at - start_at).max(1) as f64,
+            at_most: unbilled > 0 && self.usual.is_none(),
         }
     }
+}
+
+fn share(usd: f64, most: f64) -> Option<f64> {
+    if usd <= 0.0 {
+        Some(0.0)
+    } else {
+        (most > 0.0).then(|| (usd / most).min(1.0))
+    }
+}
+
+fn billed_hours(c: &Connection, provider: &str, from: i64, to: i64) -> rusqlite::Result<Vec<Hour>> {
+    let mut hours: Vec<Hour> = c
+        .prepare(
+            "SELECT hour, usd FROM machine_bills
+              WHERE provider = ?1 AND hour >= ?2 AND hour < ?3 ORDER BY hour",
+        )?
+        .query_map(params![provider, from, to], |r| {
+            Ok(Hour {
+                at: r.get(0)?,
+                usd: r.get(1)?,
+                most: 0.0,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let (Some(first), Some(last)) = (hours.first(), hours.last()) else {
+        return Ok(hours);
+    };
+    let (first, end) = (first.at, last.at + HOUR_MS);
+    for s in spans(c, Some(first), end, None, Some(provider))? {
+        if s.state == "asleep" {
+            continue;
+        }
+        let size = pricing::shape(provider, &s.size, s.info.as_ref());
+        let from = hours.partition_point(|h| h.at + HOUR_MS <= s.start_at);
+        for hour in hours[from..].iter_mut().take_while(|h| h.at < s.end_at) {
+            let ms = s.end_at.min(hour.at + HOUR_MS) - s.start_at.max(hour.at);
+            hour.most +=
+                pricing::machine_cost(provider, s.kind.as_deref(), &size, s.disk_gb, false, ms)
+                    .unwrap_or(0.0);
+        }
+    }
+    Ok(hours)
 }
 
 pub fn load(
@@ -143,53 +177,14 @@ pub fn load(
     since: Option<i64>,
     until: i64,
 ) -> rusqlite::Result<Option<ProviderBills>> {
-    let from = since.map_or(i64::MIN, hour_of);
-    let billed: Vec<(i64, f64)> = c
-        .prepare(
-            "SELECT hour, usd FROM machine_bills
-              WHERE provider = ?1 AND hour >= ?2 AND hour < ?3
-              ORDER BY hour",
-        )?
-        .query_map(params![provider, from, until], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let Some((first_h, _)) = billed.first().copied() else {
+    let Some(read) = billed_until(c, provider)? else {
         return Ok(None);
     };
-    let last_h = billed.last().unwrap().0 + HOUR_MS;
-    let mut hour_most = vec![0.0f64; billed.len()];
-    for s in spans(c, Some(first_h), last_h, None, Some(provider))? {
-        if s.state == "asleep" {
-            continue;
-        }
-        let size = pricing::shape(provider, &s.size, s.info.as_ref());
-        let mut i = billed.partition_point(|&(h, _)| h + HOUR_MS <= s.start_at);
-        while i < billed.len() && billed[i].0 < s.end_at {
-            let hour = billed[i].0;
-            let ms = s.end_at.min(hour + HOUR_MS) - s.start_at.max(hour);
-            if ms > 0
-                && let Some(cost) =
-                    pricing::machine_cost(provider, s.kind.as_deref(), &size, s.disk_gb, false, ms)
-            {
-                hour_most[i] += cost;
-            }
-            i += 1;
-        }
-    }
-    let shares = billed
-        .into_iter()
-        .zip(hour_most)
-        .map(|((hour, usd), most)| {
-            let share = if usd <= 0.0 {
-                0.0
-            } else if most > 0.0 {
-                (usd / most).min(1.0)
-            } else {
-                1.0
-            };
-            (hour, share)
-        })
-        .collect();
-    Ok(Some(ProviderBills { shares }))
+    let week = billed_hours(c, provider, read - AT_ONCE_MS, read)?;
+    let sum = |of: fn(&Hour) -> f64| week.iter().map(of).sum::<f64>();
+    let from = since.map_or(i64::MIN, hour_of);
+    Ok(Some(ProviderBills {
+        hours: billed_hours(c, provider, from, until)?,
+        usual: share(sum(|h| h.usd), sum(|h| h.most)),
+    }))
 }

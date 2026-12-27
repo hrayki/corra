@@ -524,12 +524,9 @@ fn machine_spend(
         let (usd, billed, at_most) = if asleep {
             (cost, false, false)
         } else if let Some(b) = bills.get(&row.provider).and_then(Option::as_ref) {
-            let split = b.price(row.start_at, row.end_at, cost);
-            (
-                split.usd,
-                split.billed,
-                split.unbilled && pricing::bills_use(&row.provider),
-            )
+            let priced = b.price(row.start_at, row.end_at, cost);
+            let at_most = priced.at_most && pricing::bills_use(&row.provider);
+            (priced.usd, true, at_most)
         } else {
             (cost, false, pricing::bills_use(&row.provider))
         };
