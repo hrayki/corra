@@ -27,10 +27,19 @@ test('nested threads go under a listed parent and stay top level when it is not 
   const { children, nested } = nestUnder([lead, under('w4', 'lead1'), under('w3', 'lead1'), plain, under('w5', 'gone')])
   assert.deepEqual(
     children.get('lead1')?.map((t) => t.id),
-    ['w3', 'w4'],
+    ['w4', 'w3'],
   )
   assert.deepEqual([...nested].sort(), ['w3', 'w4'])
   assert.equal(children.has('gone'), false)
+})
+
+test('sub-threads list the open ones first, then the settled, newest on top in both', () => {
+  const settled = (id: string, updated_at: number) => ({ ...under(id, 'lead1'), settled_at: 90, updated_at })
+  const { children } = nestUnder([thread('lead1'), settled('w2', 70), under('w5', 'lead1'), settled('w4', 50), under('w6', 'lead1')])
+  assert.deepEqual(
+    children.get('lead1')?.map((t) => t.id),
+    ['w6', 'w5', 'w2', 'w4'],
+  )
 })
 
 test('a folded group of threads shows that one of them waits for you', () => {

@@ -63,23 +63,23 @@ test('a nested list with 100 threads renders only around the viewport and collap
   withSidebar(async (page) => {
     assert.ok((await rows(page).count()) < 30)
     await page.locator('nav button[aria-label="Show 100 threads under this one"]').click()
-    await page.locator('nav a[href="#/t/c001"]').waitFor()
+    await page.locator('nav a[href="#/t/c100"]').waitFor()
     assert.ok((await rows(page).count()) < 40)
-    assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
+    assert.equal(await page.locator('nav a[href="#/t/c001"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
       nav.scrollTop = 3700
       nav.dispatchEvent(new Event('scroll'))
     })
-    await page.locator('nav a[href="#/t/c100"]').waitFor()
-    const bottom = await boxIn(page, 'nav a[href="#/t/c100"]')
+    await page.locator('nav a[href="#/t/c001"]').waitFor()
+    const bottom = await boxIn(page, 'nav a[href="#/t/c001"]')
     assert.ok(bottom.top >= 0 && bottom.bottom <= bottom.height)
-    assert.equal(await page.locator('nav a[href="#/t/c001"]').count(), 0)
+    assert.equal(await page.locator('nav a[href="#/t/c100"]').count(), 0)
     await page.locator('nav').evaluate((nav) => {
       nav.scrollTop = 0
       nav.dispatchEvent(new Event('scroll'))
     })
     await page.locator('nav button[aria-label="Hide 100 threads under this one"]').click()
-    await page.locator('nav a[href="#/t/c001"]').waitFor({ state: 'detached' })
+    await page.locator('nav a[href="#/t/c100"]').waitFor({ state: 'detached' })
     assert.ok((await rows(page).count()) < 30)
   }))
 

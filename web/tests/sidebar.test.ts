@@ -103,7 +103,7 @@ test('sub-threads stay under their parent whichever of them is settled', async (
     assert.equal(await nestedUnder(page, '#/t/settled-child'), true)
 
     await fire(page, 'settle-thread', 'open-child')
-    assert.deepEqual((await listed()).slice(-3), ['#/t/open-parent', '#/t/open-child', '#/t/settled-child'])
+    assert.deepEqual((await listed()).slice(-3), ['#/t/open-parent', '#/t/settled-child', '#/t/open-child'])
     assert.equal(await settled.count(), 0)
 
     await fire(page, 'settle-thread', 'open-parent')

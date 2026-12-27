@@ -1,7 +1,11 @@
 import type { Thread } from '../proto/Thread.ts'
 import { mostUrgent, working, type Shown } from './status.ts'
 
-const byAge = (a: Thread, b: Thread) => a.created_at - b.created_at || a.id.localeCompare(b.id)
+const newestFirst = (a: Thread, b: Thread) =>
+  Number(!!a.settled_at) - Number(!!b.settled_at) ||
+  (a.settled_at ? b.updated_at - a.updated_at : 0) ||
+  b.created_at - a.created_at ||
+  b.id.localeCompare(a.id)
 
 export function nestUnder(list: Thread[]) {
   const byId = new Map(list.map((t) => [t.id, t]))
@@ -17,7 +21,7 @@ export function nestUnder(list: Thread[]) {
     else children.set(parent, [t])
     nested.add(t.id)
   }
-  for (const kids of children.values()) kids.sort((a, b) => Number(!!a.settled_at) - Number(!!b.settled_at) || byAge(a, b))
+  for (const kids of children.values()) kids.sort(newestFirst)
   return { children, nested }
 }
 
@@ -31,7 +35,7 @@ export function families(list: Thread[]) {
 }
 
 export function startedBy(threads: Thread[], parent: string) {
-  return threads.filter((t) => t.started_by === parent && t.id !== parent && !t.hidden_at).sort(byAge)
+  return threads.filter((t) => t.started_by === parent && t.id !== parent && !t.hidden_at).sort(newestFirst)
 }
 
 export function nestedMark(shown: Shown[]): Shown {
