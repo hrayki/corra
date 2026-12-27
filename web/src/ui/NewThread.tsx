@@ -61,6 +61,28 @@ const [chosen, setAgentRaw] = createSignal<AgentKind>()
 const [picked, setPicked] = createSignal<AgentSettings>({})
 const [fresh, setFresh] = createSignal(false)
 
+export function NoProjects() {
+  return (
+    <div class="m-auto px-4 py-8 text-center">
+      <h2 class="text-[20px] font-semibold tracking-tight text-balance">No projects yet</h2>
+      <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">
+        Make a project from a GitHub repo or pair a computer in Settings to start a thread.
+      </p>
+      <div class="mt-5 flex justify-center gap-5">
+        <a class="relative tap text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'new-project' })}>
+          New project
+        </a>
+        <a
+          class="relative tap text-[13px] underline decoration-line underline-offset-4"
+          href={href({ kind: 'settings', page: 'machines', pair: true })}
+        >
+          Pair a computer
+        </a>
+      </div>
+    </div>
+  )
+}
+
 export function NewThread(props: { project?: string }) {
   const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const [wantedName, setWantedName] = createSignal<string | undefined>(props.project ?? prefs.lastProject.get())
@@ -384,23 +406,7 @@ export function NewThread(props: { project?: string }) {
         when={hasAnyTarget()}
         fallback={
           <Show when={ready()}>
-            <div class="m-auto px-4 py-8 text-center">
-              <h2 class="text-[20px] font-semibold tracking-tight text-balance">No projects yet</h2>
-              <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">
-                Make a project from a GitHub repo or pair a computer in Settings to start a thread.
-              </p>
-              <div class="mt-5 flex justify-center gap-5">
-                <a class="text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'new-project' })}>
-                  New project
-                </a>
-                <a
-                  class="text-[13px] underline decoration-line underline-offset-4"
-                  href={href({ kind: 'settings', page: 'machines', pair: true })}
-                >
-                  Pair a computer
-                </a>
-              </div>
-            </div>
+            <NoProjects />
           </Show>
         }
       >

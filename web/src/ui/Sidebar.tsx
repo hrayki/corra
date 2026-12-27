@@ -19,6 +19,7 @@ import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentMark, Doing } from './agentmark'
+import { NoProjects } from './NewThread'
 import { OutsideCard } from './OutsideCard'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
@@ -235,6 +236,7 @@ export function Sidebar() {
   const shortcutIds = createMemo(() => new Set(order()))
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
+  const noProjects = () => Object.keys(state.projects).length === 0
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
 
   const narrow = () => windowWidth() < 768
@@ -707,15 +709,29 @@ export function Sidebar() {
           </div>
         </Show>
         <Show when={empty()}>
-          <div class="pt-1 pb-4">
-            <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
-              {q().trim()
-                ? settled().length
-                  ? 'Only settled threads match.'
-                  : 'No matching threads.'
-                : 'No active threads yet. Start one and it shows up here.'}
-            </p>
-          </div>
+          <Show
+            when={!q().trim() && noProjects()}
+            fallback={
+              <div class="pt-1 pb-4">
+                <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
+                  {q().trim()
+                    ? settled().length
+                      ? 'Only settled threads match.'
+                      : 'No matching threads.'
+                    : 'No active threads yet. Start one and it shows up here.'}
+                </p>
+              </div>
+            }
+          >
+            <div class="flex min-h-full md:hidden">
+              <NoProjects />
+            </div>
+            <div class="pt-1 pb-4 max-md:hidden">
+              <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
+                No active threads yet. Start one and it shows up here.
+              </p>
+            </div>
+          </Show>
         </Show>
         <Show when={q().trim()}>
           <button
