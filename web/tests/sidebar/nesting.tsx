@@ -1,7 +1,9 @@
 import '../../src/index.css'
+import { produce } from 'solid-js/store'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { setState } from '../../src/lib/state'
+import { blankHarness } from '../../src/lib/harness'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
 
@@ -53,6 +55,16 @@ const threads = [
 
 setState({
   hubLoaded: true,
+  harnesses: [{ ...blankHarness('claude'), name: 'Claude Code', supports_usage: true }],
+  usage: {
+    claude: {
+      agent: 'claude',
+      updated_at: Date.now(),
+      windows: [{ key: 'week', label: 'Week', used_pct: 40, blocked: false }],
+      refreshable: false,
+      complete: true,
+    },
+  },
   projects: { [project.id]: project },
   threads: Object.fromEntries(threads.map((t) => [t.id, t])),
 })
@@ -60,5 +72,7 @@ setState({
 render(() => <Sidebar />, document.getElementById('root')!)
 
 window.addEventListener('change-thread', (e) => {
-  if (e instanceof CustomEvent) setState('threads', e.detail.id, e.detail.change)
+  if (!(e instanceof CustomEvent)) return
+  const { id, change } = e.detail
+  setState(produce((s) => void (s.threads[id] = { ...s.threads[id]!, ...change })))
 })

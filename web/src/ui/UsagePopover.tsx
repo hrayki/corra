@@ -30,6 +30,7 @@ export function UsageMeter() {
     )
       .filter((s) => s.account !== MAIN || known.has(s.agent))
       .map((s) => ({
+        id: `${s.agent}:${s.account}`,
         agent: s.agent,
         name: s.label,
         badge: s.name,

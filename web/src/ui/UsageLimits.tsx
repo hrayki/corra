@@ -18,7 +18,7 @@ import type { UsageWindow } from '../proto/UsageWindow'
 import { ago } from '../lib/format'
 import { SeatIcon } from './icons'
 
-export type Limits = { agent: AgentKind; name: string; badge: string; usage?: AgentUsage }
+export type Limits = { id: string; agent: AgentKind; name: string; badge: string; usage?: AgentUsage }
 
 const STALE_MS = 15 * 60_000
 const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
@@ -50,7 +50,11 @@ export function UsageLimits(props: { rows: Limits[]; now: number }) {
         {(head) => <span class="text-right">{head}</span>}
       </Columns>
       <div class="divide-y divide-line">
-        <For each={props.rows}>{(p) => <Agent {...p} columns={columns()} now={props.now} />}</For>
+        <For each={props.rows.map((r) => r.id)}>
+          {(id) => (
+            <Show when={props.rows.find((r) => r.id === id)}>{(row) => <Agent {...row()} columns={columns()} now={props.now} />}</Show>
+          )}
+        </For>
       </div>
     </Show>
   )

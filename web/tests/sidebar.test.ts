@@ -117,6 +117,20 @@ test('a thread says how many of its sub-threads work, and shows only one that ne
   })
 })
 
+test("an account's limits stay open while threads change", async () => {
+  await nesting(
+    async (page) => {
+      await page.getByRole('button', { name: 'Usage limits' }).click()
+      const limits = page.getByRole('button', { name: /^Claude Code/ })
+      await limits.click()
+      await change(page, 'reads', { status: 'waiting', updated_at: 999 })
+      await page.getByRole('button', { name: /^1 of 3 threads working/ }).waitFor()
+      assert.equal(await limits.getAttribute('aria-expanded'), 'true')
+    },
+    { width: 400, height: 700 },
+  )
+})
+
 test('the line unfolds the group by keyboard, and nothing moves while its threads finish', async () => {
   await nesting(async (page) => {
     await page.locator('nav a[href="#/t/lead"]').focus()
