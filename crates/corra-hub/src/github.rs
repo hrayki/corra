@@ -1,10 +1,51 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
+use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
+
+const ANSWERS_BYTES: usize = 4 << 20;
+
+struct Answer {
+    url: String,
+    etag: String,
+    text: std::sync::Arc<str>,
+}
+
+#[derive(Default)]
+pub struct Answers(std::sync::Mutex<std::collections::VecDeque<Answer>>);
+
+impl Answers {
+    fn known(&self, url: &str) -> Option<(String, std::sync::Arc<str>)> {
+        let mut all = self.0.lock().unwrap();
+        let at = all.iter().position(|a| a.url == url)?;
+        let answer = all.remove(at)?;
+        let found = (answer.etag.clone(), answer.text.clone());
+        all.push_back(answer);
+        Some(found)
+    }
+
+    fn keep(&self, url: String, etag: String, text: &str) {
+        let mut all = self.0.lock().unwrap();
+        all.retain(|a| a.url != url);
+        all.push_back(Answer {
+            url,
+            etag,
+            text: text.into(),
+        });
+        let mut bytes: usize = all.iter().map(|a| a.text.len()).sum();
+        while bytes > ANSWERS_BYTES {
+            bytes -= all.pop_front().map_or(bytes, |a| a.text.len());
+        }
+    }
+
+    pub(crate) fn forget(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
 
 pub struct Api<'a> {
     hub: &'a Hub,
@@ -32,9 +73,10 @@ impl<'a> Api<'a> {
         method: reqwest::Method,
         path: &str,
         body: Option<&Value>,
+        etag: Option<&str>,
     ) -> Result<reqwest::Response> {
         let build = |token: &str| {
-            let rb = self
+            let mut rb = self
                 .hub
                 .http()
                 .request(method.clone(), self.url(path))
@@ -42,6 +84,9 @@ impl<'a> Api<'a> {
                 .header("user-agent", "corra")
                 .header("accept", "application/vnd.github+json")
                 .header("x-github-api-version", "2022-11-28");
+            if let Some(etag) = etag {
+                rb = rb.header(IF_NONE_MATCH, etag);
+            }
             match body {
                 Some(b) => rb.json(b),
                 None => rb,
@@ -63,9 +108,24 @@ impl<'a> Api<'a> {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value> {
-        let r = self.request(method, path, body).await?;
+        let answers = self.hub.github_answers();
+        let reads = method == reqwest::Method::GET;
+        let known = reads.then(|| answers.known(&self.url(path))).flatten();
+        let etag = known.as_ref().map(|(etag, _)| etag.as_str());
+        let r = self.request(method, path, body, etag).await?;
         let status = r.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED
+            && let Some((_, text)) = &known
+        {
+            return Ok(serde_json::from_str(text)?);
+        }
+        let etag = r.headers().get(ETAG).and_then(|v| v.to_str().ok());
+        let etag = etag.filter(|_| reads && status.is_success());
+        let etag = etag.map(String::from);
         let text = r.text().await?;
+        if let Some(etag) = etag {
+            answers.keep(self.url(path), etag, &text);
+        }
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
         if !status.is_success() {
             let msg = v["message"]
@@ -82,7 +142,7 @@ impl<'a> Api<'a> {
     }
 
     pub async fn text(&self, path: &str) -> Result<String> {
-        let r = self.request(reqwest::Method::GET, path, None).await?;
+        let r = self.request(reqwest::Method::GET, path, None, None).await?;
         if !r.status().is_success() {
             bail!("GitHub answered {}", r.status());
         }
@@ -749,6 +809,7 @@ pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
         .request(
             reqwest::Method::GET,
             &format!("/repos/{owner}/{repo}"),
+            None,
             None,
         )
         .await?;

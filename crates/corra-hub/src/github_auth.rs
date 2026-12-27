@@ -418,6 +418,7 @@ pub async fn sign_out(hub: &Hub) -> Result<()> {
         *signed_in += 1;
         hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
+    hub.github_answers().forget();
     hub.github_recheck().await;
     cancel(hub).await;
     Ok(())

@@ -179,6 +179,7 @@ pub struct Hub {
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
+    github_answers: crate::github::Answers,
     base_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     project_stages: Mutex<HashMap<ProjectId, String>>,
     project_icons: tokio::sync::Mutex<()>,
@@ -304,6 +305,7 @@ impl Hub {
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
+            github_answers: crate::github::Answers::default(),
             base_locks: Mutex::default(),
             project_stages: Mutex::new(HashMap::new()),
             project_icons: tokio::sync::Mutex::new(()),
@@ -629,6 +631,10 @@ impl Hub {
 
     pub(crate) fn provider_http(&self) -> &reqwest::Client {
         &self.provider_http
+    }
+
+    pub(crate) fn github_answers(&self) -> &crate::github::Answers {
+        &self.github_answers
     }
 
     pub(crate) fn dictation(&self) -> Arc<crate::dictation::Dictation> {

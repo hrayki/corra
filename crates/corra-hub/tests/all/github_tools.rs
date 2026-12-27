@@ -1,10 +1,15 @@
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::body::Body;
+use axum::extract::{Path, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use corra_hub::hub::HubRef;
 use corra_proto::*;
 use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 async fn pull() -> Json<Value> {
@@ -35,6 +40,28 @@ async fn issue(Path(n): Path<u64>) -> Json<Value> {
 }
 
 type Ci = Arc<Mutex<(Vec<(&'static str, Option<&'static str>)>, bool)>>;
+type Counted = Arc<Mutex<Vec<String>>>;
+
+async fn count_what_github_counts(
+    State(counted): State<Counted>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let known = request.headers().get(header::IF_NONE_MATCH).cloned();
+    let answer = next.run(request).await;
+    let (mut parts, body) = answer.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let mut hasher = DefaultHasher::new();
+    body.hash(&mut hasher);
+    let etag = format!("W/\"{:x}\"", hasher.finish());
+    if known.is_some_and(|k| k == etag.as_str()) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    counted.lock().unwrap().push(path);
+    parts.headers.insert(header::ETAG, etag.parse().unwrap());
+    Response::from_parts(parts, Body::from(body))
+}
 
 async fn check_runs(State(ci): State<Ci>) -> Json<Value> {
     let runs: Vec<Value> = ci
@@ -103,12 +130,13 @@ async fn review_comments() -> Json<Value> {
 }
 
 async fn setup() -> (tempfile::TempDir, HubRef, Thread) {
-    let (dir, hub, t, _) = setup_with_ci().await;
+    let (dir, hub, t, ..) = setup_with_ci().await;
     (dir, hub, t)
 }
 
-async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci) {
+async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci, Counted) {
     let ci = Ci::default();
+    let counted = Counted::default();
     let app = Router::new()
         .route("/repos/o/r/pulls/7", get(pull))
         .route("/repos/o/r/pulls/7/reviews", get(reviews))
@@ -118,7 +146,11 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci) {
         .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
         .route("/repos/o/r/commits/{sha}", get(commit))
         .route("/repos/o/r/actions/runs", get(workflow_runs))
-        .with_state(ci.clone());
+        .with_state(ci.clone())
+        .layer(from_fn_with_state(
+            counted.clone(),
+            count_what_github_counts,
+        ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -167,7 +199,7 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci) {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    (dir, hub, t, ci)
+    (dir, hub, t, ci, counted)
 }
 
 async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::Result<Value> {
@@ -220,7 +252,7 @@ async fn woken(hub: &HubRef, t: &Thread, now: i64) -> Option<String> {
 
 #[tokio::test]
 async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
-    let (_dir, hub, t, ci) = setup_with_ci().await;
+    let (_dir, hub, t, ci, counted) = setup_with_ci().await;
     let ask = || {
         call(
             &hub,
@@ -237,12 +269,18 @@ async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
     ask().await.unwrap();
     assert_eq!(waits().await, 1, "asking twice waits twice");
     assert_eq!(woken(&hub, &t, minute(1)).await, None);
+    let asked = counted.lock().unwrap().len();
+    for n in 2..5 {
+        assert_eq!(woken(&hub, &t, minute(n)).await, None);
+    }
+    let again = counted.lock().unwrap().split_off(asked);
+    assert!(again.is_empty(), "unchanged answers counted: {again:?}");
 
     *ci.lock().unwrap() = (
         vec![("lint", Some("success")), ("web", Some("failure"))],
         true,
     );
-    let said = woken(&hub, &t, minute(2)).await.unwrap();
+    let said = woken(&hub, &t, minute(5)).await.unwrap();
     assert!(said.contains("web") && said.contains("42"), "{said}");
     assert!(!said.contains("lint"), "{said}");
     assert_eq!(waits().await, 0);
@@ -254,7 +292,7 @@ async fn a_thread_that_waits_for_ci_is_woken_once_the_last_job_ends() {
 
 #[tokio::test]
 async fn a_wait_for_ci_that_never_starts_or_ends_still_wakes_the_thread() {
-    let (_dir, hub, t, ci) = setup_with_ci().await;
+    let (_dir, hub, t, ci, _) = setup_with_ci().await;
     let ask = || {
         call(
             &hub,

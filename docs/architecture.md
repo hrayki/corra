@@ -698,6 +698,10 @@ new pair in one write. When GitHub refuses a refresh or the refresh token runs o
 does the same while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect
 doesn't sign the hub back in.
 
+The hub keeps GitHub's latest answers in memory, up to 4 MB, and sends each one's `ETag` when it asks the same thing
+again. GitHub answers 304 when nothing changed, which doesn't count toward its hourly limit, so waiting for CI costs a
+request only when something moved. Signing out forgets them.
+
 The hub works out which machines hold its GitHub sign-in again on every change that can alter it: a thread created,
 started on a machine, settled, reopened, put in the trash or deleted, a turn starting or ending, a project deleted, the
 manager switch, a machine retired, and the sign-in itself. A connected runner gets the result at once, before any work
