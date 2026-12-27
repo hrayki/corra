@@ -18,14 +18,19 @@ async function toSaved(image: DraftImage): Promise<SavedImage> {
 }
 
 const images = new Map<string, DraftImage[]>(prefs.draftImages.get().map(([key, list]) => [key, list.map(fromSaved)]))
-prefs.draftImages.clear()
+
+let saving = 0
+let soon: ReturnType<typeof setTimeout> | undefined
 
 export async function persistDrafts() {
-  if (!images.size) return
+  clearTimeout(soon)
+  const mine = ++saving
   const saved = await Promise.all(
     [...images].map(async ([key, list]): Promise<[string, SavedImage[]]> => [key, await Promise.all(list.map(toSaved))]),
   )
-  prefs.draftImages.set(saved)
+  if (mine !== saving) return
+  prefs.draftImages.clear()
+  if (saved.length) prefs.draftImages.set(saved)
 }
 
 export function loadDraft(key: string): { text: string; images: DraftImage[] } {
@@ -80,8 +85,11 @@ export function saveDraftText(key: string, text: string) {
 }
 
 export function saveDraftImages(key: string, list: DraftImage[]) {
+  if (!list.length && !images.has(key)) return
   if (list.length) images.set(key, list)
   else images.delete(key)
+  clearTimeout(soon)
+  soon = setTimeout(() => void persistDrafts(), 300)
 }
 
 const ITEM = /^(\s*)(?:(\d+)([.)])|([-*+]))(\s+)(.*)$/
