@@ -680,9 +680,8 @@ async fn prepare_input_with(
         out.notice(
             NoticeLevel::Warning,
             format!(
-                "{} went to the agent as files, not images: the conversation already holds as many images as {} takes. Compacting it makes room.",
-                named(&no_room),
-                harness.name
+                "{} went to the agent as files, not images: the conversation has no room for more images. Compacting it makes room.",
+                named(&no_room)
             ),
         );
     }

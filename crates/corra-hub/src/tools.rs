@@ -292,7 +292,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "github.pr.merge",
-            "Merge a pull request. This is the only way to change the default branch.",
+            "Merge a pull request.",
             json!({
                 "repo": repo, "number": number,
                 "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "Defaults to squash." },

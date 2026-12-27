@@ -124,7 +124,7 @@ async fn final_message(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value>
     let (turns, found) = locate(hub, t, chosen.unwrap_or(1).max(1)).await?;
     let mut found = found.ok_or_else(|| {
         anyhow!(
-            "{} has {turns} turns, so it has no turn {}",
+            "{} has no turn {}, only {turns}",
             t.title,
             chosen.unwrap_or(1)
         )
@@ -174,7 +174,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         if turns == 0 && back == 1 {
             return Ok(header(hub, caller, &t, 0, 0).await);
         }
-        bail!("{} has {turns} turns, so it has no turn {back}", t.title);
+        bail!("{} has no turn {back}, only {turns}", t.title);
     };
     let Event::TurnStarted { input: ask, .. } = &start.event else {
         bail!("couldn't read that turn");
@@ -193,7 +193,10 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let asked_page = input["page"].as_i64();
     let page = asked_page.unwrap_or(1).max(1);
     if page > pages {
-        bail!("turn {back} of {} has {pages} pages of steps", t.title);
+        bail!(
+            "turn {back} of {} has no page {page} of steps, only {pages}",
+            t.title
+        );
     }
     let (skip, take) = page_bounds(total, page);
     let steps: Vec<Value> = hub

@@ -42,8 +42,7 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
-const OLDER_RUNNER: &str =
-    "This machine can't do that until its runner updates, which it does once its threads finish.";
+const OLDER_RUNNER: &str = "This machine can't do that until its runner updates, which it does once its threads and terminal commands finish.";
 
 pub struct LocalThreadSync {
     pub thread: ThreadId,

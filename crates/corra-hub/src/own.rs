@@ -21,7 +21,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         tool(
             "projects.setup",
-            "Show this project's settings, its setup script and the last setup's log. With script, replace the script and run it on this machine; with run, run it again. It's bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Put what the next machine needs there, like apt-get install -y ffmpeg or mise use -g node@22; a repo's own mise.toml is installed anyway.",
+            "Show this project's settings, its setup script and the last setup's log. With script, replace it and run it on this machine (on a paired computer, once the user presses Run it); with run, run it again. It's bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Put what the next machine needs there, like apt-get install -y ffmpeg or mise use -g node@22; a repo's own mise.toml is installed anyway.",
             json!({
                 "script": { "type": "string", "description": "The whole new script. Empty for none." },
                 "run": { "type": "boolean" }

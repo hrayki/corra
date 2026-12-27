@@ -191,7 +191,7 @@ pub fn message(
             text
         }
         WakeUp::FailedEarly => format!(
-            "[corra] {} {}. The others you started with it are still working; you'll hear once when they have all ended.",
+            "[corra] {} {}. Others you started with it are still working; you'll hear once when they have all ended.",
             line(me),
             ended(me.outcome, me.error.as_deref())
         ),
@@ -210,7 +210,7 @@ pub fn message(
                     text.push_str(&format!(" Its last message: {}", brief(s)));
                 }
             }
-            text.push_str("\n\nthreads.read with final: true returns a thread's whole last message; without final, its steps and changes.");
+            text.push_str("\n\nthreads.read with final: true returns a thread's whole last message; with page: 1, its last steps.");
             text
         }
     };

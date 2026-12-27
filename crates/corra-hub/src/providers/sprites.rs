@@ -209,7 +209,7 @@ impl Provider for Sprites {
     fn describe(&self) -> Description {
         Description {
             label: "Sprites",
-            about: "Fly.io Linux VMs that keep their disk and are billed only while awake.",
+            about: "Fly.io Linux VMs billed on what they use while awake. Asleep, only their disk is billed.",
             keys_url: Some("https://sprites.dev/account"),
             credentials: &[Credential {
                 name: "sprites.token",
