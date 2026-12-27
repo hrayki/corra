@@ -339,7 +339,8 @@ The microphone in the message box turns speech into text on the hub (`dictation/
 speech model is Cohere Transcribe 2: Nano (335 MB) by default, or Large (1.4 GB) on a server with about 4 GB of memory,
 picked in Settings › General. The hub downloads it from Hugging Face the first time someone dictates or picks it
 (`model.rs`): a fixed version checked against its SHA-256, carried on after a cut or a restart, with its progress in
-every app. It keeps one model, and uses the old one until the new one is whole.
+every app. It keeps one model, and uses the old one until the new one is whole. A hub without a volume downloads it
+again after a redeploy.
 
 `helpers/speech` runs the model: a small static program around
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), built for three levels of x86-64 (SSE4.2, AVX2 and
