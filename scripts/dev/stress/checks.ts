@@ -274,6 +274,14 @@ function turnsOf(
 
 type Place = { turn: Turn; own: boolean; seq: number; unread: boolean };
 
+function firstShown(m: Message, turns: Turn[]): number {
+  const folded = turns.flatMap((t) =>
+    t.folded.filter((f) => f.text === m.text && !t.unread.has(f.id)),
+  );
+  const own = turns.filter((t) => t.text === m.text);
+  return Math.min(...folded.map((f) => f.seq), ...own.map((t) => t.at));
+}
+
 function placesOf(m: Message, turns: Turn[]): Place[] {
   const out: Place[] = [];
   const started = new Set(turns.map((t) => `${t.id}:input`));
@@ -335,7 +343,7 @@ function checkMessages(w: World, db: DatabaseSync) {
     ).length;
     let untold = failures;
     const sent = byThread.get(id) ?? [];
-    const placed: { m: Message; p: Place }[] = [];
+    const placed: { m: Message; seq: number }[] = [];
     for (const m of sent) {
       const tell = (what: string) =>
         w.fail(
@@ -360,7 +368,7 @@ function checkMessages(w: World, db: DatabaseSync) {
       }
       const p = kept[0];
       if (!p) continue;
-      placed.push({ m, p });
+      placed.push({ m, seq: firstShown(m, turns) });
       if (p.own && p.turn.outcome === "completed") {
         const wrong = answered(m, p.turn);
         if (wrong) tell(wrong);
@@ -376,7 +384,7 @@ function checkMessages(w: World, db: DatabaseSync) {
           !a.m.moved &&
           !b.m.moved &&
           (a.m.answeredAt ?? Infinity) < b.m.sentAt &&
-          a.p.seq > b.p.seq
+          a.seq > b.seq
         )
           w.fail(
             "the order",
