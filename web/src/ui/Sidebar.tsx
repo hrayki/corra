@@ -609,7 +609,10 @@ export function Sidebar() {
       if (it && el) showSpan(el, { key, top: 10 + it.top, size: it.height }, sync)
     }
     return (
-      <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border">
+      <div
+        class="flex flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border"
+        style={{ 'min-height': `min(11rem, ${(settled().length ? settledLayout().total : 32) + 21}px)` }}
+      >
         <div
           ref={(node) => {
             el = node

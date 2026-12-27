@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
+import { For, Index, Show, createEffect, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { closes } from '../lib/nav'
 
@@ -77,6 +77,15 @@ export function Menu(props: {
       if (open()) close()
       return
     }
+    if (open() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const cols = [...menuEl!.querySelectorAll('[data-col]')].filter((c) => c.querySelector('button:not(:disabled)'))
+      const to = cols[cols.findIndex((c) => c.contains(document.activeElement)) + (e.key === 'ArrowLeft' ? -1 : 1)]
+      const button = to?.querySelector<HTMLElement>('[data-on]:not(:disabled)') ?? to?.querySelector<HTMLElement>('button:not(:disabled)')
+      if (!button) return
+      e.preventDefault()
+      e.stopPropagation()
+      return button.focus()
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
     if (!open()) {
       if (e.key === 'Home' || e.key === 'End') return
@@ -89,7 +98,8 @@ export function Menu(props: {
     }
     e.preventDefault()
     e.stopPropagation()
-    const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
+    const rail = document.activeElement?.closest('[data-col="rail"]')
+    const list = [...(rail ?? menuEl!).querySelectorAll<HTMLButtonElement>(rail ? 'button' : '[role="menuitem"]:not(:disabled)')]
     if (!list.length) return
     const at = list.indexOf(document.activeElement as HTMLButtonElement)
     const next =
@@ -159,7 +169,7 @@ export function Menu(props: {
       s.left = `${left}px`
       s['max-width'] = `${window.innerWidth - left - 8}px`
     } else {
-      const right = Math.max(8, window.innerWidth - p.x - p.w)
+      const right = props.rail && window.innerWidth < 640 ? 8 : Math.max(8, window.innerWidth - p.x - p.w)
       s.right = `${right}px`
       s['max-width'] = `${window.innerWidth - right - 8}px`
     }
@@ -200,32 +210,34 @@ export function Menu(props: {
           >
             <div class="flex min-h-0 flex-1 gap-1">
               <Show when={props.rail?.length}>
-                <div class="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line pr-1">
-                  <For each={props.rail}>
+                <div data-col="rail" class="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line pr-1">
+                  <Index each={props.rail}>
                     {(r) => (
                       <button
                         data-ui="button"
                         type="button"
-                        aria-label={r.label}
-                        aria-pressed={r.shown}
-                        title={r.label}
+                        aria-label={r().label}
+                        aria-pressed={r().shown}
+                        data-on={r().shown ? '' : undefined}
+                        title={r().label}
                         class="relative flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-11"
-                        classList={{ 'bg-ink/[0.07] text-ink': r.shown }}
-                        onClick={r.onSelect}
+                        classList={{ 'bg-ink/[0.07] text-ink': r().shown }}
+                        onClick={() => r().onSelect()}
                       >
-                        {r.icon}
-                        <Show when={r.current}>
+                        {r().icon}
+                        <Show when={r().current}>
                           <span class="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" />
                         </Show>
                       </button>
                     )}
-                  </For>
+                  </Index>
                 </div>
               </Show>
               {columns().map((items, i) => (
                 <div
-                  class="min-w-28 flex-auto overflow-y-auto overscroll-contain sm:min-w-36"
-                  classList={{ 'border-l border-line pl-1': i > 0 }}
+                  data-col
+                  class="min-w-28 overflow-y-auto overscroll-contain sm:min-w-36"
+                  classList={{ 'flex-auto': i === 0, 'shrink-0 border-l border-line pl-1': i > 0 }}
                 >
                   {items.map((it) =>
                     it === 'sep' ? (
@@ -241,8 +253,9 @@ export function Menu(props: {
                       <button
                         data-ui="button"
                         role="menuitem"
+                        data-on={it.checked ? '' : undefined}
                         disabled={it.disabled}
-                        class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40"
+                        class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"
                         classList={{ 'text-bad': it.danger, 'bg-ink/[0.06]': it.current }}
                         aria-current={it.current ? 'page' : undefined}
                         onClick={() => {
@@ -253,7 +266,7 @@ export function Menu(props: {
                         <Show when={it.icon}>
                           <span class="-mr-1 flex w-5 shrink-0 justify-center text-mute">{it.icon}</span>
                         </Show>
-                        <span class={it.hint ? 'shrink-0' : 'min-w-0 flex-1 truncate'}>
+                        <span class={it.hint ? 'shrink-0' : 'min-w-0 flex-1 break-words'}>
                           {it.label}
                           <Show when={it.detail}>
                             <span class="mt-0.5 mb-px block max-w-64 text-[11.5px] leading-snug whitespace-normal text-faint">
