@@ -204,6 +204,29 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     assert_eq!((wal.size, wal.chunks.len()), (0, 0));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_file_that_cant_be_read_isnt_called_saved() {
+    let r = rig().await;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    std::fs::write(base.join("s.jsonl"), b"{}\n").unwrap();
+    let unreadable = base.join("notes.md");
+    std::fs::create_dir(&unreadable).unwrap();
+    let syncer = Syncer::new(
+        &r.url,
+        &r.first,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
+    let save = async |file: &std::path::Path| {
+        let files = vec![base.join("s.jsonl"), file.to_path_buf()];
+        syncer
+            .upload(AgentKind::Claude, r.thread, base, files)
+            .await
+    };
+    save(&unreadable).await.unwrap_err();
+    save(&base.join("deleted.md")).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_it() {
     let rig = rig().await;

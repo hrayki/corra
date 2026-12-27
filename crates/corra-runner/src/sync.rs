@@ -396,8 +396,10 @@ impl Syncer {
                     .unwrap_or_default(),
                 _ => vec![],
             };
-            let Ok((source, hashed)) = snapshot(file, keep).await else {
-                continue;
+            let (source, hashed) = match snapshot(file, keep).await {
+                Ok(read) => read,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e.context(format!("reading {rel}"))),
             };
             if sent.as_ref() != Some(&hashed) {
                 changed.push(Changed {
@@ -797,6 +799,11 @@ async fn snapshot(file: PathBuf, keep: Vec<String>) -> Result<(Source, Hashed)> 
         Ok((Source::Bytes(Arc::new(data)), hashed))
     })
     .await?
+}
+
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 async fn remove_stale(path: &Path) -> Result<()> {
