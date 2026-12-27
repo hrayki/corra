@@ -13,6 +13,8 @@ let ready: Promise<void> | undefined
 const COLORS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white']
 const ANSI = [...COLORS, ...COLORS.map((c) => 'bright' + c[0].toUpperCase() + c.slice(1))]
 
+const inPanel = () => !!document.activeElement?.closest('[data-ui="side-panel"]')
+
 export function TerminalPanel(props: { thread: string }) {
   let host!: HTMLDivElement
   const [status, setStatus] = createSignal<'starting' | 'open' | 'closed' | 'error'>('starting')
@@ -26,6 +28,7 @@ export function TerminalPanel(props: { thread: string }) {
   const start = async (known?: string) => {
     const run = ++latest
     const stale = () => run !== latest
+    const wanted = inPanel()
     setStatus('starting')
     setError('')
     ready ??= init()
@@ -72,7 +75,10 @@ export function TerminalPanel(props: { thread: string }) {
     } as never)
     const fit = new FitAddon()
     term.loadAddon(fit)
+    const takeFocus = term.focus.bind(term)
+    term.focus = () => {}
     term.open(host)
+    term.focus = takeFocus
     fit.fit()
     const cols = term.cols
     const rows = term.rows
@@ -108,7 +114,7 @@ export function TerminalPanel(props: { thread: string }) {
     })
     observer.observe(host)
     setStatus('open')
-    term.focus()
+    if (wanted && (inPanel() || document.activeElement === document.body)) term.focus()
   }
 
   const needsWake = () => machineAway(props.thread)

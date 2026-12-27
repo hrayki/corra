@@ -172,7 +172,10 @@ function Tab(props: { tab: string; active: boolean; onClick: () => void; icon: J
       aria-label={props.label}
       class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap max-md:h-10"
       classList={{ 'bg-ink/[0.06] font-medium text-ink': props.active, 'text-mute hover:text-ink': !props.active }}
-      onClick={props.onClick}
+      onClick={(e) => {
+        e.currentTarget.focus()
+        props.onClick()
+      }}
     >
       {props.icon}
       <span classList={{ '@max-[460px]:hidden': !props.active }}>{props.label}</span>

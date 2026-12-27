@@ -106,3 +106,34 @@ test('a fresh list of themes leaves the terminal someone types in alone', async 
     await context.close()
   }
 })
+
+test('a terminal that comes back never takes the keys of someone typing elsewhere', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const resizes = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_resize').length)
+  const sent = () => page.evaluate(() => window.panelCalls.flatMap((c) => (c.op === 'term_input' ? [c.data] : [])).join(''))
+  try {
+    await page.goto(`${base}tests/panel/index.html`)
+    await page.locator('[data-ui="side-panel"]').getByRole('tab', { name: 'Terminal' }).click()
+    await page.waitForFunction(() => document.activeElement?.closest('[data-ui="terminal-panel"]'))
+    await page.keyboard.type('ls')
+    assert.equal(await sent(), 'ls')
+
+    await page.evaluate(() => {
+      const draft = document.body.appendChild(document.createElement('textarea'))
+      draft.focus()
+    })
+    const before = await resizes()
+    await page.evaluate(() => {
+      window.machineIs('offline')
+      window.machineIs('connected')
+    })
+    await page.waitForFunction((n) => window.panelCalls.filter((c) => c.op === 'term_resize').length > n, before)
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    await page.keyboard.type('rm it')
+    assert.equal(await page.locator('body > textarea').inputValue(), 'rm it')
+    assert.equal(await sent(), 'ls')
+  } finally {
+    await context.close()
+  }
+})
