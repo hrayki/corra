@@ -48,7 +48,7 @@ import {
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
+import { isPicture, keepPreview, pictureFile, pressedBy, viewPicture } from './pictures'
 import { SettingsPickers } from './Pickers'
 import { AccessMark } from './AccessMark'
 import { ContextPill } from './ContextPill'
@@ -288,7 +288,7 @@ function PendingImage(props: { image: Image }) {
         aria-label={`View ${props.image.file.name || 'image'}`}
         data-picture={props.image.url}
         onClick={(e) => viewPicture(props.image.url, e.currentTarget)}
-        onKeyDown={(e) => e.key === 'Enter' && viewPicture(props.image.url, e.currentTarget)}
+        onKeyDown={pressedBy((el) => viewPicture(props.image.url, el))}
         onError={() => setBroken(true)}
       />
     </Show>
@@ -740,8 +740,8 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
           {(p) => <UploadBar progress={p()} waking={waking()} onCancel={() => cancelUpload(props.thread.id)} />}
         </Show>
         <RemindersTray thread={props.thread.id} />
-        <QueueTray thread={props.thread} onEdit={edit} />
         <Show when={props.waiting}>{(w) => <WaitingBar waiting={w()} />}</Show>
+        <QueueTray thread={props.thread} onEdit={edit} />
         <InputBox
           input={input}
           placeholder={

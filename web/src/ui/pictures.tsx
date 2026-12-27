@@ -54,6 +54,12 @@ export function viewPicture(src: string, from: Element) {
   setViewing(start < 0 ? { pictures: [src], start: 0 } : { pictures: all.map((el) => el.dataset.picture!), start })
 }
 
+export const pressedBy = (act: (el: HTMLElement) => void) => (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return
+  e.preventDefault()
+  act(e.currentTarget)
+}
+
 export function Picture(props: { src: string; full?: string; class?: string; alt?: string }) {
   let img!: HTMLImageElement
   const full = () => props.full ?? props.src
@@ -69,7 +75,7 @@ export function Picture(props: { src: string; full?: string; class?: string; alt
       tabindex="0"
       aria-label={props.alt ? `View ${props.alt}` : 'View image'}
       onClick={open}
-      onKeyDown={(e) => e.key === 'Enter' && open()}
+      onKeyDown={pressedBy(open)}
     />
   )
 }
