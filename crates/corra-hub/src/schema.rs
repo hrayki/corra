@@ -194,6 +194,7 @@ const MIGRATIONS: &[Migration] = &[
     deleted_projects_keep_their_threads,
     machine_bills,
     dictation,
+    queue_for_this_turn,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2610,6 +2611,11 @@ fn dictation(tx: &Transaction) -> Result<()> {
         "ALTER TABLE settings ADD COLUMN speech_model TEXT NOT NULL DEFAULT 'nano';
          ALTER TABLE settings ADD COLUMN speech_language TEXT;",
     )?;
+    Ok(())
+}
+
+fn queue_for_this_turn(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE queue ADD COLUMN for_this_turn INTEGER NOT NULL DEFAULT 0;")?;
     Ok(())
 }
 

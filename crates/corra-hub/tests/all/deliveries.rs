@@ -574,6 +574,45 @@ async fn messages_sent_now_while_a_turn_starts_join_it_in_order_and_a_queued_one
 }
 
 #[tokio::test]
+async fn messages_sent_now_while_a_turn_starts_still_join_it_after_a_hub_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, machine, first) = {
+        let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+        assert!(
+            !hub.send_once(thread, text("first"), None, false, None)
+                .await
+                .unwrap()
+        );
+        let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+        assert!(send_via(&hub, thread, "second", false, Through::App).await);
+        assert!(send_via(&hub, thread, "later", true, Through::App).await);
+        assert!(send_via(&hub, thread, "third", false, Through::ThreadsSend).await);
+        assert!(send_via(&hub, thread, "promoted", true, Through::App).await);
+        let promoted = hub
+            .queued(thread)
+            .await
+            .into_iter()
+            .find(|q| q.input == text("promoted"))
+            .unwrap()
+            .id;
+        assert!(hub.send_queued_now(thread, &promoted).await.unwrap());
+        hub.begin_shutdown();
+        (thread, machine, first)
+    };
+
+    let hub = open(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    report(&hub, machine, turn_event(thread, &first, 1, None)).await;
+    assert_eq!(next_prompt(&mut rx).await, text("second"));
+    assert_eq!(next_prompt(&mut rx).await, text("third"));
+    assert_eq!(next_prompt(&mut rx).await, text("promoted"));
+    let left = hub.queued(thread).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].input, text("later"));
+    assert!(rx.try_recv().is_err(), "a queued message joined the turn");
+}
+
+#[tokio::test]
 async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;

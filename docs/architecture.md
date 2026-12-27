@@ -1000,8 +1000,8 @@ largest parts, each replaced by a notice the thread shows, and both hub sockets 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. Only a person's Enter, or `queue` in `threads.send`, queues: what the hub says by itself
 (CI results, reminders, news of other threads, answers) and what agents send each other goes now. A message sent now
-while the turn still starts, as when its machine wakes, waits in the queue only until the turn has started; then all of
-those go into it, in order (`send_what_waited_for_the_start`). A message to a thread whose paired computer is offline
+while the turn still starts, as when its machine wakes, waits in the queue marked `for_this_turn` (so it survives a hub
+restart) only until the turn has started; then all of those go into it, in order (`send_what_waited_for_the_start`). A message to a thread whose paired computer is offline
 goes into the same queue, marked as waiting for that computer. A turn there stays open while the computer is away, so
 its question can still be answered after the hub restarts. When the computer connects, the hub first closes any turn it
 left behind and sends again the message it hadn't taken; then the first waiting message goes, unless that redelivered

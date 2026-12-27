@@ -160,7 +160,7 @@ impl Hub {
         let item = self
             .db
             .write(move |tx| -> rusqlite::Result<_> {
-                d.store_queued(tx, &id, None)?;
+                d.store_queued(tx, &id, None, false)?;
                 Ok(Queued {
                     id,
                     input: d.input,
@@ -198,7 +198,7 @@ pub(super) enum Take {
 
 pub(super) enum Accepted {
     Duplicate(bool),
-    Queued(String),
+    Queued,
     Now(String, Delivery, Option<String>),
 }
 
@@ -210,6 +210,7 @@ impl Delivery {
         by_thread: bool,
         hold: bool,
         waits_for: Option<MachineId>,
+        for_this_turn: bool,
     ) -> rusqlite::Result<Accepted> {
         let thread = self.thread;
         if let Some(cid) = &client_id {
@@ -231,8 +232,8 @@ impl Delivery {
             if by_thread {
                 note_sent_by_thread(tx, thread, &id)?;
             }
-            self.store_queued(tx, &id, waits_for)?;
-            Ok(Accepted::Queued(id))
+            self.store_queued(tx, &id, waits_for, for_this_turn)?;
+            Ok(Accepted::Queued)
         } else {
             let id = message_id(client_id.as_deref());
             if by_thread {
@@ -268,9 +269,20 @@ impl Delivery {
         tx: &rusqlite::Transaction,
         id: &str,
         waits_for: Option<MachineId>,
+        for_this_turn: bool,
     ) -> rusqlite::Result<()> {
-        tx.execute("INSERT INTO queue (thread, id, input, at, approved, waits_for) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![self.thread.to_string(), id, json(&self.input), self.at, self.approved.as_ref().map(json), waits_for.map(|m|m.to_string())])?;
+        tx.execute(
+            "INSERT INTO queue (thread, id, input, at, approved, waits_for, for_this_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                self.thread.to_string(),
+                id,
+                json(&self.input),
+                self.at,
+                self.approved.as_ref().map(json),
+                waits_for.map(|m| m.to_string()),
+                i64::from(for_this_turn),
+            ],
+        )?;
         Ok(())
     }
 }

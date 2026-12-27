@@ -703,6 +703,10 @@ impl Hub {
             self.send_next_queued(thread).await;
         } else if status == ThreadStatus::Idle {
             self.send_left_queued(thread).await?;
+        } else if matches!(status, ThreadStatus::Running | ThreadStatus::Waiting)
+            && let Some(hub) = self.me()
+        {
+            hub.send_what_waited_for_the_start(thread);
         }
         Ok(())
     }

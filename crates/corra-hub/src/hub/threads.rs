@@ -678,7 +678,7 @@ impl Hub {
                     .map(|d| {
                         super::access::note_user_wrote(tx, d.thread)?;
                         let id = d.thread.to_string();
-                        d.accept(tx, Some(id), false, waits_for.is_some(), waits_for)
+                        d.accept(tx, Some(id), false, waits_for.is_some(), waits_for, false)
                     })
                     .transpose()
                     .map_err(Into::into)
@@ -707,7 +707,7 @@ impl Hub {
         self.back_already(waits_for);
         match saved {
             Some(Accepted::Now(id, d, _)) => drop(self.dispatch(id, d, None)),
-            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued(_))) => {
+            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued)) => {
                 self.accepted(t.id, saved).await;
             }
             None => {}
@@ -733,7 +733,7 @@ impl Hub {
         };
         let saved = self
             .db
-            .write(move |tx| d.accept(tx, None, true, waits_for.is_some(), waits_for))
+            .write(move |tx| d.accept(tx, None, true, waits_for.is_some(), waits_for, false))
             .await?;
         if self.accepted(thread, saved).await {
             self.set_thread_status(thread, ThreadStatus::Idle).await?;
@@ -820,7 +820,7 @@ impl Hub {
             .db
             .write(move |c| {
                 c.execute(
-                    "UPDATE queue SET waits_for = ?1 WHERE thread = ?2 AND waits_for IS NULL",
+                    "UPDATE queue SET waits_for = ?1, for_this_turn = 0 WHERE thread = ?2 AND waits_for IS NULL",
                     params![machine.to_string(), thread.to_string()],
                 )
             })
@@ -857,7 +857,6 @@ impl Hub {
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
         let taken = self.take_queued(thread, Some(id)).await?;
         if taken.is_some() {
-            self.forget_for_this_turn(thread, Some(id));
             self.drop_note(id).await?;
         }
         Ok(taken)
@@ -875,12 +874,14 @@ impl Hub {
         self.refuse_nowhere_to_run(thread).await?;
         let waits = self.offline_computer(thread).await?.is_some();
         if waits || self.holds_messages(thread, false).await? {
-            let queued = self.queued(thread).await.iter().any(|q| q.id == id);
-            if queued && !waits && !self.is_stopping(thread) {
-                self.note_for_this_turn(thread, id);
-                if !self.holds_messages(thread, false).await? {
-                    self.send_what_waited_for_the_start(thread);
-                }
+            let mark = !waits && !self.is_stopping(thread);
+            let queued = if mark {
+                self.mark_for_this_turn(thread, id).await?
+            } else {
+                self.queued(thread).await.iter().any(|q| q.id == id)
+            };
+            if queued && mark && !self.holds_messages(thread, false).await? {
+                self.send_what_waited_for_the_start(thread);
             }
             return Ok(queued);
         }
@@ -1027,6 +1028,7 @@ impl Hub {
                 bail!("the thread is settled");
             }
             let hold = waits_for.is_some() || self.holds_messages(thread, queue).await?;
+            let for_this_turn = hold && !queue && waits_for.is_none() && !self.is_stopping(thread);
             let d = Delivery {
                 thread,
                 input,
@@ -1045,19 +1047,13 @@ impl Hub {
                     if let Some(id) = client_id.as_ref().filter(|_| by_hub) {
                         super::notes::sent(tx, id)?;
                     }
-                    d.accept(tx, client_id, by_thread, hold, waits_for)
+                    d.accept(tx, client_id, by_thread, hold, waits_for, for_this_turn)
                         .map(Some)
                 })
                 .await?;
-            let mut catch_up = false;
-            if let Some(Accepted::Queued(id)) = &saved
-                && !queue
-                && waits_for.is_none()
-                && !self.is_stopping(thread)
-            {
-                self.note_for_this_turn(thread, id);
-                catch_up = !self.holds_messages(thread, false).await?;
-            }
+            let catch_up = matches!(&saved, Some(Accepted::Queued))
+                && for_this_turn
+                && !self.holds_messages(thread, false).await?;
             let queued = match saved {
                 Some(saved) => self.accepted(thread, saved).await,
                 None => false,
@@ -1087,7 +1083,7 @@ impl Hub {
     async fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {
         match saved {
             Accepted::Duplicate(queued) => queued,
-            Accepted::Queued(_) => {
+            Accepted::Queued => {
                 self.publish_queue(thread).await;
                 true
             }
@@ -1098,62 +1094,68 @@ impl Hub {
         }
     }
 
-    fn note_for_this_turn(&self, thread: ThreadId, id: &str) {
-        let mut soon = self.for_this_turn.lock().unwrap();
-        let list = soon.entry(thread).or_default();
-        if !list.iter().any(|x| x == id) {
-            list.push(id.to_owned());
-        }
-    }
-
-    pub(super) fn forget_for_this_turn(&self, thread: ThreadId, id: Option<&str>) {
-        let mut soon = self.for_this_turn.lock().unwrap();
-        match id {
-            None => {
-                soon.remove(&thread);
-            }
-            Some(id) => {
-                if let Some(list) = soon.get_mut(&thread) {
-                    list.retain(|x| x != id);
-                    if list.is_empty() {
-                        soon.remove(&thread);
-                    }
-                }
-            }
-        }
+    async fn mark_for_this_turn(&self, thread: ThreadId, id: &str) -> Result<bool> {
+        let id = id.to_owned();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE queue SET for_this_turn = 1 WHERE thread = ?1 AND id = ?2",
+                    params![thread.to_string(), id],
+                )
+                .map(|n| n > 0)
+            })
+            .await
     }
 
     pub(crate) fn send_what_waited_for_the_start(self: &Arc<Self>, thread: ThreadId) {
-        let Some(waited) = self.for_this_turn.lock().unwrap().remove(&thread) else {
-            return;
-        };
+        {
+            let mut active = self.draining_for_turn.lock().unwrap();
+            if let Some(again) = active.get_mut(&thread) {
+                *again = true;
+                return;
+            }
+            active.insert(thread, false);
+        }
         let hub = self.clone();
         tokio::spawn(async move {
-            for (sent, id) in waited.iter().enumerate() {
-                match hub.send_into_turn(thread, id).await {
+            struct Clear(Arc<Hub>, Option<ThreadId>);
+            impl Drop for Clear {
+                fn drop(&mut self) {
+                    if let Some(thread) = self.1.take() {
+                        self.0.draining_for_turn.lock().unwrap().remove(&thread);
+                    }
+                }
+            }
+            let mut clear = Clear(hub.clone(), Some(thread));
+            loop {
+                match hub.send_next_for_this_turn(thread).await {
                     Ok(Some(going)) => {
                         if let Err(e) = going.await {
                             tracing::warn!(%thread, "sending a message into the turn stopped: {e}");
                         }
                     }
                     Ok(None) => {
-                        let left = waited.into_iter().skip(sent);
-                        let mut soon = hub.for_this_turn.lock().unwrap();
-                        soon.entry(thread).or_default().splice(..0, left);
+                        let mut active = hub.draining_for_turn.lock().unwrap();
+                        if active.get(&thread).copied() == Some(true) {
+                            active.insert(thread, false);
+                            continue;
+                        }
+                        active.remove(&thread);
+                        clear.1 = None;
                         return;
                     }
                     Err(e) => {
                         tracing::warn!(%thread, "couldn't send a message into the turn: {e:#}");
+                        return;
                     }
                 }
             }
         });
     }
 
-    async fn send_into_turn(
+    async fn send_next_for_this_turn(
         self: &Arc<Self>,
         thread: ThreadId,
-        id: &str,
     ) -> Result<Option<tokio::task::JoinHandle<()>>> {
         let _guard = lock_of(&self.sends, thread).await;
         let compacting = self.compacting.lock().unwrap().contains(&thread);
@@ -1163,7 +1165,21 @@ impl Hub {
         {
             return Ok(None);
         }
-        let going = self.next_delivery(thread, Some(id)).await?;
+        let next: Option<String> = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT id FROM queue WHERE thread = ?1 AND for_this_turn = 1 AND waits_for IS NULL ORDER BY seq LIMIT 1",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        let Some(id) = next else {
+            return Ok(None);
+        };
+        let going = self.next_delivery(thread, Some(&id)).await?;
         Ok(Some(match going {
             Some((item, (delivery, d))) => self.dispatch(delivery, d, Some(item.id)),
             None => tokio::spawn(async {}),
@@ -2004,7 +2020,6 @@ impl Hub {
         self.tell_deleted(thread).await;
         self.release_phone(thread).await;
         self.clear_stopping(thread);
-        self.forget_for_this_turn(thread, None);
         self.requests.forget_answers(thread);
         let guard = lock_of(&self.sends, thread).await;
         let last = self.db.thread(thread).await?;
