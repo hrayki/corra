@@ -75,10 +75,8 @@ export function TerminalPanel(props: { thread: string }) {
     } as never)
     const fit = new FitAddon()
     term.loadAddon(fit)
-    const takeFocus = term.focus.bind(term)
     term.focus = () => {}
     term.open(host)
-    term.focus = takeFocus
     fit.fit()
     const cols = term.cols
     const rows = term.rows
@@ -114,7 +112,7 @@ export function TerminalPanel(props: { thread: string }) {
     })
     observer.observe(host)
     setStatus('open')
-    if (wanted && (inPanel() || document.activeElement === document.body)) term.focus()
+    if (wanted && (inPanel() || document.activeElement === document.body)) host.focus()
   }
 
   const needsWake = () => machineAway(props.thread)
