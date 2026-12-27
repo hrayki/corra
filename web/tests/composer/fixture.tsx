@@ -4,6 +4,7 @@ import { render } from 'solid-js/web'
 import { Composer } from '../../src/ui/Composer'
 import { setState, state } from '../../src/lib/state'
 import { receiveDictated } from '../../src/lib/dictating'
+import type { Dictated } from '../../src/proto/Dictated'
 import type { Thread } from '../../src/proto/Thread'
 
 const thread = (id: string): Thread => ({
@@ -28,7 +29,12 @@ setState({
   threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } },
 })
 
-Object.assign(window, { dictated: receiveDictated, connect: () => setState('conn', 'open') })
+const dictated = async (d: Dictated) => {
+  receiveDictated(d)
+  await import('../../src/lib/dictation')
+}
+
+Object.assign(window, { dictated, connect: () => setState('conn', 'open') })
 
 function Fixture() {
   const [open, setOpen] = createSignal('a')
