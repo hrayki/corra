@@ -59,7 +59,8 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let ping_now = Arc::new(tokio::sync::Notify::new());
     let asked_to_ping = ping_now.clone();
     let writer = tokio::spawn(async move {
-        let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
+        let mut ping =
+            tokio::time::interval_at(Instant::now() + HUB_PING_INTERVAL, HUB_PING_INTERVAL);
         loop {
             tokio::select! {
                 msg = rx.recv() => {
@@ -136,16 +137,18 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     Err(_) => return Err(anyhow!("the runner went silent")),
                 },
             };
+            let msg = msg?;
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
             silent_at = Instant::now() + SILENT_FOR;
             for waits in knocking.drain(..) {
                 if waits.send(()).is_err() {
                     tracing::debug!(%machine, "a second connection stopped waiting for an answer");
                 }
             }
-            let text = match msg? {
-                Message::Text(t) => t,
-                Message::Close(_) => break,
-                _ => continue,
+            let Message::Text(text) = msg else {
+                continue;
             };
             let msg: RunnerMsg = match hub.read_seen(&text).await {
                 Ok(m) => m,

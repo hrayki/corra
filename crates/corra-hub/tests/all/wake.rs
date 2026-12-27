@@ -1502,6 +1502,40 @@ async fn a_runner_back_on_a_new_connection_replaces_the_one_that_died_silently()
 }
 
 #[tokio::test]
+async fn a_runner_whose_old_connection_closes_or_errors_on_ping_is_let_back_in() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for frame in [[0x88, 0x80, 0, 0, 0, 0], [0x0b, 0x80, 0, 0, 0, 0]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, hub, _, p) = serve(dir.path()).await;
+        let token = new_token("cm");
+        let m = machine(&hub, &p, MachineStatus::Offline, &token).await;
+        let closing = fresh_runner(&url, &token).await;
+        crate::until(&hub, "the runner connected", async || {
+            hub.runner_connected(m)
+        })
+        .await;
+
+        let end_on_ping = tokio::spawn(async move {
+            let tokio_tungstenite::MaybeTlsStream::Plain(mut tcp) = closing.into_inner() else {
+                panic!("expected plain local socket");
+            };
+            let mut seen = vec![];
+            let mut buf = [0u8; 256];
+            while !seen.windows(2).any(|w| w == [0x89, 0x00]) {
+                let n = tcp.read(&mut buf).await.unwrap();
+                assert!(n > 0, "the hub closed before pinging");
+                seen.extend_from_slice(&buf[..n]);
+            }
+            tcp.write_all(&frame).await.unwrap();
+        });
+
+        let _back = fresh_runner(&url, &token).await;
+        end_on_ping.await.unwrap();
+        crate::until(&hub, "the runner back", async || hub.runner_connected(m)).await;
+    }
+}
+
+#[tokio::test]
 async fn ready_refuses_a_runner_attached_to_an_asleep_machine() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
