@@ -219,7 +219,7 @@ export function TurnBlock(props: {
           </Show>
           <Show when={props.turn.resetsAt !== undefined || props.turn.summary}>
             <details class="group/details mt-1">
-              <summary class="w-fit text-[12px] text-mute hover:text-ink">Details</summary>
+              <summary class="relative tap w-fit text-[12px] text-mute hover:text-ink">Details</summary>
               <pre class="mt-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-mute">{props.turn.error}</pre>
             </details>
           </Show>
@@ -416,7 +416,7 @@ function CompactionLine(props: { body?: Partial<CompactionBody>; running?: boole
 }
 
 const actionBtn =
-  'inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-40'
+  'relative tap inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-40'
 
 function CopyButton(props: { text: () => string; label?: string }) {
   const [done, setDone] = createSignal(false)

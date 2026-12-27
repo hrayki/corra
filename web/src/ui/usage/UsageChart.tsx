@@ -97,7 +97,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
             <button
               data-ui="button"
               type="button"
-              class="-mx-1 flex items-center gap-1.5 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
+              class="relative tap -mx-1 flex items-center gap-1.5 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
               title={`Show only ${harnessOf(a).name}`}
               onClick={() => props.onPick(a)}
             >

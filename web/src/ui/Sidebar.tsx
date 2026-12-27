@@ -748,7 +748,7 @@ export function Sidebar() {
           <Show when={settled().length}>
             <button
               data-ui="button"
-              class="flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
+              class="relative tap flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
               classList={{ 'bg-ink/[0.07] text-sidebar-text': settledShown() }}
               aria-expanded={settledShown()}
               onClick={() => setSettledOpen(!settledOpen())}

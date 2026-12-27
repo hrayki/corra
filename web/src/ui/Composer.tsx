@@ -426,7 +426,7 @@ export function InputBox(props: {
                   <button
                     data-ui="button"
                     aria-label={`Remove ${im.file.name || 'image'}`}
-                    class="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-ink text-bg"
+                    class="absolute -top-1.5 -right-1.5 flex size-5 items-center tap justify-center rounded-full bg-ink text-bg"
                     onClick={() => props.input.dropImage(i())}
                   >
                     <X size={11} />
@@ -446,7 +446,7 @@ export function InputBox(props: {
                     data-ui="button"
                     type="button"
                     aria-label={`Remove ${f.name}`}
-                    class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
+                    class="relative ml-0.5 flex size-4 shrink-0 items-center tap justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
                     onClick={() => props.input.setUploaded((xs) => xs.filter((_, j) => j !== i()))}
                   >
                     <X size={11} />
@@ -464,7 +464,7 @@ export function InputBox(props: {
                     data-ui="button"
                     type="button"
                     aria-label={`Remove ${f.name}`}
-                    class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
+                    class="relative ml-0.5 flex size-4 shrink-0 items-center tap justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
                     onClick={() => {
                       dropFile(f)
                       props.input.setFiles((xs) => xs.filter((_, j) => j !== i()))
@@ -577,7 +577,7 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
       title={props.label ?? 'Send'}
       disabled={props.disabled}
       onClick={props.onClick}
-      class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition-opacity duration-100 hover:opacity-90 disabled:opacity-25"
+      class="relative tap ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition-opacity duration-100 hover:opacity-90 disabled:opacity-25"
     >
       <ArrowUp size={16} stroke-width={2.4} />
     </button>
@@ -771,7 +771,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                   data-ui="button"
                   aria-label="Stop"
                   title="Stop"
-                  class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
+                  class="relative tap ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
                   onClick={() => {
                     cancelUpload(props.thread.id)
                     void stopThread(props.thread.id).catch((e) => setError(errorText(e)))

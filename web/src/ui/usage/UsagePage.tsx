@@ -149,7 +149,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
           <button
             data-ui="button"
             type="button"
-            class="flex h-7 items-center gap-1.5 rounded-full bg-ink/[0.06] pr-2 pl-3 font-medium text-ink hover:bg-ink/[0.1]"
+            class="relative tap flex h-7 items-center gap-1.5 rounded-full bg-ink/[0.06] pr-2 pl-3 font-medium text-ink hover:bg-ink/[0.1]"
             aria-label={`Remove ${c.label} from the filter`}
             onClick={() => props.onRemove(c.key)}
           >
@@ -159,7 +159,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
           </button>
         )}
       </For>
-      <button data-ui="button" type="button" class="h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
+      <button data-ui="button" type="button" class="relative tap h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
         Clear filter
       </button>
     </div>

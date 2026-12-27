@@ -242,6 +242,19 @@ main
   text-shadow: none;
 }
 
+@utility tap {
+  @media (pointer: coarse) {
+    &::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      translate: -50% -50%;
+    }
+  }
+}
 @utility fade-top {
   mask: linear-gradient(to bottom, transparent 1.5rem, black 3rem);
 }

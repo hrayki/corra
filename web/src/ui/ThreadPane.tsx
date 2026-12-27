@@ -495,7 +495,7 @@ export function ThreadPane(props: { id: string }) {
                   <div class="pb-7 text-center">
                     <button
                       data-ui="button"
-                      class="text-[12.5px] text-mute hover:text-ink disabled:pointer-events-none"
+                      class="relative tap text-[12.5px] text-mute hover:text-ink disabled:pointer-events-none"
                       disabled={fetching()}
                       onClick={() => void more()}
                     >

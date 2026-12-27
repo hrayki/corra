@@ -29,7 +29,7 @@ export function Btn(props: BtnProps) {
       disabled={props.disabled}
       data-free={props.free ? '' : undefined}
       onClick={props.onClick}
-      class={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-40 ${
+      class={`relative tap inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-40 ${
         props.small ? 'h-7 px-2.5 text-[12.5px]' : 'h-8 px-3 text-[13px]'
       } ${props.class ?? ''}`}
       classList={{
@@ -104,7 +104,7 @@ export function Toggle(props: { on: boolean; label: string; disabled?: boolean; 
       aria-checked={props.on}
       aria-label={props.label}
       disabled={props.disabled}
-      class="relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40"
+      class="relative tap inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40"
       classList={{ 'bg-accent': props.on, 'bg-ink/20': !props.on }}
       onClick={() => props.onChange(!props.on)}
     >
@@ -135,7 +135,7 @@ export function Segmented<T extends string | boolean>(props: {
           <button
             data-ui="button"
             type="button"
-            class="h-7 rounded-md text-[13px]"
+            class="relative tap h-7 rounded-md text-[13px]"
             classList={{
               'px-3': !props.fill,
               'px-1 max-sm:flex-auto sm:px-3': !!props.fill,
