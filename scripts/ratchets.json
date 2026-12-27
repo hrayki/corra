@@ -72,7 +72,7 @@
     "crates/corra-hub/src/providers/mod.rs": 1,
     "crates/corra-hub/src/providers/sprites.rs": 1,
     "crates/corra-hub/src/tools.rs": 1,
-    "crates/corra-hub/src/ws.rs": 4,
+    "crates/corra-hub/src/ws.rs": 3,
     "crates/corra-hub/tests/all/deliveries.rs": 2,
     "crates/corra-hub/tests/all/follow.rs": 2,
     "crates/corra-hub/tests/all/history.rs": 7,
