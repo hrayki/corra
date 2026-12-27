@@ -234,7 +234,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
 }
 
 #[tokio::test]
-async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
+async fn a_reminder_reaches_a_busy_agent_at_once_and_clears_when_its_thread_is_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
@@ -270,7 +270,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         })
         .await
         .unwrap();
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default()).await;
     hub.mark_prepared(machine.id, project.id);
     let thread = Thread {
@@ -303,9 +303,14 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         .unwrap();
     let fired = corra_hub::reminders::fire_due(&hub, r.at).await.unwrap();
     assert_eq!(fired, 1);
-    let queued = hub.queued(thread.id).await;
-    assert_eq!(queued.len(), 1);
-    assert!(corra_hub::hub::input_text(&queued[0].input).contains("follow up"));
+    assert!(hub.queued(thread.id).await.is_empty());
+    let said = loop {
+        let next = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        if let HubMsg::Prompt { input, .. } = next.expect("the agent never heard").unwrap() {
+            break corra_hub::hub::input_text(&input);
+        }
+    };
+    assert!(said.contains("follow up"), "{said}");
 
     let r2 = corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "dropped", now)
         .await

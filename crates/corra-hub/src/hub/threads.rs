@@ -705,8 +705,8 @@ impl Hub {
         };
         self.publish_thread(t.id).await;
         match saved {
-            Some(Accepted::Now(id, d, _)) => self.dispatch(id, d, None),
-            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued)) => {
+            Some(Accepted::Now(id, d, _)) => drop(self.dispatch(id, d, None)),
+            Some(saved @ (Accepted::Duplicate(_) | Accepted::Queued(_))) => {
                 self.accepted(t.id, saved).await;
             }
             None => {}
@@ -844,7 +844,7 @@ impl Hub {
             return Ok(());
         }
         if let Some((next, (delivery, d))) = self.next_delivery(thread, id).await? {
-            self.dispatch(delivery, d, Some(next.id));
+            drop(self.dispatch(delivery, d, Some(next.id)));
         }
         Ok(())
     }
@@ -882,7 +882,7 @@ impl Hub {
         let Some((next, Some((delivery, d)))) = taken else {
             return Ok(false);
         };
-        self.dispatch(delivery, d, Some(next.id));
+        drop(self.dispatch(delivery, d, Some(next.id)));
         Ok(true)
     }
 
@@ -1040,6 +1040,12 @@ impl Hub {
                         .map(Some)
                 })
                 .await?;
+            if let Some(Accepted::Queued(id)) = &saved
+                && !queue
+            {
+                let mut soon = self.for_this_turn.lock().unwrap();
+                soon.entry(thread).or_default().push(id.clone());
+            }
             Ok(match saved {
                 Some(saved) => self.accepted(thread, saved).await,
                 None => false,
@@ -1051,13 +1057,12 @@ impl Hub {
         self: &Arc<Self>,
         thread: ThreadId,
         text: String,
-        queue: bool,
         reminder: String,
     ) -> Result<()> {
         let note = super::notes::Note::that_reopens(thread, text.clone());
         let id = Some(note.id.clone());
         let input = vec![InputPart::Text { text }];
-        self.send_inner(thread, input, None, queue, id, By::Reminder(reminder, note))
+        self.send_inner(thread, input, None, false, id, By::Reminder(reminder, note))
             .await
             .map(|_| ())
     }
@@ -1065,18 +1070,70 @@ impl Hub {
     async fn accepted(self: &Arc<Self>, thread: ThreadId, saved: Accepted) -> bool {
         match saved {
             Accepted::Duplicate(queued) => queued,
-            Accepted::Queued => {
+            Accepted::Queued(_) => {
                 self.publish_queue(thread).await;
                 true
             }
             Accepted::Now(id, d, client_id) => {
-                self.dispatch(id, d, client_id);
+                drop(self.dispatch(id, d, client_id));
                 false
             }
         }
     }
 
-    fn dispatch(self: &Arc<Self>, id: String, d: Delivery, client_id: Option<String>) {
+    pub(crate) fn send_what_waited_for_the_start(self: &Arc<Self>, thread: ThreadId) {
+        let Some(waited) = self.for_this_turn.lock().unwrap().remove(&thread) else {
+            return;
+        };
+        let hub = self.clone();
+        tokio::spawn(async move {
+            for (sent, id) in waited.iter().enumerate() {
+                match hub.send_into_turn(thread, id).await {
+                    Ok(Some(going)) => {
+                        if let Err(e) = going.await {
+                            tracing::warn!(%thread, "sending a message into the turn stopped: {e}");
+                        }
+                    }
+                    Ok(None) => {
+                        let left = waited.into_iter().skip(sent);
+                        let mut soon = hub.for_this_turn.lock().unwrap();
+                        soon.entry(thread).or_default().splice(..0, left);
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(%thread, "couldn't send a message into the turn: {e:#}");
+                    }
+                }
+            }
+        });
+    }
+
+    async fn send_into_turn(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        id: &str,
+    ) -> Result<Option<tokio::task::JoinHandle<()>>> {
+        let _guard = lock_of(&self.sends, thread).await;
+        let compacting = self.compacting.lock().unwrap().contains(&thread);
+        if compacting
+            || self.offline_computer(thread).await?.is_some()
+            || self.holds_messages(thread, false).await?
+        {
+            return Ok(None);
+        }
+        let going = self.next_delivery(thread, Some(id)).await?;
+        Ok(Some(match going {
+            Some((item, (delivery, d))) => self.dispatch(delivery, d, Some(item.id)),
+            None => tokio::spawn(async {}),
+        }))
+    }
+
+    fn dispatch(
+        self: &Arc<Self>,
+        id: String,
+        d: Delivery,
+        client_id: Option<String>,
+    ) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         let thread = d.thread;
         self.claim_delivery(thread);
@@ -1105,7 +1162,7 @@ impl Hub {
                 Ok(false) => {}
                 Err(e) => hub.not_delivered(thread, client_id, input, &e).await,
             }
-        });
+        })
     }
 
     async fn not_delivered(

@@ -198,7 +198,7 @@ pub(super) enum Take {
 
 pub(super) enum Accepted {
     Duplicate(bool),
-    Queued,
+    Queued(String),
     Now(String, Delivery, Option<String>),
 }
 
@@ -232,7 +232,7 @@ impl Delivery {
                 note_sent_by_thread(tx, thread, &id)?;
             }
             self.store_queued(tx, &id, waits_for)?;
-            Ok(Accepted::Queued)
+            Ok(Accepted::Queued(id))
         } else {
             let id = message_id(client_id.as_deref());
             if by_thread {

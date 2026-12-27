@@ -849,10 +849,10 @@ by itself.
 The model picker works before any thread has run. When a runner reports an agent version the hub hasn't seen, the hub
 asks it for that version's models and keeps them in `agent_choices`, for the newest 30 versions of each agent. The
 newest report wins: a session that names a model differently renames it everywhere, and a connected machine is asked
-again once a day, a minute after it connects so it doesn't slow a wake down. For an agent whose models come with its version (`HarnessInfo.versions_bring_models`), the hub also
-knows the first version that lists a model, and sends it with a start (`StartSpec.agent_version`). A runner with an
-older version updates the agent first, and a running session restarts on the newer version when its thread switches to
-such a model.
+again once a day, a minute after it connects so it doesn't slow a wake down. For an agent whose models come with its
+version (`HarnessInfo.versions_bring_models`), the hub also knows the first version that lists a model, and sends it
+with a start (`StartSpec.agent_version`). A runner with an older version updates the agent first, and a running session
+restarts on the newer version when its thread switches to such a model.
 
 ## Threads
 
@@ -949,18 +949,21 @@ Desktop shows a local thread's images from without the hub. A message to the hub
 largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
-the turn ends, one per turn. A message to a thread whose paired computer is offline goes into the same queue, marked as
-waiting for that computer. A turn there stays open while the computer is away, so its question can still be answered
-after the hub restarts. When the computer connects, the hub first closes any turn it left behind and sends again the
-message it hadn't taken; then the first waiting message goes, unless that redelivered message is still running, in which
-case it waits its turn as it would have online. The rest follow one per turn, and any of them can be edited or removed
-meanwhile. Removing the computer takes its waiting messages out of the queue and shows each one's text in a notice in
-its thread, and the thread then refuses new messages, since it has nowhere to run. The app's snapshot keeps a removed
-computer that any thread still names, so those threads go on saying it was removed after a reload; other removed
-machines are left out. The queue survives restarts and shows on every device. Stop shows while the thread is busy, even
-with a draft in the composer. It works like the harness's own: nothing runs after it, and anything queued, unread or not
-yet on the machine goes back to the composer with its attachments. The hub's own notes among them wait for the next turn
-instead.
+the turn ends, one per turn. Only a person's Enter, or `queue` in `threads.send`, queues: what the hub says by itself
+(CI results, reminders, news of other threads, answers) and what agents send each other goes now. A message sent now
+while the turn still starts, as when its machine wakes, waits in the queue only until the turn has started; then all of
+those go into it, in order (`send_what_waited_for_the_start`). A message to a thread whose paired computer is offline
+goes into the same queue, marked as waiting for that computer. A turn there stays open while the computer is away, so
+its question can still be answered after the hub restarts. When the computer connects, the hub first closes any turn it
+left behind and sends again the message it hadn't taken; then the first waiting message goes, unless that redelivered
+message is still running, in which case it waits its turn as it would have online. The rest follow one per turn, and any
+of them can be edited or removed meanwhile. Removing the computer takes its waiting messages out of the queue and shows
+each one's text in a notice in its thread, and the thread then refuses new messages, since it has nowhere to run. The
+app's snapshot keeps a removed computer that any thread still names, so those threads go on saying it was removed after
+a reload; other removed machines are left out. The queue survives restarts and shows on every device. Stop shows while
+the thread is busy, even with a draft in the composer. It works like the harness's own: nothing runs after it, and
+anything queued, unread or not yet on the machine goes back to the composer with its attachments. The hub's own notes
+among them wait for the next turn instead.
 
 Each message has one id, made by the app or by the hub for its own, and keeps it in the app, the hub, the runner and the
 event that shows it, so one sent twice goes once. The hub keeps each message it sends a machine until the runner's copy
@@ -1039,10 +1042,13 @@ The Usage page also shows what Corra spends beside the agents, as estimates from
 makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size, disk and project; a
 change of size, kind or disk starts a new span, and spans survive a hub restart. A span is priced from the provider's
 list prices in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider
-bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona, Sail) is priced at
-the machine's full size and shown as "up to". Paired computers cost nothing and don't show, and a machine with no
-project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in `exa_calls` with
-its thread, project and list price.
+bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona, Sail) is
+priced at the machine's full size and shown as "up to", unless it tells what it billed (`Provider::tells_its_bill`,
+Modal so far). Then `bills.rs` reads the bill by the hour into `machine_bills`, once an hour, with the last two days
+again since they can still change. The bill is for all of Corra's machines there together, so each machine gets the same
+share of its full price, and hours not billed yet get that share too. Paired computers cost nothing and don't show, and
+a machine with no project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in
+`exa_calls` with its thread, project and list price.
 
 The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
@@ -1084,12 +1090,14 @@ The thread tools reach every project: any thread can list and read any thread, a
 change threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
 threads, or settled ones on request, latest activity first and 30 to a page. A nested thread isn't listed: the thread
 that started it carries how many it has and how many work, wait or failed, and `started_by` lists them. `projects.list`
-names each project and where it runs, and gives all its settings when asked for one. Every form of `threads.start` passes the
-same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps manager threads
-and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork pass `admit_thread`
-too. `threads.search` finds what was said in any thread the caller may read. `readable` in `manage.rs` lists those
-threads for both `threads.read` and `threads.search`, and a search looks at nothing else, so no other thread shows in
-its results, order or page count.
+names each project and where it runs, and gives all its settings when asked for one. Every form of `threads.start`
+passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps
+manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork
+pass `admit_thread` too. `threads.search` finds what was said in any thread the caller may read. It answers with one
+short line for each match, two for a thread, since long excerpts cost an agent more than opening the thread it wants;
+`said_by` keeps to what the user, agents or other threads said, and `thread` searches one thread, `me` for what a
+compaction dropped. `readable` in `manage.rs` lists those threads for both `threads.read` and `threads.search`, and a
+search looks at nothing else, so no other thread shows in its results, order or page count.
 
 `files.list` and `files.fetch` reach the machine of any thread the caller may control, under the same rules as
 `threads.send`. They call the hub functions the app's Files panel and download button call: `list_dir` lists a folder,

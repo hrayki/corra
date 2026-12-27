@@ -247,10 +247,8 @@ async fn fire(hub: &HubRef, r: &Reminder) -> Result<bool> {
         (None, true) => format!("[corra] {}: it still isn't done after 3 hours.", r.message),
         (None, false) => format!("[corra] Reminder: {}", r.message),
     };
-    let queue = hub.busy(r.thread).await;
-    tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
-    hub.send_reminder(r.thread, text, queue, r.id.clone())
-        .await?;
+    tracing::info!(thread = %r.thread, reminder = %r.id, "firing scheduled reminder");
+    hub.send_reminder(r.thread, text, r.id.clone()).await?;
     publish(hub, r.thread).await;
     Ok(true)
 }

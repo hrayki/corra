@@ -444,6 +444,9 @@ impl Hub {
                 {
                     tracing::warn!(%thread, "couldn't tell the agent the hub's notes: {e:#}");
                 }
+                if let Some(hub) = self.me() {
+                    hub.send_what_waited_for_the_start(thread);
+                }
             }
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,

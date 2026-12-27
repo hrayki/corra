@@ -81,9 +81,11 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.search",
-            "Search what was said in every thread, open, settled or in the trash: the user's messages and the agents' replies, not tool output. Word order, word endings and small typos don't matter. Threads come best match first, each with its closest messages; read around one with threads.read and the turn it gives.",
+            "Search what was said in every thread, open, settled or in the trash: the user's messages and the agents' replies, not tool output. Word order, word endings and small typos don't matter. Lists the best threads with their two closest messages, one line each; open one with threads.read, giving the id and turn shown. To learn what the user wants or decided, ask for said_by user. After your conversation was compacted, search thread me for what it lost.",
             json!({
                 "query": { "type": "string", "description": "A few words you'd expect in the messages." },
+                "said_by": { "type": "string", "enum": ["user", "agent", "another thread"], "description": "Only what the user wrote, what agents replied, or what another thread's agent sent." },
+                "thread": { "type": "string", "description": "Search one thread, for up to 20 matches: its id, or its last 6 or more characters, or me for this one." },
                 "project": { "type": "string", "description": "Only this project's threads." },
                 "since": { "type": "string", "description": "Only messages from this date or time on, like 2026-12-06 or 2026-12-06T15:30:00Z." },
                 "until": { "type": "string", "description": "Only messages up to this date, that day included, or before this time." },
@@ -135,7 +137,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             json!({
                 "thread": thread,
                 "message": { "type": "string" },
-                "queue": { "type": "boolean", "description": "True to hold it until the turn ends." }
+                "queue": { "type": "boolean", "description": "True only for work that must not start before its current turn ends. Results, answers and corrections go without it." }
             }),
             &["thread", "message"],
         ),

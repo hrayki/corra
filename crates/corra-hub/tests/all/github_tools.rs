@@ -153,7 +153,7 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci) {
         session_id: None,
         cwd: "~/projects/p".into(),
         settings: AgentSettings::default(),
-        status: ThreadStatus::Running,
+        status: ThreadStatus::Starting,
         last_seq: 0,
         last_reply_seq: 0,
         seen_seq: 0,

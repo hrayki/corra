@@ -529,8 +529,17 @@ async fn a_message_sent_now_after_a_stop_waits_for_the_stopped_turn() {
     }
 }
 
+async fn next_prompt(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> Vec<InputPart> {
+    let msg = got(rx).await;
+    let HubMsg::Prompt { input, .. } = msg else {
+        panic!("not a prompt: {msg:?}");
+    };
+    input
+}
+
 #[tokio::test]
-async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
+async fn messages_sent_now_while_a_turn_starts_join_it_in_order_and_a_queued_one_waits_for_its_end()
+{
     for through in [Through::App, Through::ThreadsSend] {
         let dir = tempfile::tempdir().unwrap();
         let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
@@ -541,27 +550,20 @@ async fn a_message_sent_now_while_a_turn_starts_waits_for_that_turn() {
         );
         let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
 
-        assert!(
-            send_via(&hub, thread, "second", false, through).await,
-            "a message sent while the first turn starts must be queued"
-        );
-        assert_eq!(hub.queued(thread).await.len(), 1);
+        assert!(send_via(&hub, thread, "second", false, through).await);
+        assert!(send_via(&hub, thread, "later", true, through).await);
+        assert!(send_via(&hub, thread, "third", false, through).await);
         assert!(
             rx.try_recv().is_err(),
             "a prompt slipped into the starting turn"
         );
-        report(&hub, machine, turn_event(thread, &first, 2, None)).await;
-        report(
-            &hub,
-            machine,
-            turn_event(thread, &first, 3, Some(TurnOutcome::Completed)),
-        )
-        .await;
-        let next = got(&mut rx).await;
-        assert!(
-            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
-            "{next:?}"
-        );
+        report(&hub, machine, turn_event(thread, &first, 1, None)).await;
+        assert_eq!(next_prompt(&mut rx).await, text("second"));
+        assert_eq!(next_prompt(&mut rx).await, text("third"));
+        let left = hub.queued(thread).await;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].input, text("later"));
+        assert!(rx.try_recv().is_err(), "a queued message joined the turn");
     }
 }
 
@@ -592,7 +594,7 @@ async fn a_message_sent_after_a_stop_runs_when_the_runner_reports_idle() {
 }
 
 #[tokio::test]
-async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
+async fn a_message_sent_now_while_the_machine_wakes_joins_the_turn_that_starts_then() {
     for through in [Through::App, Through::ThreadsSend] {
         let dir = tempfile::tempdir().unwrap();
         let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
@@ -609,17 +611,7 @@ async fn a_message_sent_now_while_the_thread_status_is_starting_waits() {
             "a prompt went out while the thread was starting"
         );
         report(&hub, machine, turn_event(thread, "a", 1, None)).await;
-        report(
-            &hub,
-            machine,
-            turn_event(thread, "a", 2, Some(TurnOutcome::Completed)),
-        )
-        .await;
-        let next = got(&mut rx).await;
-        assert!(
-            matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
-            "{next:?}"
-        );
+        assert_eq!(next_prompt(&mut rx).await, text("second"));
     }
 }
 
