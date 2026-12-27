@@ -1731,6 +1731,7 @@ impl Hub {
             | RunnerMsg::TermExit { .. }
             | RunnerMsg::Took { .. }
             | RunnerMsg::Saved { .. }
+            | RunnerMsg::DiskFull { .. }
             | RunnerMsg::Reply { .. }
             | RunnerMsg::Pull { .. }
             | RunnerMsg::Fetch { .. }
@@ -1827,6 +1828,7 @@ impl Hub {
             RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data).await,
             RunnerMsg::TermExit { term } => self.term_exit(machine, term).await,
             RunnerMsg::Took { delivery } => self.took(&delivery).await,
+            RunnerMsg::DiskFull { thread } => self.disk_full(machine, thread).await?,
             RunnerMsg::Saved { thread, ok, error } => self.saved(machine, thread, ok, error).await,
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
@@ -2171,6 +2173,19 @@ impl Hub {
         } else {
             threads.insert(thread);
         }
+    }
+
+    async fn disk_full(&self, machine: MachineId, thread: ThreadId) -> Result<()> {
+        if self.owns(machine, thread).await
+            && let Some(m) = self.db.machine(machine).await?
+        {
+            let text = format!(
+                "The disk of {} is full, so the agent can't go on. Free some space there, then send a message.",
+                m.name
+            );
+            self.hub_notice(thread, NoticeLevel::Warning, text).await;
+        }
+        Ok(())
     }
 
     async fn saved(&self, machine: MachineId, thread: ThreadId, ok: bool, error: Option<String>) {

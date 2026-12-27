@@ -63,6 +63,12 @@ fn park_after() -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
+fn disk_full(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        == Some(rusqlite::ErrorCode::DiskFull)
+}
+
 impl Runner {
     pub(super) fn start(
         &mut self,
@@ -146,6 +152,7 @@ impl Runner {
                 interrupting: false,
                 pending: Default::default(),
                 persist_attempts: 0,
+                told_disk_full: false,
                 held: vec![],
                 handed: first.into_iter().collect(),
                 returning: vec![],
@@ -498,6 +505,14 @@ impl Runner {
             if s.persist_attempts == 4 {
                 s.ending.get_or_insert(Ending::Restarting);
                 tell(&s.cmds, SessionCmd::Stop);
+            }
+            if s.persist_attempts >= 4
+                && !s.told_disk_full
+                && disk_full(&e)
+                && let Some(tx) = tx
+            {
+                tx.send(RunnerMsg::DiskFull { thread });
+                s.told_disk_full = true;
             }
             let tx = self.agent_tx.clone();
             tokio::spawn(async move {

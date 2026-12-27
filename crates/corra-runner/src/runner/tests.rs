@@ -155,6 +155,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         interrupting: false,
         pending: Default::default(),
         persist_attempts: 0,
+        told_disk_full: false,
         held: vec![],
         handed: vec![],
         returning: vec![],

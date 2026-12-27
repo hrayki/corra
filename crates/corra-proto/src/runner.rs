@@ -123,6 +123,9 @@ pub enum RunnerMsg {
     Took {
         delivery: String,
     },
+    DiskFull {
+        thread: ThreadId,
+    },
     Titled {
         thread: ThreadId,
         title: String,

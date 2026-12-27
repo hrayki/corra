@@ -114,6 +114,7 @@ pub async fn from_runner(
         | RunnerMsg::TermExit { .. }
         | RunnerMsg::Took { .. }
         | RunnerMsg::Saved { .. }
+        | RunnerMsg::DiskFull { .. }
         | RunnerMsg::ThreadEnded { .. }
         | RunnerMsg::Reply { .. }
         | RunnerMsg::Pull { .. }

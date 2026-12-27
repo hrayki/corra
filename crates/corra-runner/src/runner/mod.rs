@@ -87,6 +87,7 @@ struct Session {
     interrupting: bool,
     pending: std::collections::VecDeque<(i64, AgentOut)>,
     persist_attempts: u8,
+    told_disk_full: bool,
     held: Vec<HeldPrompt>,
     handed: Vec<HeldPrompt>,
     returning: Vec<HeldPrompt>,
