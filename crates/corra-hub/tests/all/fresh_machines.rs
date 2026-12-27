@@ -556,6 +556,35 @@ async fn a_fresh_machine_goes_with_its_thread_even_when_its_session_was_never_sa
 }
 
 #[tokio::test]
+async fn a_machine_whose_deletion_failed_is_deleted_though_it_has_unsaved_files() {
+    let g = gone_setup().await;
+    let (t, fresh) = on_fresh(&g, MachineStatus::Connected, now_ms() + 3_600_000).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    g.hub.attach_runner(fresh, tx.clone(), [t].into()).await;
+    let unsaved = RunnerMsg::Saved {
+        thread: t,
+        ok: false,
+        error: Some("the machine died".into()),
+    };
+    g.hub.from_runner(fresh, &tx, unsaved).await.unwrap();
+    g.hub.detach_runner(fresh);
+    let settled = corra_hub::hub::ThreadChange {
+        settled: Some(true),
+        ..Default::default()
+    };
+    g.hub.change_thread(t, settled).await.unwrap();
+    let began = g
+        .hub
+        .db()
+        .move_machine(fresh, MachineStatus::Destroying)
+        .await;
+    assert!(began.unwrap());
+    corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
+    let left = g.hub.db().machine(fresh).await.unwrap().unwrap().status;
+    assert_eq!(left, MachineStatus::Destroyed);
+}
+
+#[tokio::test]
 async fn a_thread_whose_fresh_machine_is_gone_continues_on_its_projects_machine() {
     let mut g = gone_setup().await;
     let hour = 3_600_000;

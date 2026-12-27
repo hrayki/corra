@@ -272,6 +272,12 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             }
             continue;
         }
+        if m.status == MachineStatus::Destroying {
+            if let Err(e) = retire(hub, m.id, None).await {
+                tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+            }
+            continue;
+        }
         if let Some(eph) = hub.ephemeral_info(m.id).await
             && !matches!(m.status, MachineStatus::Destroyed)
             && !hub.providers().is_starting(m.id)
@@ -394,11 +400,6 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 let kept = m.status == MachineStatus::Failed && !hub.machine_gone(&m).await?;
                 if (kept || now - since > 15 * 60 * 1000) && !hub.runner_connected(m.id) {
                     lost(hub, &m).await;
-                }
-            }
-            MachineStatus::Destroying => {
-                if let Err(e) = retire(hub, m.id, None).await {
-                    tracing::warn!("couldn't retire a machine, will try again: {e:#}");
                 }
             }
             _ => {}
