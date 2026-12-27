@@ -14,7 +14,6 @@
     "crates/corra-runner/src/tls.rs": 2
   },
   "clippy::let_underscore_must_use": {
-    "crates/corra-hub/src/auth.rs": 1,
     "crates/corra-hub/src/downloads.rs": 2,
     "crates/corra-hub/src/github_auth.rs": 1,
     "crates/corra-hub/src/hub/approvals.rs": 6,
@@ -22,7 +21,7 @@
     "crates/corra-hub/src/hub/runner.rs": 3,
     "crates/corra-hub/src/hub/threads.rs": 3,
     "crates/corra-hub/src/lib.rs": 1,
-    "crates/corra-hub/src/lifecycle.rs": 3,
+    "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/main.rs": 6,
     "crates/corra-hub/src/notify.rs": 1,
     "crates/corra-hub/src/providers/mod.rs": 2,
