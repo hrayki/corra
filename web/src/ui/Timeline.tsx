@@ -7,7 +7,6 @@ import Circle from 'lucide-solid/icons/circle'
 import CircleDot from 'lucide-solid/icons/circle-dot'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Bell from '~glyph/bell'
-import KeyRound from '~glyph/key'
 import Copy from '~glyph/copy-simple'
 import GitFork from '~glyph/git-fork'
 import Undo2 from '~glyph/arrow-u-up-left'
@@ -201,23 +200,6 @@ export function TurnBlock(props: {
           </Show>
         </div>
       </Show>
-      <For
-        each={props.turn.entries.flatMap((e) => {
-          if (e.type !== 'request' || !e.request.response) return []
-          const r = e.request.request
-          if (r.type !== 'hub_action' || r.action !== 'secret.request' || e.request.response.type === 'cancelled') return []
-          return [{ name: String((r.input as { name?: string })?.name ?? ''), given: e.request.response.type === 'allow' }]
-        })}
-      >
-        {(s) => (
-          <div class="mt-3 flex items-center gap-2 text-[12.5px] text-mute">
-            <KeyRound size={13} class="shrink-0 text-faint" />
-            <span>
-              {s.given ? 'You gave the agent' : 'You declined to give'} <span class="font-mono text-[12px]">{s.name}</span>
-            </span>
-          </div>
-        )}
-      </For>
       <Show when={props.turn.error && !props.turn.entries.some((e) => e.type === 'notice' && e.text === props.turn.error)}>
         <div
           class="mt-3 rounded-xl border px-3.5 py-2.5 text-[13px]"

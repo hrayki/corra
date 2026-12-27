@@ -102,9 +102,17 @@ export type ThreadView = {
   turns: TurnView[]
 }
 
+export function secretAnswer({ request, response }: RequestView): { name: string; given: boolean } | undefined {
+  if (request.type !== 'hub_action' || request.action !== 'secret.request') return undefined
+  if (!response || response.type === 'cancelled') return undefined
+  const input: unknown = request.input
+  const name = input && typeof input === 'object' && 'name' in input ? String(input.name) : ''
+  return { name, given: response.type === 'allow' }
+}
+
 export const isWork = (e: Entry) =>
   (e.type === 'item' && (e.item.body.type === 'tool_call' || e.item.body.type === 'reasoning' || e.item.body.type === 'todos')) ||
-  (e.type === 'request' && !!e.request.response && !accessAsk(e.request.request)) ||
+  (e.type === 'request' && !!e.request.response && !accessAsk(e.request.request) && !secretAnswer(e.request)) ||
   e.type === 'fold'
 
 export const foldKey = (fold: { turn: string; ranges: FoldRange[] }) =>

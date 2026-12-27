@@ -1,10 +1,11 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js'
+import KeyRound from '~glyph/key'
 import GitMerge from '~glyph/git-merge'
 import GitBranch from '~glyph/git-branch'
 import ShieldAlert from '~glyph/shield-warning'
 import { call } from '../lib/transport'
 import { state } from '../lib/state'
-import { accessAsk, askedBy, type RequestView } from '../lib/timeline'
+import { accessAsk, askedBy, secretAnswer, type RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
@@ -64,13 +65,6 @@ function resolvedLabel(r?: RequestResponse) {
   return 'Cancelled'
 }
 
-function secretLabel(r?: RequestResponse) {
-  if (!r) return ''
-  if (r.type === 'allow') return 'Gave the secret'
-  if (r.type === 'deny') return 'Declined to give'
-  return 'Cancelled'
-}
-
 function resolvedDetail(req: RequestView['request'], cwd?: string): string {
   if (req.type === 'tool_approval') {
     const s = toolSummary(req.tool, req.input, undefined, cwd)
@@ -104,6 +98,17 @@ export function askedFor(r: RequestView) {
   return 'your approval'
 }
 
+function SecretAnswer(props: { name: string; given: boolean }) {
+  return (
+    <div class="flex items-center gap-2 text-[12.5px] text-mute">
+      <KeyRound size={13} class="shrink-0 text-faint" />
+      <span>
+        {props.given ? 'You gave the agent' : 'You declined to give'} <span class="font-mono text-[12px]">{props.name}</span>
+      </span>
+    </div>
+  )
+}
+
 function Answered(props: { r: RequestView; cwd?: string }) {
   const req = () => props.r.request
   const action = () => {
@@ -112,7 +117,7 @@ function Answered(props: { r: RequestView; cwd?: string }) {
   }
   const label = () => {
     if (action() === 'agent.sign_in') return props.r.response?.type === 'allow' ? 'Sent a sign-in code' : 'Sign-in cancelled'
-    return action() === 'secret.request' ? secretLabel(props.r.response) : resolvedLabel(props.r.response)
+    return resolvedLabel(props.r.response)
   }
   return (
     <div class="text-[13px] text-mute">
@@ -178,9 +183,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     <Show
       when={pending()}
       fallback={
-        <Show when={access()} fallback={<Answered r={props.r} cwd={props.cwd} />}>
-          {(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}
-        </Show>
+        <Switch fallback={<Answered r={props.r} cwd={props.cwd} />}>
+          <Match when={access()}>{(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}</Match>
+          <Match when={secretAnswer(props.r)}>{(s) => <SecretAnswer name={s().name} given={s().given} />}</Match>
+        </Switch>
       }
     >
       <div

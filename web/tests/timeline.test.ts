@@ -64,6 +64,20 @@ test('whatever the agent wrote stays out of the folds, while it works and after'
   assert.deepEqual(shape(t.entries, true), expected)
 })
 
+test('a key you gave stays where the agent asked for it, while it works and after', () => {
+  const events = [
+    ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'deploy it' }], settings: {} }),
+    tool('t1', 'a', 2000),
+    ev(3000, { kind: 'request', turn: 't1', id: 'r1', request: { type: 'hub_action', action: 'secret.request', input: { name: 'KEY' } } }),
+    ev(4000, { kind: 'request_resolved', id: 'r1', response: { type: 'allow', always: false } }),
+    tool('t1', 'b', 5000),
+    answer('t1', 'reply', 6000, 'Deployed.'),
+  ]
+  const expected = [['a'], 'request', ['b'], 'reply']
+  assert.deepEqual(shape(turnOf(events).entries, false), expected)
+  assert.deepEqual(shape(turnOf([...events, ev(7000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' })]).entries), expected)
+})
+
 test('a thread opened on its last turns ignores steps of earlier turns until those load', () => {
   const start = (turn: string, ts: number) => ev(ts, { kind: 'turn_started', turn, input: [{ type: 'text', text: turn }], settings: {} })
   const done = (turn: string, ts: number) => ev(ts, { kind: 'turn_completed', turn, outcome: 'completed' })
