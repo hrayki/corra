@@ -117,43 +117,45 @@ export function Line(props: {
       <Show when={props.icon}>
         <span class="flex w-5 shrink-0 justify-center text-mute">{props.icon}</span>
       </Show>
-      <div class="min-w-0 flex-1 sm:flex sm:items-center sm:gap-4">
-        <div class="flex min-w-0" classList={{ 'sm:w-40 sm:shrink-0': !!props.detail, 'flex-1': !props.detail }}>
-          <Show
-            when={props.href}
-            fallback={
-              <Show
-                when={props.onToggle}
-                fallback={
-                  <span class={name()} title={props.name}>
-                    {props.name}
-                  </span>
-                }
-              >
-                <button
-                  data-ui="button"
-                  type="button"
-                  class={`${name()} after:absolute after:inset-0`}
-                  title={props.name}
-                  aria-expanded={!!props.open}
-                  aria-controls={props.open ? props.controls : undefined}
-                  onClick={() => props.onToggle?.()}
+      <div class="@container min-w-0 flex-1">
+        <div class="@xs:flex @xs:items-center @xs:gap-4">
+          <div class="flex min-w-0" classList={{ '@xs:w-40 @xs:shrink-0': !!props.detail, 'flex-1': !props.detail }}>
+            <Show
+              when={props.href}
+              fallback={
+                <Show
+                  when={props.onToggle}
+                  fallback={
+                    <span class={name()} title={props.name}>
+                      {props.name}
+                    </span>
+                  }
                 >
+                  <button
+                    data-ui="button"
+                    type="button"
+                    class={`${name()} after:absolute after:inset-0`}
+                    title={props.name}
+                    aria-expanded={!!props.open}
+                    aria-controls={props.open ? props.controls : undefined}
+                    onClick={() => props.onToggle?.()}
+                  >
+                    {props.name}
+                  </button>
+                </Show>
+              }
+            >
+              {(to) => (
+                <a href={to()} class={`${name()} after:absolute after:inset-0`} title={props.name}>
                   {props.name}
-                </button>
-              </Show>
-            }
-          >
-            {(to) => (
-              <a href={to()} class={`${name()} after:absolute after:inset-0`} title={props.name}>
-                {props.name}
-              </a>
-            )}
+                </a>
+              )}
+            </Show>
+          </div>
+          <Show when={props.detail}>
+            <div class="min-w-0 flex-1 truncate text-[12.5px] text-mute">{props.detail}</div>
           </Show>
         </div>
-        <Show when={props.detail}>
-          <div class="min-w-0 flex-1 truncate text-[12.5px] text-mute">{props.detail}</div>
-        </Show>
       </div>
       <Show when={props.value}>
         <div class="shrink-0 text-[12.5px] text-mute tabular-nums">{props.value}</div>
