@@ -3,6 +3,7 @@ import { highlightIn, keptMarkdown, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
+import { copyText } from '../lib/clipboard'
 import { fileIconSrc } from './fileicon'
 import { viewPicture } from './pictures'
 
@@ -11,11 +12,12 @@ function copyButton(text: () => string) {
   b.className = 'copy'
   b.type = 'button'
   b.textContent = 'Copy'
-  b.onclick = () => {
-    void navigator.clipboard?.writeText(text())
-    b.textContent = 'Copied'
-    setTimeout(() => (b.textContent = 'Copy'), 1200)
-  }
+  b.onclick = () =>
+    void copyText(text()).then((copied) => {
+      if (!copied) return
+      b.textContent = 'Copied'
+      setTimeout(() => (b.textContent = 'Copy'), 1200)
+    })
   return b
 }
 

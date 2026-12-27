@@ -18,6 +18,7 @@ import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
 import { ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
+import { copyText } from '../lib/clipboard'
 import {
   hubNote,
   readNote,
@@ -424,11 +425,13 @@ function CopyButton(props: { text: () => string; label?: string }) {
       data-ui="button"
       type="button"
       class={actionBtn}
-      onClick={() => {
-        void navigator.clipboard?.writeText(props.text())
-        setDone(true)
-        setTimeout(() => setDone(false), 1200)
-      }}
+      onClick={() =>
+        void copyText(props.text()).then((copied) => {
+          if (!copied) return
+          setDone(true)
+          setTimeout(() => setDone(false), 1200)
+        })
+      }
     >
       <Show when={done()} fallback={<Copy size={13} />}>
         <Check size={13} />
