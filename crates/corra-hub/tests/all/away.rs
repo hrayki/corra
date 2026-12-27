@@ -630,3 +630,30 @@ async fn messages_sent_just_as_the_computer_connects_all_reach_it() {
     }
     sender.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_machine_still_on_a_turn_the_hub_closed_is_told_to_stop_it() {
+    let o = computer(ThreadStatus::Running).await;
+    let started = Event::TurnStarted {
+        turn: "t1".into(),
+        input: text("write it"),
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    o.hub
+        .append(o.thread, Some(1), now_ms(), started)
+        .await
+        .unwrap();
+    assert!(o.hub.close_open_turn(o.thread).await.unwrap());
+    let mut ws = back_running(&o, &[o.thread]).await;
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(Ok(m)) = ws.next().await {
+            let Message::Text(t) = m else { continue };
+            if let HubMsg::Interrupt { thread, turn } = serde_json::from_str(&t).unwrap() {
+                return Some((thread, turn));
+            }
+        }
+        None
+    });
+    assert_eq!(told.await, Ok(Some((o.thread, Some("t1".into())))));
+}

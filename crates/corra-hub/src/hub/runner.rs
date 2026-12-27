@@ -1524,6 +1524,11 @@ impl Hub {
         let reported: Vec<ThreadId> = threads.iter().map(|t| t.thread).collect();
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
+        let working: Vec<ThreadId> = threads
+            .iter()
+            .filter(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting))
+            .map(|t| t.thread)
+            .collect();
         self.end_turns_left_behind(machine, &live).await?;
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
@@ -1555,6 +1560,7 @@ impl Hub {
         }
         drop(handing);
         self.stop_strays(machine, tx, reported).await?;
+        self.stop_turns_the_hub_ended(conn_id, tx, working).await?;
         self.runner_up.notify_waiters();
         if !self.runner_outdated(machine)
             && let Err(e) = self.sort_terminals(machine, terms).await
@@ -1615,6 +1621,20 @@ impl Hub {
                 None => continue,
             }
             tell(tx, HubMsg::Stop { thread });
+        }
+        Ok(())
+    }
+
+    async fn stop_turns_the_hub_ended(
+        &self,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        working: Vec<ThreadId>,
+    ) -> Result<()> {
+        for thread in working {
+            if let Some(turn) = self.db.turn_the_hub_ended(thread).await? {
+                tell(tx, self.stop_again(thread, conn_id, turn));
+            }
         }
         Ok(())
     }

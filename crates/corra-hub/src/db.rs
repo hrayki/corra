@@ -1964,6 +1964,24 @@ impl Db {
             .await
     }
 
+    pub async fn turn_the_hub_ended(&self, thread: ThreadId) -> Result<Option<String>> {
+        self.read(move |c| {
+            c.query_row(
+                "SELECT CASE WHEN runner_seq IS NULL THEN data ->> '$.turn' END
+                   FROM events INDEXED BY events_by_kind
+                  WHERE thread = ?1 AND kind = 'turn_completed'
+                    AND seq > (SELECT MAX(seq) FROM events INDEXED BY events_by_kind
+                                WHERE thread = ?1 AND kind = 'turn_started')
+                  ORDER BY seq DESC LIMIT 1",
+                [thread.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+    }
+
     pub async fn prices_due(&self, now: i64) -> Result<bool> {
         self.read(move |c| crate::model_prices::due(c, now)).await
     }

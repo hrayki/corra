@@ -242,6 +242,16 @@ impl Hub {
         self.stopping.lock().unwrap().remove(&thread).is_some()
     }
 
+    pub(crate) fn stop_again(&self, thread: ThreadId, conn: u64, turn: String) -> HubMsg {
+        let turn = Some(turn);
+        let pressed = Pressed {
+            conn,
+            turn: turn.clone(),
+        };
+        self.stopping.lock().unwrap().insert(thread, pressed);
+        HubMsg::Interrupt { thread, turn }
+    }
+
     pub(crate) fn stop_to_repeat(&self, thread: ThreadId, conn: u64) -> Option<HubMsg> {
         let mut stopping = self.stopping.lock().unwrap();
         let pressed = stopping.get_mut(&thread).filter(|p| p.conn != conn)?;
