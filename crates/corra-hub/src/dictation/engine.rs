@@ -109,6 +109,7 @@ impl Program {
             out.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )?;
+        out.as_file().sync_all()?;
         out.into_temp_path().persist(&to)?;
         Ok(to)
     }
