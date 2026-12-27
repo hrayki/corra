@@ -1,15 +1,9 @@
-import { onCleanup } from 'solid-js'
 import { useKeys } from '../lib/keymap'
-import { route } from '../lib/nav'
+import { givesFocusBack } from './focus'
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
 
-let owed: Element | null = null
-
-export function modal(el: HTMLElement) {
-  const before = owed ?? document.activeElement
-  owed = null
-  const from = route()
+export function keepsTab(el: HTMLElement) {
   el.setAttribute('aria-modal', 'true')
   useKeys('dialog', (e) => {
     if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return false
@@ -21,14 +15,9 @@ export function modal(el: HTMLElement) {
     all[next].focus()
     return true
   })
-  onCleanup(() => {
-    owed = before
-    queueMicrotask(() => {
-      if (owed !== before) return
-      owed = null
-      const at = document.activeElement
-      if (route() !== from || (at && at !== document.body)) return
-      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true })
-    })
-  })
+}
+
+export function modal(el: HTMLElement) {
+  givesFocusBack()
+  keepsTab(el)
 }

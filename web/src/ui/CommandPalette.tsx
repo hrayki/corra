@@ -23,7 +23,7 @@ import { threadActions } from './actions'
 import { pushToast } from '../lib/toast'
 import { createMessageSearch, markedWords, setPassage } from '../lib/search'
 import { ProjectIcon } from './icons'
-import { modal } from './modal'
+import { keepsTab } from './modal'
 import type { Project } from '../proto/Project'
 import type { SearchHit } from '../proto/SearchHit'
 import type { Thread } from '../proto/Thread'
@@ -425,7 +425,7 @@ export function CommandPalette(props: { initial: () => string }) {
           onClick={() => setPaletteOpen(false)}
         >
           <div
-            ref={modal}
+            ref={keepsTab}
             role="dialog"
             aria-label="Quick switcher"
             data-ui="command-palette"
