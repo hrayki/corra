@@ -70,9 +70,17 @@ async fn line(hub: &HubRef, t: &Thread, hit: SearchHit) -> Result<String> {
     Ok(format!("  turn {turn}, {on}, {who}: {text}"))
 }
 
-fn heading(t: &Thread, project: Option<String>, caller: &Thread) -> String {
+fn heading(t: &Thread, project: Option<String>, caller: &Thread, readable: &[ThreadId]) -> String {
     let id = t.id.to_string();
-    let short = id.get(id.len() - ID_CHARS..).unwrap_or(&id);
+    let suffix = &t.id.as_bytes()[16 - ID_CHARS / 2..];
+    let ambiguous = readable
+        .iter()
+        .any(|other| *other != t.id && other.as_bytes().ends_with(suffix));
+    let key = if ambiguous {
+        &id
+    } else {
+        &id[id.len() - ID_CHARS..]
+    };
     let mut about: Vec<String> = project.into_iter().collect();
     for (word, is) in [
         ("settled", t.settled_at.is_some()),
@@ -83,7 +91,7 @@ fn heading(t: &Thread, project: Option<String>, caller: &Thread) -> String {
             about.push(word.into());
         }
     }
-    format!("{short} {} ({})", t.title, about.join(", "))
+    format!("{key} {} ({})", t.title, about.join(", "))
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
@@ -94,6 +102,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let projects = hub.db().projects().await?;
     let deleted = super::deleted_names(hub).await?;
     let mut among = readable(hub, caller, from).await?;
+    let ids: Vec<_> = among.iter().map(|t| t.id).collect();
     if let Some(name) = input["project"].as_str() {
         let only = find_project(hub, name).await?.id;
         among.retain(|t| t.project == only);
@@ -138,7 +147,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         let project = projects.iter().find(|p| p.id == t.project);
         let project = project.map(|p| p.name.clone());
         let project = project.or_else(|| deleted.get(&t.project).cloned());
-        lines.push(heading(t, project, caller));
+        lines.push(heading(t, project, caller, &ids));
         for hit in of.hits {
             lines.push(line(hub, t, hit).await?);
         }

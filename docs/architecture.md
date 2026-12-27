@@ -1102,7 +1102,8 @@ names each project and where it runs, and gives all its settings when asked for 
 passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps
 manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork
 pass `admit_thread` too. `threads.search` finds what was said in any thread the caller may read. It answers with one
-short line for each match, two for a thread, since long excerpts cost an agent more than opening the thread it wants;
+short line for each match, two for a thread, since long excerpts cost an agent more than opening the thread it wants.
+An id whose last six characters match another readable thread's is given in full.
 `said_by` keeps to what the user, agents or other threads said, and `thread` searches one thread, `me` for what a
 compaction dropped. `readable` in `manage.rs` lists those threads for both `threads.read` and `threads.search`, and a
 search looks at nothing else, so no other thread shows in its results, order or page count.

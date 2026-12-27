@@ -697,3 +697,29 @@ async fn agents_page_and_filter_results_and_open_them_with_threads_read() {
     .await;
     assert!(wrong.unwrap_err().to_string().contains("bob"));
 }
+
+#[tokio::test]
+async fn a_search_result_opens_even_when_another_thread_has_the_same_short_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let orchard = project(&hub, "orchard").await;
+    let caller = thread(&hub, orchard, "Caller").await;
+    let t = thread(&hub, orchard, "Tides").await;
+    let mut other = hub.db().thread(t).await.unwrap().unwrap();
+    other.id = ThreadId::from_u128(t.as_u128() ^ (1 << 32));
+    other.session_id = None;
+    hub.db().insert_thread(&other).await.unwrap();
+    turn(&hub, t, "When is the tide lowest?", "At noon.").await;
+    let call = |action: &'static str, input: Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, new_id(), caller, "t", action, input).await }
+    };
+    let found = call("threads.search", json!({ "query": "tide" }))
+        .await
+        .unwrap();
+    let id = found.as_str().unwrap().split_whitespace().next().unwrap();
+    let read = call("threads.read", json!({ "thread": id, "turn": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(read["asked"], "When is the tide lowest?");
+}
