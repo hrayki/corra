@@ -10,6 +10,7 @@ use crate::agents::antigravity::Antigravity;
 mod antigravity;
 mod found;
 mod opencode;
+mod replays;
 
 fn real_session() -> Value {
     json!({
@@ -273,7 +274,7 @@ fn launch_shared(
 
 async fn open(agy: &mut Agy) {
     let init = agy.expect("initialize").await;
-    agy.answer(&init, json!({ "protocolVersion": 1, "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.18" } })).await;
+    agy.answer(&init, json!({ "protocolVersion": 1, "agentInfo": { "name": "Antigravity ACP Server", "version": "1.6.5" } })).await;
     let auth = agy.expect("authenticate").await;
     assert_eq!(auth["params"]["methodId"], "oauth-personal");
     agy.answer(&auth, json!({})).await;
@@ -1305,7 +1306,7 @@ fn last_work(evs: &[&Event]) -> Option<Vec<(String, WorkKind)>> {
     })
 }
 
-const AGY_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"auth":{"logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true},"autoReview":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.25"},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"},{"id":"gemini-api-key","name":"Gemini API key"}]}"#;
+const AGY_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"load_session":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"mcpCapabilities":{"http":true},"auth":{"logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true},"autoReview":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.5"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"},{"id":"gemini-api-key","name":"Gemini API key"}]}"#;
 
 #[tokio::test]
 async fn a_fork_asks_the_agent_to_fork_the_parent_session() {
