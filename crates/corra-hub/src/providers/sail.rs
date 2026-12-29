@@ -200,7 +200,7 @@ impl Sail {
             .await?;
         let id = id_of(&made)?;
         let built = async {
-            self.up(hub, &id, made).await?;
+            self.first_up(hub, &id, made).await?;
             let mut env = Map::new();
             env.insert("SAIL_API_KEY".into(), secret(hub, KEY).await?.into());
             env.insert("SAIL_SDK".into(), SDK.into());
@@ -244,6 +244,16 @@ impl Sail {
             return Err(cant_come_back(&v));
         }
         self.settled(hub, id, v).await
+    }
+
+    async fn first_up(&self, hub: &Hub, id: &str, made: Value) -> Result<()> {
+        let v = self.settled(hub, id, made).await?;
+        match text(&v, "status") {
+            Some("failed" | "terminated") if !no_room(&v) => {
+                bail!("Sail couldn't start this machine ({})", reason(&v))
+            }
+            _ => self.up(hub, id, v).await,
+        }
     }
 
     async fn up(&self, hub: &Hub, id: &str, v: Value) -> Result<()> {
@@ -328,13 +338,24 @@ fn plainly(e: anyhow::Error) -> anyhow::Error {
     e.into()
 }
 
+fn reason(v: &Value) -> &str {
+    text(v, "error_message").unwrap_or("Sail gave no reason")
+}
+
+fn no_room(v: &Value) -> bool {
+    text(v, "reason") == Some("capacity_unavailable")
+}
+
 fn cant_come_back(v: &Value) -> anyhow::Error {
-    let why = text(v, "error_message").unwrap_or("Sail gave no reason");
-    MachineGone(format!("Sail can't bring this machine back ({why})")).into()
+    MachineGone(format!(
+        "Sail can't bring this machine back ({})",
+        reason(v)
+    ))
+    .into()
 }
 
 fn why_not(v: &Value) -> anyhow::Error {
-    if text(v, "reason") == Some("capacity_unavailable") {
+    if no_room(v) {
         return anyhow!(
             "Sail has no room for a machine this size right now. Try again in a few minutes, or pick a smaller size in the project."
         );
@@ -344,7 +365,7 @@ fn why_not(v: &Value) -> anyhow::Error {
         status => anyhow!(
             "the Sail machine is {}, not running ({})",
             status.unwrap_or("in no state Sail names"),
-            text(v, "error_message").unwrap_or("Sail gave no reason")
+            reason(v)
         ),
     }
 }
@@ -583,7 +604,7 @@ impl Provider for Sail {
         let made = self.make(hub, req.machine, &app, &body).await?;
         let id = id_of(&made)?;
         let started = async {
-            self.up(hub, &id, made).await?;
+            self.first_up(hub, &id, made).await?;
             self.start_runner(hub, &id, &req.env).await
         }
         .await;
