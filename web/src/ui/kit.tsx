@@ -2,6 +2,7 @@ import { Show, createUniqueId, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import { About } from './about'
+import { Told } from './Told'
 
 export function Page(props: { title: string; subtitle?: string; action?: JSX.Element; children: JSX.Element }) {
   return (
@@ -89,7 +90,9 @@ export function Row(props: {
 export function Problem(props: { text: string }) {
   return (
     <Show when={props.text}>
-      <p class="mt-2 px-1 text-[12.5px] text-bad">{props.text}</p>
+      <p role="alert" class="mt-2 px-1 text-[12.5px] text-bad">
+        <Told text={props.text} />
+      </p>
     </Show>
   )
 }
@@ -184,6 +187,7 @@ export function Fold(props: {
   detail?: JSX.Element
   value?: JSX.Element
   action?: JSX.Element
+  problem?: string
   open: boolean
   onToggle: () => void
   children: JSX.Element
@@ -203,6 +207,13 @@ export function Fold(props: {
       >
         {props.action}
       </Line>
+      <Show when={props.problem}>
+        {(text) => (
+          <p role="alert" class="-mt-1 px-4 pb-2.5 text-[12.5px] text-bad" classList={{ 'sm:pl-12': !!props.icon }}>
+            <Told text={text()} />
+          </p>
+        )}
+      </Show>
       <Show when={props.open}>
         <div
           id={id}

@@ -5,6 +5,7 @@ import { errorText } from '../lib/action'
 import { paired } from '../lib/catalog'
 import { state } from '../lib/state'
 import type { SetupLog } from '../proto/SetupLog'
+import { LogBox } from './LogBox'
 
 export function SetupFailed(props: { project: string; failure: SetupLog; onError: (message: string) => void }) {
   const [open, setOpen] = createSignal(false)
@@ -56,9 +57,7 @@ export function SetupFailed(props: { project: string; failure: SetupLog; onError
         </button>
       </div>
       <Show when={open()}>
-        <pre class="mx-5 mb-2.5 max-h-56 overflow-auto rounded-lg border border-line bg-raised px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-mute">
-          {held() ? project()!.script : props.failure.log.trim() || 'No output recorded.'}
-        </pre>
+        <LogBox class="mx-5 mb-2.5" top={held()} text={held() ? project()!.script : props.failure.log.trim() || 'No output recorded.'} />
       </Show>
     </div>
   )

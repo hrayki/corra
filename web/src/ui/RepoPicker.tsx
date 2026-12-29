@@ -8,6 +8,7 @@ import { closes } from '../lib/nav'
 import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
 import { takesFocus } from './controls'
+import { Told } from './Told'
 
 export function RepoPicker(props: {
   value?: string
@@ -97,7 +98,9 @@ export function RepoPicker(props: {
           </label>
           <div class="max-h-64 overflow-y-auto py-1">
             <Show when={error()}>
-              <p class="px-3 py-2 text-[13px] text-bad">{error()}</p>
+              <p class="px-3 py-2 text-[13px] text-bad">
+                <Told text={error()} />
+              </p>
             </Show>
             <Show when={repos() || error()} fallback={<p class="px-3 py-2 text-[13px] text-faint">Loading your repos…</p>}>
               <For each={shown()}>

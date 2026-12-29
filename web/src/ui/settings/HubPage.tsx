@@ -24,19 +24,18 @@ import { Dot } from '../status'
 import { errorText, useAction } from '../../lib/action'
 
 export function HubPage() {
-  const hubUp = hubAround
   return (
     <Page title="Hub">
       <Show when={hubConfigured() && !hubConnected()}>
         <p class="text-[13px] text-mute">The hub isn't answering. Corra keeps trying to reach it.</p>
       </Show>
-      <Show when={hubUp() || desktop()}>
+      <Show when={hubAround() || desktop()}>
         <Updates />
       </Show>
       <Show when={desktop()}>
         <DesktopApp />
       </Show>
-      <Show when={hubUp()}>
+      <Show when={hubAround()}>
         <Devices />
       </Show>
     </Page>
@@ -70,8 +69,9 @@ function Devices() {
   const { run, error } = useAction()
   const sessions = createKept(
     'devices',
-    () => hubConnected() && {},
+    () => ({}),
     () => call({ op: 'sessions' }),
+    { when: hubConnected },
   )
   createEffect(() => {
     if (!code()) return

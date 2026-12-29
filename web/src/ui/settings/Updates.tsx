@@ -12,6 +12,7 @@ import { hubConnected, state } from '../../lib/state'
 import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { changes, checkForUpdates } from '../../lib/updates'
+import { machineTitle } from '../../lib/machines'
 import { keepsAgents, latestAgents, type AgentChange } from '../../lib/agentupdates'
 import { UpdateAgentButton, changeText, updatingAgent } from '../AgentUpdates'
 import { AgentIcon } from '../icons'
@@ -21,11 +22,14 @@ import type { HubFailure } from '../../proto/HubFailure'
 import type { HubVersion } from '../../proto/HubVersion'
 import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
-import { Card, Fold, Line, Problem, Row } from '../kit'
+import { LogBox } from '../LogBox'
+import { Card, Fold, Line, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { ExtLink, panelText } from './shared'
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/([^.])$/, '$1.')
+
+const LARGE_DB = 1024 ** 3
 
 type Switching = { to: string; back: boolean }
 
@@ -33,11 +37,12 @@ export function Updates() {
   const app = desktop()
   const info = createKept(
     'hub-version',
-    () => hubConnected() && {},
+    () => ({}),
     () => call({ op: 'hub_version', check: false }),
+    { when: hubConnected },
   )
   const hub = () => info.value() ?? null
-  const every = window.setInterval(() => !going() && void info.ask(), 30_000)
+  const every = window.setInterval(() => !going() && hubConnected() && void info.ask(), 30_000)
   onCleanup(() => clearInterval(every))
 
   const [failed, setFailed] = createSignal('')
@@ -48,7 +53,7 @@ export function Updates() {
 
   const managed = () => !!hub()?.managed
   const retry = () => failedUpdate(hub())
-  const hubUpdate = () => (managed() && !retry() ? (hub()?.update ?? null) : null)
+  const hubUpdate = () => (hubConnected() && managed() && !retry() ? (hub()?.update ?? null) : null)
   const appBusy = () => installing.busy() || (desktopUpdateReady(desktopUpdate()) && desktopUpdate()?.status !== 'available')
 
   const checkNow = () =>
@@ -65,7 +70,7 @@ export function Updates() {
     })
 
   const check = () => (
-    <Show when={!going() && !appBusy()}>
+    <Show when={hubConnected() && !going() && !appBusy()}>
       <Btn small kind="ghost" class="max-md:h-10" disabled={checking.busy()} onClick={() => void checkNow()}>
         Check now
       </Btn>
@@ -73,11 +78,20 @@ export function Updates() {
   )
 
   return (
-    <section>
+    <Section title="Versions">
       <Card>
-        <Show when={hubConnected()}>
+        <Show when={hub() || hubConnected()}>
           <Show when={hub()} fallback={<Line icon={<Server size={16} />} name="Hub" detail={<Dot tone="off" text="Loading…" />} />}>
             {(i) => <Hub info={i()} checking={checking.busy()} update={hubUpdate()} check={check()} onSwitch={setAsked} />}
+          </Show>
+          <Show when={hub()?.failed}>
+            {(f) => (
+              <Failed
+                failure={f()}
+                running={hub()?.version}
+                onRetry={hubConnected() && retry() && !going() ? () => setAsked({ to: f().version, back: false }) : undefined}
+              />
+            )}
           </Show>
         </Show>
         <Show when={app}>
@@ -103,17 +117,8 @@ export function Updates() {
             </Show>
           </Line>
         </Show>
-        <Show when={hubConnected()}>
+        <Show when={hub() || hubConnected()}>
           <For each={agentKinds()}>{(h) => <AgentLine kind={h.kind} name={h.name} onError={setFailed} />}</For>
-        </Show>
-        <Show when={hub()?.failed}>
-          {(f) => (
-            <Failed
-              failure={f()}
-              running={hub()?.version}
-              onRetry={retry() && !going() ? () => setAsked({ to: f().version, back: false }) : undefined}
-            />
-          )}
         </Show>
       </Card>
       <Show when={asked()}>
@@ -129,7 +134,7 @@ export function Updates() {
         )}
       </Show>
       <Problem text={failed() || hub()?.launcher_error || hub()?.check_error || ''} />
-    </section>
+    </Section>
   )
 }
 
@@ -158,7 +163,9 @@ function AgentLine(props: { kind: AgentKind; name: string; onError: (message: st
   const behind = () => changes().filter((c) => c.agent === props.kind)
   const machines = createMemo(() => {
     const late = new Set(behind().map((c) => c.machine))
-    return withAgent(props.kind).sort((a, b) => Number(late.has(b.id)) - Number(late.has(a.id)) || a.name.localeCompare(b.name))
+    return withAgent(props.kind).sort(
+      (a, b) => Number(late.has(b.id)) - Number(late.has(a.id)) || machineTitle(a).localeCompare(machineTitle(b)),
+    )
   })
   const latest = () => latestAgents(Object.values(state.machines))[props.kind]
   return (
@@ -175,7 +182,7 @@ function AgentLine(props: { kind: AgentKind; name: string; onError: (message: st
           return (
             <Row
               indent
-              title={m.name}
+              title={machineTitle(m)}
               detail={change() ? changeText(change()!) : m.info?.agents.find((a) => a.kind === props.kind)?.version}
             >
               <Show when={change()}>{(c) => <UpdateAgentButton change={c()} onError={props.onError} />}</Show>
@@ -265,9 +272,13 @@ function Hub(props: {
           </Row>
         )}
       </Show>
-      <Row indent title="Database">
-        <span class="text-[12.5px] text-mute tabular-nums">{stats.value()?.db_bytes != null ? bytes(stats.value()!.db_bytes!) : '…'}</span>
-      </Row>
+      <Show when={(stats.value()?.db_bytes ?? 0) >= LARGE_DB && stats.value()?.db_bytes}>
+        {(size) => (
+          <Row indent title="Database">
+            <span class="text-[12.5px] text-mute tabular-nums">{bytes(size())}</span>
+          </Row>
+        )}
+      </Show>
     </Fold>
   )
 }
@@ -301,9 +312,7 @@ function Failed(props: { failure: HubFailure; running?: string; onRetry?: () => 
             {log() ? 'Hide its last log lines' : 'Show its last log lines'}
           </button>
           <Show when={log()}>
-            <pre class="mt-2 max-h-64 overflow-auto rounded-lg bg-ink/[0.04] p-2.5 font-mono text-[11.5px] leading-[1.5] break-words whitespace-pre-wrap">
-              {props.failure.log.join('\n')}
-            </pre>
+            <LogBox class="mt-2" text={props.failure.log.join('\n')} />
           </Show>
         </Show>
       </div>

@@ -34,9 +34,19 @@ const LOOK: Record<MachineState, { word: string; tone: Tone }> = {
   removed: { word: 'Removed', tone: 'off' },
 }
 
-export const machineLook = (m: Machine) => LOOK[machineState(m)]
+export const machineLook = (m: Machine) => {
+  const look = LOOK[machineState(m)]
+  return m.status === 'offline' && !paired(m.provider) ? { ...look, tone: 'warn' as const } : look
+}
 
 export const isPhone = (m: Machine) => m.kind === 'android'
+
+export function machineTitle(m: Machine): string {
+  if (isPhone(m)) return 'Android phone'
+  const project = m.project && !paired(m.provider) ? state.projects[m.project]?.name : undefined
+  if (!project) return m.name
+  return m.ephemeral ? `${project} (temporary)` : project
+}
 
 export const isAwake = (m: Machine) => machineState(m) === 'awake'
 
