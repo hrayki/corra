@@ -169,7 +169,7 @@ fn spawn_detached(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn offline_runner(args: &[String], socket: &Path) -> bool {
+fn runner_on(args: &[String], socket: &Path) -> bool {
     let Some(bin) = args.first() else {
         return false;
     };
@@ -178,9 +178,6 @@ pub fn offline_runner(args: &[String], socket: &Path) -> bool {
     }
     let socket = socket.to_string_lossy();
     let rest = &args[1..];
-    if rest.iter().any(|a| a == "--hub" || a.starts_with("--hub=")) {
-        return false;
-    }
     rest.iter().enumerate().any(|(i, a)| {
         a.strip_prefix("--local-socket=") == Some(socket.as_ref())
             || (a == "--local-socket" && rest.get(i + 1).map(String::as_str) == Some(&socket))
@@ -188,7 +185,11 @@ pub fn offline_runner(args: &[String], socket: &Path) -> bool {
     })
 }
 
-fn offline_pids(socket: &Path) -> Vec<i32> {
+fn offline_runner_on(args: &[String], socket: &Path) -> bool {
+    runner_on(args, socket) && !args.iter().any(|a| a == "--hub" || a.starts_with("--hub="))
+}
+
+fn pids(is: impl Fn(&[String]) -> bool) -> Vec<i32> {
     let me = std::process::id() as i32;
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return vec![];
@@ -205,13 +206,13 @@ fn offline_pids(socket: &Path) -> Vec<i32> {
                 .filter(|a| !a.is_empty())
                 .map(|a| String::from_utf8_lossy(a).into_owned())
                 .collect();
-            offline_runner(&args, socket)
+            is(&args)
         })
         .collect()
 }
 
-fn stop_offline(socket: &Path) {
-    let pids = offline_pids(socket);
+fn stop(is: impl Fn(&[String]) -> bool) {
+    let pids = pids(is);
     let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
     for pid in &pids {
         unsafe { libc::kill(*pid, libc::SIGTERM) };
@@ -253,6 +254,7 @@ pub fn unpair() -> Result<()> {
         gone(&p.unit)?;
         systemctl(&["daemon-reload"])?;
     }
+    stop(|args| runner_on(args, &p.socket));
     gone(&default_token_file())?;
     println!(
         "This computer no longer runs Corra's runner. Its projects, and ~/.corra with the agents and worktrees, are still here."
@@ -262,7 +264,7 @@ pub fn unpair() -> Result<()> {
 
 pub fn serve_hub(hub: &str, token_file: &Path) -> Result<bool> {
     let socket = paths().socket;
-    stop_offline(&socket);
+    stop(|args| offline_runner_on(args, &socket));
     if install(hub, token_file, &socket)? {
         return Ok(true);
     }
@@ -288,12 +290,18 @@ mod tests {
     #[test]
     fn only_offline_runners_on_this_socket_are_stopped() {
         let sock = Path::new("/run/user/1000/runner.sock");
-        let is = |line: &str| offline_runner(&args(line), sock);
+        let is = |line: &str| offline_runner_on(&args(line), sock);
         assert!(is(
             "/home/a/.local/bin/corra-runner --local-socket /run/user/1000/runner.sock"
         ));
         assert!(!is(
             "corra-runner --hub https://h --token-file t --local-socket /run/user/1000/runner.sock"
+        ));
+        assert!(runner_on(
+            &args(
+                "corra-runner --hub https://h --token-file t --local-socket /run/user/1000/runner.sock"
+            ),
+            sock
         ));
         assert!(!is("corra-runner --local-socket /tmp/other.sock"));
         assert!(!is(
