@@ -12,6 +12,7 @@ use super::stream::{self, State};
 use crate::agents::session::Turns;
 
 const PAGE: usize = 200;
+const TURNS: usize = 20;
 
 fn ms_of(n: f64) -> i64 {
     if n <= 0.0 {
@@ -108,14 +109,7 @@ async fn load_in(
     s: FoundSession,
     env: &[(String, String)],
 ) -> Result<Loaded> {
-    let thread = rpc
-        .call(
-            "thread/read",
-            json!({ "threadId": s.id, "includeTurns": true }),
-        )
-        .await?
-        .map_err(|(_, m)| anyhow!("Codex couldn't open the session: {m}"))?;
-    let history = replay(&thread["thread"], env, s.updated_at);
+    let history = replay(&turns_of(rpc, &s.id).await?, env, s.updated_at);
     let title = if s.title.is_empty() {
         first_prompt(&history).unwrap_or_else(|| "Codex session".into())
     } else {
@@ -127,6 +121,32 @@ async fn load_in(
         base: super::store_dir(),
         files: super::session_files(&s.id),
     })
+}
+
+async fn turns_of(rpc: &mut client::Rpc, session: &str) -> Result<Vec<Value>> {
+    let mut turns = vec![];
+    let mut cursor = Value::Null;
+    loop {
+        let page = rpc
+            .call(
+                "thread/turns/list",
+                json!({
+                    "threadId": session,
+                    "itemsView": "full",
+                    "sortDirection": "asc",
+                    "limit": TURNS,
+                    "cursor": cursor,
+                }),
+            )
+            .await?
+            .map_err(|(_, m)| anyhow!("Codex couldn't open the session: {m}"))?;
+        turns.extend(page["data"].as_array().into_iter().flatten().cloned());
+        let next = page["nextCursor"].clone();
+        if !next.is_string() || next == cursor {
+            return Ok(turns);
+        }
+        cursor = next;
+    }
 }
 
 fn first_prompt(history: &[(i64, corra_proto::Event)]) -> Option<String> {
@@ -147,7 +167,7 @@ fn first_prompt(history: &[(i64, corra_proto::Event)]) -> Option<String> {
     })
 }
 
-fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_proto::Event)> {
+fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra_proto::Event)> {
     let (out_tx, mut seen) = mpsc::unbounded_channel::<AgentOut>();
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (_, cmds) = mpsc::unbounded_channel();
@@ -192,7 +212,7 @@ fn replay(thread: &Value, env: &[(String, String)], at: i64) -> Vec<(i64, corra_
     };
     let mut st = State::for_replay(&ctx);
     let mut history = vec![];
-    for turn in thread["turns"].as_array().into_iter().flatten() {
+    for turn in turns {
         let input = stream::input_of_turn(turn);
         let turn_id = turn["id"].as_str().unwrap_or_default().to_string();
         let turn_id = if turn_id.is_empty() {

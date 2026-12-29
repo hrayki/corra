@@ -1030,7 +1030,7 @@ when the thread is deleted) and keeps the count in `outside_threads`, which each
 and always in Settings › Threads. It looks again when that page opens, when an agent that was signed out signs in, and a
 day later while one is still signed out. Bringing them in runs in the background, one session at a time for each agent,
 and carries on after a restart or a lost connection, since each session is known once it's in. The runner reads a
-session's history (Claude Code's from its files, Codex's through `thread/read`, the other agents' through ACP's
+session's history (Claude Code's from its files, Codex's through `thread/turns/list`, the other agents' through ACP's
 `session/list` and `session/load`) and sends its session files to the hub before the thread exists, so every thread that
 comes in can be restored anywhere. A session goes to the project that runs on that computer in the same folder, else to
 the only project with its folder's GitHub repo, else to the computer's own project. It runs where its project runs: on

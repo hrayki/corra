@@ -809,13 +809,19 @@ async fn sessions_are_listed_and_brought_in_from_thread_read() {
     .await
     .unwrap();
     assert_eq!(brought.title, "First thread");
-    assert!(
-        brought.history.iter().any(|(_, e)| matches!(e, Event::ItemCompleted { item, .. } if matches!(item.body, ItemBody::AgentMessage { ref text } if text == "Done building"))),
-        "history missing agent message: {:?}",
-        brought.history
-    );
-    let logged_lines = std::fs::read_to_string(&log).unwrap();
-    assert!(logged_lines.contains("thread/read"), "{logged_lines}");
+    let said: Vec<&str> = brought
+        .history
+        .iter()
+        .filter_map(|(_, e)| {
+            if let Event::ItemCompleted { item, .. } = e
+                && let ItemBody::AgentMessage { text } = &item.body
+            {
+                return Some(text.as_str());
+            }
+            None
+        })
+        .collect();
+    assert_eq!(said, ["Done building", "All green"]);
 }
 
 #[tokio::test]
