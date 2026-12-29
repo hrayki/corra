@@ -510,10 +510,20 @@ async fn follow_thread(
         bail!("that's this thread");
     }
     if follow {
+        let before = hub.follower(t.id).await.filter(|f| *f != caller.id);
         if !hub.db().follow(t.id, caller.id).await? {
             bail!("that thread follows this one, so the two would wake each other without end");
         }
-        Ok(json!({ "following": t.title, "status": t.status }))
+        let mut v = json!({ "following": t.title, "status": t.status });
+        if let Some(before) = before {
+            let told = format!(
+                "[corra] The thread \"{}\" ({}) now reports to the thread \"{}\" ({}), so you no longer hear from it. threads.follow takes it back.",
+                t.title, t.id, caller.title, caller.id
+            );
+            v["took_over_from"] = json!(before);
+            hub.say_if_open(before, told).await?;
+        }
+        Ok(v)
     } else {
         hub.unfollow(t.id, caller.id).await;
         Ok(json!({ "stopped_following": t.title }))

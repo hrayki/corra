@@ -72,7 +72,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.read",
-            "Read one turn of a thread: what was asked, how it ended and its final message in full, and with page its steps (messages and tool calls, no tool output). One that's running or failed shows its last steps. /compact turns don't count.",
+            "Read one turn of a thread: what was asked, how it ended and its final message in full. With page, also the whole prompt and its steps: messages, the ones sent to it meanwhile, and tool calls without output. One that's running or failed shows its last steps. /compact turns don't count.",
             json!({
                 "thread": thread,
                 "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
@@ -151,7 +151,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.follow",
-            "Follow a thread, or stop: you get a message when it ends a turn, fails or waits on the user. A thread has one follower; following it takes it over.",
+            "Follow a thread, or stop: you get a message when it ends a turn, fails or waits on the user. A thread has one follower; following it takes it over, and the one before is told.",
             json!({
                 "thread": thread,
                 "follow": { "type": "boolean", "description": "False to stop, which also ends a wake asked for when starting it." }
@@ -223,7 +223,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "files.list",
-            "List a folder on a thread's machine, its first 500 entries and a count of the rest.",
+            "List a folder on a thread's machine, which wakes if it sleeps: its first 500 entries and a count of the rest.",
             json!({
                 "thread": thread,
                 "path": { "type": "string", "description": "Absolute, or inside the thread's folder, the default." }

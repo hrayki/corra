@@ -25,6 +25,7 @@ pub async fn run(
 const LISTED: usize = 500;
 
 async fn list(hub: &HubRef, thread: ThreadId, path: &str) -> Result<Value> {
+    hub.file_source(thread, path).await?;
     let mut listing = hub.list_dir(thread, path).await?;
     let more = listing.entries.len().saturating_sub(LISTED);
     listing.entries.truncate(LISTED);

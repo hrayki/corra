@@ -424,7 +424,7 @@ pub fn steps_between(
     before: i64,
 ) -> rusqlite::Result<i64> {
     c.query_row(
-        "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call')",
+        "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND (json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') OR json_extract(data, '$.item.type') = 'user_message' AND json_extract(data, '$.item.id') <> json_extract(data, '$.turn') || ':input')",
         params![thread.to_string(), after, before],
         |r| r.get(0),
     )
@@ -440,7 +440,7 @@ pub fn step_page(
 ) -> rusqlite::Result<Vec<StoredEvent>> {
     stored_events(
         c,
-        "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent'), (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') ORDER BY seq LIMIT ?5 OFFSET ?4",
+        "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent'), (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND (json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') OR json_extract(data, '$.item.type') = 'user_message' AND json_extract(data, '$.item.id') <> json_extract(data, '$.turn') || ':input') ORDER BY seq LIMIT ?5 OFFSET ?4",
         (thread.to_string(), after, before, skip, take),
     )
 }

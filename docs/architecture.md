@@ -757,7 +757,8 @@ the user's messages and a thread's own turns follow the thread as above. It can 
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
-the default branch and merging wait for a yes, the names of the env vars Corra sets, never their values, and the
+the default branch and merging wait for a yes, the names of the env vars Corra sets, never their values, which machine
+it's on and whether that is the user's own computer, sleeps when idle or is deleted at a set time, and the
 project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules;
 Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
@@ -1214,7 +1215,7 @@ setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one
-follower, and following can't go in a circle. A turn that ends with subagents still running is reported once they
+follower, and following can't go in a circle. A thread that loses one it followed to another is told, unless it's settled. A turn that ends with subagents still running is reported once they
 finish, even across a hub restart. `threads.change` settles, reopens, moves, renames or pins up to 200 threads in one
 call, like the app does: settling deletes a thread's fresh machine, and the caller stops hearing from it. It changes what
 it can and names each thread it couldn't change with the reason; a call for one thread fails with that reason instead.
@@ -1222,8 +1223,9 @@ it can and names each thread it couldn't change with the reason; a call for one 
 A note that a thread finished carries its last message up to 2,000 characters; a longer one ends with a line saying
 where it was cut and how to read the rest. A turn that ran the agent's compact command sends no note. `threads.read`
 reads one turn at a time, counting back from the latest and skipping turns that ran the compact command: what was
-asked, how it ended and its final message in full, or with `final` that message alone. Its messages and tool calls,
-without their output and 40 to a page, come with `page`, and by themselves for a turn that is running or failed. `final` without a turn reads the latest turn that finished, and says so when a newer
+asked, how it ended and its final message in full, or with `final` that message alone. The whole prompt, past its first
+2,000 characters, comes with `page`, and so do its steps, 40 to a page: messages, what the user or another agent said
+meanwhile, and tool calls without their output. The last steps come by themselves for a turn that is running or failed. `final` without a turn reads the latest turn that finished, and says so when a newer
 one is still running. A turn that never recorded its end, because its machine stopped mid-turn, reads as unfinished
 once the thread is idle.
 
@@ -1243,7 +1245,7 @@ search looks at nothing else, so no other thread shows in its results, order or 
 
 `files.list` and `files.fetch` reach the machine of any thread the caller may control, under the same rules as
 `threads.send`. They call the hub functions the app's Files panel and download button call: `list_dir` lists a folder,
-of which `files.list` shows the first 500 entries and counts the rest, and `files.fetch` starts a download as the app's
+of which `files.list`, which wakes the machine first, shows the first 500 entries and counts the rest, and `files.fetch` starts a download as the app's
 button does and streams the file, or a folder as a zip, from that machine through the hub into the caller's
 `~/.corra/uploads/<thread>/`, never holding it whole. A download wakes the thread's machine if it sleeps, or waits for
 it while it starts, and waits until the machine starts sending before the app gets its one-time link, so a missing file

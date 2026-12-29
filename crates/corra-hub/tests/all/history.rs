@@ -218,6 +218,40 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
 }
 
 #[tokio::test]
+async fn a_reader_gets_the_whole_prompt_and_what_was_said_mid_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = blank_thread(&hub, "long", ThreadStatus::Running).await;
+    let prompt = format!("{} THE LAST RULE", "word ".repeat(600));
+    let said = |text: &str| vec![InputPart::Text { text: text.into() }];
+    let message = |id: &str, content| Event::ItemCompleted {
+        turn: "t".into(),
+        item: Item {
+            id: id.into(),
+            parent: None,
+            body: ItemBody::UserMessage { content },
+        },
+    };
+    for event in [
+        Event::TurnStarted {
+            turn: "t".into(),
+            input: said(&prompt),
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        message("t:input", said(&prompt)),
+        message("m:input", said("use port 9999")),
+    ] {
+        hub.append(t.id, None, now_ms(), event).await.unwrap();
+    }
+    let short = read(&hub, &t, json!({})).await.unwrap();
+    assert!(!short["asked"].as_str().unwrap().contains("THE LAST RULE"));
+    assert_eq!(short["steps"], json!([{ "user": "use port 9999" }]));
+    let whole = read(&hub, &t, json!({ "page": 1 })).await.unwrap();
+    assert_eq!(whole["asked"], prompt.trim());
+}
+
+#[tokio::test]
 async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;

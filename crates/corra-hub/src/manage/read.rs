@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow, bail};
+use corra_proto::app::Speaker;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -19,6 +20,25 @@ fn cut(text: &str, max: usize) -> String {
     let mut s: String = text.chars().take(max).collect();
     s.push_str(&format!("… [cut at {max} of {total} characters]"));
     s
+}
+
+fn sent(content: &[InputPart], from: Speaker) -> Value {
+    let text = cut(&words(content), ASKED_CHARS);
+    if let Some(own) = text.strip_prefix(corra_core::notes::NOTE) {
+        return json!({ "corra": own });
+    }
+    let sender = content.iter().find_map(|p| {
+        if let InputPart::Sender { thread, .. } = p {
+            Some(thread)
+        } else {
+            None
+        }
+    });
+    match (sender, from) {
+        (Some(thread), _) => json!({ "another_agent": text, "thread": thread }),
+        (None, Speaker::Thread) => json!({ "another_agent": text }),
+        (None, Speaker::User | Speaker::Agent) => json!({ "user": text }),
+    }
 }
 
 fn step(item: &Item) -> Option<Value> {
@@ -63,7 +83,7 @@ pub(crate) fn what(input: &Value) -> String {
         .to_string()
 }
 
-fn asked(input: &[InputPart]) -> String {
+fn words(input: &[InputPart]) -> String {
     let texts: Vec<&str> = input
         .iter()
         .filter_map(|p| {
@@ -74,7 +94,32 @@ fn asked(input: &[InputPart]) -> String {
             }
         })
         .collect();
-    cut(&texts.join("\n"), ASKED_CHARS)
+    texts.join("\n")
+}
+
+fn asked(input: &[InputPart], whole: bool) -> String {
+    let text = words(input);
+    let total = text.trim().chars().count();
+    if whole || total <= ASKED_CHARS {
+        return text.trim().to_string();
+    }
+    let start: String = text.trim().chars().take(ASKED_CHARS).collect();
+    format!("{start}… [cut at {ASKED_CHARS} of {total} characters; with page: 1 it comes whole]")
+}
+
+async fn speaker(hub: &HubRef, thread: ThreadId, e: &StoredEvent) -> Result<Speaker> {
+    let message = e.event.message().map(String::from);
+    let by_thread = hub
+        .db()
+        .read(move |c| {
+            crate::search::index::sent_by_thread(c, &thread.to_string(), message.as_deref())
+        })
+        .await?;
+    Ok(if by_thread {
+        Speaker::Thread
+    } else {
+        Speaker::User
+    })
 }
 
 fn page_bounds(total: i64, page: i64) -> (i64, i64) {
@@ -187,10 +232,13 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             .await?
     };
     let mut v = header(hub, caller, &t, turns, back).await;
-    v["asked"] = json!(asked(ask));
+    let asked_page = input["page"].as_i64();
+    v["asked"] = json!(asked(ask, asked_page.is_some()));
+    if speaker(hub, t.id, &start).await? == Speaker::Thread {
+        v["asked_by"] = json!("another agent");
+    }
     let total = hub.db().steps_between(t.id, start.seq, before).await?;
     let pages = ((total + STEPS_PER_PAGE - 1) / STEPS_PER_PAGE).max(1);
-    let asked_page = input["page"].as_i64();
     let page = asked_page.unwrap_or(1).max(1);
     if page > pages {
         bail!(
@@ -199,19 +247,21 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         );
     }
     let (skip, take) = page_bounds(total, page);
-    let steps: Vec<Value> = hub
+    let mut steps: Vec<Value> = vec![];
+    for e in hub
         .db()
         .step_page(t.id, start.seq, before, skip, take)
         .await?
-        .iter()
-        .filter_map(|e| {
-            if let Event::ItemCompleted { item, .. } = &e.event {
-                step(item)
-            } else {
-                None
-            }
-        })
-        .collect();
+    {
+        let Event::ItemCompleted { item, .. } = &e.event else {
+            continue;
+        };
+        if let ItemBody::UserMessage { content } = &item.body {
+            steps.push(sent(content, speaker(hub, t.id, &e).await?));
+        } else {
+            steps.extend(step(item));
+        }
+    }
     let completed = matches!(
         ended.as_ref().map(|e| &e.event),
         Some(Event::TurnCompleted {

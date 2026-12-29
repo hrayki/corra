@@ -1443,7 +1443,7 @@ impl Hub {
         let p = self.project_of(t).await?;
         let tools = crate::tools::defs_for_async(self, &p).await;
         let given = self.project_env(&p).await?;
-        let context = self.runtime_context(&p, &given);
+        let context = self.runtime_context(&p, machine, &given).await?;
         let mut agent_env = self
             .agent_env_on(t.agent, machine, t.settings.other_account())
             .await?;

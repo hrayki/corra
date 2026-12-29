@@ -2,6 +2,7 @@ use corra_hub::db::Db;
 use corra_hub::hub::{Hub, HubRef, NewProject};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
+use corra_proto::new_id;
 
 async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
@@ -60,7 +61,14 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         .unwrap();
 
     for project in [web, ops] {
-        let text = hub.runtime_context(&project, &hub.project_env(&project).await.unwrap());
+        let text = hub
+            .runtime_context(
+                &project,
+                new_id(),
+                &hub.project_env(&project).await.unwrap(),
+            )
+            .await
+            .unwrap();
         assert!(text.contains("STRIPE_KEY"), "{text}");
         for value in ["sk_test_value_1", "ghp_value_2", "ak-value-3", "as-value-4"] {
             assert!(!text.contains(value), "{value} leaked into {text}");

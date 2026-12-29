@@ -152,6 +152,17 @@ impl Hub {
         self.send_or_drop(&note, queue).await
     }
 
+    pub async fn say_if_open(self: &Arc<Self>, thread: ThreadId, text: String) -> Result<()> {
+        let t = self.db.thread(thread).await?;
+        if t.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some()) {
+            return Ok(());
+        }
+        let note = Note::about_access(thread, text);
+        let kept = note.clone();
+        self.db.write(move |c| kept.keep(c, When::Now)).await?;
+        self.send_or_hold(&note).await
+    }
+
     pub(super) async fn send_kept(self: &Arc<Self>, note: &Note) -> Result<()> {
         self.send_or_drop(note, false).await
     }
