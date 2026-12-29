@@ -225,6 +225,7 @@ pub struct NewProject {
 
 #[derive(Default)]
 pub struct ProjectChange {
+    pub name: Option<String>,
     pub repos: Option<Vec<Repo>>,
     pub default_machine: Option<MachineId>,
     pub provider: Option<String>,

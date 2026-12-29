@@ -23,7 +23,7 @@ use corra_proto::reply::FoundSession;
 
 pub struct Codex;
 
-pub const SIGN_IN: &str = "Codex isn't signed in here. Continue with ChatGPT or add an OpenAI API key in Settings › Accounts. A paired computer that keeps its own logins needs `codex login` run on it, or the hub's agent logins turned on for it in Settings › Machines.";
+pub const SIGN_IN: &str = "Codex isn't signed in here. Sign in with ChatGPT or add an OpenAI API key in Settings › Accounts. A paired computer that keeps its own logins needs `codex login` run on it, or the hub's agent logins turned on for it in Settings › Machines.";
 
 pub const REFUSED: &str =
     "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings › Accounts.";

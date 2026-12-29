@@ -155,7 +155,7 @@ fn billed_hours(c: &Connection, provider: &str, from: i64, to: i64) -> rusqlite:
         return Ok(hours);
     };
     let (first, end) = (first.at, last.at + HOUR_MS);
-    for s in spans(c, Some(first), end, None, Some(provider))? {
+    for s in spans(c, Some(first), end, Some(provider))? {
         if s.state == "asleep" {
             continue;
         }

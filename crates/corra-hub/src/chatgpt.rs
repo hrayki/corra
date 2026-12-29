@@ -25,10 +25,8 @@ const UNUSABLE: [&str; 6] = [
     "refresh_token_reused",
     "token_expired",
 ];
-pub const SIGNED_OUT: &str =
-    "Codex isn't signed in with ChatGPT; continue with ChatGPT in Settings › Accounts";
-pub const EXPIRED: &str =
-    "Codex's ChatGPT sign-in ended; continue with ChatGPT again in Settings › Accounts";
+pub const SIGNED_OUT: &str = "Codex isn't signed in; sign in with ChatGPT in Settings › Accounts";
+pub const EXPIRED: &str = "Codex's ChatGPT sign-in ended; sign in again in Settings › Accounts";
 const EXPIRED_CODE: &str = "The code expired before it was entered. Start again.";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

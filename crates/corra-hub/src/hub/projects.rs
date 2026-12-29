@@ -44,15 +44,11 @@ impl Hub {
                 .ok_or_else(|| anyhow!("give the project a name or a repo"))?,
             name => name.to_string(),
         };
-        if !base
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-        {
-            bail!("a project name may use letters, digits, '-', '_' and '.'");
-        }
+        check_project_name(&base)?;
+        let projects = self.db.projects().await?;
         let mut name = base.clone();
         let mut i = 2;
-        while self.db.project_by_name(&name).await?.is_some() {
+        while projects.iter().any(|p| holds_name(p, &name)) {
             name = format!("{base}-{i}");
             i += 1;
         }
@@ -116,12 +112,20 @@ impl Hub {
         if let Some(manager) = c.trusted {
             self.keep_apart_as(project, manager).await?;
         }
+        let name = match c.name {
+            Some(name) => Some(self.free_project_name(project, name.trim()).await?),
+            None => None,
+        };
         let by_agent_on = c.by_agent_on;
         let hub = self.clone();
         let (p, before) = self
             .db
             .change_project(project, move |p| {
                 let before = p.clone();
+                if let Some(n) = name.filter(|n| *n != p.name) {
+                    p.path = Some(Hub::project_cwd(p));
+                    p.name = n;
+                }
                 if let Some(r) = c.repos {
                     p.repos = r;
                 }
@@ -163,13 +167,37 @@ impl Hub {
             self.machine_setup(&p).await,
             self.machine_setup(&before).await,
         );
-        if !matches!(&setups, (Ok(now), Ok(was)) if now == was) {
+        let same = match setups {
+            (Ok(now), Ok(was)) => {
+                now == MachineSetup {
+                    name: now.name.clone(),
+                    ..was
+                }
+            }
+            _ => false,
+        };
+        if !same {
             self.reapply_setup(p.id, by_agent_on).await;
         }
         if p.trusted != before.trusted {
             self.github_recheck().await;
         }
         Ok(p)
+    }
+
+    async fn free_project_name(&self, project: ProjectId, name: &str) -> Result<String> {
+        if name.is_empty() {
+            bail!("a project needs a name");
+        }
+        check_project_name(name)?;
+        let projects = self.db.projects().await?;
+        if projects
+            .iter()
+            .any(|p| p.id != project && holds_name(p, name))
+        {
+            bail!("another project has the name {name}, or its folder");
+        }
+        Ok(name.to_string())
     }
 
     pub async fn set_skill(
@@ -538,15 +566,10 @@ impl Hub {
             .into_iter()
             .map(|(k, _)| k)
             .collect();
-        let mut tools = crate::tools::groups(&crate::tools::defs_for(self, &p).await);
-        if self.exa_key().await.ok().flatten().is_some() {
-            tools.push("exa.*".into());
-        }
         Ok(ProjectRuntime {
             stage: self.project_stage(project),
             setups: self.project_setups(project).await,
             env_injected: env_set,
-            tools,
         })
     }
 
@@ -1062,6 +1085,20 @@ pub(crate) fn check_project_icon(png: &[u8]) -> Result<()> {
 const MAX_SKILL_FILES: usize = 500;
 const MAX_SKILL_BYTES: usize = 5 << 20;
 const MAX_SKILLS_BYTES: u64 = 50 << 20;
+
+fn check_project_name(name: &str) -> Result<()> {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        bail!("a project name may use letters, digits, '-', '_' and '.'");
+    }
+    Ok(())
+}
+
+fn holds_name(p: &Project, name: &str) -> bool {
+    p.name == name || Hub::project_cwd(p) == format!("~/projects/{name}")
+}
 
 fn skill_name(name: &str) -> Result<&str> {
     let name = name.trim();

@@ -192,10 +192,10 @@ test('making a manager and deleting a project each wait for a second click', asy
   const page = await context.newPage()
   try {
     await projectPage(page)
-    await page.locator('main').getByRole('button', { name: 'Manager', exact: true }).click()
-    await page.getByRole('button', { name: 'Make it a manager' }).click()
+    await page.locator('main').getByRole('button', { name: 'Can manage Corra', exact: true }).click()
+    await page.getByRole('button', { name: 'Let it manage Corra' }).click()
     assert.equal((await asked(page, 'update_project')).length, 0)
-    await page.getByRole('button', { name: 'Yes, make project one a manager' }).click()
+    await page.getByRole('button', { name: 'Yes, let project one manage Corra' }).click()
     await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'update_project' && c.trusted === true))
     await page.getByRole('button', { name: 'Delete project' }).click()
     assert.equal((await asked(page, 'delete_project')).length, 0)

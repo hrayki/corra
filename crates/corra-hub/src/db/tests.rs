@@ -430,30 +430,13 @@ async fn exa_and_machine_spend_group_and_clip_to_the_range() {
     );
     let b_exa = for_thread(Some(b), &project);
     assert_eq!((b_exa.calls, b_exa.searches, b_exa.fetches), (1, 0, 1));
-    let filtered_day = spend_report(
-        &db,
-        app::UsageRange::Day,
-        app::UsageFilter {
-            project: Some(project.parse().unwrap()),
-            ..Default::default()
-        },
-        now,
-    )
-    .await;
-    assert_eq!(filtered_day.exa.len(), 3);
+    let one_project = app::UsageFilter {
+        project: Some(other),
+        ..Default::default()
+    };
+    let filtered_day = spend_report(&db, app::UsageRange::Day, one_project, now).await;
+    assert_eq!(filtered_day.exa.len(), 4);
     assert_eq!(filtered_day.machines.len(), 1);
-    let other_day = spend_report(
-        &db,
-        app::UsageRange::Day,
-        app::UsageFilter {
-            project: Some(other),
-            ..Default::default()
-        },
-        now,
-    )
-    .await;
-    assert_eq!(other_day.exa.len(), 1);
-    assert!(other_day.machines.is_empty());
 }
 
 #[tokio::test]

@@ -27,6 +27,7 @@ import { ProjectIcon, ProviderIcon } from './icons'
 import { Card, Fold, Line, Problem, Section } from './kit'
 import { LogBox } from './LogBox'
 import { MachineStanding, UpdateRunner } from './MachineParts'
+import { NameField } from './NameField'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
 import { counted } from './settings/shared'
@@ -192,6 +193,9 @@ export function ProjectPage(props: { id: string }) {
 
                 <Section title="Settings">
                   <Card>
+                    <Line name="Name">
+                      <NameField label="Project name" name={project().name} maxLength={60} save={(name) => update({ name })} />
+                    </Line>
                     <Repos p={project()} busy={busy()} run={run} />
                     <SetupLines
                       setup={project()}

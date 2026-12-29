@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{HubRef, NewProject, Outbound, ProjectChange};
+use corra_hub::hub::{Hub, HubRef, NewProject, Outbound, ProjectChange};
 use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, MachineSetup, RunnerRequest};
 use corra_proto::*;
@@ -70,6 +70,49 @@ async fn project(hub: &HubRef) -> Project {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn a_renamed_project_keeps_its_folder_and_no_other_project_gets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let p = project(&hub).await;
+    let (_, mut rx) = awake_machine(&hub, &p).await;
+    let name = |name: &str| ProjectChange {
+        name: Some(name.into()),
+        ..Default::default()
+    };
+
+    let renamed = hub.change_project(p.id, name(" globe ")).await.unwrap();
+    assert_eq!(renamed.name, "globe");
+    assert_eq!(Hub::project_cwd(&renamed), "~/projects/atlas");
+    let again = hub.change_project(p.id, name("maps")).await.unwrap();
+    assert_eq!(Hub::project_cwd(&again), "~/projects/atlas");
+
+    let next = project(&hub).await;
+    assert_eq!(next.name, "atlas-2");
+    assert_eq!(Hub::project_cwd(&next), "~/projects/atlas-2");
+    for taken in ["maps", "atlas", "", "two words"] {
+        assert!(
+            hub.change_project(next.id, name(taken)).await.is_err(),
+            "{taken:?}"
+        );
+    }
+
+    hub.change_project(
+        p.id,
+        ProjectChange {
+            script: Some("make deps\n".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (_, setup, _) = next_setup(&mut rx).await;
+    assert_eq!(
+        (setup.name.as_str(), setup.script.as_str()),
+        ("maps", "make deps\n")
+    );
 }
 
 #[tokio::test]

@@ -400,8 +400,8 @@ pub(crate) fn report_cached(
     report.buckets = buckets;
     report.threads = threads;
     report.more_threads = more_threads;
-    report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
-    report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    report.machines = machine_spend(c, plan.scope_since, ask.now)?;
+    report.exa = exa_spend(c, plan.scope_since, ask.now)?;
     Ok(report)
 }
 
@@ -429,8 +429,8 @@ fn finish(
     report.buckets = buckets;
     report.threads = threads;
     report.more_threads = more_threads;
-    report.machines = machine_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
-    report.exa = exa_spend(c, plan.scope_since, ask.now, ask.filter.project)?;
+    report.machines = machine_spend(c, plan.scope_since, ask.now)?;
+    report.exa = exa_spend(c, plan.scope_since, ask.now)?;
     Ok(report)
 }
 
@@ -476,7 +476,6 @@ fn machine_spend(
     c: &Connection,
     since: Option<i64>,
     until: i64,
-    project: Option<ProjectId>,
 ) -> rusqlite::Result<Vec<MachineSpend>> {
     #[derive(Hash, PartialEq, Eq)]
     struct Key {
@@ -487,7 +486,7 @@ fn machine_spend(
         size: String,
         disk_gb: Option<u32>,
     }
-    let rows = crate::machine_usage::spans(c, since, until, project, None)?;
+    let rows = crate::machine_usage::spans(c, since, until, None)?;
     let mut grouped: HashMap<Key, MachineSpend> = HashMap::new();
     let mut bills: HashMap<String, Option<crate::bills::ProviderBills>> = HashMap::new();
     for row in rows {
@@ -573,13 +572,8 @@ fn machine_spend(
     Ok(out)
 }
 
-fn exa_spend(
-    c: &Connection,
-    since: Option<i64>,
-    until: i64,
-    project: Option<ProjectId>,
-) -> rusqlite::Result<Vec<ExaSpend>> {
-    let rows = crate::machine_usage::exa_calls(c, since, until, project)?;
+fn exa_spend(c: &Connection, since: Option<i64>, until: i64) -> rusqlite::Result<Vec<ExaSpend>> {
+    let rows = crate::machine_usage::exa_calls(c, since, until)?;
     let mut out: Vec<ExaSpend> = vec![];
     for row in rows {
         let Ok(project) = row.project.parse::<ProjectId>() else {

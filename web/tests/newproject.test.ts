@@ -114,7 +114,7 @@ test('rules, a setup script and env vars added to a new project are created with
     await (await add('Setup script')).getByRole('textbox').fill('make')
     await add('Env vars')
     await choose(page, 'Attach an env var', 'Radar RADAR_TOKEN')
-    await choose(page, 'Main and tags', 'On its own It pushes to the default branch and tags, and merges, on its own.')
+    await choose(page, 'Push to main', 'Without asking Agents push to the default branch and tags, and merge, without asking.')
     await page.getByRole('button', { name: 'Create project' }).click()
     await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
     const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))

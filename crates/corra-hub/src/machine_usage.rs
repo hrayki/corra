@@ -179,29 +179,25 @@ pub fn spans(
     c: &Connection,
     since: Option<i64>,
     until: i64,
-    project: Option<ProjectId>,
     provider: Option<&str>,
 ) -> rusqlite::Result<Vec<Span>> {
-    let project = project.map(|p| p.to_string());
     let floor = since.unwrap_or(i64::MIN);
     let mut st = c.prepare(
         "SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
                 MAX(u.start_at, ?1) AS from_at, MIN(u.end_at, ?2) AS to_at
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
          WHERE u.end_at > ?1 AND u.start_at < ?2
-           AND (?3 IS NULL OR u.project = ?3)
-           AND (?4 IS NULL OR u.provider = ?4)
+           AND (?3 IS NULL OR u.provider = ?3)
            AND MIN(u.end_at, ?2) > MAX(u.start_at, ?1)
          UNION ALL
          SELECT u.machine, COALESCE(m.name, u.machine), u.project, u.provider, u.kind, u.size, u.disk_gb, u.state, m.info,
                 MAX(u.start_at, ?1) AS from_at, ?2 AS to_at
          FROM machine_usage u INDEXED BY machine_usage_by_end LEFT JOIN machines m ON m.id = u.machine
          WHERE u.end_at IS NULL AND u.start_at < ?2
-           AND (?3 IS NULL OR u.project = ?3)
-           AND (?4 IS NULL OR u.provider = ?4)
+           AND (?3 IS NULL OR u.provider = ?3)
            AND ?2 > MAX(u.start_at, ?1)",
     )?;
-    st.query_map(params![floor, until, project, provider], |r| {
+    st.query_map(params![floor, until, provider], |r| {
         Ok(Span {
             machine: r.get(0)?,
             name: r.get(1)?,
@@ -230,24 +226,18 @@ pub struct ExaRow {
     pub usd: f64,
 }
 
-pub fn exa_calls(
-    c: &Connection,
-    since: Option<i64>,
-    until: i64,
-    project: Option<ProjectId>,
-) -> rusqlite::Result<Vec<ExaRow>> {
-    let project = project.map(|p| p.to_string());
+pub fn exa_calls(c: &Connection, since: Option<i64>, until: i64) -> rusqlite::Result<Vec<ExaRow>> {
     let mut st = c.prepare(
         "SELECT thread, project, COUNT(*),
             SUM(CASE WHEN substr(tool, 1, 10) = 'web_search' THEN 1 ELSE 0 END),
             SUM(CASE WHEN tool = 'web_fetch_exa' THEN 1 ELSE 0 END),
             SUM(usd)
          FROM exa_calls
-         WHERE ts >= ?1 AND ts <= ?2 AND (?3 IS NULL OR project = ?3)
+         WHERE ts >= ?1 AND ts <= ?2
          GROUP BY thread, project",
     )?;
     let floor = since.unwrap_or(i64::MIN);
-    st.query_map(params![floor, until, project], |r| {
+    st.query_map(params![floor, until], |r| {
         Ok(ExaRow {
             thread: r.get(0)?,
             project: r.get(1)?,

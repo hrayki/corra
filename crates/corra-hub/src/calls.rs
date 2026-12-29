@@ -639,6 +639,7 @@ async fn reset_machine(hub: &HubRef, call: AppCall) -> Result<()> {
 async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
     let AppCall::UpdateProject {
         project,
+        name,
         repos,
         default_machine,
         provider,
@@ -658,6 +659,7 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
     hub.change_project(
         project,
         crate::hub::ProjectChange {
+            name,
             repos,
             default_machine,
             provider,

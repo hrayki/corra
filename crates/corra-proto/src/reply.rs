@@ -73,7 +73,6 @@ pub struct ProjectRuntime {
     pub stage: Option<String>,
     pub setups: Vec<SetupLog>,
     pub env_injected: Vec<String>,
-    pub tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
