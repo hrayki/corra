@@ -358,8 +358,9 @@ line's code is saved as a hash too, so a server can still join after the hub res
 `servers.rent`, `servers.list` and `servers.change` (`renting.rs`, `hub/rentals.rs`), and none of them asks the user. An
 agent says what it needs and for how many hours, at most 14 days. The hub asks every company it has a key for, takes the
 cheapest plan that fits, counting a euro as a dollar, and refuses one that would cost more than the limit in Settings.
-The thread is woken when the server has connected. When an order fails, or the server hasn't connected within 8 minutes,
-that one is given back and the next cheapest company gets the order; when none is left the thread is told so. A thread
+An agent can name the company instead. The thread is woken when the server has connected. When an order fails, or the
+server hasn't connected within 8 minutes, that one is given back and nothing else is ordered: the thread is told why and
+what each company charges for one that fits, and decides itself. A thread
 started with `workspace` fresh and the server's name in `on` gets a temporary machine on it, which doesn't count toward
 the limit on temporary machines. The server is given back when its time is up, or an hour after the last open thread on
 it is settled. An hour before the end, or a quarter of the whole time when that's shorter, the thread that rented it is

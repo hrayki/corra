@@ -2336,7 +2336,6 @@ fn servers_agents_rent(tx: &Transaction) -> Result<()> {
              cpus INTEGER NOT NULL,
              memory_gb REAL NOT NULL,
              disk_gb INTEGER NOT NULL,
-             tried TEXT NOT NULL,
              ordered_at INTEGER NOT NULL,
              ends_at INTEGER NOT NULL,
              stage TEXT NOT NULL CHECK (stage IN ('ordered', 'ready', 'ending')),

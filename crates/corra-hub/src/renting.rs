@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use crate::hub::HubRef;
 use crate::hub::rentals::{MOST_HOURS, Needs, Rental, Stage, Wanted, most, price};
 use crate::manage::when;
+use crate::rent::Host;
 
 const ACTIONS: &[&str] = &["servers.list", "servers.rent", "servers.change"];
 const HOUR_MS: i64 = 3_600_000;
@@ -34,13 +35,14 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         tool(
             "servers.rent",
             &format!(
-                "Rent a server by the hour for this project's heavy work, without asking the user. It costs the same busy or idle, so rent one when many threads or long builds and tests keep its CPUs busy for hours on end; for less, a fresh machine is cheaper. Corra picks the cheapest that fits, for at most {limit} dollars or euros in all, and wakes you when it's ready, usually in a few minutes; end your turn meanwhile. Then start threads on it with threads.start: on its name, workspace fresh. It's deleted with everything on it when its hours are over, or an hour after the last open thread on it is settled, so have work pushed and settle threads that are done."
+                "Rent a server by the hour for this project's heavy work, without asking the user. It costs the same busy or idle, so rent one when many threads or long builds and tests keep its CPUs busy for hours on end; for less, a fresh machine is cheaper. Corra picks the cheapest that fits, for at most {limit} dollars or euros in all, and wakes you when it's ready, usually in a few minutes; end your turn meanwhile. If the order fails, Corra orders nothing else: it tells you why and what the others charge, and you decide. Then start threads on it with threads.start: on its name, workspace fresh. It's deleted with everything on it when its hours are over, or an hour after the last open thread on it is settled, so have work pushed and settle threads that are done."
             ),
             json!({
                 "name": { "type": "string", "description": "A short name for it, like swarm." },
                 "cpus": { "type": "integer", "description": "At least this many." },
                 "memory_gb": { "type": "number", "description": "At least this much." },
                 "disk_gb": { "type": "integer", "description": format!("At least this much. Defaults to {USUAL_DISK_GB}.") },
+                "from": { "type": "string", "enum": Host::ALL.map(Host::id), "description": "Only this company. Defaults to whichever is cheapest." },
                 "hours": { "type": "integer", "description": format!("How long you need it, 1 to {MOST_HOURS}. Ending it early costs only the hours used.") }
             }),
             &["name", "cpus", "memory_gb", "hours"],
@@ -156,10 +158,13 @@ pub async fn run(
                 project: p.id,
                 thread: Some(caller.id),
                 ends_at: now_ms() + i64::from(hours) * HOUR_MS,
-                tried: vec![],
             };
             let name = input["name"].as_str().unwrap_or_default();
-            let s = hub.rent_for_agent(wanted, name).await?;
+            let from = match input["from"].as_str() {
+                Some(from) => Some(Host::parse(from)?),
+                None => None,
+            };
+            let s = hub.rent_for_agent(wanted, from, name).await?;
             let (r, s) = find(hub, p, &s.name).await?;
             let mut v = shown(hub, &r, &s).await?;
             v["next"] = json!(

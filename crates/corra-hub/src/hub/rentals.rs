@@ -35,7 +35,6 @@ pub struct Wanted {
     pub project: ProjectId,
     pub thread: Option<ThreadId>,
     pub ends_at: i64,
-    pub tried: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +74,8 @@ pub struct Rental {
 impl Wanted {
     pub(super) fn keep(&self, c: &Connection, server: ServerId, at: i64) -> Result<()> {
         c.execute(
-            "INSERT INTO agent_rentals (server, project, thread, cpus, memory_gb, disk_gb, tried, ordered_at, ends_at, stage)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'ordered')",
+            "INSERT INTO agent_rentals (server, project, thread, cpus, memory_gb, disk_gb, ordered_at, ends_at, stage)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'ordered')",
             params![
                 server.to_string(),
                 self.project.to_string(),
@@ -84,7 +83,6 @@ impl Wanted {
                 self.needs.cpus,
                 self.needs.memory_gb,
                 self.needs.disk_gb,
-                serde_json::to_string(&self.tried)?,
                 at,
                 self.ends_at,
             ],
@@ -110,14 +108,17 @@ fn money(amount: f64, currency: &str) -> String {
     }
 }
 
-pub fn price(r: &Rented) -> String {
-    let small = r.hourly < 0.1 && matches!(r.currency.as_str(), "USD" | "EUR");
-    let hourly = match (small, r.currency.as_str()) {
-        (true, "EUR") => format!("€{:.3}", r.hourly),
-        (true, _) => format!("${:.3}", r.hourly),
-        (false, currency) => money(r.hourly, currency),
+fn hourly(amount: f64, currency: &str) -> String {
+    let shown = match currency {
+        "USD" if amount < 0.1 => format!("${amount:.3}"),
+        "EUR" if amount < 0.1 => format!("€{amount:.3}"),
+        _ => money(amount, currency),
     };
-    format!("{hourly} an hour")
+    format!("{shown} an hour")
+}
+
+pub fn price(r: &Rented) -> String {
+    hourly(r.hourly, &r.currency)
 }
 
 pub fn most(r: &Rented, from: i64, until: i64) -> String {
@@ -125,29 +126,52 @@ pub fn most(r: &Rented, from: i64, until: i64) -> String {
     money(cost(r.hourly, r.monthly, hours), &r.currency)
 }
 
-fn cheapest(offers: Vec<(Host, ServerOffers)>, needs: &Needs, hours: f64) -> Option<(f64, Choice)> {
-    offers
+struct Offer {
+    cost: f64,
+    choice: Choice,
+}
+
+impl Offer {
+    fn line(&self, hours: f64) -> String {
+        let Choice { host, plan, .. } = &self.choice;
+        format!(
+            "{} has {} CPUs, {} GB of memory and {} GB of disk at {}, {} for {} hours",
+            host.label(),
+            plan.cpus,
+            plan.memory_gb.round(),
+            plan.disk_gb,
+            hourly(plan.hourly, &plan.currency),
+            money(self.cost, &plan.currency),
+            hours.ceil(),
+        )
+    }
+}
+
+fn cheapest(host: Host, offers: ServerOffers, needs: &Needs, hours: f64) -> Option<Offer> {
+    let ServerOffers { regions, plans } = offers;
+    plans
         .into_iter()
-        .flat_map(|(host, o)| {
-            let regions = o.regions;
-            o.plans.into_iter().filter_map(move |plan| {
-                let region = regions
-                    .iter()
-                    .find(|r| plan.regions.contains(&r.id))?
-                    .clone();
-                Some(Choice { host, region, plan })
+        .filter(|p| {
+            p.cpus >= needs.cpus
+                && p.memory_gb + 0.5 >= needs.memory_gb
+                && p.disk_gb >= needs.disk_gb
+        })
+        .filter_map(|plan| {
+            let region = regions
+                .iter()
+                .find(|r| plan.regions.contains(&r.id))?
+                .clone();
+            Some(Offer {
+                cost: cost(plan.hourly, plan.monthly, hours),
+                choice: Choice { host, region, plan },
             })
         })
-        .filter(|c| {
-            c.plan.cpus >= needs.cpus
-                && c.plan.memory_gb + 0.5 >= needs.memory_gb
-                && c.plan.disk_gb >= needs.disk_gb
-        })
-        .map(|c| (cost(c.plan.hourly, c.plan.monthly, hours), c))
-        .min_by(|(a, x), (b, y)| {
-            a.total_cmp(b)
-                .then(y.plan.cpus.cmp(&x.plan.cpus))
-                .then(y.plan.memory_gb.total_cmp(&x.plan.memory_gb))
+        .min_by(|a, b| {
+            let (x, y) = (&a.choice.plan, &b.choice.plan);
+            a.cost
+                .total_cmp(&b.cost)
+                .then(y.cpus.cmp(&x.cpus))
+                .then(y.memory_gb.total_cmp(&x.memory_gb))
         })
 }
 
@@ -164,7 +188,7 @@ impl Hub {
         self.db
             .read(|c| {
                 c.prepare(
-                    "SELECT a.server, a.project, a.thread, a.cpus, a.memory_gb, a.disk_gb, a.tried, a.ordered_at, a.ends_at, a.stage, a.quiet_since
+                    "SELECT a.server, a.project, a.thread, a.cpus, a.memory_gb, a.disk_gb, a.ordered_at, a.ends_at, a.stage, a.quiet_since
                        FROM agent_rentals a JOIN servers s ON s.id = a.server
                       WHERE s.leaving_at IS NULL ORDER BY a.ordered_at, a.server",
                 )?
@@ -179,13 +203,11 @@ impl Hub {
                                 memory_gb: r.get(4)?,
                                 disk_gb: r.get(5)?,
                             },
-                            tried: serde_json::from_str(&r.get::<_, String>(6)?)
-                                .unwrap_or_default(),
-                            ends_at: r.get(8)?,
+                            ends_at: r.get(7)?,
                         },
-                        ordered_at: r.get(7)?,
-                        stage: Stage::parse(&r.get::<_, String>(9)?),
-                        quiet_since: r.get(10)?,
+                        ordered_at: r.get(6)?,
+                        stage: Stage::parse(&r.get::<_, String>(8)?),
+                        quiet_since: r.get(9)?,
                     })
                 })?
                 .readable("the servers agents rent")
@@ -193,47 +215,81 @@ impl Hub {
             .await
     }
 
-    async fn choose(&self, w: &Wanted) -> Result<Choice> {
+    async fn cheapest_of_each(
+        &self,
+        needs: &Needs,
+        hours: f64,
+    ) -> Result<(Vec<Offer>, Vec<String>)> {
         let saved = self.secrets().names().await?;
-        let hosts: Vec<Host> = Host::ALL
+        let hosts = Host::ALL
             .into_iter()
-            .filter(|h| saved.iter().any(|s| s == h.key()) && !w.tried.iter().any(|t| t == h.id()))
-            .collect();
-        let asked = join_all(hosts.iter().map(|h| async { (*h, h.offers(self).await) })).await;
-        let (mut offers, mut problems) = (vec![], vec![]);
+            .filter(|h| saved.iter().any(|s| s == h.key()));
+        let asked = join_all(hosts.map(|h| async move { (h, h.offers(self).await) })).await;
+        let (mut found, mut problems) = (vec![], vec![]);
         for (host, answer) in asked {
             match answer {
-                Ok(o) => offers.push((host, o)),
+                Ok(o) => found.extend(cheapest(host, o, needs, hours)),
                 Err(e) => problems.push(format!("{}: {e:#}", host.label())),
             }
         }
-        let Needs {
-            cpus,
-            memory_gb,
-            disk_gb,
-        } = &w.needs;
+        found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        Ok((found, problems))
+    }
+
+    async fn choose(&self, w: &Wanted, from: Option<Host>) -> Result<Choice> {
         let hours = hours_until(w.ends_at, now_ms());
-        let Some((costs, choice)) = cheapest(offers, &w.needs, hours) else {
+        let (found, problems) = self.cheapest_of_each(&w.needs, hours).await?;
+        let Some(offer) = found
+            .into_iter()
+            .find(|o| from.is_none_or(|h| h == o.choice.host))
+        else {
+            let Needs {
+                cpus,
+                memory_gb,
+                disk_gb,
+            } = &w.needs;
+            let who = from.map_or("nobody Corra can rent from", Host::label);
             let why = match problems.as_slice() {
                 [] => String::new(),
                 all => format!(" ({})", all.join("; ")),
             };
             bail!(
-                "nobody Corra can rent from has a server with {cpus} CPUs, {memory_gb} GB of memory and {disk_gb} GB of disk now{why}"
+                "{who} has no server with {cpus} CPUs, {memory_gb} GB of memory and {disk_gb} GB of disk now{why}"
             );
         };
         let most = self.settings().max_rental_cost;
-        if costs > f64::from(most) {
+        if offer.cost > f64::from(most) {
             bail!(
                 "the cheapest one that fits costs {} for {} hours, over the {most} a rented server may cost; ask for less, or ask the user to raise it in Settings › Machines",
-                money(costs, &choice.plan.currency),
+                money(offer.cost, &offer.choice.plan.currency),
                 hours.ceil(),
             );
         }
-        Ok(choice)
+        Ok(offer.choice)
     }
 
-    pub async fn rent_for_agent(&self, w: Wanted, name: &str) -> Result<Server> {
+    async fn instead(&self, w: &Wanted) -> String {
+        let hours = hours_until(w.ends_at, now_ms());
+        let found = match self.cheapest_of_each(&w.needs, hours).await {
+            Ok((found, _)) => found,
+            Err(e) => {
+                tracing::warn!("couldn't look for other servers to rent: {e:#}");
+                vec![]
+            }
+        };
+        if found.is_empty() {
+            return "Nobody has one that fits right now.".into();
+        }
+        let list: Vec<String> = found.iter().map(|o| o.line(hours)).collect();
+        format!("What fits now: {}.", list.join("; "))
+    }
+
+    pub async fn rent_for_agent(
+        &self,
+        w: Wanted,
+        from: Option<Host>,
+        name: &str,
+    ) -> Result<Server> {
         let name = named(name)?;
         let _one = self.server_links.renting.lock().await;
         let most = self.settings().max_rented_servers;
@@ -249,32 +305,24 @@ impl Hub {
             .servers()
             .await
             .iter()
-            .any(|s| s.name.eq_ignore_ascii_case(&name))
+            .any(|s| !s.leaving && s.name.eq_ignore_ascii_case(&name))
         {
             bail!("a server is already named {name}; give this one another name");
         }
-        let id = self.order_cheapest(w, &name).await?;
+        let choice = self.choose(&w, from).await?;
+        let id = match self.order_server(&choice, &name, Some(&w)).await {
+            Ok(id) => id,
+            Err(e) => bail!(
+                "{} didn't take the order: {e:#}. {}",
+                choice.host.label(),
+                self.instead(&w).await
+            ),
+        };
         self.servers()
             .await
             .into_iter()
             .find(|s| s.id == id)
             .ok_or_else(|| anyhow!("{name} was removed while it was being rented"))
-    }
-
-    async fn order_cheapest(&self, mut w: Wanted, name: &str) -> Result<ServerId> {
-        let mut refused = vec![];
-        loop {
-            let choice = match self.choose(&w).await {
-                Ok(c) => c,
-                Err(e) if refused.is_empty() => return Err(e),
-                Err(e) => bail!("{}; then {e:#}", refused.join("; ")),
-            };
-            w.tried.push(choice.host.id().into());
-            match self.order_server(&choice, name, Some(&w)).await {
-                Ok(id) => return Ok(id),
-                Err(e) => refused.push(format!("{} refused: {e:#}", choice.host.label())),
-            }
-        }
     }
 
     pub async fn change_rental(&self, server: ServerId, hours: u32) -> Result<Server> {
@@ -517,25 +565,17 @@ impl Hub {
             None => return Ok(()),
         };
         tracing::warn!(server = %r.server, "a rented server didn't work out: {why}");
-        let _one = self.server_links.renting.lock().await;
         self.let_server_go(r.server, None).await?;
-        match self.order_cheapest(r.wanted.clone(), &s.name).await {
-            Ok(id) => {
-                tracing::info!(server = %id, "ordered {} again elsewhere", s.name);
-                Ok(())
-            }
-            Err(e) => {
-                self.tell_renter(
-                    r,
-                    &format!(
-                        "Corra couldn't rent the server {}: {why}, and {e:#}. Nothing is left running. Carry on without it, or try again with other needs.",
-                        s.name
-                    ),
-                )
-                .await;
-                Ok(())
-            }
-        }
+        self.tell_renter(
+            r,
+            &format!(
+                "The server {} isn't coming: {why}. Corra deletes it if it still turns up, and has ordered nothing else. {} Decide what's best for the work: servers.rent again, with from to pick the company, or carry on without it.",
+                s.name,
+                self.instead(&r.wanted).await
+            ),
+        )
+        .await;
+        Ok(())
     }
 
     async fn rental_ending(&self, r: &Rental, s: &Server) -> Result<()> {
@@ -625,42 +665,29 @@ mod tests {
     }
 
     #[test]
-    fn the_cheapest_server_that_fits_wins_whoever_rents_it() {
-        let offers = |plans| ServerOffers {
+    fn the_cheapest_server_that_fits_wins() {
+        let offers = || ServerOffers {
             regions: vec![ServerRegion {
                 id: "a".into(),
                 name: "A".into(),
             }],
-            plans,
-        };
-        let all = || {
-            vec![
-                (
-                    Host::Digitalocean,
-                    offers(vec![
-                        plan("small", 4, 8.0, 48.0, 0.0714),
-                        plan("big", 8, 16.0, 96.0, 0.1429),
-                    ]),
-                ),
-                (
-                    Host::Hetzner,
-                    offers(vec![plan("CPX42", 8, 16.0, 70.0, 0.1122)]),
-                ),
-            ]
+            plans: vec![
+                plan("small", 4, 8.0, 48.0, 0.0714),
+                plan("dear", 8, 16.0, 112.0, 0.1667),
+                plan("big", 8, 16.0, 70.0, 0.1122),
+            ],
         };
         let needs = |cpus| Needs {
             cpus,
             memory_gb: 8.0,
             disk_gb: 100,
         };
-        let (costs, got) = cheapest(all(), &needs(8), 96.0).unwrap();
-        assert_eq!(got.plan.name, "CPX42");
-        assert!((costs - 10.7712).abs() < 1e-9);
-        assert_eq!(
-            cheapest(all(), &needs(2), 96.0).unwrap().1.plan.name,
-            "small"
-        );
-        assert!(cheapest(all(), &needs(16), 96.0).is_none());
+        let pick = |cpus| cheapest(Host::Hetzner, offers(), &needs(cpus), 96.0);
+        let got = pick(8).unwrap();
+        assert_eq!(got.choice.plan.name, "big");
+        assert!((got.cost - 10.7712).abs() < 1e-9);
+        assert_eq!(pick(2).unwrap().choice.plan.name, "small");
+        assert!(pick(16).is_none());
     }
 
     #[test]

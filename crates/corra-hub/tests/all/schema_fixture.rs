@@ -695,8 +695,8 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO agent_rentals (server, project, thread, cpus, memory_gb, disk_gb, tried, ordered_at, ends_at, stage, quiet_since)
-         SELECT '01a00000-0000-7000-8000-000000000001', project, id, 4, 8.0, 80, '[\"digitalocean\"]', 1764000000000, 1764100000000, 'ready', 1764000000500
+        "INSERT INTO agent_rentals (server, project, thread, cpus, memory_gb, disk_gb, ordered_at, ends_at, stage, quiet_since)
+         SELECT '01a00000-0000-7000-8000-000000000001', project, id, 4, 8.0, 80, 1764000000000, 1764100000000, 'ready', 1764000000500
            FROM threads ORDER BY id LIMIT 1",
         [],
     )

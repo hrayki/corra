@@ -245,7 +245,7 @@ async fn advin() -> (String, Arc<Advin>) {
 }
 
 #[tokio::test]
-async fn an_order_that_fails_is_placed_elsewhere_and_cancelled_when_it_still_arrives() {
+async fn a_failed_order_is_left_to_the_agent_and_cancelled_when_it_still_arrives() {
     let (ocean, orders, _) = cloud().await;
     let (api, advin) = advin().await;
     let mut env = crate::EnvGuard::lock().await;
@@ -270,12 +270,18 @@ async fn an_order_that_fails_is_placed_elsewhere_and_cancelled_when_it_still_arr
 
     *advin.status.lock().unwrap() = Some("failed");
     hub.tend_servers().await.unwrap();
-    assert_eq!(orders.lock().unwrap()[0]["size"], "s-4vcpu-8gb");
+    assert!(orders.lock().unwrap().is_empty());
+    assert_eq!(desk.told().await, 1);
+    assert!(hub.rentals().await.unwrap().is_empty());
     let now = hub.servers().await;
-    assert_eq!(now.len(), 2);
+    assert_eq!(now.len(), 1);
     assert!(now[0].leaving && now[0].problem.is_some());
-    assert_eq!(now[1].rented.as_ref().unwrap().label, "DigitalOcean");
-    assert_eq!(hub.rentals().await.unwrap().len(), 1);
+
+    let again =
+        json!({ "name": "swarm", "cpus": 4, "memory_gb": 8, "hours": 10, "from": "digitalocean" });
+    let rented = desk.call("servers.rent", again).await.unwrap();
+    assert_eq!(rented["from"], "DigitalOcean");
+    assert_eq!(orders.lock().unwrap()[0]["size"], "s-4vcpu-8gb");
 
     *advin.status.lock().unwrap() = None;
     *advin.delivered.lock().unwrap() = true;
