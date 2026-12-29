@@ -199,7 +199,8 @@ The hub ends its access at once, and lets go of its reminders, terminal and temp
 
 ## Machines
 
-A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
+A project has one machine, with its repos in `~/projects/<project>/<repo>`. A renamed project keeps the folder it had, and
+no other project gets that folder's name. Each provider describes itself in code: its
 keys, the kinds of machine it makes, their sizes, disk choices and how they sleep. The app and the manager's tools read those
 descriptions, so nothing outside a provider's own file names it.
 
