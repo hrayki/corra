@@ -180,7 +180,7 @@ function OneServer(props: { server: Server }) {
           kind="danger-ghost"
           class="max-md:h-10"
           detail={gone()}
-          onConfirm={() => remove.run(() => call({ op: 'remove_server', server: props.server.id }))}
+          onConfirm={() => remove.run(() => call({ op: 'remove_server', server: props.server.id, forget: !!props.server.leaving }))}
         />
       </Row>
       <Show when={rename.error() || remove.error()}>{(text) => <p class={`${panelText} text-bad!`}>{text()}</p>}</Show>

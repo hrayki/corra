@@ -296,7 +296,9 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
                 r.rename_server
             })
         }
-        AppCall::RemoveServer { server } => to(hub.remove_server(server), |r| r.remove_server),
+        AppCall::RemoveServer { server, forget } => {
+            to(hub.remove_server(server, forget), |r| r.remove_server)
+        }
         AppCall::MoveThread {
             thread,
             project,

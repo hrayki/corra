@@ -62,6 +62,7 @@ pub(super) struct Row {
     pub(super) rental: Option<String>,
     pub(super) leaving_at: Option<i64>,
     ordered_as: Option<String>,
+    delivered: bool,
 }
 
 pub(super) struct Choice {
@@ -70,7 +71,7 @@ pub(super) struct Choice {
     pub(super) plan: ServerPlan,
 }
 
-const ROW: &str = "SELECT s.id, s.name, s.joined, s.created_at, s.facts, s.rented, s.rental, s.leaving_at, s.leaving_why, a.thread, a.ends_at, s.ordered_as
+const ROW: &str = "SELECT s.id, s.name, s.joined, s.created_at, s.facts, s.rented, s.rental, s.leaving_at, s.leaving_why, a.thread, a.ends_at, s.ordered_as, s.delivered
       FROM servers s LEFT JOIN agent_rentals a ON a.server = s.id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
@@ -101,6 +102,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         rental: r.get(6)?,
         leaving_at,
         ordered_as: r.get(11)?,
+        delivered: r.get(12)?,
     })
 }
 
@@ -668,11 +670,14 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn remove_server(self: &Arc<Self>, id: ServerId) -> Result<()> {
+    pub async fn remove_server(self: &Arc<Self>, id: ServerId, forget: bool) -> Result<()> {
         let Some(row) = self.server_row(id).await? else {
             bail!("no such server");
         };
         if row.leaving_at.is_some() {
+            if !forget {
+                return self.give_server_back(id).await;
+            }
             self.forget_server(id).await?;
             self.refresh_servers().await;
             return Ok(());
@@ -749,7 +754,7 @@ impl Hub {
             return Ok(());
         }
         bail!(
-            "That's another {} account: it doesn't have {}, which Corra rented with the key saved now. Delete {} in Corra first, or it keeps costing money.",
+            "That's another {} account: it doesn't have {}, which Corra rented with another key. Delete {} in Corra with that key first, or it keeps costing money.",
             host.label(),
             lost.join(", "),
             if lost.len() == 1 { "it" } else { "them" },
@@ -772,6 +777,13 @@ impl Hub {
             Some(rental) => Host::parse(&r.from)?.give_back(self, rental).await,
             None => match self.find_rental(&row).await {
                 Ok(Some(rental)) => Host::parse(&r.from)?.give_back(self, &rental).await,
+                Ok(None) if row.ordered_as.is_none() => {
+                    let unknown = format!(
+                        "Corra doesn't know which {} server this is, so it can't delete it. Delete it in {}'s own console, then forget it here.",
+                        r.label, r.label
+                    );
+                    return self.note_leaving(id, unknown, false).await;
+                }
                 Ok(None) if now_ms() - since > UNSEEN_FOR_MS => Ok(Returned::Gone),
                 Ok(None) => Ok(Returned::NotYet(format!(
                     "{} doesn't show it, so it may never have been made",
@@ -779,6 +791,12 @@ impl Hub {
                 ))),
                 Err(e) => Err(e),
             },
+        };
+        let seen = row.server.joined || row.delivered;
+        let there = matches!(answer, Ok(Returned::StillThere(_)));
+        let answer = match answer {
+            Ok(Returned::NotYet(_)) if seen => Ok(Returned::Gone),
+            other => other,
         };
         let why = match answer {
             Ok(Returned::Gone) => {
@@ -796,16 +814,23 @@ impl Hub {
             Ok(Returned::NotYet(why)) => {
                 format!("{why}. Corra deletes it as soon as it can.")
             }
+            Ok(Returned::StillThere(why)) => {
+                format!("{why}. Corra keeps asking until it's gone.")
+            }
             Err(e) => format!(
                 "Corra couldn't delete it at {} and keeps trying: {e:#}",
                 r.label
             ),
         };
+        self.note_leaving(id, why, there).await
+    }
+
+    async fn note_leaving(&self, id: ServerId, why: String, there: bool) -> Result<()> {
         self.db
             .write(move |c| {
                 c.execute(
-                    "UPDATE servers SET leaving_why = ?2 WHERE id = ?1",
-                    params![id.to_string(), why],
+                    "UPDATE servers SET leaving_why = ?2, delivered = delivered OR ?3 WHERE id = ?1",
+                    params![id.to_string(), why, there],
                 )
             })
             .await?;

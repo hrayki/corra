@@ -869,8 +869,13 @@ impl Providers {
             return Ok(());
         }
         let label = p.describe().label;
+        let halves = p.describe().credentials.iter().filter(|c| !c.optional);
+        let half = match halves.count() {
+            1 => String::new(),
+            _ => " If you already replaced the other part of the key, put the old one back before that.".to_string(),
+        };
         bail!(
-            "That's another {label} account: it doesn't have {}, which Corra made with what's saved now. Delete {} in Corra first, or remove the {label} key and then add this one, which leaves {} behind.",
+            "That's another {label} account: it doesn't have {}, which Corra made with the key it had. Delete {} in Corra first, or remove the {label} key and then add this one, which leaves {} behind.{half}",
             left_behind.join(", "),
             if left_behind.len() == 1 { "it" } else { "them" },
             if left_behind.len() == 1 { "it" } else { "them" },

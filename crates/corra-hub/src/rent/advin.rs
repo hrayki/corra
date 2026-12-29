@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::{ServerOffers, ServerPlan, ServerRegion};
 use reqwest::Method;
@@ -11,8 +9,6 @@ use crate::providers::http::status_of;
 
 const HOST: Host = Host::Advin;
 const DEBIAN_13: &str = "314a267c-92d1-46c8-aeb8-e01cdcdfb662";
-const LOOKS: u32 = 8;
-const LOOK_EVERY: Duration = Duration::from_secs(3);
 
 async fn call(hub: &Hub, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
     HOST.call(hub, method, path, body).await
@@ -188,7 +184,9 @@ pub(super) async fn trouble(hub: &Hub, rental: &str) -> Result<Option<String>> {
             .or_else(|| o["status_label"].as_str())
             .unwrap_or("its setup failed")
             .trim_end_matches('.')
-            .to_string()
+            .chars()
+            .take(200)
+            .collect()
     }))
 }
 
@@ -211,14 +209,11 @@ pub(super) async fn give_back(hub: &Hub, rental: &str) -> Result<Returned> {
     let Rental { order, script } = Rental::parse(rental)?;
     if let Some(server) = server_of(hub, order).await? {
         cancel(hub, &server).await?;
-        for _ in 0..LOOKS {
-            if server_of(hub, order).await?.is_none() {
-                drop_script(hub, script).await;
-                return Ok(Returned::Gone);
-            }
-            tokio::time::sleep(LOOK_EVERY).await;
+        drop_script(hub, script).await;
+        if server_of(hub, order).await?.is_none() {
+            return Ok(Returned::Gone);
         }
-        return Ok(Returned::NotYet(format!(
+        return Ok(Returned::StillThere(format!(
             "{} is still deleting it",
             HOST.label()
         )));

@@ -234,6 +234,8 @@ pub enum AppCall {
     },
     RemoveServer {
         server: ServerId,
+        #[serde(default)]
+        forget: bool,
     },
     DbStats,
     HubVersion {

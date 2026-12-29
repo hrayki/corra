@@ -344,7 +344,7 @@ async fn a_rented_server_joins_by_itself_and_is_given_back_when_removed() {
     assert_eq!((now.len(), now[0].id, now[0].joined), (1, rented.id, true));
     assert_eq!(now[0].name, "My Box");
 
-    hub.remove_server(rented.id).await.unwrap();
+    hub.remove_server(rented.id, false).await.unwrap();
     assert_eq!(*deleted.lock().unwrap(), ["key 7", "4242"]);
     assert!(hub.servers().await.is_empty());
 }

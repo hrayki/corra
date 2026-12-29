@@ -580,7 +580,6 @@ impl Hub {
     }
 
     async fn rental_ending(&self, r: &Rental, s: &Server) -> Result<()> {
-        self.set_stage(r.server, Stage::Ending).await?;
         let threads = self.threads_on_server(r.server).await?;
         let mut at_risk = vec![];
         for t in &threads {
@@ -589,14 +588,13 @@ impl Hub {
             }
         }
         let ends = when(r.wanted.ends_at);
-        let list = match at_risk.as_slice() {
+        let named: Vec<(&str, ThreadId)> =
+            at_risk.iter().map(|t| (t.title.as_str(), t.id)).collect();
+        let list = match named.as_slice() {
             [] => "Nothing on it is left to push.".to_string(),
             some => format!(
                 "These threads on it have work that isn't pushed, or that Corra couldn't check: {}.",
-                some.iter()
-                    .map(|t| format!("{} ({})", t.title, t.id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                named_threads(some)
             ),
         };
         self.tell_renter(
@@ -607,6 +605,7 @@ impl Hub {
             ),
         )
         .await;
+        self.set_stage(r.server, Stage::Ending).await?;
         for t in at_risk {
             self.warn_of_end(t, s).await;
         }
@@ -646,6 +645,23 @@ impl Hub {
     }
 }
 
+const NAMED: usize = 5;
+
+fn named_threads(threads: &[(&str, ThreadId)]) -> String {
+    let mut named: Vec<String> = threads
+        .iter()
+        .take(NAMED)
+        .map(|(title, id)| {
+            let title: String = title.chars().take(50).collect();
+            format!("{title} ({id})")
+        })
+        .collect();
+    if threads.len() > NAMED {
+        named.push(format!("and {} more", threads.len() - NAMED));
+    }
+    named.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +679,14 @@ mod tests {
             shared: true,
             regions: vec!["a".into()],
         }
+    }
+
+    #[test]
+    fn a_warning_about_many_threads_fits_in_one_message() {
+        let title = "é".repeat(300);
+        let told = named_threads(&vec![(title.as_str(), ThreadId::nil()); 40]);
+        assert!(told.ends_with("and 35 more"));
+        assert!(told.chars().count() < 600);
     }
 
     #[test]

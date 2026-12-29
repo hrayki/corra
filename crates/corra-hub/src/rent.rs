@@ -28,6 +28,7 @@ pub enum Host {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Returned {
     Gone,
+    StillThere(String),
     NotYet(String),
 }
 

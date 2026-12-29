@@ -187,6 +187,7 @@ const OTHERS: &str = "0e0e0e0e-1111-4222-8333-444444444444";
 struct Advin {
     status: Mutex<Option<&'static str>>,
     delivered: Mutex<bool>,
+    stuck: Mutex<bool>,
     cancelled: Mutex<Vec<String>>,
     scripts_deleted: Mutex<Vec<String>>,
     ordered: Mutex<Vec<Value>>,
@@ -230,7 +231,9 @@ async fn advin() -> (String, Arc<Advin>) {
         .route("/billing/managed-services/{id}/cancel", post(|State(s): State<Arc<Advin>>, Path(id): Path<String>, Json(b): Json<Value>| async move {
             assert_eq!(b, json!({ "type": "immediate" }));
             s.cancelled.lock().unwrap().push(id);
-            *s.delivered.lock().unwrap() = false;
+            if !*s.stuck.lock().unwrap() {
+                *s.delivered.lock().unwrap() = false;
+            }
             (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "message": "automatic payments could not be stopped" })))
         }))
         .with_state(state.clone());
@@ -289,6 +292,70 @@ async fn a_failed_order_is_left_to_the_agent_and_cancelled_when_it_still_arrives
     assert_eq!(*advin.cancelled.lock().unwrap(), ["1002"]);
     assert_eq!(*advin.scripts_deleted.lock().unwrap(), [SCRIPT]);
     assert_eq!(hub.servers().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_the_company_keeps_is_watched_until_it_is_gone() {
+    let (api, advin) = advin().await;
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_ADVIN_API", &api);
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = serve(dir.path()).await;
+    let desk = desk(&hub, dir.path()).await;
+    hub.set_credential("advin.token", "secret").await.unwrap();
+    let want = json!({ "name": "swarm", "cpus": 4, "memory_gb": 8, "hours": 10 });
+    desk.call("servers.rent", want).await.unwrap();
+    *advin.status.lock().unwrap() = None;
+    *advin.delivered.lock().unwrap() = true;
+    *advin.stuck.lock().unwrap() = true;
+
+    let id = hub.servers().await[0].id;
+    hub.remove_server(id, false).await.unwrap();
+    desk.set(
+        "UPDATE servers SET leaving_at = ?1",
+        now_ms() - 4 * 86_400_000,
+    );
+    hub.remove_server(id, false).await.unwrap();
+    assert_eq!(advin.cancelled.lock().unwrap().len(), 2);
+    assert!(hub.servers().await[0].leaving);
+
+    *advin.delivered.lock().unwrap() = false;
+    hub.remove_server(id, false).await.unwrap();
+    assert!(hub.servers().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_server_an_older_hub_lost_track_of_stays_until_someone_forgets_it() {
+    let (api, _, deleted) = cloud().await;
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_DIGITALOCEAN_API", &api);
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = serve(dir.path()).await;
+    let desk = desk(&hub, dir.path()).await;
+    hub.set_credential("digitalocean.token", "dop")
+        .await
+        .unwrap();
+    let (at, size) = ("ams3".into(), "s-4vcpu-8gb".into());
+    let id = hub
+        .rent_server("digitalocean", at, size, "Studio")
+        .await
+        .unwrap()
+        .id;
+    desk.set(
+        "UPDATE servers SET rental = NULL, ordered_as = NULL, created_at = ?1",
+        now_ms() - 86_400_000,
+    );
+    hub.remove_server(id, false).await.unwrap();
+    desk.set(
+        "UPDATE servers SET leaving_at = ?1",
+        now_ms() - 4 * 86_400_000,
+    );
+    hub.remove_server(id, false).await.unwrap();
+    let kept = hub.servers().await;
+    assert!(kept[0].problem.as_ref().unwrap().contains("console"));
+    assert!(!deleted.lock().unwrap().contains(&"4242".to_string()));
+    hub.remove_server(id, true).await.unwrap();
+    assert!(hub.servers().await.is_empty());
 }
 
 async fn cloud_that_loses_its_answer() -> (String, Arc<Mutex<Vec<Value>>>) {
