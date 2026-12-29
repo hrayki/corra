@@ -91,8 +91,12 @@ verify_sum() {
 
 TMP_DIR="$(mktemp -d)"
 NEXT_DIR=""
+NEXT_RUNNER=""
 cleanup() {
   rm -rf "$TMP_DIR"
+  if [[ -n "$NEXT_RUNNER" ]]; then
+    rm -f "$NEXT_RUNNER"
+  fi
   if [[ -n "$NEXT_DIR" ]]; then
     rm -rf "$NEXT_DIR"
   fi
@@ -132,6 +136,11 @@ download_file "$BASE/$ASSET" "$TMP_DIR/$ASSET"
 verify_sum "$TMP_DIR/SHA256SUMS" "$ASSET" "$TMP_DIR/$ASSET"
 note "Checksum verified ($(format_size "$TMP_DIR/$ASSET"))"
 
+step "Downloading corra-runner..."
+download_file "$BASE/corra-runner" "$TMP_DIR/corra-runner"
+verify_sum "$TMP_DIR/SHA256SUMS" "corra-runner" "$TMP_DIR/corra-runner"
+note "Checksum verified ($(format_size "$TMP_DIR/corra-runner"))"
+
 step "Extracting to $INSTALL_DIR..."
 mkdir -p "$(dirname "$INSTALL_DIR")" "$BIN_DIR"
 NEXT_DIR="${INSTALL_DIR}.next"
@@ -141,18 +150,22 @@ mkdir -p "$NEXT_DIR"
 tar -xzf "$TMP_DIR/$ASSET" -C "$NEXT_DIR"
 printf '%s\n' "$VERSION" > "$NEXT_DIR/VERSION"
 
+NEXT_RUNNER="$BIN_DIR/corra-runner.next"
+install -m 0755 "$TMP_DIR/corra-runner" "$NEXT_RUNNER"
+
 rm -rf "$PREV_DIR"
 if [[ -e "$INSTALL_DIR" ]]; then
   mv "$INSTALL_DIR" "$PREV_DIR"
 fi
-mv "$NEXT_DIR" "$INSTALL_DIR"
+if ! mv "$NEXT_DIR" "$INSTALL_DIR"; then
+  if [[ -e "$PREV_DIR" ]]; then
+    mv "$PREV_DIR" "$INSTALL_DIR"
+  fi
+  die "Couldn't put the new version in $INSTALL_DIR"
+fi
 NEXT_DIR=""
-
-step "Downloading corra-runner..."
-download_file "$BASE/corra-runner" "$TMP_DIR/corra-runner"
-verify_sum "$TMP_DIR/SHA256SUMS" "corra-runner" "$TMP_DIR/corra-runner"
-install -m 0755 "$TMP_DIR/corra-runner" "$BIN_DIR/corra-runner"
-note "Checksum verified ($(format_size "$TMP_DIR/corra-runner"))"
+mv -f "$NEXT_RUNNER" "$BIN_DIR/corra-runner"
+NEXT_RUNNER=""
 
 step "Writing launcher and desktop entry..."
 
@@ -163,7 +176,7 @@ if [[ "\$(cat "$USERNS_LOCK" 2>/dev/null)" == 1 && ! -e "$PROFILE" ]]; then
   echo "\$why" >&2
   command -v notify-send >/dev/null 2>&1 && notify-send -i corra-desktop Corra "\$why"
 fi
-exec "$INSTALL_DIR/corra-desktop" "\$@"
+exec $(printf '%q' "$INSTALL_DIR/corra-desktop") "\$@"
 EOF
 chmod +x "$BIN_DIR/corra-desktop"
 
@@ -184,6 +197,10 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
 fi
 
+desktop_quoted() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/["`$\\]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
+}
+
 APPS_DIR="$DATA_HOME/applications"
 mkdir -p "$APPS_DIR"
 rm -f "$APPS_DIR/corra.desktop"
@@ -192,7 +209,7 @@ cat > "$APPS_DIR/corra-desktop.desktop" <<EOF
 Type=Application
 Name=Corra
 Comment=AI coding agents across cloud machines and your computer
-Exec=$BIN_DIR/corra-desktop %u
+Exec=$(desktop_quoted "$BIN_DIR/corra-desktop") %u
 Icon=corra-desktop
 Terminal=false
 Categories=Development;Utility;
@@ -218,7 +235,8 @@ EOF
 if [[ "$(cat "$USERNS_LOCK" 2>/dev/null)" == 1 ]] && ! grep -qF "\"$APP_BIN\"" "$PROFILE" 2>/dev/null; then
   printf '\nThis system only opens apps like Corra once they are allowed to make their own sandbox.\n'
   printf 'That takes your password once, to add %s.\n' "$PROFILE"
-  if ! { apparmor_profile | sudo tee "$PROFILE" >/dev/null && sudo apparmor_parser -r "$PROFILE"; }; then
+  apparmor_profile > "$TMP_DIR/corra-desktop"
+  if ! { sudo apparmor_parser -r "$TMP_DIR/corra-desktop" && sudo install -m 0644 "$TMP_DIR/corra-desktop" "$PROFILE"; }; then
     printf '%sCorra is installed but cannot open yet.%s Run the installer again when you can use sudo.\n' "$RED" "$RESET" >&2
   fi
 fi
