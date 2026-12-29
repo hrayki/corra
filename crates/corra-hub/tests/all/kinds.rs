@@ -473,7 +473,52 @@ async fn status_of(hub: &HubRef, m: MachineId) -> MachineStatus {
 }
 
 #[tokio::test]
-async fn an_old_kind_machine_stays_for_its_open_threads_and_goes_once_they_settle() {
+async fn open_threads_follow_their_project_once_they_stop_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("big".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let old = old_machine(&hub, p.id, "old").await;
+    let idle = open_thread(&hub, p.id, old).await;
+    let busy = open_thread(&hub, p.id, old).await;
+    let edit = |id: ThreadId, change: fn(&mut Thread)| {
+        let hub = hub.clone();
+        async move {
+            hub.db()
+                .modify_thread(id, move |t| {
+                    change(t);
+                    true
+                })
+                .await
+                .unwrap();
+        }
+    };
+    edit(idle.id, |t| t.session_id = None).await;
+    edit(busy.id, |t| {
+        t.session_id = None;
+        t.status = ThreadStatus::Waiting;
+    })
+    .await;
+    to_small(&hub, p.id).await;
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
+
+    edit(busy.id, |t| t.status = ThreadStatus::Idle).await;
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Destroyed);
+    let kept = hub.db().thread(idle.id).await.unwrap().unwrap();
+    assert!(kept.settled_at.is_none());
+}
+
+#[tokio::test]
+async fn an_old_kind_machine_stays_while_a_session_is_only_there_and_goes_once_it_settles() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake) = setup(dir.path()).await;
     let p = hub

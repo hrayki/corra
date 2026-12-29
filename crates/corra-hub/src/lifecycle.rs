@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 
 use crate::db::Db;
-use crate::hub::{Hub, hash_token, new_token};
+use crate::hub::{Background, Hub, hash_token, new_token};
 
 fn idle_ms(minutes: u32) -> i64 {
     let minutes = std::env::var("CORRA_IDLE_MINUTES")
@@ -1127,13 +1127,20 @@ async fn unused_old(hub: &Hub, m: &Machine, projects: &[Project]) -> Result<bool
         && m.project
             .and_then(|id| projects.iter().find(|p| p.id == id))
             .is_some_and(|p| !hub.providers().ours(p, m));
-    Ok(old
-        && !hub
-            .db()
-            .threads_on_machine(m.id)
-            .await?
-            .iter()
-            .any(Thread::is_open))
+    if !old || hub.agent_works_on(m.id).await {
+        return Ok(false);
+    }
+    let mut open = hub.db().threads_on_machine(m.id).await?;
+    open.retain(Thread::is_open);
+    if open.is_empty() {
+        return Ok(true);
+    }
+    let saved = hub.db().sessions_saved_since_their_turn(m.id).await?;
+    Ok(open.iter().all(|t| {
+        t.status != ThreadStatus::Waiting
+            && hub.background(t.id) == Background::default()
+            && (t.session_id.is_none() || saved.contains(&t.id))
+    }))
 }
 
 pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {

@@ -27,7 +27,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 11;
+pub const RUNNER_API: u32 = 12;
 
 pub const WORK_API: u32 = 5;
 
@@ -1170,6 +1170,16 @@ impl Thread {
                 ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
             )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Unpushed {
+    pub repo: String,
+    pub folder: String,
+    pub commits: u32,
+    pub files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

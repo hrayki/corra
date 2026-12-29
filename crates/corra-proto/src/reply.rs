@@ -375,6 +375,7 @@ pub struct AppReplies {
     pub add_server: ServerLine,
     pub server_offers: ServerOffers,
     pub rent_server: Server,
+    pub unpushed_work: Vec<crate::Unpushed>,
     pub rename_server: (),
     pub remove_server: (),
     pub db_stats: DbStats,

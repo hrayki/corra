@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::Unpushed;
 use serde_json::{Value, json};
 
 use crate::git::{git, repos, standing};
@@ -167,6 +168,37 @@ pub async fn clean(dest: &Path) -> Result<Value> {
 const MAX_COMMITS: &str = "30";
 const MAX_FILES: usize = 100;
 
+pub async fn unpushed(root: &Path) -> Vec<Unpushed> {
+    let mut out = vec![];
+    for (name, repo) in repos(root) {
+        let Ok(list) = git(&repo, &["worktree", "list", "--porcelain"], &[]).await else {
+            continue;
+        };
+        for folder in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+            let at = Path::new(folder);
+            let ahead = ["rev-list", "--count", "HEAD", "--not", "--remotes"];
+            let commits = git(at, &ahead, &[]).await.ok();
+            let changed = git(at, &["status", "--porcelain"], &[]).await.ok();
+            let (Some(commits), Some(changed)) = (commits, changed) else {
+                continue;
+            };
+            let (commits, files) = (
+                commits.trim().parse().unwrap_or(0),
+                changed.lines().count() as u32,
+            );
+            if commits > 0 || files > 0 {
+                out.push(Unpushed {
+                    repo: name.clone(),
+                    folder: folder.into(),
+                    commits,
+                    files,
+                });
+            }
+        }
+    }
+    out
+}
+
 pub async fn summary(root: &Path) -> Value {
     let mut out = vec![];
     for (name, repo) in repos(root) {
@@ -313,6 +345,40 @@ mod tests {
             std::fs::read_to_string(root.join("app/a.txt")).unwrap(),
             "uncommitted in main\n"
         );
+    }
+
+    #[tokio::test]
+    async fn work_no_remote_has_is_found_in_every_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, remote) = (tmp.path().join("project"), tmp.path().join("remote.git"));
+        let api = root.join("api");
+        repo(&api, "a.txt");
+        repo(&root.join("local"), "b.txt");
+        let at = |p: &Path| text(&p.canonicalize().unwrap());
+        sh(tmp.path(), &["init", "-q", "--bare", &text(&remote)]);
+        sh(&api, &["remote", "add", "origin", &text(&remote)]);
+        sh(&api, &["push", "-q", "origin", "main"]);
+        let found = unpushed(&root).await;
+        let never = &found[0];
+        assert_eq!((found.len(), never.repo.as_str()), (1, "local"));
+        assert_eq!((never.commits, never.files), (1, 0));
+        std::fs::remove_dir_all(root.join("local")).unwrap();
+        assert!(unpushed(&root).await.is_empty());
+
+        let work = tmp.path().join("work");
+        add(&root, &work, "corra/one").await.unwrap();
+        let there = work.join("api");
+        std::fs::write(there.join("a.txt"), "two\n").unwrap();
+        sh(&there, &["commit", "-qam", "second"]);
+        std::fs::write(there.join("new.txt"), "x\n").unwrap();
+        std::fs::write(api.join("a.txt"), "changed\n").unwrap();
+        let mut found = unpushed(&root).await;
+        found.sort_by_key(|u| u.commits);
+        let seen: Vec<_> = found
+            .iter()
+            .map(|u| (u.folder.clone(), u.commits, u.files))
+            .collect();
+        assert_eq!(seen, [(at(&api), 0, 1), (at(&there), 1, 1)]);
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import KeyRound from '~glyph/key'
@@ -12,6 +12,7 @@ import type { KindInfo } from '../proto/KindInfo'
 import type { Machine } from '../proto/Machine'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
+import type { Unpushed } from '../proto/Unpushed'
 import { agoText, minutesText } from '../lib/format'
 import { cpuLabel, fitSize, kindOf, paired, parseSize, providerLabel, providerOf, sizeLabel } from '../lib/catalog'
 import { diskText, isAwake, projectMachine, seenAgo } from '../lib/machines'
@@ -27,6 +28,7 @@ import { Card, Fold, Line, Problem, Section } from './kit'
 import { MachineStanding, UpdateRunner } from './MachineParts'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
+import { counted } from './settings/shared'
 import { MainLine, SetupLines } from './SetupLines'
 import { Dot } from './status'
 import { families } from '../lib/lists'
@@ -226,13 +228,78 @@ type Run = (f: () => Promise<unknown>) => Promise<boolean>
 
 const panel = 'px-4 py-3 sm:pl-[var(--indent,1rem)]'
 
-function MoveAsk(props: { label: string; text: string; waiting: boolean; onMove: () => void; onStay: () => void }) {
+const where = (u: Unpushed) => {
+  const work = [u.commits && counted(u.commits, 'commit'), u.files && counted(u.files, 'changed file')].filter(Boolean).join(' and ')
+  return { folder: u.folder.replace(/^\/root(?=\/|$)/, '~'), work }
+}
+
+function MoveAsk(props: {
+  p: Project
+  from?: Machine
+  old: string
+  to: string
+  arriving: string
+  waiting: boolean
+  onMove: () => void
+  onStay: () => void
+}) {
+  const [left, { refetch }] = createResource(() => call({ op: 'unpushed_work', project: props.p.id }))
+  const open = () => Object.values(state.threads).filter((t) => t.machine === props.from?.id && !t.settled_at && !t.hidden_at)
+  const follow = () => {
+    const n = open().length
+    if (!n) return ''
+    const busy = open().some((t) => t.status === 'running' || t.status === 'starting' || t.status === 'waiting')
+    return ` ${n === 1 ? 'The open thread goes' : `The ${n} open threads go`} there too${busy ? ', once nothing is working or waiting on you' : ''}.`
+  }
+  const lost = () => (left.error ? [] : (left() ?? []))
+  const checked = () => !left.loading && !left.error
+  const clean = () => checked() && !lost().length
   return (
-    <div class="mt-3 flex flex-col items-start gap-2" role="group" aria-label={props.label}>
-      <p class="text-[12.5px]">{props.text}</p>
+    <div class="mt-3 flex flex-col items-start gap-2 text-[12.5px]" role="group" aria-label={`Move to ${props.to}`}>
+      <p>
+        {props.arriving}.{follow()} Then the {props.old} one is deleted.
+      </p>
+      <Switch>
+        <Match when={left.loading}>
+          <p class="text-mute" role="status">
+            Checking the {props.old} machine for work that isn’t pushed…
+          </p>
+        </Match>
+        <Match when={left.error}>
+          <p class="text-warn">
+            Corra couldn’t check it for work that isn’t pushed: {errorText(left.error)}{' '}
+            <button data-ui="button" type="button" class="underline underline-offset-2" onClick={() => void refetch()}>
+              Check again
+            </button>
+          </p>
+        </Match>
+        <Match when={clean()}>
+          <p class="text-mute">Everything on it is pushed, so nothing is lost.</p>
+        </Match>
+        <Match when={lost().length}>
+          <div>
+            <p class="text-warn">This isn’t pushed, and is lost if you move now:</p>
+            <ul class="mt-1">
+              <For each={lost().map(where)}>
+                {(w) => (
+                  <li>
+                    {w.work} in <span class="font-mono text-[12px] [overflow-wrap:anywhere]">{w.folder}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </Match>
+      </Switch>
       <span class="inline-flex flex-wrap items-center gap-1">
-        <Btn small kind="danger" class="max-md:h-10" disabled={props.waiting} onClick={() => props.onMove()}>
-          {props.label}
+        <Btn
+          small
+          kind={left.loading ? 'plain' : clean() ? 'primary' : 'danger'}
+          class="max-md:h-10"
+          disabled={props.waiting || left.loading}
+          onClick={() => props.onMove()}
+        >
+          {left.loading || clean() ? `Move to ${props.to}` : 'Move anyway'}
         </Btn>
         <Btn small kind="ghost" class="max-md:h-10" onClick={() => props.onStay()}>
           Stay
@@ -325,19 +392,13 @@ function MachineLine(props: {
     if (props.machine && to && !provider()?.kinds_share_disk) setMovingKind(to)
     else void props.update({ kind: name })
   }
-  const keeps = (label: string) => {
-    const old = props.machine
-    const open = Object.values(state.threads).filter((t) => t.machine === old?.id && !t.settled_at && !t.hidden_at).length
-    return open === 0
-      ? `, and the ${label} one is deleted now`
-      : `. The ${open === 1 ? 'open thread stays' : `${open} open threads stay`} on the ${label} one, which is deleted once ${open === 1 ? 'it’s' : 'they’re'} settled`
-  }
-  const leaving = (to: ProjectPlace) => {
+  const goal = (to: ProjectPlace) => (to.provider === 'server' ? (providerOf('server')?.kinds[0]?.label ?? to.label) : to.label)
+  const arriving = (to: ProjectPlace) => {
+    if (to.provider === 'server') return `New threads start on ${goal(to)}`
     const limits = kindOf(to.provider, undefined)?.limits
     const size = limits && parseSize(fitSize(limits, props.p.size_chosen ? props.p.size : undefined))
     const sized = size ? ` with ${cpuLabel(size.cpu)} and ${size.memory_gb} GB` : ''
-    const arriving = paired(to.provider) ? `New threads run on ${to.label}` : `New threads start on a new ${to.label} machine${sized}`
-    return `${arriving}${keeps(providerLabel(props.machine?.provider))}. Anything not pushed from it is lost.`
+    return paired(to.provider) ? `New threads run on ${to.label}` : `New threads start on a new ${to.label} machine${sized}`
   }
   return (
     <div>
@@ -382,8 +443,11 @@ function MachineLine(props: {
           <Show when={movingKind()}>
             {(to) => (
               <MoveAsk
-                label={`Move to ${to().label}`}
-                text={`New threads start on a new ${to().label} machine${keeps(kindOf(props.machine?.provider ?? '', props.machine?.kind)?.label ?? 'old')}. Anything not pushed from it is lost.`}
+                p={props.p}
+                from={props.machine}
+                old={kindOf(props.machine?.provider ?? '', props.machine?.kind)?.label ?? 'old'}
+                to={to().label}
+                arriving={`New threads start on a new ${to().label} machine`}
                 waiting={waiting()}
                 onMove={() => {
                   void props.update({ kind: to().name })
@@ -396,8 +460,11 @@ function MachineLine(props: {
           <Show when={movingTo()}>
             {(to) => (
               <MoveAsk
-                label={`Move to ${to().label}`}
-                text={leaving(to())}
+                p={props.p}
+                from={props.machine}
+                old={providerLabel(props.machine?.provider)}
+                to={goal(to())}
+                arriving={arriving(to())}
                 waiting={waiting()}
                 onMove={() => {
                   move(to().key)

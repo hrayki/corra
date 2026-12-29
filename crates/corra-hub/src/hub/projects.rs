@@ -362,6 +362,39 @@ impl Hub {
         Ok(())
     }
 
+    pub async fn unpushed_work(self: &Arc<Self>, project: ProjectId) -> Result<Vec<Unpushed>> {
+        let p = self
+            .db
+            .project(project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let mut current = None;
+        for m in self.db.machines().await? {
+            if self.providers.ours(&p, &m) && !self.paired(&m) && !self.machine_gone(&m).await? {
+                current = Some(m);
+            }
+        }
+        let Some(m) = current else {
+            return Ok(vec![]);
+        };
+        if !self.runner_connected(m.id) || self.providers.is_starting(m.id) {
+            self.providers.wake_own(self, &p, &m).await?;
+        }
+        self.unpushed_at(m.id, Self::project_cwd(&p)).await
+    }
+
+    pub(crate) async fn unpushed_at(
+        &self,
+        machine: MachineId,
+        root: String,
+    ) -> Result<Vec<Unpushed>> {
+        let ask = corra_proto::runner::RunnerRequest::Unpushed { root };
+        let left = self
+            .runner_request_timeout(machine, ask, std::time::Duration::from_secs(60))
+            .await?;
+        Ok(serde_json::from_value(left)?)
+    }
+
     pub fn project_cwd(p: &Project) -> String {
         p.path
             .clone()

@@ -763,6 +763,7 @@ impl Runner {
             | RunnerRequest::WorktreeRemove { .. }
             | RunnerRequest::WorktreeClean { .. }
             | RunnerRequest::WorkSummary { .. }
+            | RunnerRequest::Unpushed { .. }
             | RunnerRequest::Folders { .. }
             | RunnerRequest::AgentSessions { .. }
             | RunnerRequest::AgentUsage { .. }

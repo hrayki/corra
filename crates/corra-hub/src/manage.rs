@@ -116,7 +116,8 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "create": { "type": "boolean", "description": "True to create it." },
-                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines. Changing it deletes the old machine, with anything not pushed, once its threads are settled, or at once when none is open." },
+                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines. Changing it takes the open threads along, each once it isn't working, and then deletes the old machine with everything on it. It's refused while work there isn't pushed, unless lose_unpushed." },
+                "lose_unpushed": { "type": "boolean", "description": "True to change provider or kind although unpushed work is lost. Only when the user said so." },
                 "kind": kind,
                 "size": size,
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
@@ -968,12 +969,48 @@ async fn update_project(hub: &HubRef, caller: &Thread, p: Project, input: &Value
     update_project_with_icon(hub, p, input, icon).await
 }
 
+async fn keep_unpushed(hub: &HubRef, p: &Project, input: &Value) -> Result<()> {
+    let provider = input["provider"].as_str().unwrap_or(&p.provider);
+    let kind = input["kind"].as_str().or(p.kind.as_deref());
+    let disk = |provider: &str, kind| {
+        (
+            provider.to_string(),
+            hub.providers().disk_kind(provider, kind),
+        )
+    };
+    let stays = disk(provider, kind) == disk(&p.provider, p.kind.as_deref());
+    if stays || input["lose_unpushed"] == true {
+        return Ok(());
+    }
+    let left = hub.unpushed_work(p.id).await.map_err(|e| {
+        anyhow!("couldn't check {}'s machine for work that isn't pushed, so nothing changed: {e:#}. Ask the user whether to go on with lose_unpushed", p.name)
+    })?;
+    if left.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = left
+        .iter()
+        .map(|u| {
+            format!(
+                "{}: {} commits and {} changed files",
+                u.folder, u.commits, u.files
+            )
+        })
+        .collect();
+    bail!(
+        "{}'s machine has work that isn't pushed and would be deleted with it: {}. Have it pushed first, or ask the user and pass lose_unpushed",
+        p.name,
+        list.join("; ")
+    )
+}
+
 async fn update_project_with_icon(
     hub: &HubRef,
     p: Project,
     input: &Value,
     icon: IconUpdate,
 ) -> Result<Value> {
+    keep_unpushed(hub, &p, input).await?;
     let opt = |k: &str| input[k].as_str().map(String::from);
     let disk_gb = match input.get("disk_gb") {
         None | Some(Value::Null) => None,

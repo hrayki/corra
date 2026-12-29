@@ -520,6 +520,9 @@ pub enum AppCall {
         #[serde(default)]
         alike: bool,
     },
+    UnpushedWork {
+        project: ProjectId,
+    },
     ThreadsAlike {
         thread: ThreadId,
     },

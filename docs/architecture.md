@@ -288,10 +288,13 @@ runner clearing them before a restore run one at a time. A session OpenCode does
 installed, leaves nothing to save. A failed export leaves the hub's copy as it was and keeps the machine, and the thread
 gets a notice the first time it fails. Before reopening a session the runner takes the exports from the hub again and
 imports them into the thread's folder, the session first and each subagent after its parent, which adds what the
-machine's own copy lacks and removes nothing. When a project changes provider or kind, its new threads go to a machine
-of the new kind, and the old machine stays for the threads still open on it; the hub deletes it, with anything not
-pushed, once they are all settled, or at once when none is open. The project page says so and asks before it changes
-provider. A size someone chose moves with the project; otherwise the project gets the new provider's usual one.
+machine's own copy lacks and removes nothing. When a project changes provider or kind, its open threads follow it: the
+hub deletes the old machine once no thread on it is working, waiting for an answer or busy in the background, and each
+one's session files are saved, and their next messages go to the new machine as for any machine that's gone. Until then
+they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
+for commits no remote has and changed files in every worktree of the project's repos (`UnpushedWork`) and shows them;
+`projects.save` refuses the change while there are any, unless `lose_unpushed` is given. A size someone chose moves with
+the project; otherwise the project gets the new provider's usual one.
 
 The line that pairs a computer runs `/pair/<code>` from the hub, which is `crates/corra-hub/src/pair.sh` with the hub's
 address and the code filled in. It downloads the runner from `/pair/<code>/runner`, which works while the code does, and

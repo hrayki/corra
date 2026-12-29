@@ -551,6 +551,9 @@ pub enum RunnerRequest {
     WorkSummary {
         cwd: String,
     },
+    Unpushed {
+        root: String,
+    },
     Folders {
         path: String,
     },
@@ -751,6 +754,7 @@ impl RunnerRequest {
             | RunnerRequest::BringSession { .. }
             | RunnerRequest::WorktreeClean { .. } => 9,
             RunnerRequest::Names { .. } => 11,
+            RunnerRequest::Unpushed { .. } => 12,
         }
     }
 }
