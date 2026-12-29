@@ -66,6 +66,7 @@ fn no_use_asking_again(status: StatusCode) -> bool {
 #[derive(Default)]
 struct State {
     getting: Option<SpeechDownload>,
+    run: u64,
     task: Option<tokio::task::AbortHandle>,
     error: Option<String>,
 }
@@ -159,6 +160,8 @@ impl Models {
         if let Some(task) = state.task.take() {
             task.abort();
         }
+        state.run += 1;
+        let run = state.run;
         state.getting = None;
         state.error = None;
         for other in SpeechModel::ALL.into_iter().filter(|m| *m != wanted) {
@@ -177,19 +180,21 @@ impl Models {
         });
         let (me, http) = (self.clone(), http.clone());
         let task = tokio::spawn(async move {
-            let result = me.fetch(&http, wanted, &tell).await;
+            let result = me.fetch(&http, wanted, run, &tell).await;
             {
                 let mut state = me.state.lock().unwrap();
+                if state.run != run {
+                    return;
+                }
                 state.getting = None;
                 state.task = None;
                 if let Err(e) = &result {
                     tracing::warn!("couldn't download the speech model: {e:#}");
                     state.error = Some(format!("{e:#}"));
-                }
-            }
-            if result.is_ok() {
-                for other in SpeechModel::ALL.into_iter().filter(|m| *m != wanted) {
-                    me.forget(&me.file(other));
+                } else {
+                    for other in SpeechModel::ALL.into_iter().filter(|m| *m != wanted) {
+                        me.forget(&me.file(other));
+                    }
                 }
             }
             tell();
@@ -209,6 +214,7 @@ impl Models {
         &self,
         http: &reqwest::Client,
         model: SpeechModel,
+        run: u64,
         tell: &(impl Fn() + Send + Sync),
     ) -> Result<()> {
         let (kind, part) = (self.kind(model), self.part(model));
@@ -222,7 +228,7 @@ impl Models {
             );
         }
         let (mut moved, mut had) = (Instant::now(), length(&part));
-        while let Err(e) = self.fetch_some(http, model, &part, tell).await {
+        while let Err(e) = self.fetch_some(http, model, run, tell).await {
             let has = length(&part);
             if has != had {
                 (moved, had) = (Instant::now(), has);
@@ -256,8 +262,11 @@ impl Models {
         Ok(())
     }
 
-    fn note(&self, got: u64) {
-        if let Some(getting) = self.state.lock().unwrap().getting.as_mut() {
+    fn note(&self, run: u64, got: u64) {
+        let mut state = self.state.lock().unwrap();
+        if state.run == run
+            && let Some(getting) = state.getting.as_mut()
+        {
             getting.got = got;
         }
     }
@@ -266,10 +275,10 @@ impl Models {
         &self,
         http: &reqwest::Client,
         model: SpeechModel,
-        part: &Path,
+        run: u64,
         tell: &(impl Fn() + Send + Sync),
     ) -> Result<()> {
-        let kind = self.kind(model);
+        let (kind, part) = (self.kind(model), &self.part(model));
         let mut got = length(part);
         if got == kind.size {
             return Ok(());
@@ -314,7 +323,7 @@ impl Models {
             bail!(why);
         }
         let mut told = Instant::now();
-        self.note(got);
+        self.note(run, got);
         tell();
         while got < kind.size {
             let chunk = tokio::time::timeout(STALLED, resp.chunk())
@@ -330,7 +339,7 @@ impl Models {
             }
             to.write_all(&chunk).await?;
             got += chunk.len() as u64;
-            self.note(got);
+            self.note(run, got);
             if told.elapsed() > TELL_EVERY {
                 told = Instant::now();
                 tell();
