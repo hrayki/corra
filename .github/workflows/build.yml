@@ -40,15 +40,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: tools
+        run: scripts/ci-tools --pins
       - id: built
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: helpers/speech/dist
-          key: speech-0.17.1-${{ hashFiles('helpers/speech/build', 'helpers/speech/main.cpp') }}
+          key: speech-${{ steps.tools.outputs.zig }}-${{ hashFiles('helpers/speech/build', 'helpers/speech/main.cpp') }}
       - if: steps.built.outputs.cache-hit != 'true'
         uses: mlugg/setup-zig@5815489091d076b9105fe795cb450b6d32fe3fe1
         with:
-          version: 0.17.1
+          version: ${{ steps.tools.outputs.zig }}
           use-cache: false
       - if: steps.built.outputs.cache-hit != 'true'
         run: scripts/release build dist speech
@@ -95,16 +97,18 @@ jobs:
         with:
           toolchain: '1.100.1'
           targets: x86_64-unknown-linux-musl
+      - id: tools
+        run: scripts/ci-tools --pins
       - uses: mlugg/setup-zig@5815489091d076b9105fe795cb450b6d32fe3fe1
         with:
-          version: 0.17.1
+          version: ${{ steps.tools.outputs.zig }}
           use-cache: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cache/zig
             ~/.cache/cargo-zigbuild
-          key: zig-musl-0.17.1
+          key: zig-musl-${{ steps.tools.outputs.zig }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
         with:
           tool: cargo-zigbuild
@@ -129,16 +133,18 @@ jobs:
         with:
           toolchain: '1.100.1'
           targets: x86_64-unknown-linux-musl
+      - id: tools
+        run: scripts/ci-tools --pins
       - uses: mlugg/setup-zig@5815489091d076b9105fe795cb450b6d32fe3fe1
         with:
-          version: 0.17.1
+          version: ${{ steps.tools.outputs.zig }}
           use-cache: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cache/zig
             ~/.cache/cargo-zigbuild
-          key: zig-musl-0.17.1
+          key: zig-musl-${{ steps.tools.outputs.zig }}
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
         with:
           tool: cargo-zigbuild
