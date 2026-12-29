@@ -530,6 +530,60 @@ async fn a_machine_sail_has_no_room_for_is_deleted() {
 }
 
 #[tokio::test]
+async fn a_smaller_disk_chosen_later_is_priced_as_the_one_the_machine_has() {
+    let t = try_with(Cloud::default()).await;
+    let (m, _on) = asleep_with_a_thread(&t).await;
+    let project = t.hub.db().machine(m).await.unwrap().unwrap().project;
+    let mut p = t.hub.db().project(project.unwrap()).await.unwrap().unwrap();
+    p.disk_gb = Some(64);
+    let waking = t.hub.providers().start_for_project(&t.hub, &p);
+    let resized = crate::until(&t.hub, "the wake", || async {
+        t.hub.db().machine(m).await.unwrap().unwrap().status == MachineStatus::Creating
+    });
+    tokio::select! {
+        woke = waking => { woke.unwrap(); }
+        () = resized => {}
+    }
+    let row = t.hub.db().machine(m).await.unwrap().unwrap();
+    assert_eq!(row.disk_gb, Some(128));
+}
+
+#[tokio::test]
+async fn a_bill_is_read_by_the_hour_for_this_hubs_app_only() {
+    let cloud = Cloud {
+        has_app: true,
+        first: VecDeque::from([(
+            "/sailboxes/spend",
+            ok(json!({
+                "cost_usd_nanos": 81_500_000, "pricing_configured": true, "has_more": false, "group_by": "hour",
+                "groups": [
+                    { "key": "2026-12-29T10", "cost_usd_nanos": 56_100_000, "start_at": "2026-12-29T10:00:00Z", "end_at": "2026-12-29T11:00:00Z" },
+                    { "key": "2026-12-29T12", "cost_usd_nanos": 25_400_000, "start_at": "2026-12-29T12:00:00Z", "end_at": "2026-12-29T13:00:00Z" },
+                ],
+            })),
+        )]),
+        ..Default::default()
+    };
+    let t = try_with(cloud).await;
+    let ten = 1_798_538_400;
+    assert_eq!(
+        t.sail.bill(&t.hub, ten, ten + 3 * 3600).await.unwrap(),
+        [(ten, 0.0561), (ten + 2 * 3600, 0.0254)]
+    );
+    let app = recorded("app")["body"]["id"].as_str().unwrap().to_string();
+    let reqs = take(&t.log);
+    let query = &asked(&reqs, "/sailboxes/spend").query;
+    for (name, want) in [
+        ("app_id", app.as_str()),
+        ("group_by", "hour"),
+        ("from", "2026-12-29T10:00:00Z"),
+        ("to", "2026-12-29T13:00:00Z"),
+    ] {
+        assert_eq!(query[name], want);
+    }
+}
+
+#[tokio::test]
 async fn a_slow_pause_is_asked_again_and_waited_for() {
     let t = try_with(Cloud::default()).await;
     let id = t.sail.create(&t.hub, req("8x16", None)).await.unwrap();

@@ -1017,7 +1017,7 @@ impl Providers {
             }
         };
         let m = if woke && provider.resizes_on_wake() {
-            let disk_gb = effective_wake_disk(m.disk_gb, p.disk_gb);
+            let disk_gb = self.wake_disk(&m, p.disk_gb);
             hub.db()
                 .set_machine_kind_size(m.id, &kind, &p.size, disk_gb)
                 .await?;
@@ -1489,6 +1489,15 @@ impl Providers {
         up().ok_or_else(|| anyhow!("{} didn't wake", m.name))
     }
 
+    fn wake_disk(&self, m: &Machine, desired: Option<u32>) -> Option<u32> {
+        let usual = || {
+            let limits = self.kind(&m.provider, m.kind.as_deref())?.limits?;
+            Some(disk_range(&limits, &m.size)?.default_gb)
+        };
+        let has = m.disk_gb.or_else(|| desired.and_then(|_| usual()));
+        effective_wake_disk(has, desired)
+    }
+
     async fn at_its_projects_size(&self, hub: &Hub, m: Machine) -> Result<Machine> {
         let resizes = self.get(&m.provider).is_some_and(|p| p.resizes_on_wake());
         let Some(project) = m.project.filter(|_| resizes) else {
@@ -1501,7 +1510,7 @@ impl Providers {
             return Ok(m);
         }
         let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
-        let disk_gb = effective_wake_disk(m.disk_gb, owner.disk_gb);
+        let disk_gb = self.wake_disk(&m, owner.disk_gb);
         hub.db()
             .set_machine_kind_size(m.id, &kind, &owner.size, disk_gb)
             .await?;
