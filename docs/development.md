@@ -159,7 +159,8 @@ new top-level folder reaches every check until `scripts/affected` says otherwise
 with `scripts/ci-tools`, so a version bump there needs the new release's sha256 in that script.
 
 Under nextest, a test that runs past 10 seconds fails, except the one that migrates every old database, which gets 30
-(`.config/nextest.toml`).
+(`.config/nextest.toml`). The runner's `EnvGuard` takes the folders that hold an agent's program out of `PATH`, so a test
+starts only the agents it brings.
 
 Write a test for a failure that would hurt: lost or misdelivered messages, access that goes too far, old data that no
 longer opens, a machine left running, an agent's or provider's real output misread. A test that repeats a constant, a

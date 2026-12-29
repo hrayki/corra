@@ -13,10 +13,12 @@ pub(crate) struct EnvGuard {
 impl EnvGuard {
     pub(crate) async fn lock() -> Self {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        Self {
+        let mut guard = Self {
             _lock: LOCK.get_or_init(|| Mutex::new(())).lock().await,
             saved: Vec::new(),
-        }
+        };
+        guard.set("PATH", path_without_agents());
+        guard
     }
 
     pub(crate) fn set(&mut self, key: &str, val: impl AsRef<OsStr>) {
@@ -32,6 +34,16 @@ impl EnvGuard {
         }
         unsafe { std::env::remove_var(key) };
     }
+}
+
+fn path_without_agents() -> OsString {
+    let holds_one = |dir: &std::path::PathBuf| {
+        ["claude", "codex", "opencode", "agy"]
+            .iter()
+            .any(|agent| dir.join(agent).exists())
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::env::split_paths(&path).filter(|dir| !holds_one(dir))).unwrap()
 }
 
 impl Drop for EnvGuard {

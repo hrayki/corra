@@ -1755,7 +1755,6 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     .await
     .expect("the hub took both");
     rig.gate.set(false);
-    rig.gate.release_replies();
     let reply = app
         .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == sent))
         .await;
@@ -1771,6 +1770,7 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
         })
         .await;
     assert!(taken.is_err(), "a message the hub took was given back too");
+    rig.gate.release_replies();
     rig.gate.set(true);
     let reply = app
         .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == created))

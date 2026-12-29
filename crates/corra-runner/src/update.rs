@@ -6,9 +6,13 @@ use anyhow::{Context, Result, bail};
 use corra_sign::release::{Policy, sha256_hex};
 
 pub fn own_build() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let bytes = std::fs::read(exe).ok()?;
-    Some(sha256_hex(&bytes))
+    static BUILD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            Some(sha256_hex(&std::fs::read(exe).ok()?))
+        })
+        .clone()
 }
 
 fn signed_marker_path() -> PathBuf {
