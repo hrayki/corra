@@ -388,6 +388,7 @@ fn asks(thread: ThreadId, turn: &str, seq: i64, id: &str) -> RunnerMsg {
                 input: serde_json::json!({}),
                 reason: None,
                 tool_call: None,
+                for_session: false,
             },
         },
     }
@@ -842,6 +843,7 @@ async fn resolving_a_post_turn_request_clears_stopping() {
                     input: serde_json::json!({}),
                     reason: None,
                     tool_call: None,
+                    for_session: false,
                 },
             },
         },

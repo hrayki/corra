@@ -77,6 +77,7 @@ async function tap(page: Page, name: string) {
 
 test('Enter with nothing focused allows once and Escape denies', async () => {
   await withPage(async (page) => {
+    assert.equal(await page.locator('[data-request] button').count(), 2)
     await page.keyboard.press('Enter')
     assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
   })

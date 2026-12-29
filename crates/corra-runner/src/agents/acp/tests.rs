@@ -440,11 +440,16 @@ async fn an_approval_goes_to_the_app_and_its_answer_back_to_antigravity() {
     let out = drain(&mut rx, asked).await;
     let Some(AgentOut::Event(Event::Request {
         id,
-        request: AgentRequest::ToolApproval { tool, .. },
+        request:
+            AgentRequest::ToolApproval {
+                tool,
+                for_session: false,
+                ..
+            },
         ..
     })) = out.last()
     else {
-        panic!()
+        panic!("{:?}", out.last())
     };
     assert_eq!(tool, "Bash");
     cmd.send(SessionCmd::Respond {
@@ -453,7 +458,7 @@ async fn an_approval_goes_to_the_app_and_its_answer_back_to_antigravity() {
     })
     .unwrap();
     let reply = agy.next().await;
-    assert_eq!(picked(&reply), (Some(77), Some("a2")));
+    assert_eq!(picked(&reply), (Some(77), Some("a1")));
     agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
     drain(&mut rx, ended).await;
 }
@@ -659,7 +664,7 @@ async fn bypass_mode_auto_approves_tools_but_still_surfaces_questions_and_toggle
     )
     .await;
     let auto_reply = agy.next().await;
-    assert_eq!(picked(&auto_reply), (Some(90), Some("a2")));
+    assert_eq!(picked(&auto_reply), (Some(90), Some("a1")));
 
     agy.send(json!({ "jsonrpc": "2.0", "id": 91, "method": "session/request_permission", "params": {
         "sessionId": "s",

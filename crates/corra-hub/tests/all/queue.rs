@@ -280,6 +280,7 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
                 input: serde_json::json!({}),
                 reason: None,
                 tool_call: None,
+                for_session: false,
             },
         },
     )

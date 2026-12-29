@@ -171,28 +171,34 @@ async fn a_quota_warning_fails_the_turn_with_its_reset_and_the_turn_keeps_its_to
 }
 
 #[tokio::test]
-async fn an_approval_shows_the_warning_agy_puts_on_allow_always() {
-    let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
-    open(&mut agy).await;
-    agy.expect("session/prompt").await;
-    agy.send(json!({ "jsonrpc": "2.0", "id": 79, "method": "session/request_permission", "params": {
-        "sessionId": "s1",
-        "toolCall": { "toolCallId": "command-1", "kind": "execute", "title": "Run command" },
-        "options": [
-            { "optionId": "run-this-time", "name": "Allow", "kind": "allow_once" },
-            { "optionId": "remember-this-command", "name": "Allow Always (risky)", "kind": "allow_always",
-              "_meta": { "agy.security.warning": { "severity": "high", "title": "Allowing always can be risky", "message": "Untrusted files could re-run this action without asking." } } },
-            { "optionId": "stop-this-command", "name": "Deny", "kind": "reject_once" }
-        ]
-    } })).await;
-    let out = drain(&mut rx, asked).await;
-    let (_, AgentRequest::ToolApproval { reason, .. }) = request_of(&out) else {
-        panic!("not an approval")
-    };
-    assert_eq!(
-        reason.as_deref(),
-        Some("Untrusted files could re-run this action without asking.")
-    );
+async fn an_approval_shows_the_warning_of_the_option_it_offers_and_no_other() {
+    let warning = json!({ "agy.security.warning": { "severity": "high", "message": "Untrusted files could re-run this action." } });
+    for (once, always, shown) in [
+        (
+            &warning,
+            &Value::Null,
+            Some("Untrusted files could re-run this action."),
+        ),
+        (&Value::Null, &warning, None),
+    ] {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        agy.expect("session/prompt").await;
+        agy.send(json!({ "jsonrpc": "2.0", "id": 79, "method": "session/request_permission", "params": {
+            "sessionId": "s1",
+            "toolCall": { "toolCallId": "command-1", "kind": "execute", "title": "Run command" },
+            "options": [
+                { "optionId": "run-this-time", "name": "Allow", "kind": "allow_once", "_meta": once },
+                { "optionId": "remember-this-command", "name": "Allow Always (risky)", "kind": "allow_always", "_meta": always },
+                { "optionId": "stop-this-command", "name": "Deny", "kind": "reject_once" }
+            ]
+        } })).await;
+        let out = drain(&mut rx, asked).await;
+        let (_, AgentRequest::ToolApproval { reason, .. }) = request_of(&out) else {
+            panic!("not an approval")
+        };
+        assert_eq!(reason.as_deref(), shown);
+    }
 }
 
 #[tokio::test(start_paused = true)]

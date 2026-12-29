@@ -232,9 +232,7 @@ impl AcpAgent for Antigravity {
     fn approval_warning(&self, options: &[Value]) -> Option<String> {
         let warned = options
             .iter()
-            .find(|o| o["kind"] == "allow_always")
-            .into_iter()
-            .chain(options.iter())
+            .filter(|o| o["kind"] == "allow_once")
             .map(|o| &o["_meta"]["agy.security.warning"])
             .find(|w| w.is_object())?;
         warned["message"]

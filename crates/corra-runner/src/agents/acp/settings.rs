@@ -298,7 +298,7 @@ async fn enter_bypass(ctx: &SessionCtx, acp: &mut Acp, st: &mut State, how: &How
             .map(|(id, _)| id.clone())
             .collect();
         for id in open_tools {
-            answer(ctx, acp, st, &id, RequestResponse::Allow { always: true }).await?;
+            answer(ctx, acp, st, &id, RequestResponse::Allow { always: false }).await?;
         }
     }
     Ok(())

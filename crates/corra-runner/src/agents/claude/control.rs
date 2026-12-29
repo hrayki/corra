@@ -46,6 +46,7 @@ pub(super) async fn on_control_request(
                         .or(req["reason"].as_str())
                         .map(String::from),
                     tool_call: req["tool_use_id"].as_str().map(String::from),
+                    for_session: !for_session(req).is_empty(),
                 },
             };
             st.permissions.ask(
@@ -57,7 +58,7 @@ pub(super) async fn on_control_request(
                     request_id: id,
                     tool,
                     input,
-                    suggestions: req["permission_suggestions"].clone(),
+                    for_session: for_session(req),
                 },
             );
         }
@@ -73,6 +74,28 @@ pub(super) async fn on_control_request(
         }
     }
     Ok(())
+}
+
+fn for_session(req: &Value) -> Vec<Value> {
+    let once = ["suppress_always_allow_rule", "auto_mode_unchecked"]
+        .iter()
+        .any(|mark| req[*mark] == true);
+    let suggested = req["permission_suggestions"].as_array();
+    suggested
+        .into_iter()
+        .flatten()
+        .filter(|_| !once)
+        .filter(|s| match s["type"].as_str() {
+            Some("addRules") => s["behavior"] == "allow",
+            Some("addDirectories") => true,
+            _ => false,
+        })
+        .map(|s| {
+            let mut s = s.clone();
+            s["destination"] = json!("session");
+            s
+        })
+        .collect()
 }
 
 fn deletes_unasked(ctx: &SessionCtx, st: &State, tool: &str, reason: &Value) -> bool {
@@ -141,6 +164,10 @@ pub(super) async fn resolve_permission(
     let Some(p) = st.permissions.take(id) else {
         return Ok(());
     };
+    let mut response = response;
+    if let RequestResponse::Allow { always } = &mut response {
+        *always &= !p.for_session.is_empty();
+    }
     let body = match &response {
         RequestResponse::Allow { .. } if p.tool == "ExitPlanMode" => json!({
             "behavior": "allow",
@@ -150,25 +177,7 @@ pub(super) async fn resolve_permission(
         RequestResponse::Allow { always } => {
             let mut r = json!({ "behavior": "allow", "updatedInput": p.input });
             if *always {
-                let rules: Vec<Value> = p
-                    .suggestions
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter(|x| x["type"] != "setMode")
-                            .map(|x| {
-                                let mut x = x.clone();
-                                x["destination"] = json!("session");
-                                x
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                r["updatedPermissions"] = if rules.is_empty() {
-                    json!([{ "type": "addRules", "rules": [{ "toolName": p.tool }], "behavior": "allow", "destination": "session" }])
-                } else {
-                    Value::Array(rules)
-                };
+                r["updatedPermissions"] = Value::Array(p.for_session.clone());
             }
             r
         }

@@ -69,6 +69,7 @@ async fn ask(hub: &HubRef, thread: ThreadId, id: &str) {
                 input: serde_json::json!({ "command": "ls" }),
                 reason: None,
                 tool_call: None,
+                for_session: false,
             },
         },
     )

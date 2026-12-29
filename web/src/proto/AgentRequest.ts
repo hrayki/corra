@@ -2,4 +2,4 @@
 import type { Question } from "./Question";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type AgentRequest = { "type": "tool_approval", tool: string, input: JsonValue, reason?: string, tool_call?: string, } | { "type": "question", questions: Array<Question>, } | { "type": "plan_approval", plan: string, } | { "type": "hub_action", action: string, input: JsonValue, };
+export type AgentRequest = { "type": "tool_approval", tool: string, input: JsonValue, reason?: string, tool_call?: string, for_session: boolean, } | { "type": "question", questions: Array<Question>, } | { "type": "plan_approval", plan: string, } | { "type": "hub_action", action: string, input: JsonValue, };

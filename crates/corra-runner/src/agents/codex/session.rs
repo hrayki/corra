@@ -773,7 +773,8 @@ async fn apply_settings(
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            if let Err(e) = answer(ctx, rpc, st, &id, RequestResponse::Allow { always: true }).await
+            if let Err(e) =
+                answer(ctx, rpc, st, &id, RequestResponse::Allow { always: false }).await
             {
                 tracing::warn!("couldn't auto-approve {id} in bypass mode: {e:#}");
             }
@@ -1457,6 +1458,9 @@ async fn on_command_approval(
             input,
             reason: None,
             tool_call: route.tool_call(params),
+            for_session: params["availableDecisions"]
+                .as_array()
+                .is_none_or(|offered| offered.iter().any(|d| d == "acceptForSession")),
         },
         Ask {
             rpc: id.clone(),
@@ -1501,6 +1505,7 @@ async fn on_file_approval(
             input,
             reason: params["reason"].as_str().map(String::from),
             tool_call: route.tool_call(params),
+            for_session: true,
         },
         Ask {
             rpc: id.clone(),
@@ -1541,6 +1546,7 @@ async fn on_permissions(
             }),
             reason: params["reason"].as_str().map(String::from),
             tool_call: route.tool_call(params),
+            for_session: true,
         },
         Ask {
             rpc: id.clone(),

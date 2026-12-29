@@ -94,7 +94,7 @@ events.push(
     kind: 'request',
     id: 'proof-request',
     turn: 't7',
-    request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -r build' } },
+    request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -r build' }, for_session: true },
   },
   {
     ...next(),

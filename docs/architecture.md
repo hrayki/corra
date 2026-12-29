@@ -601,6 +601,14 @@ runner allows those deletes itself. A runner older than `RUNNER_API` 8 gets Bypa
 thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to
 pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
 
+An approval card offers **Allow for this session** only when the agent says what that would allow (`for_session` in the
+request), and the answer allows exactly that. For Claude Code it's the rules and folders it suggests with the request,
+kept to the session. A change of mode it suggests is left out, and so is everything when it marks the request as one to
+allow only once, like a risky delete, or suggests nothing. Codex allows the same command, the same files or the
+permissions it asked for, and the card follows the decisions Codex offers. The agents that speak ACP never get it: their
+"always" means remember, not this session, and OpenCode's also covers other threads that share its process. **Allow
+once** never picks that option, and neither does an approval that a bypass mode answers.
+
 A file an agent shares with `files.download` downloads through the hub. In a browser the browser takes it from there.
 Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
 progress and Cancel on the card. It opens only the kinds of file in its list, never a program or a shortcut, and a file

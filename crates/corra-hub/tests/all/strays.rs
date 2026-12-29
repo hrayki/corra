@@ -216,6 +216,7 @@ async fn a_runner_that_says_idle_ends_a_turn_the_hub_still_shows_open() {
                 input: serde_json::json!({}),
                 reason: None,
                 tool_call: None,
+                for_session: false,
             },
         },
     )
@@ -271,6 +272,7 @@ async fn a_turn_on_a_paired_computer_outlives_a_hub_that_restarts() {
             input: serde_json::json!({}),
             reason: None,
             tool_call: None,
+            for_session: false,
         },
     };
     hub.append(thread, Some(1), now_ms(), request)

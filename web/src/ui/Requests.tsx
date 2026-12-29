@@ -246,9 +246,11 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                     <Btn kind="primary" disabled={sending()} onClick={() => respond({ type: 'allow', always: false })}>
                       Allow once
                     </Btn>
-                    <Btn disabled={sending()} onClick={() => respond({ type: 'allow', always: true })}>
-                      Allow for this session
-                    </Btn>
+                    <Show when={x.for_session}>
+                      <Btn disabled={sending()} onClick={() => respond({ type: 'allow', always: true })}>
+                        Allow for this session
+                      </Btn>
+                    </Show>
                     <Btn free kind="ghost" disabled={sending()} onClick={() => respond({ type: 'deny' })}>
                       Deny
                     </Btn>

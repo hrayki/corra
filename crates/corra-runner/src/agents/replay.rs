@@ -671,6 +671,70 @@ async fn only_bypass_everything_makes_risky_deletes_without_asking() {
 }
 
 #[tokio::test]
+async fn allowing_for_the_session_gives_only_what_claude_code_suggested() {
+    let touch = json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "touch x *" }], "behavior": "allow", "destination": "localSettings" });
+    let accept = json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
+    let mut given = touch.clone();
+    given["destination"] = json!("session");
+    for (what, extra, given) in [
+        ("nothing suggested", json!({}), None),
+        (
+            "only a mode",
+            json!({ "permission_suggestions": [accept] }),
+            None,
+        ),
+        (
+            "a rule",
+            json!({ "permission_suggestions": [touch, accept] }),
+            Some(json!([given])),
+        ),
+        (
+            "marked once only",
+            json!({ "permission_suggestions": [touch], "suppress_always_allow_rule": true }),
+            None,
+        ),
+        (
+            "never checked",
+            json!({ "permission_suggestions": [touch], "auto_mode_unchecked": true }),
+            None,
+        ),
+    ] {
+        let (ctx, mut out, cmds) = claude_session("go");
+        let mut claude = run(ctx);
+        written(&mut claude.reads, "user").await;
+        let mut request =
+            json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "x" } });
+        for (k, v) in extra.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let ask = json!({ "type": "control_request", "request_id": "r1", "request": request });
+        let line = format!("{ask}\n");
+        claude.writes.write_all(line.as_bytes()).await.unwrap();
+        let offered = loop {
+            if let AgentOut::Event(Event::Request {
+                request: AgentRequest::ToolApproval { for_session, .. },
+                ..
+            }) = out.recv().await.unwrap()
+            {
+                break for_session;
+            }
+        };
+        assert_eq!(offered, given.is_some(), "{what}");
+        cmds.send(SessionCmd::Respond {
+            request: "r1".into(),
+            response: RequestResponse::Allow { always: true },
+        })
+        .unwrap();
+        let answer = written(&mut claude.reads, "control_response").await;
+        let body = &answer["response"]["response"];
+        assert_eq!(body["behavior"], "allow", "{what}");
+        let granted = body.get("updatedPermissions").cloned();
+        assert_eq!(granted, given, "{what}");
+        claude.session.abort();
+    }
+}
+
+#[tokio::test]
 async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     let out = replay("background_agent").await;
     let turns = turns(&out);

@@ -393,7 +393,7 @@ struct PendingPermission {
     request_id: String,
     tool: String,
     input: Value,
-    suggestions: Value,
+    for_session: Vec<Value>,
 }
 
 struct ToolInfo {

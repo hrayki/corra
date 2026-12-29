@@ -8,7 +8,10 @@ import { setState } from '../../src/lib/state'
 import type { RequestView } from '../../src/lib/timeline'
 import type { AccessAsk } from '../../src/proto/AccessAsk'
 
-const COMMAND: RequestView = { id: 'r1', request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' } } }
+const COMMAND: RequestView = {
+  id: 'r1',
+  request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' }, for_session: false },
+}
 
 const ASK: AccessAsk = {
   project: 'acme-shop',

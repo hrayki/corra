@@ -44,10 +44,13 @@ pub(super) async fn answer(
         acp.reply(&ask.rpc, reply).await?;
         return resolved(ctx, acp, st, request, response).await;
     }
+    let mut response = response;
+    if let RequestResponse::Allow { always } = &mut response {
+        *always = false;
+    }
     let pick = |kinds: &[&str]| option_of(&ask.options, kinds);
     let chosen = match &response {
-        RequestResponse::Allow { always } if *always => pick(&["allow_always", "allow_once"]),
-        RequestResponse::Allow { .. } => pick(&["allow_once", "allow_always"]),
+        RequestResponse::Allow { .. } => pick(&["allow_once"]),
         RequestResponse::Deny { .. } => pick(&["reject_once", "reject_always"]),
         RequestResponse::Answers { answers } if ask.question => {
             answers.first().and_then(|a| a.first()).and_then(|label| {
@@ -216,7 +219,7 @@ pub(super) async fn on_permission(
     let question = st.agent.asks_question(&tool_call);
     if st.bypass
         && !question
-        && let Some(id) = option_of(&options, &["allow_always", "allow_once"])
+        && let Some(id) = option_of(&options, &["allow_once", "allow_always"])
     {
         acp.reply(
             &rpc,
@@ -318,5 +321,6 @@ fn approval_request(st: &State, p: &Value, tool_call: String, options: &[Value])
         input,
         reason: st.agent.approval_warning(options),
         tool_call: Some(tool_call),
+        for_session: false,
     }
 }

@@ -238,7 +238,7 @@ test('a request that comes after its turn ended shows after the turn and leaves 
     tool('t1', 'spawn', 2000),
     answer('t1', 'm', 3000, 'A subagent is on it.'),
     ev(3000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
-    ev(5000, { kind: 'request', id: 'r1', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {} } }),
+    ev(5000, { kind: 'request', id: 'r1', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {}, for_session: false } }),
   ])
     apply(v, e)
   assert.equal(openRequest(v)?.id, 'r1')
@@ -288,7 +288,7 @@ test('what the agent is stuck on comes before a card that holds nothing up', () 
   for (const e of [
     ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'ship it' }], settings: {} }),
     ev(2000, { kind: 'request', id: 'hub-1', turn: 't1', request: { type: 'hub_action', action: 'access.request', input } }),
-    ev(3000, { kind: 'request', id: 'run', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {} } }),
+    ev(3000, { kind: 'request', id: 'run', turn: 't1', request: { type: 'tool_approval', tool: 'Bash', input: {}, for_session: false } }),
   ])
     apply(v, e)
   assert.equal(openRequest(v)?.id, 'run')
