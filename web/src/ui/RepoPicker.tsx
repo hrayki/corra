@@ -82,6 +82,7 @@ export function RepoPicker(props: {
             <input
               data-ui="input"
               class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-faint"
+              aria-label="Find a repo"
               placeholder="Find a repo, or type owner/name"
               ref={takesFocus}
               value={q()}

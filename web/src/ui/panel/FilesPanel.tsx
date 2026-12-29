@@ -387,7 +387,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
   )
 }
 
-const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg)$/i
 
 type Found = FileContent | { matches: string[] }
 

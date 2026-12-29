@@ -1,5 +1,4 @@
 import { Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
-import { Portal } from 'solid-js/web'
 import CircleArrowUp from '~glyph/arrow-circle-up'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import RefreshCw from '~glyph/arrows-clockwise'
@@ -16,6 +15,7 @@ import { Btn } from './controls'
 import { closes } from '../lib/nav'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
 import { errorText } from '../lib/action'
+import { Popup } from './Popup'
 
 export function UpdateButton() {
   const [open, setOpen] = createSignal(false)
@@ -208,107 +208,41 @@ export function UpdateButton() {
         </Show>
       </button>
       <Show when={open()}>
-        <Portal>
-          <div class="fixed inset-0 z-40" onClick={close} />
-          <div
-            role="dialog"
-            aria-label="Updates"
-            data-ui="dialog"
-            style={style()}
-            class="z-50 max-h-[min(34rem,calc(100dvh-5rem))] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
-          >
-            <div class="flex items-center gap-1.5 text-[11.5px] text-faint">
-              <span class="flex-1 font-medium">{updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}</span>
-              <span role="status">{checking() ? 'Checking…' : checked() ? 'Checked just now' : ''}</span>
-              <button
-                data-ui="button"
-                type="button"
-                title="Check again"
-                aria-label="Check again"
-                disabled={checking() || updating()}
-                onClick={() => {
-                  setError('')
-                  void checkNow()
-                }}
-                class="-my-1.5 -mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/[0.06] hover:text-ink disabled:pointer-events-none max-md:-my-3 max-md:-mr-3.5 max-md:size-10"
-              >
-                <RefreshCw size={12} class={checking() ? 'spin' : ''} />
-              </button>
-            </div>
+        <Popup label="Updates" style={style()} class="max-h-[min(34rem,calc(100dvh-5rem))] p-4" close={close}>
+          <div class="flex items-center gap-1.5 text-[11.5px] text-faint">
+            <span class="flex-1 font-medium">{updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}</span>
+            <span role="status">{checking() ? 'Checking…' : checked() ? 'Checked just now' : ''}</span>
+            <button
+              data-ui="button"
+              type="button"
+              title="Check again"
+              aria-label="Check again"
+              disabled={checking() || updating()}
+              onClick={() => {
+                setError('')
+                void checkNow()
+              }}
+              class="-my-1.5 -mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/[0.06] hover:text-ink disabled:pointer-events-none max-md:-my-3 max-md:-mr-3.5 max-md:size-10"
+            >
+              <RefreshCw size={12} class={checking() ? 'spin' : ''} />
+            </button>
+          </div>
 
-            <Show when={hasDeskUpdate() && deskState()}>
-              {(d) => (
-                <div class="mt-3">
-                  <div class="text-[12px] font-medium text-mute">Desktop</div>
-                  <div class="mt-0.5 flex min-w-0 items-baseline gap-1.5" title={d().availableVersion}>
-                    <span class="truncate text-[14px] font-semibold">{deskNamed().when ?? d().availableVersion}</span>
-                    <Show when={deskNamed().id}>
-                      <span class="shrink-0 font-mono text-[11.5px] text-faint">{deskNamed().id}</span>
-                    </Show>
-                  </div>
-                  <Show when={d().changesUrl}>
-                    {(url) => (
-                      <a
-                        class="mt-1 inline-flex items-center gap-0.5 text-[12px] text-mute underline-offset-2 hover:text-ink hover:underline"
-                        href={url()}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        What's new
-                        <ArrowUpRight size={12} />
-                      </a>
-                    )}
-                  </Show>
-                  <Show
-                    when={d().status === 'available' || deskChecking()}
-                    fallback={
-                      <div class="mt-2">
-                        <Show when={d().status === 'downloading'}>
-                          <div class="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
-                            <div class="h-full bg-accent transition-all" style={{ width: `${d().progressPct ?? 0}%` }} />
-                          </div>
-                        </Show>
-                        <p class="mt-1 text-[12px] text-mute">{deskProgressLabel()}</p>
-                      </div>
-                    }
-                  >
-                    <div class="mt-2.5 flex items-center gap-2">
-                      <Btn
-                        small
-                        kind={hasHubUpdate() ? 'plain' : 'primary'}
-                        disabled={desktopBusy() || deskChecking()}
-                        onClick={() => void start([installApp])}
-                      >
-                        Update desktop
-                      </Btn>
-                    </div>
+          <Show when={hasDeskUpdate() && deskState()}>
+            {(d) => (
+              <div class="mt-3">
+                <div class="text-[12px] font-medium text-mute">Desktop</div>
+                <div class="mt-0.5 flex min-w-0 items-baseline gap-1.5" title={d().availableVersion}>
+                  <span class="truncate text-[14px] font-semibold">{deskNamed().when ?? d().availableVersion}</span>
+                  <Show when={deskNamed().id}>
+                    <span class="shrink-0 font-mono text-[11.5px] text-faint">{deskNamed().id}</span>
                   </Show>
                 </div>
-              )}
-            </Show>
-
-            <Show when={hasDeskUpdate() && hasHubUpdate()}>
-              <div class="my-3.5 border-t border-line" />
-            </Show>
-
-            <Show when={hasHubUpdate()}>
-              <div class={hasDeskUpdate() ? '' : 'mt-2'}>
-                <div class="mb-0.5 text-[12px] font-medium text-mute">Hub</div>
-                <Show when={hubUpdate()}>
-                  {(u) => (
-                    <div class="flex min-w-0 items-baseline gap-1.5" title={u().version}>
-                      <span class="truncate text-[14px] font-semibold">{hubNamed().when ?? u().version}</span>
-                      <Show when={hubNamed().id}>
-                        <span class="shrink-0 font-mono text-[11.5px] text-faint">{hubNamed().id}</span>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
-                <Show when={hubUpdate()?.changes}>
-                  {(c) => (
+                <Show when={d().changesUrl}>
+                  {(url) => (
                     <a
-                      class="mt-1 inline-flex items-center gap-0.5 text-[12.5px] text-mute underline-offset-2 hover:text-ink hover:underline max-md:py-2"
-                      href={c()}
+                      class="mt-1 inline-flex items-center gap-0.5 text-[12px] text-mute underline-offset-2 hover:text-ink hover:underline"
+                      href={url()}
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -318,63 +252,120 @@ export function UpdateButton() {
                   )}
                 </Show>
                 <Show
-                  when={going()}
+                  when={d().status === 'available' || deskChecking()}
                   fallback={
-                    <Show when={hubUpdate()}>
-                      {(u) => (
-                        <Show
-                          when={!hasDeskUpdate() || hubConfirm()}
-                          fallback={
-                            <div class="mt-2.5 flex items-center gap-2">
-                              <Btn small onClick={() => setHubConfirm(true)}>
-                                Update hub
-                              </Btn>
-                            </div>
-                          }
-                        >
-                          <SwitchConfirm
-                            class="mt-2.5"
-                            to={u().version}
-                            onCancel={hasDeskUpdate() ? () => setHubConfirm(false) : close}
-                            onError={failed}
-                          />
-                        </Show>
-                      )}
-                    </Show>
+                    <div class="mt-2">
+                      <Show when={d().status === 'downloading'}>
+                        <div class="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
+                          <div class="h-full bg-accent transition-all" style={{ width: `${d().progressPct ?? 0}%` }} />
+                        </div>
+                      </Show>
+                      <p class="mt-1 text-[12px] text-mute">{deskProgressLabel()}</p>
+                    </div>
                   }
                 >
-                  {(g) => (
-                    <p class="mt-2.5 text-[12.5px] text-ink">
-                      {g().restarting ? 'Restarting hub into ' : 'Getting '}
-                      <span class="font-medium break-all">{named(g().to)}</span>…
-                    </p>
-                  )}
+                  <div class="mt-2.5 flex items-center gap-2">
+                    <Btn
+                      small
+                      kind={hasHubUpdate() ? 'plain' : 'primary'}
+                      disabled={desktopBusy() || deskChecking()}
+                      onClick={() => void start([installApp])}
+                    >
+                      Update desktop
+                    </Btn>
+                  </div>
                 </Show>
               </div>
-            </Show>
+            )}
+          </Show>
 
-            <Show when={agents().length}>
-              <Show when={apart()}>
-                <div class="my-3.5 border-t border-line" />
+          <Show when={hasDeskUpdate() && hasHubUpdate()}>
+            <div class="my-3.5 border-t border-line" />
+          </Show>
+
+          <Show when={hasHubUpdate()}>
+            <div class={hasDeskUpdate() ? '' : 'mt-2'}>
+              <div class="mb-0.5 text-[12px] font-medium text-mute">Hub</div>
+              <Show when={hubUpdate()}>
+                {(u) => (
+                  <div class="flex min-w-0 items-baseline gap-1.5" title={u().version}>
+                    <span class="truncate text-[14px] font-semibold">{hubNamed().when ?? u().version}</span>
+                    <Show when={hubNamed().id}>
+                      <span class="shrink-0 font-mono text-[11.5px] text-faint">{hubNamed().id}</span>
+                    </Show>
+                  </div>
+                )}
               </Show>
-              <div classList={{ 'mt-2.5': !apart() }}>
-                <AgentUpdates changes={changes()} onError={failed} />
-              </div>
-            </Show>
+              <Show when={hubUpdate()?.changes}>
+                {(c) => (
+                  <a
+                    class="mt-1 inline-flex items-center gap-0.5 text-[12.5px] text-mute underline-offset-2 hover:text-ink hover:underline max-md:py-2"
+                    href={c()}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    What's new
+                    <ArrowUpRight size={12} />
+                  </a>
+                )}
+              </Show>
+              <Show
+                when={going()}
+                fallback={
+                  <Show when={hubUpdate()}>
+                    {(u) => (
+                      <Show
+                        when={!hasDeskUpdate() || hubConfirm()}
+                        fallback={
+                          <div class="mt-2.5 flex items-center gap-2">
+                            <Btn small onClick={() => setHubConfirm(true)}>
+                              Update hub
+                            </Btn>
+                          </div>
+                        }
+                      >
+                        <SwitchConfirm
+                          class="mt-2.5"
+                          to={u().version}
+                          onCancel={hasDeskUpdate() ? () => setHubConfirm(false) : close}
+                          onError={failed}
+                        />
+                      </Show>
+                    )}
+                  </Show>
+                }
+              >
+                {(g) => (
+                  <p class="mt-2.5 text-[12.5px] text-ink">
+                    {g().restarting ? 'Restarting hub into ' : 'Getting '}
+                    <span class="font-medium break-all">{named(g().to)}</span>…
+                  </p>
+                )}
+              </Show>
+            </div>
+          </Show>
 
-            <Show when={startable().length > 1}>
-              <div class="mt-3.5 flex justify-end border-t border-line pt-3">
-                <Btn small kind="primary" class="max-md:h-10" disabled={updating()} onClick={() => void start(startable())}>
-                  Update all
-                </Btn>
-              </div>
+          <Show when={agents().length}>
+            <Show when={apart()}>
+              <div class="my-3.5 border-t border-line" />
             </Show>
+            <div classList={{ 'mt-2.5': !apart() }}>
+              <AgentUpdates changes={changes()} onError={failed} />
+            </div>
+          </Show>
 
-            <Show when={error()}>
-              <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
-            </Show>
-          </div>
-        </Portal>
+          <Show when={startable().length > 1}>
+            <div class="mt-3.5 flex justify-end border-t border-line pt-3">
+              <Btn small kind="primary" class="max-md:h-10" disabled={updating()} onClick={() => void start(startable())}>
+                Update all
+              </Btn>
+            </div>
+          </Show>
+
+          <Show when={error()}>
+            <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+          </Show>
+        </Popup>
       </Show>
     </Show>
   )

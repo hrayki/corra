@@ -43,6 +43,7 @@ export function SignInForm(props: {
         class={`${inputClass} mt-3 w-full font-mono`}
         autocomplete="off"
         spellcheck={false}
+        aria-label="Sign-in code"
         placeholder="Paste the code here"
         value={code()}
         onInput={(e) => setCode(e.currentTarget.value)}

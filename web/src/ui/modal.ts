@@ -1,7 +1,10 @@
 import { useKeys } from '../lib/keymap'
 import { givesFocusBack } from './focus'
 
-const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
+const FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), iframe, [tabindex="0"]'
+
+const typing = (el: Element | null) => !!el?.matches('input, textarea, select, [contenteditable="true"]')
 
 export function keepsTab(el: HTMLElement) {
   el.setAttribute('aria-modal', 'true')
@@ -15,6 +18,11 @@ export function keepsTab(el: HTMLElement) {
     all[next].focus()
     return true
   })
+}
+
+export function popup(el: HTMLElement) {
+  modal(el)
+  if (!typing(document.activeElement)) queueMicrotask(() => el.focus({ preventScroll: true }))
 }
 
 export function modal(el: HTMLElement) {

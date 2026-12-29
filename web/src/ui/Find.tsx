@@ -437,7 +437,15 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
 export function FindBar(props: { find: Finder }) {
   const f = props.find
   return (
-    <div role="search" class="flex h-11 shrink-0 items-center gap-1 border-b border-line pr-2 pl-4 sm:pr-3 sm:pl-6 max-md:h-12">
+    <div
+      role="search"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.isComposing) return
+        e.preventDefault()
+        f.close()
+      }}
+      class="flex h-11 shrink-0 items-center gap-1 border-b border-line pr-2 pl-4 sm:pr-3 sm:pl-6 max-md:h-12"
+    >
       <Search size={15} class="shrink-0 text-faint" aria-hidden="true" />
       <input
         data-ui="input"
@@ -455,9 +463,6 @@ export function FindBar(props: { find: Finder }) {
           if (e.key === 'Enter') {
             e.preventDefault()
             f.move(e.shiftKey ? -1 : 1)
-          } else if (e.key === 'Escape') {
-            e.preventDefault()
-            f.close()
           }
         }}
       />

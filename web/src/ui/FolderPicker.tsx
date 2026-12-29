@@ -8,6 +8,7 @@ import { folders, tildePath } from '../lib/machines'
 import type { Machine } from '../proto/Machine'
 import { TOUCH } from './Composer'
 import { Btn } from './controls'
+import { givesFocusBack } from './focus'
 
 export function FolderPicker(props: {
   machine?: Machine
@@ -49,6 +50,7 @@ export function FolderPicker(props: {
       props.close()
     },
   )
+  givesFocusBack()
   onMount(() => TOUCH || input.focus())
   const row = 'flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-[13px] hover:bg-ink/[0.04] max-md:py-2.5'
   return (

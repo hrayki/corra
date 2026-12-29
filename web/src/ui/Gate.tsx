@@ -69,6 +69,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
                 name="password"
                 autocomplete="current-password"
                 class={`${inputClass} h-10 w-full font-mono`}
+                aria-label="The hub's key"
                 placeholder="The hub's key"
                 autofocus
                 value={key()}
@@ -97,6 +98,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
             <input
               data-ui="input"
               class={`${inputClass} mt-5 h-10 w-full font-mono tracking-[0.3em] uppercase`}
+              aria-label="Pairing code"
               placeholder="ABCD2345"
               autocapitalize="characters"
               spellcheck={false}

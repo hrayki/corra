@@ -1,11 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
-import { Portal } from 'solid-js/web'
 import KeyRound from '~glyph/key'
 import { allowedNow, nameOf } from '../lib/access'
 import { clock } from '../lib/format'
 import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 import { state } from '../lib/state'
+import { Popup } from './Popup'
 import type { AccessAsk } from '../proto/AccessAsk'
 import { EndNow, FileStays, Things } from './AccessCard'
 
@@ -67,25 +67,13 @@ export function AccessMark(props: { thread: string; class: string }) {
         <Show when={count() > 1}>{count()}</Show>
       </button>
       <Show when={open()}>
-        <Portal>
-          <div class="fixed inset-0 z-40" onClick={close} />
-          <div
-            role="dialog"
-            aria-label="What this thread may use for now"
-            data-ui="dialog"
-            data-safe
-            style={endOf(at(), 340)}
-            class="z-50 overflow-y-auto rounded-xl border border-line text-[13px] shadow-[var(--shadow)]"
-          >
-            <ul>
-              <For each={ids()}>
-                {(id) => (
-                  <Show when={allowed().find((c) => c.request === id)}>{(card) => <Row thread={props.thread} card={card()} />}</Show>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Portal>
+        <Popup label="What this thread may use for now" style={endOf(at(), 340)} safe close={close}>
+          <ul>
+            <For each={ids()}>
+              {(id) => <Show when={allowed().find((c) => c.request === id)}>{(card) => <Row thread={props.thread} card={card()} />}</Show>}
+            </For>
+          </ul>
+        </Popup>
       </Show>
     </Show>
   )

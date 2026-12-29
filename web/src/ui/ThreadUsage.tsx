@@ -1,5 +1,4 @@
 import { Show, createMemo, createSignal, type JSX } from 'solid-js'
-import { Portal } from 'solid-js/web'
 import { harnessOf, hubConnected, state } from '../lib/state'
 import { createKept } from '../lib/kept'
 import { tokens } from '../lib/format'
@@ -10,6 +9,7 @@ import type { UsageReport } from '../proto/UsageReport'
 import type { AgentKind } from '../proto/AgentKind'
 import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
+import { Popup } from './Popup'
 
 function threadCost(thread: () => string) {
   const finished = createMemo(() => {
@@ -64,18 +64,9 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
       </button>
       <Show when={open() && report()}>
         {(r) => (
-          <Portal>
-            <div class="fixed inset-0 z-40" onClick={close} />
-            <div
-              role="dialog"
-              aria-label="Usage of this thread"
-              data-ui="dialog"
-              style={endOf(at(), 340)}
-              class="z-50 overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
-            >
-              <Figures report={r()} by={by()} />
-            </div>
-          </Portal>
+          <Popup label="Usage of this thread" style={endOf(at(), 340)} class="p-4" close={close}>
+            <Figures report={r()} by={by()} />
+          </Popup>
         )}
       </Show>
     </Show>

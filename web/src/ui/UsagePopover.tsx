@@ -1,13 +1,14 @@
 import { Show, Suspense, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
-import { Portal } from 'solid-js/web'
 import Gauge from '~glyph/gauge'
 import { hubConnected, loaded, state } from '../lib/state'
 import { chatgpt, refreshUsage } from '../lib/hub'
 import { limitedNow, usageProviders } from '../lib/usage'
 import { MAIN, seatsOf } from '../lib/accounts'
+import { useAction } from '../lib/action'
 import { closes } from '../lib/nav'
 import { now } from '../lib/now'
 import { lazyPart } from '../lib/version'
+import { Popup } from './Popup'
 import type { Limits } from './UsageLimits'
 
 const UsageLimits = lazy(lazyPart(() => import('./UsageLimits').then((m) => ({ default: m.UsageLimits }))))
@@ -19,6 +20,7 @@ export function UsageMeter() {
     }
   })
   const [open, setOpen] = createSignal(false)
+  const refreshing = useAction()
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
@@ -47,7 +49,7 @@ export function UsageMeter() {
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)
-    void refreshUsage().catch(() => {})
+    void refreshing.run(refreshUsage)
   }
 
   const style = (): JSX.CSSProperties => {
@@ -86,20 +88,14 @@ export function UsageMeter() {
         </button>
 
         <Show when={open()}>
-          <Portal>
-            <div class="fixed inset-0 z-40" onClick={close} />
-            <div
-              role="dialog"
-              aria-label="Usage limits"
-              data-ui="dialog"
-              style={style()}
-              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line px-4 py-1.5 text-[13px] shadow-[var(--shadow)]"
-            >
-              <Suspense>
-                <UsageLimits rows={rows()} now={now()} />
-              </Suspense>
-            </div>
-          </Portal>
+          <Popup label="Usage limits" style={style()} class="max-h-[80vh] px-4 py-1.5" close={close}>
+            <Suspense>
+              <UsageLimits rows={rows()} now={now()} />
+            </Suspense>
+            <Show when={refreshing.error()}>
+              <p class="border-t border-line py-2.5 text-[12px] leading-snug text-bad">Couldn’t refresh these: {refreshing.error()}</p>
+            </Show>
+          </Popup>
         </Show>
       </>
     </Show>

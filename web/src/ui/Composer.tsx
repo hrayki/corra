@@ -551,6 +551,7 @@ export function InputBox(props: {
           data-ui="input"
           ref={ta}
           data-composer
+          aria-label="Message"
           autofocus={props.autofocus}
           rows={1}
           aria-controls={menu() ? listId : undefined}

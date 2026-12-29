@@ -530,6 +530,7 @@ function SecretForm(props: {
         type="password"
         autocomplete="off"
         spellcheck={false}
+        aria-label={props.name}
         placeholder="Paste it here"
         value={value()}
         onInput={(e) => setValue(e.currentTarget.value)}

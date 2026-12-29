@@ -52,6 +52,7 @@ export function RenameDialog() {
               data-ui="input"
               ref={inputRef}
               class={`${inputClass} mt-3 w-full`}
+              aria-label="Thread title"
               placeholder="Thread title"
               value={title()}
               onInput={(e) => setTitle(e.currentTarget.value)}

@@ -258,11 +258,23 @@ export function InlineConfirm(props: {
     setAsking(now)
     queueMicrotask(() => [...box.querySelectorAll('button')].at(-1)?.focus())
   }
+  const around = () => {
+    const out: Element[] = []
+    for (let el: Element | null = box; el && el !== document.body; el = el.parentElement) out.push(el)
+    return out
+  }
   const go = async () => {
     if (busy()) return
+    const within = around()
     setBusy(true)
     try {
-      if ((await props.onConfirm()) !== false) setAsking(false)
+      if ((await props.onConfirm()) === false) return
+      setAsking(false)
+      queueMicrotask(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        const near = within.find((el) => el.isConnected && el.querySelector('button:not(:disabled)'))
+        near?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+      })
     } finally {
       setBusy(false)
     }

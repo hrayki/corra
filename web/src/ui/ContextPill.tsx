@@ -1,9 +1,9 @@
 import { Show, createSignal, lazy } from 'solid-js'
-import { Portal } from 'solid-js/web'
 import { closes } from '../lib/nav'
 import { endOf } from '../lib/popover'
 import { threadFacts } from '../lib/threadFacts'
 import { lazyPart } from '../lib/version'
+import { Popup } from './Popup'
 import { LazyPane } from './controls'
 
 const ThreadCost = lazy(lazyPart(() => import('./ThreadUsage').then((m) => ({ default: m.ThreadCost }))))
@@ -44,32 +44,23 @@ export function ContextPill(props: { thread: string; class: string }) {
             <Show when={c().full}>{(full) => <Bar full={full()} class="h-[5px] w-8" />}</Show>
           </button>
           <Show when={open()}>
-            <Portal>
-              <div class="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-              <div
-                role="dialog"
-                aria-label="Context and cost"
-                data-ui="dialog"
-                style={endOf(at(), 340)}
-                class="z-50 overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
-              >
-                <div class="num flex items-baseline justify-between">
-                  <span class="text-[15px] font-semibold">
-                    {c().used}{' '}
-                    <span class="text-[13px] font-normal text-mute">
-                      {c().window ? `of ${c().window} tokens of context` : 'tokens of context'}
-                    </span>
+            <Popup label="Context and cost" style={endOf(at(), 340)} class="p-4" close={() => setOpen(false)}>
+              <div class="num flex items-baseline justify-between">
+                <span class="text-[15px] font-semibold">
+                  {c().used}{' '}
+                  <span class="text-[13px] font-normal text-mute">
+                    {c().window ? `of ${c().window} tokens of context` : 'tokens of context'}
                   </span>
-                  <Show when={c().full}>{(full) => <span class="text-mute">{Math.round(full() * 100)}%</span>}</Show>
-                </div>
-                <Show when={c().full}>
-                  {(full) => <Bar full={full()} class={`mt-2.5 h-1.5 w-full ${full() >= 0.8 ? 'text-warn' : 'text-ink/70'}`} />}
-                </Show>
-                <LazyPane what="this thread's cost">
-                  <ThreadCost thread={props.thread} />
-                </LazyPane>
+                </span>
+                <Show when={c().full}>{(full) => <span class="text-mute">{Math.round(full() * 100)}%</span>}</Show>
               </div>
-            </Portal>
+              <Show when={c().full}>
+                {(full) => <Bar full={full()} class={`mt-2.5 h-1.5 w-full ${full() >= 0.8 ? 'text-warn' : 'text-ink/70'}`} />}
+              </Show>
+              <LazyPane what="this thread's cost">
+                <ThreadCost thread={props.thread} />
+              </LazyPane>
+            </Popup>
           </Show>
         </>
       )}

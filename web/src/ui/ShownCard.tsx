@@ -8,6 +8,7 @@ import { mode } from '../lib/theme'
 import { blobSrc } from '../lib/upload'
 import type { ItemBody } from '../proto/ItemBody'
 import { Btn } from './controls'
+import { modal } from './modal'
 import { Picture } from './pictures'
 
 type Shown = Extract<ItemBody, { type: 'shown' }>
@@ -40,6 +41,7 @@ export function ShownCard(props: { item: Shown }) {
 function Page(props: { item: Shown; title: string }) {
   let box!: HTMLDivElement
   let frame: HTMLIFrameElement | undefined
+  let closeBtn: HTMLButtonElement | undefined
   const sha = () => props.item.file.sha256
   const [height, setHeight] = createSignal(heightOf(sha()))
   const [full, setFull] = createSignal(false)
@@ -102,8 +104,11 @@ function Page(props: { item: Shown; title: string }) {
   createEffect(on(mode, (m) => frame?.contentWindow?.postMessage({ type: 'mode', mode: m }, '*'), { defer: true }))
   createEffect(() => {
     if (problem()) return
-    if (full()) box.showPopover()
-    else if (box.matches(':popover-open')) box.hidePopover()
+    if (!full()) return box.matches(':popover-open') ? box.hidePopover() : undefined
+    box.showPopover()
+    modal(box)
+    onCleanup(() => box.removeAttribute('aria-modal'))
+    closeBtn?.focus({ preventScroll: true })
   })
   closes(full, () => setFull(false), 'dialog')
 
@@ -139,6 +144,7 @@ function Page(props: { item: Shown; title: string }) {
               <div class="flex h-11 shrink-0 items-center gap-3 border-b border-line pr-1.5 pl-4">
                 <span class="min-w-0 flex-1 truncate text-[13.5px] font-medium">{props.title}</span>
                 <button
+                  ref={closeBtn}
                   type="button"
                   data-ui="button"
                   aria-label="Close"
@@ -160,6 +166,9 @@ function Page(props: { item: Shown; title: string }) {
               class="min-h-0 w-full flex-1 border-0"
               style={{ 'color-scheme': mode() }}
             />
+            <Show when={full()}>
+              <span tabindex="0" aria-hidden="true" onFocus={() => closeBtn?.focus()} />
+            </Show>
           </div>
         </Show>
       </div>
