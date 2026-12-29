@@ -115,6 +115,7 @@ export const prefs = {
   draft: (key: string) => pref('draft:' + key, text, '', text),
   sending: (key: string) => pref<Sending[]>('sending:' + key, json(isSending), [], JSON.stringify),
   draftImages: pref<[string, SavedImage[]][]>('draft-images', json(isSavedImages), [], JSON.stringify, 'session'),
+  withoutHub: pref('without-hub', flag, false, bit),
   sidebarWidth: (min: number, max: number, fallback: number) => pref('sidebar-width', number(min, max), fallback, String),
   sidebarCollapsed: pref('sidebar-collapsed', flag, false, bit),
   sidebarFolded: pref<Record<string, boolean>>('sidebar-folded', json(isFlags), {}, JSON.stringify),

@@ -242,7 +242,7 @@ function DesktopApp() {
           detail={<span class="font-mono text-[12px]">{activeHub()?.url ?? 'Not connected to a hub'}</span>}
         >
           <Btn small class="max-md:h-10" onClick={() => openHubSetup()}>
-            Change hub
+            {activeHub() ? 'Change hub' : 'Connect to a hub'}
           </Btn>
         </Line>
         <Line icon={<Laptop size={16} />} name="Local runner" detail={<Dot {...runnerStatus(row())} />}>

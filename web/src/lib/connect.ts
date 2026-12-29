@@ -11,6 +11,7 @@ import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
 import { noteChatgptPush, refreshCatalogState } from './hub'
 import { chooseConnection, RunnerPipeSocket } from './runner'
+import { prefs } from './prefs'
 import { localActive, setState, state } from './state'
 import { useConn } from './transport'
 import { checkBuild } from './version'
@@ -397,7 +398,7 @@ function followRunner(local: LocalState | null) {
   if (local) applyLocal(local)
   else setState('local', 'connected', false)
   if (state.connection === null) {
-    if (local && !hubOrigin() && !state.hubLoaded) useLocalOnly()
+    if (local && prefs.withoutHub.get() && !hubOrigin() && !state.hubLoaded) useLocalOnly()
     return
   }
   if (state.connection !== 'hub' && state.connection !== 'runner-linked') return
@@ -470,7 +471,7 @@ export async function boot() {
   ])
   const local = pushedRunner === undefined ? fetched : pushedRunner
   if (local) applyLocal(local)
-  const choice = chooseConnection(active?.url ?? null, local)
+  const choice = active || prefs.withoutHub.get() ? chooseConnection(active?.url ?? null, local) : ({ kind: 'none' } as const)
   switch (choice.kind) {
     case 'runner':
       if (!choice.linked) {

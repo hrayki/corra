@@ -3,6 +3,7 @@ import Laptop from '~glyph/laptop'
 import Trash2 from '~glyph/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
 import { connectLocalRunner, enterOfflineMode } from '../lib/connect'
+import { prefs } from '../lib/prefs'
 import { localConnected } from '../lib/state'
 import { Btn, InlineConfirm, inputClass } from './controls'
 import { errorText } from '../lib/action'
@@ -90,6 +91,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
       if (!localConnected()) {
         throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
       }
+      prefs.withoutHub.set(true)
       enterOfflineMode()
     } catch (e) {
       setError(errorText(e))
