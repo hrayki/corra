@@ -67,10 +67,14 @@ async fn a_turn_counts_every_request_and_its_subagents_and_context_is_only_the_l
 
     assert_eq!(
         spent("gpt-test", &done[0].0),
-        [15_000, 19_000, 2_200, 700],
-        "two parent requests of 11,000 and 12,500 tokens and two subagent ones of 5,300 and 7,400"
+        [8_000, 14_000, 1_500, 500],
+        "two parent requests of 11,000 and 12,500 tokens"
     );
-    assert_eq!(done[0].0.models.len(), 1);
+    assert_eq!(
+        spent("gpt-small", &done[0].0),
+        [7_000, 5_000, 700, 200],
+        "two requests of 5,300 and 7,400 tokens on the subagent's own model"
+    );
     assert_eq!(spent("gpt-test", &done[1].0), [7_000, 6_000, 1_000, 0]);
     assert_eq!(contexts(&events).last(), Some(&6_963));
     assert_eq!(contexts(&events).iter().max(), Some(&30_500));

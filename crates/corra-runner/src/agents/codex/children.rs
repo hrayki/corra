@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::super::SessionCtx;
 use super::super::session::{Turns, Work};
-use super::stream::{plain_error, tool_view};
+use super::stream::{agent_name, plain_error, tool_view};
 
 struct Owner {
     turn: String,
@@ -39,7 +39,34 @@ pub enum Next {
     Interrupt(String),
 }
 
+enum Reach {
+    Spawns,
+    Talks,
+}
+
+fn reach_of(item: &Value) -> Option<(Reach, Vec<&str>)> {
+    let text = |k: &str| item[k].as_str().unwrap_or("");
+    let reach = match (text("type"), text("tool"), text("kind")) {
+        ("collabAgentToolCall", "spawnAgent", _) | ("subAgentActivity", _, "started") => {
+            Reach::Spawns
+        }
+        (
+            "collabAgentToolCall",
+            "sendInput" | "resumeAgent" | "sendMessage" | "followupTask",
+            _,
+        )
+        | ("subAgentActivity", _, "interacted") => Reach::Talks,
+        _ => return None,
+    };
+    let listed = item["receiverThreadIds"].as_array().into_iter().flatten();
+    let children = listed.chain([&item["agentThreadId"]]);
+    Some((reach, children.filter_map(Value::as_str).collect()))
+}
+
 fn description(item: &Value) -> String {
+    if let Some(name) = item["agentPath"].as_str().and_then(agent_name) {
+        return name;
+    }
     item["prompt"]
         .as_str()
         .unwrap_or("")
@@ -96,33 +123,24 @@ fn work_of(kid: &Kid, since: i64) -> BackgroundWork {
 
 impl Kids {
     pub fn adopt(&mut self, ctx: &SessionCtx, turn: &str, item: &Value) {
-        if item["type"] != "collabAgentToolCall" {
-            return;
+        if let Some(id) = item["id"].as_str() {
+            self.adopt_at(ctx, turn, id, item);
         }
-        let Some(anchor) = item["id"].as_str() else {
+    }
+
+    fn adopt_at(&mut self, ctx: &SessionCtx, turn: &str, anchor: &str, item: &Value) {
+        let Some((reach, children)) = reach_of(item) else {
             return;
         };
-        let receivers = item["receiverThreadIds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str);
-        let tool = item["tool"].as_str().unwrap_or("");
-        if matches!(
-            tool,
-            "sendInput" | "resumeAgent" | "sendMessage" | "followupTask"
-        ) {
-            for child in receivers {
+        if let Reach::Talks = reach {
+            for child in children {
                 if let Some(kid) = self.map.get_mut(child).filter(|k| k.turn != turn) {
                     move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
                 }
             }
             return;
         }
-        if tool != "spawnAgent" {
-            return;
-        }
-        for child in receivers {
+        for child in children {
             let kid = self.map.entry(child.to_string()).or_insert_with(|| Kid {
                 turn: turn.to_string(),
                 anchor: anchor.to_string(),
@@ -250,6 +268,7 @@ impl Kids {
             "item/started" => {
                 if let Some(kid) = self.known(ctx, turns, child) {
                     started(ctx, kid, child, &params["item"]);
+                    self.adopt_nested(ctx, child, &params["item"]);
                 }
             }
             "item/completed" => {
@@ -270,6 +289,13 @@ impl Kids {
             _ => {}
         }
         Next::Nothing
+    }
+
+    fn adopt_nested(&mut self, ctx: &SessionCtx, parent: &str, item: &Value) {
+        let turn = self.map.get(parent).map(|k| k.turn.clone());
+        if let (Some(turn), Some(id)) = (turn, item["id"].as_str()) {
+            self.adopt_at(ctx, &turn, &item_id(parent, id), item);
+        }
     }
 
     fn ended(&mut self, ctx: &SessionCtx, child: &str, turn: &Value) {

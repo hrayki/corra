@@ -29,8 +29,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   computer that keeps its own logins, the login Codex saved there. Codex can't take a message sent now while it compacts
   or before it has named its turn. The runner holds the message and sends it ahead of the hub's queue once Codex can
   take it, as a turn of its own if the turn has ended. Codex's own interrupt leaves subagents running, so Stop also
-  interrupts each subagent of the turn. A subagent's task shows as working until the subagent's turn ends, then as done,
-  failed or stopped, with its last message or error. An approval a subagent asks for after the parent's turn has ended
+  interrupts each subagent of the turn. A subagent shows under the name Codex gave its task, with its model, and its
+  tokens count under that model; Codex doesn't pass on what it was asked. It shows as working until its turn ends, then
+  as done, failed or stopped, with its last message or error. An approval a subagent asks for after the parent's turn has ended
   shows after that turn.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode

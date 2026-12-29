@@ -1349,7 +1349,7 @@ fn on_item_started(ctx: &SessionCtx, st: &mut State, item: &Value) {
             st.reasoning.entry(id).or_default();
         }
         "contextCompaction" => st.compacted_from = st.context,
-        "userMessage" | "hookPrompt" | "subAgentActivity" => {}
+        "userMessage" | "hookPrompt" => {}
         _ => {
             if let Some(view) = tool_view(item) {
                 let turn = st.current_turn(ctx);

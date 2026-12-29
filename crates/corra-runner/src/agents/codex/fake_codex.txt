@@ -69,10 +69,13 @@ def item(tid, turn, kind, it): notif("item/"+kind,{"threadId":tid,"turnId":turn,
 def said(tid, turn, mid, text): notif("item/agentMessage/delta",{"threadId":tid,"turnId":turn,"itemId":mid,"delta":text})
 def collab(cid, tool, receivers, status):
     return {"type":"collabAgentToolCall","id":cid,"tool":tool,"status":status,"senderThreadId":"thread-1","receiverThreadIds":receivers,"prompt":"Review the change","model":"gpt-test","reasoningEffort":"low","agentsStates":{}}
+def activity(cid, child, kind="started"):
+    return {"type":"subAgentActivity","id":cid,"kind":kind,"agentThreadId":child,"agentPath":"/root/review_the_change","model":"gpt-small","reasoningEffort":"low"}
 def spawn(turn, cid, child, child_turn):
     item("thread-1",turn,"started",collab(cid,"spawnAgent",[],"inProgress"))
     notif("thread/status/changed",{"threadId":child,"status":{"type":"idle"}})
-    item("thread-1",turn,"completed",collab(cid,"spawnAgent",[child],"completed"))
+    item("thread-1",turn,"started",activity(cid,child))
+    item("thread-1",turn,"completed",activity(cid,child))
     notif("thread/status/changed",{"threadId":child,"status":{"type":"active","activeFlags":[]}})
     began(child, child_turn)
 def child_command(rid, child, child_turn):

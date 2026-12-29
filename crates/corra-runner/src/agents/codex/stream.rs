@@ -251,7 +251,7 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
                 },
             });
         }
-        "userMessage" | "hookPrompt" | "functionCallOutput" | "subAgentActivity" => {}
+        "userMessage" | "hookPrompt" | "functionCallOutput" => {}
         _ => {
             if let Some(view) = tool_view(item) {
                 complete_tool(ctx, &turn, &id, view);
@@ -329,11 +329,12 @@ pub fn tool_view(item: &Value) -> Option<ToolView> {
         "mcpToolCall" => mcp_view(item),
         "dynamicToolCall" => dynamic_view(item),
         "collabAgentToolCall" => collab_view(item),
+        "subAgentActivity" => activity_view(item),
         "webSearch" => search_view(item),
         "imageView" => image_view(item),
         "agentMessage" | "plan" | "reasoning" | "userMessage" | "hookPrompt"
-        | "functionCallOutput" | "subAgentActivity" | "sleep" | "imageGeneration"
-        | "enteredReviewMode" | "exitedReviewMode" | "contextCompaction" => None,
+        | "functionCallOutput" | "sleep" | "imageGeneration" | "enteredReviewMode"
+        | "exitedReviewMode" | "contextCompaction" => None,
         _ => None,
     }
 }
@@ -464,6 +465,44 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         }),
         output: states,
         failed,
+        subagent: spawns.then_some(subagent),
+    })
+}
+
+pub fn agent_name(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?.replace('_', " ");
+    let mut letters = name.trim().chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
+fn activity_view(item: &Value) -> Option<ToolView> {
+    let child = item["agentThreadId"].as_str()?;
+    let spawns = match item["kind"].as_str() {
+        Some("started") => true,
+        Some("interacted") => false,
+        _ => return None,
+    };
+    let name = item["agentPath"].as_str().and_then(agent_name);
+    let description = name.unwrap_or_else(|| "Subagent".into());
+    let subagent = Subagent {
+        description: description.clone(),
+        prompt: String::new(),
+        kind: None,
+        model: item["model"].as_str().map(String::from),
+        effort: item["reasoningEffort"].as_str().map(String::from),
+        background: true,
+        session: Some(child.to_string()),
+    };
+    Some(ToolView {
+        name: if spawns { "Agent" } else { "sendInput" }.into(),
+        input: if spawns {
+            json!({ "description": description })
+        } else {
+            json!({ "prompt": description, "receivers": [child] })
+        },
+        output: String::new(),
+        failed: false,
         subagent: spawns.then_some(subagent),
     })
 }
