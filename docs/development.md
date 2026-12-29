@@ -243,4 +243,5 @@ published.
 While `~/.corra/recordings/` exists on a machine, the runner records each Claude Code process it starts there: the app's
 commands, what the runner wrote and what Claude Code printed. The runner's tests replay the recordings in
 `crates/corra-runner/tests/replays/`. To record them again, run `cargo test -p corra-runner record_ -- --ignored` with
-`CORRA_RECORD_TOKEN_FILE` pointing at a Claude token and `HOME` at an empty folder, so your own settings stay out.
+`CORRA_RECORD_TOKEN_FILE` pointing at a Claude token and `HOME` at an empty folder, so your own settings stay out. With
+`ANTHROPIC_BASE_URL` at a stand-in for the API that plays each test's part, any text will do as the token.

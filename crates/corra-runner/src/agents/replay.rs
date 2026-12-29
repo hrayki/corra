@@ -914,18 +914,27 @@ async fn a_background_agent_reports_its_model_type_and_totals_on_its_call() {
             background: true,
             model: Some("claude-haiku-5-5".into()),
             kind: Some("general-purpose".into()),
-            tokens: Some(10837),
+            tokens: Some(10_030),
             tool_uses: Some(1),
-            duration_ms: Some(16968),
+            duration_ms: Some(15_220),
         }
     );
 }
 
-fn moved(name: &str, lines: std::ops::Range<usize>, to: usize) -> Vec<Value> {
-    let mut entries = load(name);
-    let taken: Vec<Value> = entries.drain(lines).collect();
-    entries.splice(to..to, taken);
+fn line_of(entries: &[Value], what: impl Fn(&Value) -> bool) -> usize {
     entries
+        .iter()
+        .position(|e| what(&e["msg"]))
+        .expect("the recording has no such line")
+}
+
+fn calls(msg: &Value, name: &str) -> bool {
+    let content = msg["message"]["content"].as_array();
+    msg["type"] == "assistant" && content.into_iter().flatten().any(|b| b["name"] == name)
+}
+
+fn ends_turn(msg: &Value) -> bool {
+    msg["type"] == "result"
 }
 
 fn agent_call(turn: &Turn) -> &Item {
@@ -947,7 +956,12 @@ fn running(i: &Item) -> bool {
 
 #[tokio::test]
 async fn a_call_a_background_agent_is_making_as_the_turn_ends_finishes_with_its_result() {
-    let entries = moved("background_agent", 82..85, 80);
+    let entries = load("background_agent");
+    let (call, end) = (
+        line_of(&entries, |m| calls(m, "Bash")),
+        line_of(&entries, ends_turn),
+    );
+    assert!(call < end, "the agent called nothing before the turn ended");
     let out = replay_entries("background_agent", entries).await;
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
@@ -974,10 +988,14 @@ async fn a_call_a_background_agent_is_making_as_the_turn_ends_finishes_with_its_
 #[tokio::test]
 async fn a_stopped_background_agent_leaves_no_call_running() {
     let mut entries = load("stop_agent");
-    let agent = entries[36]["msg"]["message"]["content"][0]["id"].clone();
-    let mut call = load("background_agent")[82].clone();
+    let started = line_of(&entries, |m| calls(m, "Agent"));
+    let agent = entries[started]["msg"]["message"]["content"][0]["id"].clone();
+    let other = load("background_agent");
+    let mut call = other[line_of(&other, |m| calls(m, "Bash"))].clone();
     call["msg"]["parent_tool_use_id"] = agent;
-    entries.insert(52, call);
+    call["msg"]["message"]["content"][0]["id"] = json!("toolu_added");
+    entries.retain(|e| !(calls(&e["msg"], "Bash") && e["msg"]["parent_tool_use_id"].is_string()));
+    entries.insert(line_of(&entries, ends_turn), call);
     let out = replay_entries("stop_agent", entries).await;
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
@@ -995,8 +1013,8 @@ async fn a_stopped_background_agent_leaves_no_call_running() {
 
 #[tokio::test]
 async fn an_exit_leaves_no_call_of_a_background_agent_running() {
-    let mut entries = moved("background_agent", 82..85, 80);
-    entries.truncate(85);
+    let mut entries = load("background_agent");
+    entries.truncate(line_of(&entries, ends_turn) + 2);
     entries.push(json!({ "from": "exit" }));
     let out = replay_entries("background_agent", entries).await;
     let turns = turns(&out);
@@ -1013,7 +1031,7 @@ async fn a_background_command_wakes_the_thread_with_its_own_words() {
     assert_eq!(wake.input, "");
     assert_eq!(
         wake.cause.as_deref(),
-        Some("Background command \"Pause for 60 seconds in background\" completed (exit code 0)")
+        Some("Background command \"Pause in the background\" completed (exit code 0)")
     );
     let bash = &ran.items[ran.position(|i| {
         tool(i, "Bash")
@@ -1142,7 +1160,11 @@ async fn a_stop_runs_nothing_after_it_and_marks_a_waiting_message_unread() {
 
 #[tokio::test]
 async fn an_exit_marks_a_message_claude_code_never_took_and_shows_it_once() {
-    let out = replay_until_exit("mid_turn_message", 25).await;
+    let queued = |m: &Value| m["type"] == "command_lifecycle" && m["state"] == "queued";
+    let entries = load("mid_turn_message");
+    let first = line_of(&entries, queued) + 1;
+    let taken = first + line_of(&entries[first..], queued) + 1;
+    let out = replay_until_exit("mid_turn_message", taken).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 1, "{turns:#?}");
     assert_eq!(turns[0].outcome, Some(TurnOutcome::Failed));
@@ -1152,7 +1174,8 @@ async fn an_exit_marks_a_message_claude_code_never_took_and_shows_it_once() {
 
 #[tokio::test(start_paused = true)]
 async fn a_turn_whose_result_never_comes_ends_when_claude_code_says_its_command_finished() {
-    let out = replay_without("mid_turn_message", 69, Duration::from_secs(10)).await;
+    let end = line_of(&load("mid_turn_message"), ends_turn);
+    let out = replay_without("mid_turn_message", end, Duration::from_secs(10)).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 1, "{turns:#?}");
     assert_eq!(turns[0].outcome, Some(TurnOutcome::Completed));
@@ -1162,7 +1185,11 @@ async fn a_turn_whose_result_never_comes_ends_when_claude_code_says_its_command_
 
 #[tokio::test]
 async fn an_exit_after_claude_code_took_a_message_leaves_it_read() {
-    let out = replay_until_exit("mid_turn_message", 29).await;
+    let started = |m: &Value| m["type"] == "command_lifecycle" && m["state"] == "started";
+    let entries = load("mid_turn_message");
+    let first = line_of(&entries, started) + 1;
+    let taken = first + line_of(&entries[first..], started) + 1;
+    let out = replay_until_exit("mid_turn_message", taken).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 1, "{turns:#?}");
     assert!(unread(&out).is_empty(), "{:?}", unread(&out));
@@ -1204,11 +1231,20 @@ async fn a_wake_answered_inside_my_turn_still_counts_its_usage() {
             _ => None,
         })
         .collect();
+    let results = load("message_at_wake");
+    let results = results.iter().map(|e| &e["msg"]).filter(|m| ends_turn(m));
+    let (mut spent, mut written) = (0.0, 0);
+    for r in results {
+        let models = r["model_usage_since_last_result"].as_object().unwrap();
+        spent += models
+            .values()
+            .map(|m| m["costUSD"].as_f64().unwrap())
+            .sum::<f64>();
+        written += r["usage"]["output_tokens"].as_u64().unwrap();
+    }
+    assert!(spent > 0.0);
     let cost: f64 = usages.iter().filter_map(|u| u.cost_usd).sum();
-    assert!(
-        (cost - (0.00185865 + 0.001838 + 0.00022119)).abs() < 1e-9,
-        "{usages:#?}"
-    );
+    assert!((cost - spent).abs() < 1e-9, "{usages:#?}");
     let model: f64 = usages
         .iter()
         .flat_map(|u| &u.models)
@@ -1216,7 +1252,7 @@ async fn a_wake_answered_inside_my_turn_still_counts_its_usage() {
         .sum();
     assert!((model - cost).abs() < 1e-9, "{usages:#?}");
     let output: u64 = usages.iter().map(|u| u.output_tokens).sum();
-    assert_eq!(output, 289 + 10 + 5);
+    assert_eq!(output, written);
 }
 
 #[tokio::test]
@@ -1262,7 +1298,7 @@ async fn the_session_offers_claude_codes_own_models_and_efforts() {
     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["default", "sonnet", "fable", "opus", "haiku"]);
     let opus = &models[3];
-    assert_eq!(opus.resolved_model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(opus.resolved_model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(opus.supports_auto_mode, Some(true));
     let efforts: Vec<&str> = opus
         .efforts
@@ -1282,9 +1318,9 @@ async fn a_usage_limit_shows_once_with_its_reset_time() {
         assert_eq!(t.outcome, Some(TurnOutcome::Failed));
         assert_eq!(
             t.error.as_deref(),
-            Some("You've hit your limit · resets 1:27pm (UTC)")
+            Some("You've hit your limit · resets 10:42pm (UTC)")
         );
-        assert_eq!(t.resets_at, Some(1_795_526_865_000));
+        assert_eq!(t.resets_at, Some(1_798_584_124_000));
     }
     assert!(
         notices(&out).is_empty(),
@@ -1538,6 +1574,22 @@ async fn record_background_agent() {
         haiku(),
         vec![],
         40,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn record_background_bash_wake() {
+    record(
+        "background_bash_wake",
+        "Reply with exactly READY.",
+        haiku(),
+        vec![Step {
+            when: idle,
+            then: Then::Send("Use the Bash tool with run_in_background set to true and the description \"Pause in the background\" to run `sleep 10`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn. When you're told it finished, reply with exactly SLEPT."),
+        }],
+        20,
     )
     .await;
 }
@@ -1830,7 +1882,7 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
     });
     assert_eq!(
         meter,
-        Some(3054),
+        Some(2672),
         "the context still shows its size before the summary"
     );
     let next = out
@@ -1843,14 +1895,14 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
             _ => None,
         })
         .unwrap();
-    assert!(next > 3054, "{next}");
+    assert!(next > 2672, "{next}");
     assert_eq!(
         item.body,
         ItemBody::Compaction {
             trigger: Some("manual".into()),
-            pre_tokens: Some(19896),
+            pre_tokens: Some(10_031),
             post_tokens: Some(next),
-            duration_ms: Some(4215),
+            duration_ms: Some(57),
             error: None,
         }
     );
@@ -1868,11 +1920,11 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
         usage.models,
         [ModelUsage {
             model: "claude-haiku-5-5".into(),
-            input_tokens: 1998,
-            output_tokens: 794,
-            cache_read_tokens: 16267,
-            cache_write_tokens: 3626,
-            cost_usd: Some(0.00121272),
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_read_tokens: 9_000,
+            cache_write_tokens: 1_000,
+            cost_usd: Some(0.000226),
             reasoning_tokens: None,
         }],
         "the summary's tokens are only in the per-model breakdown"
@@ -1882,11 +1934,16 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
 #[tokio::test]
 async fn a_stop_pressed_while_idle_doesnt_hide_the_next_compactions_failure() {
     let mut entries = load("compact");
-    entries[25]["msg"]["compact_result"] = json!("failed");
-    entries[25]["msg"]["compact_error"] = json!("Conversation too long to summarize.");
-    entries.drain(26..30);
+    let done = line_of(&entries, |m| m["compact_result"] == "success");
+    entries[done]["msg"]["compact_result"] = json!("failed");
+    entries[done]["msg"]["compact_error"] = json!("Conversation too long to summarize.");
+    entries.drain(done + 1..done + 5);
+    let asked = entries
+        .iter()
+        .rposition(|e| e["from"] == "app" && e["cmd"].to_string().contains("/compact"))
+        .unwrap();
     entries.splice(
-        19..19,
+        asked..asked,
         [
             json!({ "from": "idle" }),
             json!({ "from": "app", "cmd": "interrupt" }),
@@ -1908,10 +1965,12 @@ async fn a_stop_pressed_while_idle_doesnt_hide_the_next_compactions_failure() {
 
 #[tokio::test]
 async fn a_compaction_stopped_by_the_user_ends_its_turn_without_an_error() {
-    let session = "01a20d5a-e38c-71c9-80f4-a91805e4f14f";
-    let compact = "01a20d5a-e9b6-76d3-8845-f83b93e8d2dd";
     let mut entries = load("compact");
-    entries.truncate(25);
+    let compacting = line_of(&entries, |m| m["status"] == "compacting");
+    let session = entries[compacting]["msg"]["session_id"].clone();
+    let compact = entries[compacting - 1]["msg"]["command_uuid"].clone();
+    assert!(compact.is_string(), "{:?}", entries[compacting - 1]);
+    entries.truncate(compacting + 1);
     entries.extend([
         json!({ "from": "app", "cmd": "interrupt" }),
         json!({ "from": "runner", "msg": { "type": "control_request", "request_id": "corra-2", "request": { "subtype": "interrupt", "cancel_queued": true } } }),
