@@ -140,7 +140,7 @@ function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
   const [making, setMaking] = createSignal(false)
   return (
     <>
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5" classList={{ hidden: making() && !props.env.length && !addable().length }}>
         <For each={props.env}>
           {(key) => {
             const saved = () => savedEnv(key)

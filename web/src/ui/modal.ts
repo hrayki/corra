@@ -1,4 +1,4 @@
-import { useKeys } from '../lib/keymap'
+import { useKeys, type Layer } from '../lib/keymap'
 import { givesFocusBack } from './focus'
 
 const FOCUSABLE =
@@ -6,9 +6,9 @@ const FOCUSABLE =
 
 const typing = (el: Element | null) => !!el?.matches('input, textarea, select, [contenteditable="true"]')
 
-export function keepsTab(el: HTMLElement) {
+export function keepsTab(el: HTMLElement, layer: Layer = 'dialog') {
   el.setAttribute('aria-modal', 'true')
-  useKeys('dialog', (e) => {
+  useKeys(layer, (e) => {
     if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return false
     const all = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.tabIndex >= 0 && x.getClientRects().length)
     if (!all.length) return true
@@ -21,7 +21,8 @@ export function keepsTab(el: HTMLElement) {
 }
 
 export function popup(el: HTMLElement) {
-  modal(el)
+  givesFocusBack()
+  keepsTab(el, 'menu')
   if (!typing(document.activeElement)) queueMicrotask(() => el.focus({ preventScroll: true }))
 }
 

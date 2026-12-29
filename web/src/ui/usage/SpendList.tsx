@@ -201,6 +201,7 @@ function listOf(view: ViewName, r: UsageReport): List {
       const rest = (folded: Row[]) => {
         const machines = folded.reduce((n, x) => n + (x.machines?.usd ?? 0), 0)
         const agents = folded.reduce((n, x) => n + x.size, 0) - machines
+        if (spent && !machines) return `${money(agents)} agents`
         return machines
           ? `${money(agents)} agents, ${upTo(
               machines,
@@ -347,7 +348,14 @@ function RowView(props: { row: Row; wide: boolean; most: number; picked?: string
           </div>
         </Show>
         <Show when={r().machines?.text ?? r().tokens}>
-          {(under) => <div class="num ml-auto text-right whitespace-nowrap text-faint sm:col-start-3">{under()}</div>}
+          {(under) => (
+            <div
+              class="num ml-auto text-right whitespace-nowrap sm:col-start-3"
+              classList={{ 'text-mute': !!r().machines, 'text-faint': !r().machines }}
+            >
+              {under()}
+            </div>
+          )}
         </Show>
       </div>
       <Bar

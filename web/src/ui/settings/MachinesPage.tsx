@@ -98,7 +98,7 @@ export function MachinesPage() {
 const goneMachine = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
 
 function machineFacts(m: Machine): string[] {
-  return [m.name, diskText(m), m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : ''].filter(Boolean)
+  return [paired(m.provider) ? '' : m.name, diskText(m), m.status === 'offline' && m.last_seen ? seenAgo(m.last_seen) : ''].filter(Boolean)
 }
 
 function openThreads(p: Project): string {
@@ -279,9 +279,9 @@ function ComputerSettings(props: { m: Machine; act: Action }) {
         () => props.m.apply_setup,
         (v) => void set({ apply_setup: v }),
       )}
-      <Row indent title="Name">
+      <Setting name="Name">
         <NameField label="Computer name" name={props.m.name} maxLength={60} save={(name) => set({ name })} />
-      </Row>
+      </Setting>
     </>
   )
 }

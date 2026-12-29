@@ -1,5 +1,6 @@
 import { Show } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Plus from 'lucide-solid/icons/plus'
 import { state } from '../lib/state'
 import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf, sizeLabel } from '../lib/catalog'
 import { machineLook } from '../lib/machines'
@@ -68,8 +69,8 @@ export function PlaceAndKindPicker(props: {
               onSelect: () => props.onSelectPlace(x.key),
             })),
             'sep' as const,
-            { label: 'Add a cloud provider…', onSelect: () => go({ kind: 'settings', page: 'accounts' }) },
-            { label: 'Pair a computer…', onSelect: () => go({ kind: 'settings', page: 'machines', pair: true }) },
+            { label: 'Add a cloud provider…', icon: <Plus size={14} />, onSelect: () => go({ kind: 'settings', page: 'accounts' }) },
+            { label: 'Pair a computer…', icon: <Plus size={14} />, onSelect: () => go({ kind: 'settings', page: 'machines', pair: true }) },
           ]}
         >
           <Show when={current()}>{(c) => <ProviderIcon provider={c().provider} size={14} class="text-mute" />}</Show>
