@@ -206,9 +206,8 @@ fn close_to(wanted: &str, names: impl Iterator<Item = (String, Vec<String>)>) ->
 }
 
 async fn env_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing> {
-    let key = hub.resolve_env(&[name.to_string()], true).await?.pop();
     let saved = hub.env_secrets().await?;
-    let Some(e) = saved.iter().find(|e| Some(&e.key) == key.as_ref()) else {
+    let Some(e) = crate::hub::env_named(&saved, name)? else {
         let near = close_to(
             name,
             saved.iter().map(|e| {

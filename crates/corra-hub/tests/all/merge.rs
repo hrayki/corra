@@ -171,7 +171,7 @@ async fn merge_after_yes(move_branch: bool) -> (Result<Value, String>, Value, Sh
                 t.id,
                 "turn",
                 "github.pr.merge",
-                json!({ "number": 7, "sha": "b".repeat(40) }),
+                json!({ "number": 7 }),
             )
             .await
             .map_err(|e| format!("{e:#}"))
@@ -220,7 +220,7 @@ async fn use_tool(
 fn ask_to_merge(hub: &HubRef, thread: ThreadId) -> tokio::task::JoinHandle<Result<Value, String>> {
     let hub = hub.clone();
     tokio::spawn(async move {
-        let input = json!({ "number": 7, "base": "made-up" });
+        let input = json!({ "number": 7 });
         use_tool(&hub, thread, "github.pr.merge", input).await
     })
 }

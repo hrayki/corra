@@ -910,6 +910,8 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
     let managed = thread(&r.hub, ops.id, laptop.id, "ops work").await;
     let other = thread(&r.hub, r.project.id, r.cloud, "other").await;
     let mut on_laptop = attach(&r.hub, laptop.id).await;
+    let the = |t: &Thread| json!({ "thread": t.id.to_string() });
+    let file = |t: &Thread| json!({ "thread": t.id.to_string(), "path": "a" });
     let to = |t: &Thread| json!({ "thread": t.id.to_string(), "message": "hi" });
     let start = json!({ "project": home.name, "prompt": "look around", "wake": "never" });
 
@@ -945,25 +947,25 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
                 .unwrap();
         }
     }
-    call(&r.hub, &r.asker, "threads.stop", to(&ours))
+    call(&r.hub, &r.asker, "threads.stop", the(&ours))
         .await
         .unwrap();
 
     let settles = json!({ "threads": [local.id.to_string()], "settled": true });
     let on_ops = json!({ "project": "ops", "on": "laptop", "prompt": "x" });
     for (from, action, input) in [
-        (&r.asker, "threads.follow", to(&local)),
+        (&r.asker, "threads.follow", the(&local)),
         (&r.asker, "threads.change", settles),
-        (&r.asker, "files.list", to(&local)),
-        (&r.asker, "files.fetch", to(&local)),
+        (&r.asker, "files.list", the(&local)),
+        (&r.asker, "files.fetch", file(&local)),
         (&r.asker, "threads.send", to(&local)),
-        (&r.asker, "threads.stop", to(&local)),
+        (&r.asker, "threads.stop", the(&local)),
         (&ours, "threads.send", to(&local)),
-        (&ours, "threads.stop", to(&local)),
+        (&ours, "threads.stop", the(&local)),
         (&ours, "threads.start", start.clone()),
-        (&ours, "files.list", to(&local)),
+        (&ours, "files.list", the(&local)),
         (&r.asker, "threads.send", to(&managed)),
-        (&r.asker, "threads.stop", to(&managed)),
+        (&r.asker, "threads.stop", the(&managed)),
         (&r.asker, "threads.start", on_ops),
         (&other, "threads.send", to(&local)),
         (&other, "threads.start", start.clone()),
@@ -980,7 +982,7 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
     end_now(&r, &request).await.unwrap();
     for (action, input) in [
         ("threads.send", to(&ours)),
-        ("threads.stop", to(&ours)),
+        ("threads.stop", the(&ours)),
         ("threads.start", start),
     ] {
         let refused = call(&r.hub, &r.asker, action, input).await;
@@ -1124,7 +1126,9 @@ async fn a_name_that_is_wrong_odd_or_already_the_projects_is_refused() {
     let r = rig().await;
     let env = r.hub.env_secrets().await.unwrap();
     let attach = ProjectChange {
-        env: Some(env.iter().map(|e| e.key.clone()).collect()),
+        env: Some(corra_hub::hub::EnvChange::Keys(
+            env.iter().map(|e| e.key.clone()).collect(),
+        )),
         ..Default::default()
     };
     r.hub.change_project(r.project.id, attach).await.unwrap();

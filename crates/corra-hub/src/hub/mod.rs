@@ -40,6 +40,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
 pub use corra_core::ThreadChange;
+pub use env::{EnvChange, env_named, no_env};
 pub use projects::MAX_PROJECT_ICON_BYTES;
 pub(crate) use projects::check_project_icon;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
@@ -235,8 +236,7 @@ pub struct ProjectChange {
     pub settings: Option<AgentSettings>,
     pub rules: Option<String>,
     pub script: Option<String>,
-    pub env: Option<Vec<String>>,
-    pub env_by_name: bool,
+    pub env: Option<EnvChange>,
     pub by_agent_on: Option<MachineId>,
     pub allow_main: Option<bool>,
     pub trusted: Option<bool>,

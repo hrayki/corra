@@ -59,8 +59,9 @@ async fn a_lent_computer_reaches_only_the_threads_started_there_under_that_grant
     call(&r.hub, &r.asker, "threads.send", to(&ours))
         .await
         .unwrap();
-    for action in ["threads.send", "threads.stop"] {
-        let refused = call(&r.hub, &r.asker, action, to(&mine)).await;
+    let stop = json!({ "thread": mine.id.to_string() });
+    for (action, input) in [("threads.send", to(&mine)), ("threads.stop", stop)] {
+        let refused = call(&r.hub, &r.asker, action, input).await;
         assert!(refused.is_err(), "{action}");
     }
 
@@ -264,7 +265,7 @@ async fn what_was_allowed_for_good_ends_when_the_project_loses_it() {
         .unwrap();
     told(&mut r).await;
     let none = ProjectChange {
-        env: Some(vec![]),
+        env: Some(corra_hub::hub::EnvChange::Keys(vec![])),
         ..Default::default()
     };
     r.hub.change_project(r.project.id, none).await.unwrap();

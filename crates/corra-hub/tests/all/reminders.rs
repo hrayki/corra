@@ -8,6 +8,10 @@ use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+fn due(set: &serde_json::Value) -> i64 {
+    corra_hub::usage::parse_rfc3339_ms(set["at"].as_str().unwrap()).unwrap() + 999
+}
+
 #[tokio::test(start_paused = true)]
 async fn reminders_schedule_persist_cancel_and_fire_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -84,7 +88,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     .await
     .unwrap();
     let first_id = first["id"].as_str().unwrap().to_string();
-    let first_at = first["at"].as_i64().unwrap();
+    let first_at = due(&first);
 
     let second = corra_hub::tools::call(
         &hub,
@@ -188,7 +192,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     )
     .await
     .unwrap();
-    let due_at = fourth["at"].as_i64().unwrap();
+    let due_at = due(&fourth);
     let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
     side.execute_batch(&format!(
         "CREATE TRIGGER keep_reminders BEFORE DELETE ON reminders WHEN old.id = '{}' \

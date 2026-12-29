@@ -18,6 +18,62 @@ fn valid_var(var: &str) -> bool {
         && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+pub enum EnvChange {
+    Keys(Vec<String>),
+    Named(Vec<String>),
+    Attach(String),
+    Detach(String),
+}
+
+impl EnvChange {
+    pub(super) fn apply(self, env: &mut Vec<String>, keys: Vec<String>, vars: &[EnvSecret]) {
+        let var = |k: &str| vars.iter().find(|e| e.key == k).map(|e| e.var.as_str());
+        match self {
+            EnvChange::Keys(_) | EnvChange::Named(_) => *env = keys,
+            EnvChange::Attach(key) => {
+                env.retain(|k| *k != key && (var(k).is_none() || var(k) != var(&key)));
+                env.push(key);
+            }
+            EnvChange::Detach(key) => env.retain(|k| *k != key),
+        }
+    }
+}
+
+pub fn env_named<'a>(all: &'a [EnvSecret], name: &str) -> Result<Option<&'a EnvSecret>> {
+    let name = name.trim();
+    if let Some(e) = all.iter().find(|e| e.key == name) {
+        return Ok(Some(e));
+    }
+    let by_var: Vec<&EnvSecret> = all.iter().filter(|e| e.var == name).collect();
+    let by_label: Vec<&EnvSecret> = all
+        .iter()
+        .filter(|e| e.label.eq_ignore_ascii_case(name))
+        .collect();
+    match (&by_var[..], &by_label[..]) {
+        ([one], _) | ([], [one]) => Ok(Some(one)),
+        ([], []) => Ok(None),
+        _ => bail!(
+            "more than one saved env var sets {name}; name one by its label: {}",
+            by_var
+                .iter()
+                .map(|e| e.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+pub fn no_env(all: &[EnvSecret], name: &str) -> anyhow::Error {
+    let labels: Vec<&str> = all.iter().map(|e| e.label.as_str()).collect();
+    match labels.as_slice() {
+        [] => anyhow!("no saved env var is labeled {name} or sets it; none are saved"),
+        labels => anyhow!(
+            "no saved env var is labeled {name} or sets it; there are {}",
+            labels.join(", ")
+        ),
+    }
+}
+
 impl Hub {
     async fn env_meta(&self, key: &str) -> Option<Meta> {
         let key = key.to_owned();
@@ -296,30 +352,24 @@ impl Hub {
         self.drop_lost_access().await
     }
 
-    pub async fn resolve_env(&self, refs: &[String], loose: bool) -> Result<Vec<String>> {
+    pub async fn keys_of(&self, change: &EnvChange) -> Result<Vec<String>> {
+        match change {
+            EnvChange::Keys(refs) => self.resolve_env(refs, false).await,
+            EnvChange::Named(refs) => self.resolve_env(refs, true).await,
+            EnvChange::Attach(key) => Ok(vec![key.clone()]),
+            EnvChange::Detach(_) => Ok(vec![]),
+        }
+    }
+
+    pub async fn resolve_env(&self, refs: &[String], by_name: bool) -> Result<Vec<String>> {
         let all = self.env_secrets().await?;
         let mut out: Vec<String> = vec![];
         for r in refs.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
-            let key = if !loose || all.iter().any(|e| e.key == r) {
-                r.to_string()
+            let key = if by_name {
+                let named = env_named(&all, r)?.ok_or_else(|| no_env(&all, r))?;
+                named.key.clone()
             } else {
-                let by_var: Vec<&EnvSecret> = all.iter().filter(|e| e.var == r).collect();
-                let by_label: Vec<&EnvSecret> = all
-                    .iter()
-                    .filter(|e| e.label.eq_ignore_ascii_case(r))
-                    .collect();
-                match (&by_var[..], &by_label[..]) {
-                    ([one], _) | ([], [one]) => one.key.clone(),
-                    ([], []) => r.to_string(),
-                    _ => bail!(
-                        "more than one saved env var sets {r}; name one by its label: {}",
-                        by_var
-                            .iter()
-                            .map(|e| e.label.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                }
+                r.to_string()
             };
             if !out.contains(&key) {
                 out.push(key);

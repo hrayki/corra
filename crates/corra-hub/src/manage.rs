@@ -6,7 +6,7 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Approved, HubRef};
+use crate::hub::{Approved, EnvChange, HubRef, ProjectChange};
 
 mod change;
 pub mod files;
@@ -100,7 +100,11 @@ fn size_line(providers: &[ProviderInfo]) -> String {
 
 pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let providers = hub.providers().info(hub).await;
-    let all_providers: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
+    let makers: Vec<&str> = providers
+        .iter()
+        .filter(|p| p.creates_machines)
+        .map(|p| p.name.as_str())
+        .collect();
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
     let size = json!({ "type": "string", "description": size_line(&providers) });
     let env_ref = json!({ "type": "string", "description": "A saved env var's label, or the variable when only one sets it." });
@@ -117,12 +121,12 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "create": { "type": "boolean", "description": "True to create it." },
-                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines. Changing it takes the open threads along, each once it isn't working, and then deletes the old machine with everything on it. It's refused while work there isn't pushed, unless lose_unpushed." },
+                "provider": { "type": "string", "enum": makers, "description": "Who makes its machines. Changing it takes the open threads along, each once it isn't working, and then deletes the old machine with everything on it. It's refused while work there isn't pushed, unless lose_unpushed." },
                 "lose_unpushed": { "type": "boolean", "description": "True to change provider or kind although unpushed work is lost. Only when the user said so." },
                 "kind": kind,
                 "size": size,
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
-                "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name." },
+                "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. One it already has can go by its name." },
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
                 "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, or mise use -g node@22. A repo's own mise.toml is installed anyway." },
                 "env": { "type": "array", "items": env_ref },
@@ -399,11 +403,29 @@ fn shared_agents(hub: &HubRef) -> Value {
     })
 }
 
+const NAMED: usize = 30;
+
+fn named_like(mut names: Vec<String>) -> String {
+    names.sort();
+    names.dedup();
+    let more = names.len().saturating_sub(NAMED);
+    names.truncate(NAMED);
+    let more = match more {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("{}{more}", names.join(", "))
+}
+
 pub(crate) async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
-    hub.db()
-        .project_by_name(name.trim())
-        .await?
-        .ok_or_else(|| anyhow!("no project is named {name}"))
+    if let Some(p) = hub.db().project_by_name(name.trim()).await? {
+        return Ok(p);
+    }
+    let all = hub.db().projects().await?;
+    bail!(
+        "no project is named {name}; there are {}",
+        named_like(all.into_iter().map(|p| p.name).collect())
+    )
 }
 
 pub(crate) async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
@@ -424,7 +446,13 @@ pub(crate) async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
         })
         .or_else(|| all.iter().find(named))
         .cloned()
-        .ok_or_else(|| anyhow!("no machine is named {name}"))
+        .ok_or_else(|| {
+            let there = all.iter().filter(|m| m.status != MachineStatus::Destroyed);
+            anyhow!(
+                "no machine is named {name}; there are {}",
+                named_like(there.map(|m| m.name.clone()).collect())
+            )
+        })
 }
 
 pub(crate) fn when(ms: i64) -> String {
@@ -440,20 +468,34 @@ fn text(input: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
-fn repos_from(v: &Value) -> Option<Vec<Repo>> {
-    v.as_array().map(|a| {
-        a.iter()
-            .filter_map(|x| x.as_str())
-            .map(|r| {
-                let r = r.trim().trim_end_matches(".git");
-                let name = r.rsplit('/').next().unwrap_or(r).to_string();
-                Repo {
-                    name,
-                    github: r.contains('/').then(|| r.to_string()),
-                }
-            })
-            .collect()
-    })
+fn repos_from(v: &Value, now: &[Repo]) -> Result<Option<Vec<Repo>>> {
+    let Some(list) = v.as_array() else {
+        return Ok(None);
+    };
+    let mut repos: Vec<Repo> = vec![];
+    for given in list.iter().filter_map(Value::as_str) {
+        let given = given.trim().trim_end_matches(".git");
+        let has = now.iter().find(|r| r.name.eq_ignore_ascii_case(given));
+        let repo = match (has, crate::github::full_name(given)) {
+            (Some(has), _) => has.clone(),
+            (None, Some(name)) => Repo {
+                name: name.to_string(),
+                github: Some(given.to_string()),
+            },
+            (None, None) => bail!("{given} isn't a GitHub repo as owner/name"),
+        };
+        if let Some(other) = repos
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(&repo.name))
+        {
+            bail!(
+                "two of the repos are called {}, and both need that folder",
+                other.name
+            );
+        }
+        repos.push(repo);
+    }
+    Ok(Some(repos))
 }
 
 async fn follow_thread(
@@ -632,14 +674,31 @@ async fn create_project(hub: &HubRef, caller: &Thread, input: &Value) -> Result<
         );
     }
     let icon = icon_update(hub, caller, input).await?;
+    let c = change_from(input, &[])?;
     let p = hub
         .create_project(crate::hub::NewProject {
             name,
             provider: Some(provider),
+            repos: github_names(c.repos),
+            kind: c.kind,
+            size: c.size,
+            disk_gb: c.disk_gb,
+            rules: c.rules.unwrap_or_default(),
+            script: c.script.unwrap_or_default(),
+            env: match &c.env {
+                Some(e) => hub.keys_of(e).await?,
+                None => vec![],
+            },
+            allow_main: c.allow_main.unwrap_or_default(),
             ..Default::default()
         })
         .await?;
-    update_project_with_icon(hub, p, input, icon).await
+    saved(hub, p, icon).await
+}
+
+fn github_names(repos: Option<Vec<Repo>>) -> Vec<String> {
+    let repos = repos.into_iter().flatten();
+    repos.filter_map(|r| r.github).collect()
 }
 
 async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
@@ -650,7 +709,7 @@ async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
         hub.project_setups(p.id).await.into_iter().next()
     };
     Ok(match log {
-        Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
+        Some(l) => json!({ "ok": l.ok, "at": when(l.at), "log": l.log }),
         None => json!({ "log": null, "note": "its setup hasn't run yet" }),
     })
 }
@@ -819,16 +878,10 @@ async fn remove_skill(hub: &HubRef, input: &Value) -> Result<Value> {
 }
 
 async fn find_env(hub: &HubRef, name: &str) -> Result<EnvSecret> {
-    let key = hub
-        .resolve_env(&[name.to_string()], true)
-        .await?
-        .pop()
-        .ok_or_else(|| anyhow!("env is required"))?;
-    hub.env_secrets()
-        .await?
-        .into_iter()
-        .find(|e| e.key == key)
-        .ok_or_else(|| anyhow!("no saved env var is labeled {name} or sets it"))
+    let all = hub.env_secrets().await?;
+    crate::hub::env_named(&all, name)?
+        .cloned()
+        .ok_or_else(|| crate::hub::no_env(&all, name))
 }
 
 async fn list_env(hub: &HubRef) -> Result<Value> {
@@ -858,6 +911,9 @@ async fn set_env(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> 
         Some(file) => Some(crate::own::value_in_file(hub, caller, file).await?),
         None => None,
     };
+    if key.is_none() && value.is_none() {
+        bail!("file is required for a new env var: the path of a file that holds the value");
+    }
     let e = hub
         .save_env(
             key.as_deref(),
@@ -872,22 +928,15 @@ async fn set_env(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> 
 async fn attach_env(hub: &HubRef, input: &Value) -> Result<Value> {
     let e = find_env(hub, &text(input, "env")?).await?;
     let p = find_project(hub, &text(input, "project")?).await?;
-    let attached = input["attached"].as_bool().unwrap_or(true);
-    let saved = hub.env_secrets().await?;
-    let var_of = |k: &str| saved.iter().find(|s| s.key == k).map(|s| s.var.clone());
-    let mut env: Vec<String> = p
-        .env
-        .iter()
-        .filter(|k| **k != e.key && (!attached || var_of(k).as_deref() != Some(&e.var)))
-        .cloned()
-        .collect();
-    if attached {
-        env.push(e.key.clone());
-    }
+    let env = if input["attached"].as_bool().unwrap_or(true) {
+        EnvChange::Attach(e.key)
+    } else {
+        EnvChange::Detach(e.key)
+    };
     let p = hub
         .change_project(
             p.id,
-            crate::hub::ProjectChange {
+            ProjectChange {
                 env: Some(env),
                 ..Default::default()
             },
@@ -967,7 +1016,10 @@ async fn icon_update(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Ico
 
 async fn update_project(hub: &HubRef, caller: &Thread, p: Project, input: &Value) -> Result<Value> {
     let icon = icon_update(hub, caller, input).await?;
-    update_project_with_icon(hub, p, input, icon).await
+    keep_unpushed(hub, &p, input).await?;
+    let change = change_from(input, &p.repos)?;
+    let p = hub.change_project(p.id, change).await?;
+    saved(hub, p, icon).await
 }
 
 async fn keep_unpushed(hub: &HubRef, p: &Project, input: &Value) -> Result<()> {
@@ -1005,48 +1057,39 @@ async fn keep_unpushed(hub: &HubRef, p: &Project, input: &Value) -> Result<()> {
     )
 }
 
-async fn update_project_with_icon(
-    hub: &HubRef,
-    p: Project,
-    input: &Value,
-    icon: IconUpdate,
-) -> Result<Value> {
-    keep_unpushed(hub, &p, input).await?;
+fn change_from(input: &Value, repos: &[Repo]) -> Result<ProjectChange> {
     let opt = |k: &str| input[k].as_str().map(String::from);
-    let disk_gb = match input.get("disk_gb") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_u64()
-                .and_then(|n| u32::try_from(n).ok())
+    let disk_gb = match input["disk_gb"].as_u64() {
+        None => None,
+        Some(n) => Some(
+            u32::try_from(n)
+                .ok()
                 .filter(|n| *n > 0)
                 .ok_or_else(|| anyhow!("disk_gb must be a whole number of GB"))?,
         ),
     };
-    let list = |k: &str| {
-        input[k].as_array().map(|a| {
-            a.iter()
+    let env = input["env"].as_array().map(|list| {
+        EnvChange::Named(
+            list.iter()
                 .filter_map(|x| x.as_str().map(String::from))
-                .collect::<Vec<_>>()
-        })
-    };
-    let p = hub
-        .change_project(
-            p.id,
-            crate::hub::ProjectChange {
-                repos: repos_from(&input["repos"]),
-                provider: opt("provider"),
-                kind: opt("kind"),
-                size: opt("size"),
-                disk_gb,
-                rules: opt("rules"),
-                script: opt("script"),
-                env: list("env"),
-                env_by_name: true,
-                allow_main: input["allow_main"].as_bool(),
-                ..Default::default()
-            },
+                .collect(),
         )
-        .await?;
+    });
+    Ok(ProjectChange {
+        repos: repos_from(&input["repos"], repos)?,
+        provider: opt("provider"),
+        kind: opt("kind"),
+        size: opt("size"),
+        disk_gb,
+        rules: opt("rules"),
+        script: opt("script"),
+        env,
+        allow_main: input["allow_main"].as_bool(),
+        ..Default::default()
+    })
+}
+
+async fn saved(hub: &HubRef, p: Project, icon: IconUpdate) -> Result<Value> {
     let p = match icon {
         IconUpdate::Keep => p,
         IconUpdate::Remove => hub.remove_project_icon(p.id).await?,

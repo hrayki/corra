@@ -1,5 +1,5 @@
 use corra_hub::db::{Db, NewMachine};
-use corra_hub::hub::{Hub, HubRef, NewProject, ProjectChange};
+use corra_hub::hub::{EnvChange, Hub, HubRef, NewProject, ProjectChange};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_proto::runner::{HubMsg, RunnerRequest};
@@ -323,7 +323,7 @@ async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_hold
         ),
         (
             "threads.change",
-            json!({ "thread": parked_id, "settled": false }),
+            json!({ "threads": [parked_id], "settled": false }),
         ),
         (
             "threads.send",
@@ -504,6 +504,56 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
         call(json!({ "project": "laptop", "create": true, "provider": EXISTING_PROVIDER })).await;
     assert!(paired.is_err());
     assert!(hub.db().project_by_name("laptop").await.unwrap().is_none());
+
+    for wrong in [
+        json!({ "size": "3x3" }),
+        json!({ "env": ["NOPE"] }),
+        json!({ "repos": ["website"] }),
+        json!({ "repos": ["one/web", "two/web"] }),
+        json!({ "allow_main": "sure" }),
+        json!({ "repo": ["o/r"] }),
+    ] {
+        let mut new = wrong.clone();
+        new["project"] = json!("half");
+        new["create"] = json!(true);
+        assert!(call(new).await.is_err(), "{wrong}");
+        let made = hub.db().project_by_name("half").await.unwrap();
+        assert!(made.is_none(), "{wrong} left a project behind");
+    }
+
+    let kept = json!({ "project": "site", "repos": ["o/web", "o/api"] });
+    call(kept).await.unwrap();
+    for wrong in [
+        json!({ "provider": EXISTING_PROVIDER }),
+        json!({ "env": ["NOPE"] }),
+        json!({ "repos": ["web", "docs"] }),
+    ] {
+        let mut change = wrong.clone();
+        change["project"] = json!("site");
+        assert!(call(change).await.is_err(), "{wrong}");
+    }
+    let fewer = json!({ "project": "site", "repos": ["web"] });
+    assert_eq!(call(fewer).await.unwrap()["repos"], json!(["o/web"]));
+}
+
+#[tokio::test]
+async fn env_vars_attached_at_the_same_moment_all_stay() {
+    let (_dir, hub) = test_hub().await;
+    let (ops, m) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, ops.id, m, "manager").await;
+    let vars: Vec<String> = (0..8).map(|n| format!("KEY_{n}")).collect();
+    for var in &vars {
+        hub.save_env(None, var, var, Some("v")).await.unwrap();
+    }
+    let attached = vars.iter().map(|var| {
+        let input = json!({ "env": var, "project": "ops" });
+        corra_hub::tools::call(&hub, m, caller.id, "t1", "env.attach", input)
+    });
+    for one in futures_util::future::join_all(attached).await {
+        one.unwrap();
+    }
+    let p = hub.db().project(ops.id).await.unwrap().unwrap();
+    assert_eq!(p.env.len(), vars.len());
 }
 
 #[tokio::test]
@@ -520,7 +570,7 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
         hub.change_project(
             p.id,
             ProjectChange {
-                env: Some(vec![shared.key.clone()]),
+                env: Some(EnvChange::Keys(vec![shared.key.clone()])),
                 ..Default::default()
             },
         )
@@ -601,7 +651,7 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
     hub.change_project(
         shop.id,
         ProjectChange {
-            env: Some(
+            env: Some(EnvChange::Keys(
                 hub.db()
                     .project(site.id)
                     .await
@@ -609,7 +659,7 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
                     .unwrap()
                     .env
                     .clone(),
-            ),
+            )),
             ..Default::default()
         },
     )
@@ -620,7 +670,7 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
     hub.change_project(
         shop.id,
         ProjectChange {
-            env: Some(vec![]),
+            env: Some(EnvChange::Keys(vec![])),
             ..Default::default()
         },
     )
@@ -631,9 +681,9 @@ async fn a_normal_agent_keeps_env_vars_for_its_own_project_and_no_other() {
         .unwrap();
     assert_eq!(env(site.id).await, [pair("CLOUD_TOKEN", "from /k/two")]);
 
-    let shown = call("projects.setup", json!({ "project": "shop" }))
-        .await
-        .unwrap();
+    let elsewhere = call("projects.setup", json!({ "project": "shop" })).await;
+    assert!(elsewhere.is_err());
+    let shown = call("projects.setup", json!({})).await.unwrap();
     assert_eq!(shown["project"], "site");
     assert!(!shown.to_string().contains("/k/two"));
     call("projects.setup", json!({ "script": "make deps\n" }))

@@ -113,6 +113,10 @@ impl Reminder {
         })
     }
 
+    pub fn told(&self) -> Value {
+        json!({ "id": self.id, "at": crate::manage::when(self.at), "message": self.message })
+    }
+
     pub fn keep(&self, c: &Connection) -> Result<()> {
         let pending: i64 = c.query_row(
             "SELECT COUNT(*) FROM reminders WHERE thread = ?1",
@@ -179,12 +183,7 @@ pub async fn set_from_input(hub: &Hub, thread: ThreadId, input: &Value) -> Resul
         })?,
     };
     let r = schedule(hub, thread, target, message, now).await?;
-    Ok(json!({
-        "id": r.id,
-        "at": r.at,
-        "in_seconds": ((r.at - now) / 1000).max(0),
-        "message": r.message,
-    }))
+    Ok(r.told())
 }
 
 pub async fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {

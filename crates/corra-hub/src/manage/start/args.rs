@@ -4,21 +4,6 @@ use corra_proto::settings::EFFORTS;
 use serde_json::{Map, Value};
 
 pub const MAX_THREADS: usize = 12;
-const KEYS: [&str; 11] = [
-    "prompt",
-    "threads",
-    "project",
-    "agent",
-    "on",
-    "model",
-    "effort",
-    "workspace",
-    "max_hours",
-    "under_me",
-    "wake",
-];
-const THREAD_KEYS: [&str; 4] = ["prompt", "agent", "model", "effort"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Workspace {
     Folder,
@@ -115,12 +100,6 @@ fn one(v: &Value, n: usize) -> Result<One> {
     let obj = v
         .as_object()
         .ok_or_else(|| anyhow!("threads[{n}] must be an object"))?;
-    if let Some(k) = obj.keys().find(|k| !THREAD_KEYS.contains(&k.as_str())) {
-        bail!(
-            "threads[{n}] has an unknown field {k}; each thread takes {}, and the other fields apply to all of them",
-            THREAD_KEYS.join(", ")
-        );
-    }
     Ok(One {
         prompt: text(obj, "prompt")?.ok_or_else(|| anyhow!("threads[{n}] needs a prompt"))?,
         agent: agent(obj)?,
@@ -133,9 +112,6 @@ pub fn start(input: &Value) -> Result<Start> {
     let obj = input
         .as_object()
         .ok_or_else(|| anyhow!("the input must be an object"))?;
-    if let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str())) {
-        bail!("unknown field {k}; threads.start takes {}", KEYS.join(", "));
-    }
     let shared = One {
         prompt: String::new(),
         agent: agent(obj)?,
@@ -220,8 +196,6 @@ mod tests {
             json!({ "prompt": "a", "threads": [{ "prompt": "b" }] }),
             json!({ "threads": [] }),
             json!({ "threads": many }),
-            json!({ "threads": [{ "prompt": "x", "on": "box" }] }),
-            json!({ "prompt": "x", "role": "api" }),
             json!({ "prompt": "x", "max_hours": 3 }),
             json!({ "prompt": "x", "workspace": "fresh", "max_hours": 30 }),
         ] {

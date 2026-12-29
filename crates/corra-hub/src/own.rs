@@ -3,7 +3,8 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{HubRef, ProjectChange};
+use crate::hub::{EnvChange, HubRef, ProjectChange};
+use crate::manage::when;
 
 const ACTIONS: &[&str] = &["projects.setup", "env.set", "env.remove"];
 const MAX_VALUE_BYTES: u64 = 64 << 10;
@@ -72,7 +73,8 @@ fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
 
 async fn setup(hub: &HubRef, machine: MachineId, p: Project, input: &Value) -> Result<Value> {
     let script = input["script"].as_str().map(String::from);
-    let run = script.is_some() || input["run"].as_bool().unwrap_or(false);
+    let saved = script.is_some();
+    let run = saved || input["run"].as_bool().unwrap_or(false);
     let p = match script {
         Some(script) => {
             hub.change_project(
@@ -97,9 +99,9 @@ async fn setup(hub: &HubRef, machine: MachineId, p: Project, input: &Value) -> R
             None => all.into_iter().next(),
         }
     };
-    let last = last.map(|l| json!({ "ok": l.ok, "at": l.at, "log": l.log }));
+    let last = last.map(|l| json!({ "ok": l.ok, "at": when(l.at), "log": l.log }));
     if run {
-        return Ok(json!({ "saved": true, "setup": last }));
+        return Ok(json!({ "saved": saved, "setup": last }));
     }
     let computer = match p.default_machine {
         Some(m) => hub.db().machine(m).await?.filter(|m| hub.paired(m)),
@@ -176,6 +178,8 @@ const STARTS_PROGRAMS: &[&str] = &[
     "JDK_JAVA_OPTIONS",
     "LESSCLOSE",
     "LESSOPEN",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
     "MAKEFLAGS",
     "MANPAGER",
     "NODE_EXTRA_CA_CERTS",
@@ -205,23 +209,27 @@ const STARTS_PROGRAMS: &[&str] = &[
     "_JAVA_OPTIONS",
 ];
 
-const STEERS_TOOLS: &[&str] = &[
+const STEERS_AGENTS: &[&str] = &[
     "ANTHROPIC_",
-    "BASH_FUNC_",
-    "CARGO_",
     "CLAUDE_",
     "CODEX_",
     "CORRA_",
-    "DYLD_",
     "GEMINI_",
+    "GOOGLE_GEMINI_",
+    "OPENAI_",
+    "OPENCODE_",
+];
+
+const STEERS_TOOLS: &[&str] = &[
+    "BASH_FUNC_",
+    "CARGO_",
+    "DYLD_",
     "GH_",
     "GIT_",
-    "GOOGLE_GEMINI_",
     "LD_",
     "MISE_",
     "NPM_CONFIG_",
-    "OPENAI_",
-    "OPENCODE_",
+    "OPENSSL_",
     "PIP_",
     "SSH_",
     "UV_",
@@ -232,13 +240,9 @@ const KEYS: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD"];
 
 fn refuse(var: &str) -> Result<()> {
     let name = var.to_ascii_uppercase();
-    let signs_in = AgentKind::ALL
-        .iter()
-        .flat_map(|a| a.logins().iter().copied().flatten())
-        .any(|l| l.var == name);
-    if signs_in {
+    if STEERS_AGENTS.iter().any(|p| name.starts_with(p)) {
         bail!(
-            "{var} signs this project's agents in, so only the user can save it. If the app needs the key, save it under another name, like APP_{name}"
+            "{var} is one Corra or this project's agents read, like a login, so only the user can save it. If the app needs the key, save it under another name, like APP_{name}"
         );
     }
     let steers =
@@ -274,12 +278,8 @@ async fn set_env(hub: &HubRef, caller: &Thread, p: Project, input: &Value) -> Re
             .find(|l| !taken(l))
             .unwrap_or(base);
         let made = hub.save_env(None, &label, var, Some(&value)).await?;
-        let old = now.map(|e| e.key.as_str());
-        let mut env: Vec<String> = p.env.clone();
-        env.retain(|k| Some(k.as_str()) != old);
-        env.push(made.key.clone());
         let change = ProjectChange {
-            env: Some(env),
+            env: Some(EnvChange::Attach(made.key.clone())),
             ..Default::default()
         };
         if let Err(e) = hub.change_project(p.id, change).await {
@@ -354,6 +354,10 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
             "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CODEX_API_KEY",
+            "CORRA_TOKEN",
+            "GCONV_PATH",
             "CORRA_HUB",
         ] {
             assert!(refuse(bad).is_err(), "{bad}");

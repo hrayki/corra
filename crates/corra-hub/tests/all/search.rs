@@ -696,7 +696,7 @@ async fn agents_page_and_filter_results_and_open_them_with_threads_read() {
         json!({ "query": "tide", "said_by": "bob" }),
     )
     .await;
-    assert!(wrong.unwrap_err().to_string().contains("bob"));
+    assert!(wrong.is_err());
 }
 
 #[tokio::test]

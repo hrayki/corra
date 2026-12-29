@@ -106,7 +106,10 @@ impl Hub {
         c: super::ProjectChange,
     ) -> Result<Project> {
         let env = match c.env {
-            Some(e) => Some(self.resolve_env(&e, c.env_by_name).await?),
+            Some(e) => {
+                let keys = self.keys_of(&e).await?;
+                Some((e, keys, self.env_secrets().await?))
+            }
             None => None,
         };
         if let Some(manager) = c.trusted {
@@ -140,8 +143,8 @@ impl Hub {
                     }
                     p.script = s;
                 }
-                if let Some(e) = env {
-                    p.env = e;
+                if let Some((change, keys, vars)) = env {
+                    change.apply(&mut p.env, keys, &vars);
                 }
                 if let Some(a) = c.allow_main {
                     p.allow_main = a;

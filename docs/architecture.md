@@ -575,8 +575,15 @@ thread's project at once so its machine can push to it), `secret.request`, `acce
 `files.show`, the thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`),
 `usage.limits`, which reads the same limit windows as the sidebar's usage popover for the thread's agent or every agent,
 and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which
-keeps it a day in
-`~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own permission
+keeps it a day in the asking thread's folder in `~/.corra/secrets/`; the hub never stores it. The hub checks each call
+against the tool's own schema (`tool_input.rs`): it refuses a field the tool doesn't have, a wrong type or a value that
+isn't on offer, and reads a number or `true` sent as text as what it is.
+
+Claude Code and Codex run Corra's tools in every mode without asking, since Corra asks for what needs a yes; the others
+go by their own mode. A call can wait hours for the user: Codex is given a day per call, and the runner tells an agent
+that asks for progress every 20 seconds that the call still runs, which keeps OpenCode from giving up. The tool server
+also says in two sentences what Corra's tools are for, which OpenCode shows where it leaves the tools themselves out.
+Everything else an agent does is governed by the harness's own permission
 mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
 it can't check, unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's
 environment. Bypass everything (`bypassEverything`) is Corra's own: Claude Code runs in Bypass permissions, and the
@@ -712,8 +719,9 @@ asked; the thread shows a line. If the project has that variable and no other pr
 Otherwise Corra saves a new one for this project, in place of one it shares, so another project's value never changes.
 `env.remove` deletes one that no other project uses. A project's env vars also reach its threads on a paired computer,
 so a name that decides which programs start, what they load or where they connect (`PATH`, `LD_PRELOAD`,
-`GIT_SSH_COMMAND`, a proxy) is refused, and so is a login of one of the agents, like `ANTHROPIC_API_KEY`, which would
-change the account every agent in the project uses.
+`GIT_SSH_COMMAND`, a proxy) is refused, and so is one that Corra or the agents read themselves, like `ANTHROPIC_AUTH_TOKEN` or
+anything else that starts with `ANTHROPIC_`, `CODEX_` or `CORRA_`, since it could change the account every agent in the
+project uses.
 
 ### Manager projects
 

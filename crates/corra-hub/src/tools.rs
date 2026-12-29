@@ -176,7 +176,7 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             json!({
                 "in_minutes": { "type": "number", "description": "Minutes from now; or give at." },
                 "at": { "type": "string", "description": "An RFC 3339 time, like 2026-12-06T15:30:00Z." },
-                "message": { "type": "string", "description": "What to tell yourself then." }
+                "message": { "type": "string", "description": "What to tell yourself then, in at most 1,000 characters." }
             }),
             &["message"],
         ),
@@ -380,6 +380,23 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     defs
 }
 
+async fn def_of(hub: &HubRef, project: &Project, action: &str) -> Option<ToolDef> {
+    let defs = if crate::phone::is_tool(action) {
+        crate::phone::defs(hub)
+    } else if crate::renting::is_tool(action) {
+        crate::renting::defs(hub).await
+    } else if TOOL_ACTIONS.contains(&action) {
+        all_defs(project.trusted)
+    } else if project.trusted {
+        crate::manage::defs(hub).await
+    } else {
+        let mut own = crate::own::defs();
+        own.push(crate::access::def());
+        own
+    };
+    defs.into_iter().find(|d| d.action == action)
+}
+
 pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs = defs_for(hub, project).await;
     defs.extend(hub.exa_tools().await);
@@ -416,6 +433,10 @@ pub async fn call_routed(
         .await?
         .ok_or_else(|| anyhow!("no such thread"))?;
     let p = hub.project_of(&t).await?;
+    let input = match def_of(hub, &p, action).await {
+        Some(d) => crate::tool_input::check(&d.mcp_name(), &d.input_schema, input)?,
+        None => input,
+    };
     if crate::phone::is_tool(action) {
         return crate::phone::run(hub, machine, thread, action, input).await;
     }
@@ -760,9 +781,13 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
     };
     match action {
         "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input).await,
-        "reminders.list" => Ok(serde_json::to_value(
-            crate::reminders::list(hub, t.id).await?,
-        )?),
+        "reminders.list" => Ok(json!(
+            crate::reminders::list(hub, t.id)
+                .await?
+                .iter()
+                .map(crate::reminders::Reminder::told)
+                .collect::<Vec<_>>()
+        )),
         "reminders.cancel" => {
             let id = req_str("id")?;
             let cancelled = crate::reminders::cancel(hub, t.id, &id).await?;
