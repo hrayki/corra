@@ -236,6 +236,8 @@ pub struct HarnessInfo {
     #[serde(default)]
     pub supports_effort: bool,
     #[serde(default)]
+    pub tells_model_switch: bool,
+    #[serde(default)]
     pub supports_permission_modes: bool,
     #[serde(default)]
     pub supports_images: bool,
@@ -381,6 +383,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         supports_stop_task: false,
         supports_usage: false,
         supports_effort: false,
+        tells_model_switch: false,
         supports_permission_modes: true,
         supports_images: true,
         sessions_change_account: false,
@@ -429,6 +432,7 @@ impl HarnessInfo {
                 supports_stop_task: true,
                 supports_usage: true,
                 supports_effort: true,
+                tells_model_switch: true,
                 auto_mode_per_model: true,
                 sessions_change_account: true,
                 versions_bring_models: true,
@@ -503,6 +507,7 @@ impl HarnessInfo {
                 supports_fork_at_turn: true,
                 supports_rewind: true,
                 rewinds_since: 14,
+                tells_model_switch: true,
                 compaction: Compaction {
                     auto_window_max: Some(784_800),
                     ..Compaction::of("/compact", Some(30), Some(30), false, true)

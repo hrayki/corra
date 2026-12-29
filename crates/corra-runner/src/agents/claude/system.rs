@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::turns::{background, finish_open_turn, mode_told};
 use super::{AgentMeta, BackgroundTask, Compacting, State, UNENDED_TURN};
 use crate::agents::SessionCtx;
+use crate::agents::session::{Lasts, ModelSwitch};
 
 pub(super) fn effort_name(id: &str) -> String {
     if id == "xhigh" {
@@ -56,6 +57,7 @@ pub(super) fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         "init" => on_init(ctx, st, msg),
         "status" => on_status(ctx, st, msg),
         "compact_boundary" => on_compact_boundary(ctx, st, msg),
+        "model_refusal_fallback" => on_model_fallback(ctx, st, msg),
         "api_retry" => on_api_retry(ctx, msg),
         "task_started" => on_task_started(ctx, st, msg),
         "background_tasks_changed" => on_tasks_changed(ctx, st, msg),
@@ -85,7 +87,7 @@ fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             })
             .unwrap_or_default()
     };
-    ctx.out.event(Event::Session {
+    let session = Event::Session {
         session_id: st.session_id.clone(),
         model: msg["model"].as_str().map(String::from),
         cwd: msg["cwd"].as_str().unwrap_or_default().to_string(),
@@ -102,7 +104,77 @@ fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         modes: vec![],
         harness: Some(Box::new(HarnessInfo::of(AgentKind::Claude))),
         version: None,
+    };
+    st.session = Some(session.clone());
+    ctx.out.event(session);
+}
+
+fn on_model_fallback(ctx: &SessionCtx, st: &mut State, msg: &Value) {
+    let (Some(from), Some(to)) = (
+        msg["original_model"].as_str(),
+        msg["fallback_model"].as_str(),
+    ) else {
+        return;
+    };
+    let one_reply = msg["scope"] == "local";
+    let category = msg["api_refusal_category"].as_str();
+    let category = category.map(|c| format!(" ({c})")).unwrap_or_default();
+    ctx.out.model_switched(&ModelSwitch {
+        agent: AgentKind::Claude,
+        from: &model_name(from),
+        to: &model_name(to),
+        why: &format!("after a safety filter stopped a reply{category}"),
+        told: msg["api_refusal_explanation"].as_str().unwrap_or_default(),
+        lasts: if one_reply {
+            Lasts::OneReply
+        } else {
+            Lasts::ThisThread
+        },
     });
+    if one_reply {
+        return;
+    }
+    let runs = |c: &&Choice| c.id == to || c.resolved_model.as_deref() == Some(to);
+    let listed = st.models.iter().filter(|c| c.id != "default").find(runs);
+    let id = match listed {
+        Some(c) => c.id.clone(),
+        None => {
+            let before = corra_proto::settings::model_of(Some(from), &st.models);
+            let choice = Choice {
+                id: to.to_string(),
+                name: model_name(to),
+                hint: None,
+                resolved_model: Some(to.to_string()),
+                ..before.cloned().unwrap_or_default()
+            };
+            st.models.push(choice);
+            to.to_string()
+        }
+    };
+    if let Some(Event::Session { model, models, .. }) = &mut st.session {
+        *model = Some(to.to_string());
+        models.clone_from(&st.models);
+    }
+    if let Some(session) = st.session.clone() {
+        ctx.out.event(session);
+    }
+    let settings = AgentSettings {
+        model: Some(id),
+        ..Default::default()
+    };
+    st.settings.merge(&settings);
+    ctx.out.event(Event::SettingsChanged { settings });
+}
+
+fn model_name(id: &str) -> String {
+    let id = id.split('[').next().unwrap_or(id);
+    let Some(rest) = id.strip_prefix("claude-") else {
+        return id.to_string();
+    };
+    let mut parts = rest.split('-');
+    let family = effort_name(parts.next().unwrap_or_default());
+    let version: Vec<&str> = parts.take_while(|p| p.len() < 8).collect();
+    format!("{family} {}", version.join(".")).trim().to_string()
 }
 
 fn on_status(ctx: &SessionCtx, st: &mut State, msg: &Value) {

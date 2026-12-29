@@ -69,6 +69,12 @@ OpenCode fork their whole session, so they fork from the last turn only, when th
 Subagents, background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools
 are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
+Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
+shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety
+filter stops a reply, so the thread's model becomes the new one. Codex switches one request at a time. When it lists
+the new model, the thread moves to it as well; otherwise the next turn asks for the thread's own model again. A
+subagent's switch shows as a notice only.
+
 ## Permission modes
 
 Each permission mode has an access level: what it lets the agent do without asking. From least to most:

@@ -301,6 +301,11 @@ for line in sys.stdin:
             if p["collaborationMode"]["mode"] == "plan":
                 item("thread-1",turn,"completed",{"type":"plan","id":"plan-%d" % state["n"],"text":"1. Test it"})
             ended("thread-1",turn)
+        elif scenario == "reroute":
+            began("thread-1","turn-1")
+            to = "gpt-test" if p.get("model") == "gpt-first" else "gpt-hidden"
+            notif("model/rerouted",{"threadId":"thread-1","turnId":"turn-1","fromModel":p.get("model"),"toModel":to,"reason":"highRiskCyberActivity"})
+            ended("thread-1","turn-1")
         elif scenario == "limited":
             limited()
         elif scenario == "reconnecting":

@@ -771,6 +771,50 @@ async fn the_thread_shows_the_mode_claude_code_is_really_in() {
 }
 
 #[tokio::test]
+async fn a_model_claude_code_falls_back_to_becomes_the_threads_own() {
+    for (scope, now) in [("session", Some("claude-opus-4-8")), ("local", None)] {
+        let (mut ctx, mut out, cmds) = claude_session("go");
+        ctx.spec.settings.model = Some("fable".into());
+        let mut claude = run(ctx);
+        written(&mut claude.reads, "user").await;
+        let fell = json!({ "type": "system", "subtype": "model_refusal_fallback", "scope": scope,
+            "original_model": "claude-fable-5-2", "fallback_model": "claude-opus-4-8", "api_refusal_category": "cyber" });
+        let line = format!("{fell}\n");
+        claude.writes.write_all(line.as_bytes()).await.unwrap();
+        loop {
+            if let AgentOut::Event(Event::Notice { .. }) = out.recv().await.unwrap() {
+                break;
+            }
+        }
+        cmds.send(SessionCmd::Settings(AgentSettings {
+            model: Some("claude-opus-4-8".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        cmds.send(SessionCmd::Settings(AgentSettings {
+            model: Some("fable".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let shown = loop {
+            if let AgentOut::Event(Event::SettingsChanged { settings }) = out.recv().await.unwrap()
+            {
+                break settings.model;
+            }
+        };
+        assert_eq!(shown.as_deref(), Some("claude-opus-4-8"));
+        let asked = written(&mut claude.reads, "control_request").await;
+        let first = if now.is_some() {
+            "fable"
+        } else {
+            "claude-opus-4-8"
+        };
+        assert_eq!(asked["request"]["model"], first, "{scope}");
+        claude.session.abort();
+    }
+}
+
+#[tokio::test]
 async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     let out = replay("background_agent").await;
     let turns = turns(&out);

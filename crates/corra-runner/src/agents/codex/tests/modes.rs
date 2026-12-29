@@ -140,13 +140,22 @@ async fn an_effort_the_model_lacks_becomes_the_nearest_lower_one() {
 }
 
 fn asked_plan(events: &[AgentOut]) -> Option<(String, String)> {
-    events.iter().find_map(|o| match o {
-        AgentOut::Event(Event::Request {
-            id,
-            request: corra_proto::AgentRequest::PlanApproval { plan },
-            ..
-        }) => Some((id.clone(), plan.clone())),
-        _ => None,
+    events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::Request { id, request, .. }) = o
+            && let corra_proto::AgentRequest::PlanApproval { plan } = request
+        {
+            return Some((id.clone(), plan.clone()));
+        }
+        None
+    })
+}
+
+fn changed(events: &[AgentOut]) -> Option<&AgentSettings> {
+    events.iter().find_map(|o| {
+        if let AgentOut::Event(Event::SettingsChanged { settings }) = o {
+            return Some(settings);
+        }
+        None
     })
 }
 
@@ -187,12 +196,7 @@ async fn a_plan_waits_for_a_yes_and_only_then_may_codex_write() {
         let (events, log, _) = rig.finish().await;
         let sent: Vec<_> = [planned.clone()].into_iter().chain(then.clone()).collect();
         assert_eq!(modes_sent(&log), sent);
-        let shown = events.iter().find_map(|o| match o {
-            AgentOut::Event(Event::SettingsChanged { settings }) => {
-                settings.permission_mode.clone()
-            }
-            _ => None,
-        });
+        let shown = changed(&events).and_then(|s| s.permission_mode.clone());
         assert_eq!(shown.is_some(), then.is_some());
         assert_eq!(failures(&events), 0);
     }
@@ -239,5 +243,25 @@ async fn a_rewound_thread_drops_every_codex_turn_after_the_one_it_goes_back_to()
         let reverts = logged(&log, "thread/revert");
         let from = reverts.first().map(|r| r["params"]["beforeTurnId"].clone());
         assert_eq!(from, dropped.map(Value::from));
+    }
+}
+
+#[tokio::test]
+async fn a_rerouted_model_shows_and_stays_only_when_codex_offers_it() {
+    for (asked, now) in [("gpt-first", Some("gpt-test")), ("gpt-test", None)] {
+        let mut rig = start(
+            "reroute",
+            key(),
+            |s| s.settings.model = Some(asked.into()),
+            say("go"),
+        );
+        rig.until(|e| ended(e) == 1).await;
+        let (events, _, _) = rig.finish().await;
+        let told = events
+            .iter()
+            .filter(|o| matches!(o, AgentOut::Event(Event::Notice { .. })));
+        assert_eq!(told.count(), 1, "{events:?}");
+        let shown = changed(&events).and_then(|s| s.model.as_deref());
+        assert_eq!(shown, now);
     }
 }

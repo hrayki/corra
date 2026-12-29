@@ -5,6 +5,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::child::{EndedTurn, stopped, with_output};
+use super::super::session::{Lasts, ModelSwitch};
 use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
@@ -506,6 +507,7 @@ async fn prompt(
     let model = st.settings.model.clone().or_else(|| st.model.clone());
     if let Some(m) = &model {
         params["model"] = json!(m);
+        st.model = Some(m.clone());
     }
     let mut effort = None;
     if let Some(e) = &st.settings.effort {
@@ -1349,6 +1351,10 @@ async fn on_notification(
         count_tokens(ctx, st, driver, params);
         return Ok(());
     }
+    if method == "model/rerouted" {
+        on_reroute(ctx, st, driver, params);
+        return Ok(());
+    }
     if let Some(child) = driver.child_of(params) {
         let child = child.to_string();
         if let Next::Interrupt(turn) = driver
@@ -1437,6 +1443,50 @@ async fn on_notification(
         _ => {}
     }
     Ok(())
+}
+
+fn on_reroute(ctx: &SessionCtx, st: &mut State, driver: &Driver, params: &Value) {
+    let (Some(from), Some(to)) = (params["fromModel"].as_str(), params["toModel"].as_str()) else {
+        return;
+    };
+    let child = driver.child_of(params).is_some();
+    let listed = st.models.iter().any(|c| c.id == to);
+    let name = |id: &str| {
+        let known = st.models.iter().find(|c| c.id == id);
+        known.map_or_else(|| id.to_string(), |c| c.name.clone())
+    };
+    let why = match params["reason"].as_str() {
+        Some("highRiskCyberActivity") => {
+            "because OpenAI flagged the request as possible high-risk cyber activity".into()
+        }
+        other => other.map_or_else(String::new, |r| format!("(reason: {r})")),
+    };
+    ctx.out.model_switched(&ModelSwitch {
+        agent: AgentKind::Codex,
+        from: &name(from),
+        to: &name(to),
+        why: &why,
+        told: "",
+        lasts: match (child, listed) {
+            (true, _) => Lasts::OneReply,
+            (false, true) => Lasts::ThisThread,
+            (false, false) => Lasts::ThisTurn,
+        },
+    });
+    if child {
+        return;
+    }
+    st.model = Some(to.to_string());
+    if !listed {
+        return;
+    }
+    let settings = AgentSettings {
+        model: Some(to.to_string()),
+        ..Default::default()
+    };
+    st.settings.merge(&settings);
+    ctx.out.event(Event::SettingsChanged { settings });
+    announce(ctx, st, driver);
 }
 
 fn on_item_started(ctx: &SessionCtx, st: &mut State, item: &Value) {

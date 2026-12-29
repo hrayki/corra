@@ -33,7 +33,54 @@ pub struct ToolResult {
     pub images: Vec<InputPart>,
 }
 
+pub enum Lasts {
+    ThisThread,
+    ThisTurn,
+    OneReply,
+}
+
+pub struct ModelSwitch<'a> {
+    pub agent: AgentKind,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub why: &'a str,
+    pub told: &'a str,
+    pub lasts: Lasts,
+}
+
+impl ModelSwitch<'_> {
+    fn text(&self) -> String {
+        let agent = self.agent.harness().name;
+        let (from, to) = (self.from, self.to);
+        let (did, next) = match self.lasts {
+            Lasts::ThisThread => (
+                format!("switched this thread from {from} to {to}"),
+                format!("It stays on {to} until you pick another model."),
+            ),
+            Lasts::ThisTurn => (
+                format!("ran this turn on {to} instead of {from}"),
+                format!("The next turn asks for {from} again."),
+            ),
+            Lasts::OneReply => (
+                format!("used {to} instead of {from} for a subagent's reply"),
+                String::new(),
+            ),
+        };
+        let first = [agent.as_str(), &did, self.why].join(" ");
+        let told = self.told.trim();
+        [&format!("{}.", first.trim_end()), told, &next]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 impl Out {
+    pub fn model_switched(&self, switch: &ModelSwitch) {
+        self.notice(NoticeLevel::Warning, switch.text());
+    }
+
     pub fn new(tx: mpsc::UnboundedSender<AgentOut>) -> Out {
         Out::holding(tx, ImageLimits::default(), HeldImages::default())
     }
