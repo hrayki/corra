@@ -654,9 +654,7 @@ dependencies = [
  "libc",
  "rustls",
  "rusty-s3",
- "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "ureq",
 ]

@@ -44,7 +44,7 @@ fn answer(conn: UnixStream, tx: Sender<Event>) {
             if tx.send(Event::Ask(ask, rtx)).is_err() {
                 return;
             }
-            rrx.recv_timeout(Duration::from_secs(900))
+            rrx.recv()
                 .unwrap_or_else(|_| Answer::refused("the launcher didn't answer"))
         }
     };
