@@ -32,7 +32,15 @@ export function TerminalPanel(props: { thread: string }) {
     setStatus('starting')
     setError('')
     ready ??= init()
-    await ready
+    try {
+      await ready
+    } catch (e) {
+      ready = undefined
+      if (stale()) return
+      setStatus('error')
+      setError(errorText(e))
+      return
+    }
     if (stale()) return
     term?.dispose()
     host.replaceChildren()

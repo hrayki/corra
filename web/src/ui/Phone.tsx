@@ -109,7 +109,15 @@ export function PhonePanel() {
     watching = true
     void call({ op: 'phone_open' })
       .then((s) => setPhone(s))
-      .catch((e) => setError(errorText(e)))
+      .catch((e) => {
+        watching = false
+        setError(errorText(e))
+      })
+  }
+
+  const retry = () => {
+    setError('')
+    watch()
   }
 
   const unwatch = () => {
@@ -445,6 +453,13 @@ export function PhonePanel() {
               })
             }
           >
+            Try again
+          </Btn>
+        </Notice>
+      </Match>
+      <Match when={!phone() && error()}>
+        <Notice title="Couldn't open the phone" text={error()}>
+          <Btn kind="primary" onClick={retry}>
             Try again
           </Btn>
         </Notice>
