@@ -4,6 +4,7 @@ use rusqlite::{Connection, params};
 use crate::hub::HubRef;
 use crate::machine_usage::spans;
 use crate::pricing;
+use crate::providers::Provider;
 
 const HOUR_MS: i64 = 3600 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -73,25 +74,30 @@ fn keep(c: &Connection, provider: &str, hours: &[(i64, f64)]) -> rusqlite::Resul
     Ok(())
 }
 
-pub async fn read_new(hub: &HubRef, now: i64) -> Result<()> {
+pub async fn read_new(hub: &HubRef, now: i64) {
     for provider in hub.providers().that_tell_their_bill() {
-        let name = provider.name();
-        let mut after = hub
-            .db()
-            .read(move |c| {
-                billed_until(c, name)
-                    .map(|read| read.map_or(i64::MIN, |to| to - MAY_STILL_CHANGE_MS))
-            })
-            .await?;
-        while let Some((from, until)) = hub
-            .db()
-            .read(move |c| next_window(c, name, after, now))
-            .await?
-        {
-            let hours = provider.bill(hub, from / 1000, until / 1000).await?;
-            hub.db().write(move |c| keep(c, name, &hours)).await?;
-            after = until;
+        if let Err(e) = read_one(hub, provider.as_ref(), now).await {
+            tracing::info!("couldn't read what {} billed: {e:#}", provider.name());
         }
+    }
+}
+
+async fn read_one(hub: &HubRef, provider: &dyn Provider, now: i64) -> Result<()> {
+    let name = provider.name();
+    let mut after = hub
+        .db()
+        .read(move |c| {
+            billed_until(c, name).map(|read| read.map_or(i64::MIN, |to| to - MAY_STILL_CHANGE_MS))
+        })
+        .await?;
+    while let Some((from, until)) = hub
+        .db()
+        .read(move |c| next_window(c, name, after, now))
+        .await?
+    {
+        let hours = provider.bill(hub, from / 1000, until / 1000).await?;
+        hub.db().write(move |c| keep(c, name, &hours)).await?;
+        after = until;
     }
     Ok(())
 }
@@ -163,9 +169,16 @@ fn billed_hours(c: &Connection, provider: &str, from: i64, to: i64) -> rusqlite:
         let from = hours.partition_point(|h| h.at + HOUR_MS <= s.start_at);
         for hour in hours[from..].iter_mut().take_while(|h| h.at < s.end_at) {
             let ms = s.end_at.min(hour.at + HOUR_MS) - s.start_at.max(hour.at);
-            hour.most +=
-                pricing::machine_cost(provider, s.kind.as_deref(), &size, s.disk_gb, false, ms)
-                    .unwrap_or(0.0);
+            hour.most += pricing::machine_cost(
+                provider,
+                s.kind.as_deref(),
+                &size,
+                s.disk_gb,
+                pricing::stored_gb(s.info.as_ref()),
+                false,
+                ms,
+            )
+            .unwrap_or(0.0);
         }
     }
     Ok(hours)

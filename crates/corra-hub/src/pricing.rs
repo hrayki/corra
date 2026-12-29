@@ -21,7 +21,7 @@ pub struct Factor {
 
 const MODAL_PRICE: Source = Source {
     url: "https://modal.com/pricing",
-    date: "2026-12-18",
+    date: "2026-12-29",
 };
 pub const MODAL_CPU: Rate = Rate {
     usd: 0.00003942,
@@ -36,7 +36,7 @@ pub const MODAL_MEMORY: Rate = Rate {
 
 const SPRITES_PRICE: Source = Source {
     url: "https://fly.io/pricing/",
-    date: "2026-12-18",
+    date: "2026-12-29",
 };
 pub const SPRITES_CPU: Rate = Rate {
     usd: 0.0385,
@@ -62,7 +62,7 @@ pub const SPRITES_DISK_GB: f64 = 100.0;
 
 const DAYTONA_PRICE: Source = Source {
     url: "https://www.daytona.com/pricing",
-    date: "2026-12-21",
+    date: "2026-12-29",
 };
 pub const DAYTONA_CPU: Rate = Rate {
     usd: 0.0706,
@@ -75,9 +75,15 @@ pub const DAYTONA_MEMORY: Rate = Rate {
     source: DAYTONA_PRICE,
 };
 
+pub const DAYTONA_STORAGE: Rate = Rate {
+    usd: 0.000108,
+    unit: "gib-hour",
+    source: DAYTONA_PRICE,
+};
+
 const E2B_PRICE: Source = Source {
     url: "https://e2b.dev/pricing",
-    date: "2026-12-18",
+    date: "2026-12-29",
 };
 pub const E2B_CPU: Rate = Rate {
     usd: 0.000014,
@@ -92,7 +98,7 @@ pub const E2B_MEMORY: Rate = Rate {
 
 const AGENT37_PRICE: Source = Source {
     url: "https://www.agent37.com/pricing",
-    date: "2026-12-18",
+    date: "2026-12-29",
 };
 pub const AGENT37_CPU: Rate = Rate {
     usd: 0.80,
@@ -121,7 +127,7 @@ pub const AGENT37_MINUTES_PER_MONTH: f64 = 730.0 * 60.0;
 
 const SAIL_PRICE: Source = Source {
     url: "https://docs.sailresearch.com/sailboxes-pricing",
-    date: "2026-12-23",
+    date: "2026-12-29",
 };
 pub const SAIL_CPU: Rate = Rate {
     usd: 0.015,
@@ -185,6 +191,15 @@ pub fn bills_use(provider: &str) -> bool {
     matches!(provider, "modal" | "sprites" | "daytona" | "sail")
 }
 
+pub fn bills_stored(provider: &str) -> bool {
+    matches!(provider, "sprites" | "daytona")
+}
+
+pub fn stored_gb(info: Option<&MachineInfo>) -> Option<f64> {
+    let used = info?.disk_used_mb;
+    (used > 0).then(|| used as f64 / 1024.0)
+}
+
 pub fn daytona_cores(cpu: f64) -> f64 {
     (cpu.max(1.0) / 2.0).max(0.5)
 }
@@ -235,6 +250,7 @@ pub fn machine_cost(
     kind: Option<&str>,
     size: &str,
     disk_gb: Option<u32>,
+    stored_gb: Option<f64>,
     asleep: bool,
     duration_ms: i64,
 ) -> Option<f64> {
@@ -245,20 +261,20 @@ pub fn machine_cost(
         } else {
             seconds(duration_ms) * (cpu * MODAL_CPU.usd + memory * MODAL_MEMORY.usd)
         }),
-        "sprites" => Some(if asleep {
-            hours(duration_ms) * SPRITES_DISK_GB * SPRITES_COLD_STORAGE.usd
-        } else {
-            hours(duration_ms)
-                * (cpu * SPRITES_CPU.usd
-                    + memory * SPRITES_MEMORY.usd
-                    + SPRITES_DISK_GB * SPRITES_HOT_STORAGE.usd)
-        }),
-        "daytona" => Some(if asleep {
-            0.0
-        } else {
-            hours(duration_ms)
-                * (daytona_cores(cpu) * DAYTONA_CPU.usd + memory * DAYTONA_MEMORY.usd)
-        }),
+        "sprites" => {
+            let stored = stored_gb.unwrap_or(SPRITES_DISK_GB);
+            let awake = cpu * SPRITES_CPU.usd
+                + memory * SPRITES_MEMORY.usd
+                + stored * SPRITES_HOT_STORAGE.usd;
+            let compute = if asleep { 0.0 } else { awake };
+            Some(hours(duration_ms) * (compute + stored * SPRITES_COLD_STORAGE.usd))
+        }
+        "daytona" => {
+            let stored = stored_gb.unwrap_or(0.0);
+            let awake = daytona_cores(cpu) * DAYTONA_CPU.usd + memory * DAYTONA_MEMORY.usd;
+            let compute = if asleep { 0.0 } else { awake };
+            Some(hours(duration_ms) * (compute + stored * DAYTONA_STORAGE.usd))
+        }
         "e2b" => Some(if asleep {
             0.0
         } else {

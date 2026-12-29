@@ -103,9 +103,7 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     every(&hub, soon, Duration::from_secs(3600), |hub| async move {
-        if let Err(e) = crate::bills::read_new(&hub, now_ms()).await {
-            tracing::info!("couldn't read what the machines were billed: {e:#}");
-        }
+        crate::bills::read_new(&hub, now_ms()).await;
     });
     every(&hub, soon, Duration::from_secs(600), |hub| async move {
         orphans(&hub).await;

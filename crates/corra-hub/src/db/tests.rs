@@ -399,7 +399,7 @@ async fn exa_and_machine_spend_group_and_clip_to_the_range() {
     assert_eq!(machines[0].awake_ms, (hour + clipped + 30 * 60_000) as u64);
     assert_eq!(machines[0].asleep_ms, hour as u64);
     let awake_usd = |ms: i64| {
-        crate::pricing::machine_cost("modal", Some("vm"), "4x8", None, false, ms).unwrap()
+        crate::pricing::machine_cost("modal", Some("vm"), "4x8", None, None, false, ms).unwrap()
     };
     let expected = awake_usd(hour) + awake_usd(clipped) + awake_usd(30 * 60_000);
     assert!(

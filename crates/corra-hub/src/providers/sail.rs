@@ -15,6 +15,7 @@ use super::{
     Provider, ProviderStatus, hub_tag, tell_stage,
 };
 use crate::hub::Hub;
+use crate::timestamps::{parse_rfc3339_ms, rfc3339};
 
 const API: &str = "https://sailbox-api.sailresearch.com/v1";
 const APPS: &str = "https://api.sailresearch.com/v1";
@@ -512,6 +513,35 @@ impl Provider for Sail {
             crate::pricing::SAIL_MEMORY.usd,
             crate::pricing::SAIL_DISK.usd
         )
+    }
+
+    fn tells_its_bill(&self) -> bool {
+        true
+    }
+
+    async fn bill(&self, hub: &Hub, from: i64, to: i64) -> Result<Vec<(i64, f64)>> {
+        let Some(app) = self.app(hub, false).await? else {
+            return Ok(vec![]);
+        };
+        let (from, to) = (rfc3339(from)?, rfc3339(to)?);
+        let path =
+            format!("/sailboxes/spend?app_id={app}&from={from}&to={to}&group_by=hour&limit=1000");
+        let spent = self.call(hub, Method::GET, &path, None).await?;
+        if spent["pricing_configured"] != true || spent["has_more"] == true {
+            bail!("Sail sent an incomplete bill");
+        }
+        spent["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|hour| {
+                let at = text(hour, "start_at").and_then(parse_rfc3339_ms);
+                let nanos = hour["cost_usd_nanos"].as_f64();
+                at.zip(nanos)
+                    .map(|(at, nanos)| (at / 1000, nanos / 1e9))
+                    .ok_or_else(|| anyhow!("Sail sent an hour Corra can't read: {hour}"))
+            })
+            .collect()
     }
 
     async fn verify(&self, hub: &Hub, name: &str, value: &str) -> Result<()> {

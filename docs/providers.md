@@ -134,7 +134,8 @@ A project's page picks its provider and size, and can change them later. The res
   machines in a Sail app of its own, `corra-<hub>`. The machine's token goes in through a command's environment, not the
   machine's, which anyone in the Sail account can read. Asleep, a machine is paused with its memory and costs nothing;
   Sail's own automatic sleep is off, and `pause` is used because a machine put to `sleep` could wake on its own. A new
-  size applies at the next wake without restarting programs, and a disk only grows. When the account runs out of credit
+  size applies at the next wake without restarting programs, and a disk only grows. Usage shows what Sail's spend API says
+  the hub's machines cost. When the account runs out of credit
   Sail pauses every machine, and Corra keeps them asleep until there is some.
 - **Your servers**: supported. Corra splits a Linux server into a machine for each project with the LXC that the
   server's own package manager installs. All of them share its CPU, memory and disk, so one that works alone gets

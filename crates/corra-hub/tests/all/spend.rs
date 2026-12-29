@@ -72,8 +72,10 @@ async fn a_machine_awake_across_a_size_change_prices_each_size_for_its_share() {
     assert_eq!((large.awake_ms, large.asleep_ms), (HOUR as u64, 0));
     assert_eq!(small.name, "resized");
     assert_eq!(small.project, None);
-    let small_cost = pricing::machine_cost("modal", Some("vm"), "2x4", None, false, HOUR).unwrap();
-    let large_cost = pricing::machine_cost("modal", Some("vm"), "4x8", None, false, HOUR).unwrap();
+    let small_cost =
+        pricing::machine_cost("modal", Some("vm"), "2x4", None, None, false, HOUR).unwrap();
+    let large_cost =
+        pricing::machine_cost("modal", Some("vm"), "4x8", None, None, false, HOUR).unwrap();
     assert!((small.usd - small_cost).abs() < 1e-12, "{}", small.usd);
     assert!((large.usd - large_cost).abs() < 1e-12, "{}", large.usd);
     assert!(large_cost > small_cost);
@@ -103,8 +105,10 @@ async fn a_machine_asleep_pays_only_its_disk_where_the_provider_bills_it() {
     assert_eq!(got.machines.len(), 1, "{:?}", got.machines);
     let row = &got.machines[0];
     assert_eq!((row.awake_ms, row.asleep_ms), (0, HOUR as u64));
-    let disk_only = pricing::machine_cost("agent37", Some("vm"), "2x4", None, true, HOUR).unwrap();
-    let awake = pricing::machine_cost("agent37", Some("vm"), "2x4", None, false, HOUR).unwrap();
+    let disk_only =
+        pricing::machine_cost("agent37", Some("vm"), "2x4", None, None, true, HOUR).unwrap();
+    let awake =
+        pricing::machine_cost("agent37", Some("vm"), "2x4", None, None, false, HOUR).unwrap();
     assert!(disk_only > 0.0);
     assert!(awake > disk_only);
     assert!((row.usd - disk_only).abs() < 1e-12, "{}", row.usd);
@@ -143,7 +147,8 @@ async fn an_awake_machine_survives_a_hub_restart_without_losing_or_doubling_its_
         (got.machines[0].awake_ms, got.machines[0].asleep_ms),
         (HOUR as u64, 0)
     );
-    let expected = pricing::machine_cost("modal", Some("vm"), "4x8", None, false, HOUR).unwrap();
+    let expected =
+        pricing::machine_cost("modal", Some("vm"), "4x8", None, None, false, HOUR).unwrap();
     assert!((got.machines[0].usd - expected).abs() < 1e-12);
     let c = rusqlite::Connection::open(&path).unwrap();
     let rows: i64 = c
@@ -189,7 +194,8 @@ async fn sprites_and_e2b_are_priced_at_the_machine_they_made_not_the_projects_si
         db.set_machine_info(id, &info).await.unwrap();
         let after = row(report(&db, T0 + HOUR).await);
         assert_eq!(after.size, real);
-        let want = pricing::machine_cost(provider, Some(kind), real, None, false, HOUR).unwrap();
+        let want =
+            pricing::machine_cost(provider, Some(kind), real, None, None, false, HOUR).unwrap();
         assert!((after.usd - want).abs() < 1e-12, "{} vs {want}", after.usd);
         assert!(after.usd > before.usd, "{after:?} vs {before:?}");
     }
@@ -205,7 +211,7 @@ async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_u
         db.set_machine_awake(id, Some(from)).await.unwrap();
     }
     let most = |size, hours| {
-        pricing::machine_cost("modal", Some("vm"), size, None, false, hours * HOUR).unwrap()
+        pricing::machine_cost("modal", Some("vm"), size, None, None, false, hours * HOUR).unwrap()
     };
     let before = report(&db, T0 + 2 * HOUR).await;
     assert!(before.machines.iter().all(|m| m.at_most && !m.billed));
@@ -364,9 +370,7 @@ async fn reading_bills_skips_long_idle_gaps_and_unchanged_bills_keep_usage_cache
         )
         .unwrap();
 
-    corra_hub::bills::read_new(&hub, second + 2 * HOUR)
-        .await
-        .unwrap();
+    corra_hub::bills::read_new(&hub, second + 2 * HOUR).await;
     assert_eq!(
         *biller.asked.lock().unwrap(),
         [
@@ -383,9 +387,7 @@ async fn reading_bills_skips_long_idle_gaps_and_unchanged_bills_keep_usage_cache
             .unwrap()
     };
     let before = rev();
-    corra_hub::bills::read_new(&hub, second + 60 * day)
-        .await
-        .unwrap();
+    corra_hub::bills::read_new(&hub, second + 60 * day).await;
     assert_eq!(
         *biller.asked.lock().unwrap(),
         [(second / 1000, (second + HOUR) / 1000)]

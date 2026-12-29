@@ -1182,12 +1182,14 @@ The Usage page also shows what Corra spends beside the agents, as estimates from
 makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size, disk and project; a
 change of size, kind or disk starts a new span, and spans survive a hub restart. A span is priced from the provider's
 list prices in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider
-bills it and the hub knows its disk. A provider that bills use rather than size (Modal, Sprites, Daytona, Sail) is
-priced at the machine's full size and shown as "up to", unless it tells what it billed (`Provider::tells_its_bill`,
-Modal so far). Then `bills.rs` reads the bill by the hour into `machine_bills`, once an hour, with the last two days
+bills it and the hub knows its disk. Daytona and Sprites bill the files a machine keeps, awake or asleep, so those are
+priced from the disk it had in use when it last connected, as "up to". A provider that bills use rather than size (Modal,
+Sprites, Daytona, Sail) is priced at the machine's full size and shown as "up to", unless it tells what it billed
+(`Provider::tells_its_bill`, Modal and Sail; Sail's is its own estimate at its list prices). Then `bills.rs` reads the
+bill by the hour into `machine_bills`, once an hour, with the last two days
 again since they can still change. The bill is for all of Corra's machines there together, so each billed hour
 (including $0 hours) is shared among the machines awake in that hour by their full price; hours it hasn't billed
-yet are priced at the share of the last billed week. Paired computers cost nothing and don't show, and
+yet are priced at the share of the last billed week. Paired computers cost nothing and don't show, rented servers aren't counted, and
 a machine with no project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in
 `exa_calls` with its thread, project and list price. A report always lists the machines and searches of every project;
 the app narrows them to the project it filters by, and adds them to each project's row.

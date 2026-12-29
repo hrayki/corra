@@ -236,7 +236,7 @@ function listOf(view: ViewName, r: UsageReport): List {
             rows.reduce((n, x) => n + x.size, 0),
             rows.some((x) => loose.has(x.key)),
           ),
-        note: `${machines.some((m) => m.billed) ? 'A bill comes for all machines together, so each one’s share is worked out from its size and time awake. ' : ''}${atMost ? '“Up to” means the provider bills only what a machine uses, so the bill is lower. ' : ''}Paired computers cost nothing and aren’t listed.`,
+        note: `${machines.some((m) => m.billed) ? 'A bill comes for all machines together, so each one’s share is worked out from its size and time awake. ' : ''}${atMost ? '“Up to” means the provider bills only what a machine uses, so the bill is lower. ' : ''}Paired computers cost nothing and aren’t listed.${state.servers.some((s) => s.rented) ? ' Servers you rent aren’t counted here; their prices are under Settings › Machines.' : ''}`,
       }
     }
   }

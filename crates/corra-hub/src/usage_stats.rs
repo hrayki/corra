@@ -511,6 +511,7 @@ fn machine_spend(
             row.kind.as_deref(),
             &size,
             row.disk_gb,
+            pricing::stored_gb(row.info.as_ref()),
             asleep,
             ms,
         ) else {
@@ -521,7 +522,7 @@ fn machine_spend(
             bills.insert(row.provider.clone(), loaded);
         }
         let (usd, billed, at_most) = if asleep {
-            (cost, false, false)
+            (cost, false, pricing::bills_stored(&row.provider))
         } else if let Some(b) = bills.get(&row.provider).and_then(Option::as_ref) {
             let priced = b.price(row.start_at, row.end_at, cost);
             let at_most = priced.at_most && pricing::bills_use(&row.provider);
