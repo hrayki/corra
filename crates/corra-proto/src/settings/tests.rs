@@ -44,6 +44,7 @@ fn fitted(
         Models {
             current: list.first().map(|m| m.id.as_str()),
             list,
+            modes: &[],
         },
     )
 }
@@ -87,6 +88,7 @@ fn a_fitted_mode_never_allows_more_than_the_mode_it_came_from() {
                                 assert!(
                                     t.modes.iter().all(|m| m.access.unwrap() > level
                                         || access(&t, &got) >= m.access.unwrap()
+                                        || m.if_offered == Some(true)
                                         || (m.auto_mode == Some(true) && list == &plain[..])),
                                     "{case}: {got} isn't the closest"
                                 );
@@ -135,6 +137,33 @@ fn auto_falls_back_to_accept_edits_on_a_model_without_auto_mode() {
     .unwrap();
     assert_eq!(kept.settings.permission_mode.as_deref(), Some("auto"));
     assert!(kept.changes.is_empty());
+}
+
+#[test]
+fn a_mode_only_some_accounts_get_is_used_only_where_the_agent_offers_it() {
+    let agy = HarnessInfo::of(AgentKind::Antigravity);
+    let offered = [Choice {
+        id: "auto".into(),
+        ..Default::default()
+    }];
+    for (from, wanted) in [
+        (AgentKind::Antigravity, "auto"),
+        (AgentKind::Claude, "auto"),
+        (AgentKind::Codex, "agent"),
+    ] {
+        for (modes, runs_in) in [(&[][..], "acceptEdits"), (&offered[..], "auto")] {
+            let models = Models {
+                modes,
+                ..Default::default()
+            };
+            let f = fit(&agy, &mode(wanted), &HarnessInfo::of(from), models).unwrap();
+            assert_eq!(
+                f.settings.permission_mode.as_deref(),
+                Some(runs_in),
+                "{from:?}"
+            );
+        }
+    }
 }
 
 #[test]

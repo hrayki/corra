@@ -550,28 +550,46 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
     assert_eq!(unread, shown);
 }
 
+async fn opened_in(mode: &str) -> (Agy, mpsc::UnboundedReceiver<AgentOut>) {
+    let (mut agy, rx, _cmd) = start(AgentSettings {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    });
+    sign_in(&mut agy).await;
+    let new = agy.expect("session/new").await;
+    agy.answer(&new, real_session()).await;
+    (agy, rx)
+}
+
 #[tokio::test]
-async fn a_mode_agy_doesnt_offer_fails_the_turn() {
-    for stored in ["auto", "workspace-write"] {
-        let (mut agy, mut rx, _cmd) = start(AgentSettings {
-            permission_mode: Some(stored.into()),
-            ..Default::default()
-        });
-        sign_in(&mut agy).await;
-        let new = agy.expect("session/new").await;
-        agy.answer(&new, real_session()).await;
-        let out = drain(&mut rx, ended).await;
-        assert!(
-            matches!(
-                out.last(),
-                Some(AgentOut::Event(Event::TurnCompleted {
-                    outcome: TurnOutcome::Failed,
-                    ..
-                }))
-            ),
-            "in {stored}: {out:?}"
-        );
-    }
+async fn a_mode_agy_doesnt_have_fails_the_turn() {
+    let (_agy, mut rx) = opened_in("workspace-write").await;
+    let out = drain(&mut rx, ended).await;
+    assert!(
+        matches!(
+            out.last(),
+            Some(AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Failed,
+                ..
+            }))
+        ),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_where_agy_doesnt_offer_it_runs_in_the_next_lower_mode_and_says_so() {
+    let (mut agy, mut rx) = opened_in("auto").await;
+    let set = agy.next().await;
+    assert_eq!(option_set(&set), ("mode", "accept-edits"));
+    agy.answer(&set, json!({})).await;
+    agy.expect("session/prompt").await;
+    let changed = |o: &AgentOut| matches!(o, AgentOut::Event(Event::SettingsChanged { settings }) if settings.permission_mode.as_deref() == Some("acceptEdits"));
+    let out = drain(&mut rx, changed).await;
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Notice { .. })))
+    );
 }
 
 #[tokio::test]

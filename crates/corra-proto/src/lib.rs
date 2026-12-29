@@ -470,6 +470,10 @@ impl HarnessInfo {
                     mode("default", "Default", Read),
                     mode("acceptEdits", "Accept edits", Edits),
                     mode("plan", "Plan", Read),
+                    Choice {
+                        if_offered: Some(true),
+                        ..mode("auto", "Auto", Reviewed)
+                    },
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
                 default_mode: "default".into(),
@@ -621,6 +625,9 @@ pub struct Choice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub auto_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub if_offered: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

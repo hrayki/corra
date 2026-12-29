@@ -31,6 +31,7 @@ const AGY: HarnessInfo = {
     { id: 'default', name: 'Default', access: 'read' },
     { id: 'acceptEdits', name: 'Accept edits', access: 'edits' },
     { id: 'plan', name: 'Plan', access: 'read' },
+    { id: 'auto', name: 'Auto', access: 'reviewed', if_offered: true },
     { id: 'bypassPermissions', name: 'Bypass Permissions', access: 'full' },
   ],
 }
@@ -120,4 +121,21 @@ test('a model from a newer agent is offered in every thread, except where the ag
   assert.deepEqual(offered(all, 'claude', theirs, old).models, old.models)
   assert.deepEqual(offered(all, 'claude', theirs).models, [opus('claude-opus-5-5')])
   assert.deepEqual(offered([], 'claude', on(), old).models, old.models)
+})
+
+test('a mode only some accounts get shows only when the agent lists it, and a thread set to it shows what it will run in', () => {
+  const plain = AGY.modes.filter((m) => m.id !== 'auto').map(({ id, name }) => ({ id, name }))
+  const settings = { permission_mode: 'auto' }
+  for (const [modes, shown, runs] of [
+    [undefined, false, 'acceptEdits'],
+    [plain, false, 'acceptEdits'],
+    [[...plain, { id: 'auto', name: 'Auto' }], true, 'auto'],
+  ] as const) {
+    const s = pickerState({ harness: AGY, settings, models: [], modes: modes && [...modes] })
+    assert.equal(
+      s.modes.some((m) => m.id === 'auto'),
+      shown,
+    )
+    assert.equal(s.mode.id, runs)
+  }
 })

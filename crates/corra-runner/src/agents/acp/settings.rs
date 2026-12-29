@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use corra_proto::settings::{Models, fit};
 use corra_proto::*;
 use serde_json::json;
 
@@ -68,6 +69,12 @@ struct How {
 pub(super) fn refused(st: &State, mode: Option<&str>) -> Option<String> {
     let mode = st.choices.to_corra(mode?);
     let harness = HarnessInfo::of(st.agent.kind());
+    if harness
+        .mode(&mode)
+        .is_some_and(|m| m.if_offered == Some(true))
+    {
+        return None;
+    }
     let mut offered: Vec<String> = st.choices.mode_list().into_iter().map(|c| c.id).collect();
     if st.choices.mode_ids().is_empty() {
         offered.push(harness.default_mode.clone());
@@ -75,13 +82,46 @@ pub(super) fn refused(st: &State, mode: Option<&str>) -> Option<String> {
     corra_proto::settings::refusal(&harness, &mode, &offered)
 }
 
+fn offered_or_lower(ctx: &SessionCtx, st: &State, mode: String) -> Result<String> {
+    let harness = HarnessInfo::of(st.agent.kind());
+    let id = st.choices.to_corra(&mode);
+    let maybe = harness
+        .mode(&id)
+        .is_some_and(|m| m.if_offered == Some(true));
+    if !maybe {
+        return Ok(mode);
+    }
+    let modes = st.choices.mode_list();
+    let wanted = AgentSettings {
+        permission_mode: Some(id),
+        ..Default::default()
+    };
+    let models = Models {
+        modes: &modes,
+        ..Default::default()
+    };
+    let fitted = fit(&harness, &wanted, &harness, models)?;
+    if !fitted.changes.is_empty() {
+        for text in fitted.notices() {
+            ctx.out.notice(NoticeLevel::Info, text);
+        }
+        ctx.out.event(Event::SettingsChanged {
+            settings: fitted.settings.clone(),
+        });
+    }
+    Ok(fitted.settings.permission_mode.unwrap_or(mode))
+}
+
 pub(super) async fn apply_settings(
     ctx: &SessionCtx,
     acp: &mut Acp,
     st: &mut State,
-    s: AgentSettings,
+    mut s: AgentSettings,
     first: bool,
 ) -> Result<()> {
+    if let Some(mode) = s.permission_mode.take() {
+        s.permission_mode = Some(offered_or_lower(ctx, st, mode)?);
+    }
     if let Some(text) = refused(st, s.permission_mode.as_deref()) {
         bail!("{text}");
     }

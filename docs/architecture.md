@@ -1049,12 +1049,14 @@ pick, `threads.start`, an imported session) with `corra_proto::settings::fit`, a
 the harness offers stays. A mode from another harness becomes the one here with the most access that is still no more
 than the source mode's, by the access levels in `HarnessInfo.modes`; a thread can't start when there is none. An unknown
 mode stays on a harness whose modes can be the user's own (OpenCode's agents), and otherwise counts as the least access.
-No mode becomes the harness's `default_mode`. Claude Code's Auto on a model without auto mode becomes Accept edits, and
-an effort the model doesn't offer becomes the nearest lower one it does, or else its lowest. A thread an agent starts
-takes the calling thread's effort and permission mode, fitted when it runs another agent, and the caller's model only
-when it runs the same agent; otherwise it takes the pick's model, or the agent's default. Each change shows as one
-notice on the thread, with the next message when the thread was idle, and `threads.start` lists them in its result. The
-runner fails a turn whose mode its harness doesn't offer, and says so.
+No mode becomes the harness's `default_mode`. Claude Code's Auto on a model without auto mode becomes Accept edits, as
+does a mode an agent offers only sometimes (`if_offered`, Antigravity's Auto) where the thread's session, or else the
+agent's newest list, doesn't have it, and an effort the model doesn't offer becomes the nearest lower one it does, or
+else its lowest. A thread an agent starts takes the calling thread's effort and permission mode, fitted when it runs
+another agent, and the caller's model only when it runs the same agent; otherwise it takes the pick's model, or the
+agent's default. Each change shows as one notice on the thread, with the next message when the thread was idle, and
+`threads.start` lists them in its result. The runner fails a turn whose mode its harness doesn't offer, and says so,
+except for an `if_offered` mode, which it lowers the same way.
 
 The composer accepts arbitrary file attachments, and local images referenced by an agent render inline in thread
 markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, shows as a link to it, and markdown drops

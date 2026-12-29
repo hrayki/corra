@@ -71,15 +71,18 @@ Each permission mode has an access level: what it lets the agent do without aski
 | Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full                                  |
 | ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------------------------- |
 | Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
-| Antigravity | **Default**, Plan | Accept edits |                  |                 |                 | Bypass permissions |
+| Antigravity | **Default**, Plan | Accept edits |                  | Auto            |                 | Bypass permissions |
 | Codex       | Read-only, Plan   |              | Workspace access | **Auto review** |                 | Full access        |
 | OpenCode    |                   |              |                  |                 | **Build**, Plan | Bypass permissions |
 
 The mode in bold is the default. OpenCode's Plan can't edit files but runs shell commands without asking, so it ranks
 with Build. A thread whose caller allows less than Unchecked can't start on OpenCode, and the start says why. Any other
 OpenCode agent name is kept as a mode of its own. Claude Code's Plan runs read-only tools, and when Auto is available a
-classifier approves its shell commands. Antigravity's Plan is placed with Default from its description. Codex's
-Read-only runs commands that only read inside its sandbox without asking.
+classifier approves its shell commands. Antigravity's Plan is placed with Default from its description. Its Auto edits
+the workspace and runs commands in `agy`'s own sandbox, and `agy` reviews what would leave it. `agy` offers Auto only to
+some accounts, not with an API key, and only where its sandbox works, so the app shows it only when `agy` lists it. A
+thread set to Auto where it isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only
+read inside its sandbox without asking.
 
 Codex keeps the approvals reviewer it was last given, so the runner sends `approvalsReviewer` on every thread start,
 resume and fork and on every turn: `auto_review` in Auto review and `user` in every other mode.

@@ -52,6 +52,7 @@ pub fn effort_name(id: &str) -> String {
 pub struct Models<'a> {
     pub current: Option<&'a str>,
     pub list: &'a [Choice],
+    pub modes: &'a [Choice],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub enum Why {
     OtherHarness,
     Unknown,
     NotOnModel,
+    NotOffered,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +160,9 @@ impl Change {
                     "Runs in {to_name}, because {from_name} isn't available on {}.",
                     model.as_deref().unwrap_or("this model")
                 ),
+                Why::NotOffered => {
+                    format!("Runs in {to_name}, because {target} doesn't offer {from_name} here.")
+                }
             },
             Change::Effort { from, to, by } => format!(
                 "Runs at {} effort, because {by} doesn't offer {}.",
@@ -245,12 +250,19 @@ fn gated(target: &HarnessInfo, mode: &Choice, model: Option<&Choice>) -> bool {
         && model.is_some_and(|m| m.supports_auto_mode != Some(true))
 }
 
+fn missing(mode: &Choice, offered: &[Choice]) -> bool {
+    mode.if_offered == Some(true) && !offered.iter().any(|m| m.id == mode.id)
+}
+
 fn closest<'a>(
     target: &'a HarnessInfo,
     level: Access,
     model: Option<&Choice>,
+    offered: &[Choice],
 ) -> Option<&'a Choice> {
-    let fits = |m: &&Choice| m.access.is_some_and(|a| a <= level) && !gated(target, m, model);
+    let fits = |m: &&Choice| {
+        m.access.is_some_and(|a| a <= level) && !gated(target, m, model) && !missing(m, offered)
+    };
     let best = target
         .modes
         .iter()
@@ -286,6 +298,7 @@ fn fit_mode(
     wanted: Option<&str>,
     from: &HarnessInfo,
     model: Option<&Choice>,
+    offered: &[Choice],
 ) -> Result<(String, Option<Change>), NoMode> {
     let foreign = from.kind != target.kind;
     let id = match wanted {
@@ -305,12 +318,16 @@ fn fit_mode(
             None => (Access::Read, Why::Unknown, from.name.clone(), id.clone()),
         }
     } else if let Some(m) = target.mode(&id) {
-        if !gated(target, m, model) {
+        let why = if missing(m, offered) {
+            Why::NotOffered
+        } else if gated(target, m, model) {
+            Why::NotOnModel
+        } else {
             return Ok((id, None));
-        }
+        };
         (
             m.access.unwrap_or(Access::Read),
-            Why::NotOnModel,
+            why,
             target.name.clone(),
             m.name.clone(),
         )
@@ -328,9 +345,10 @@ fn fit_mode(
     };
     let same = target
         .mode(&id)
-        .filter(|m| m.access.is_some_and(|a| a <= level) && !gated(target, m, model));
+        .filter(|m| m.access.is_some_and(|a| a <= level))
+        .filter(|m| !gated(target, m, model) && !missing(m, offered));
     let to = same
-        .or_else(|| closest(target, level, model))
+        .or_else(|| closest(target, level, model, offered))
         .ok_or_else(|| NoMode {
             target: target.name.clone(),
             source: source.clone(),
@@ -394,7 +412,13 @@ pub fn fit(
             .or(target.default_model.as_deref()),
         models.list,
     );
-    let (mode, changed) = fit_mode(target, wanted.permission_mode.as_deref(), from, running)?;
+    let (mode, changed) = fit_mode(
+        target,
+        wanted.permission_mode.as_deref(),
+        from,
+        running,
+        models.modes,
+    )?;
     changes.extend(changed);
     let mut effort = wanted.effort.clone();
     if let Some(e) = &effort {

@@ -9,6 +9,7 @@ use super::super::choices::joined;
 struct Known {
     current: Option<String>,
     models: Vec<Choice>,
+    modes: Vec<Choice>,
 }
 
 impl Hub {
@@ -39,8 +40,17 @@ impl Hub {
         };
         let newest = self.newest_choices(agent).await;
         match (own, newest) {
-            (Some(Event::Session { model, models, .. }), newest) => Known {
+            (
+                Some(Event::Session {
+                    model,
+                    models,
+                    modes,
+                    ..
+                }),
+                newest,
+            ) => Known {
                 current: model,
+                modes,
                 models: match newest {
                     Some(n) => joined(&n.all(), &models),
                     None => models,
@@ -48,6 +58,7 @@ impl Hub {
             },
             (_, newest) => Known {
                 current: None,
+                modes: newest.as_ref().map(|n| n.modes.clone()).unwrap_or_default(),
                 models: newest.map(|n| n.all()).unwrap_or_default(),
             },
         }
@@ -92,6 +103,7 @@ impl Hub {
             Models {
                 current: known.current.as_deref(),
                 list: &known.models,
+                modes: &known.modes,
             },
         )
         .map_err(|e| anyhow!("{e}"))

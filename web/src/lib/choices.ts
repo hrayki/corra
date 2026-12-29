@@ -101,13 +101,14 @@ export function pickerState(p: PickerInput) {
   const effort = closestEffort(p.settings.effort, efforts)
   const all = p.modes?.length ? p.modes.map((m) => ({ ...m, id: normalizeModeId(m.id)! })) : h.modes
   const gated = new Set(h.auto_mode_per_model ? h.modes.filter((m) => m.auto_mode).map((m) => m.id) : [])
-  const modes = all.filter((m) => !gated.has(m.id) || model?.supports_auto_mode === true)
+  const missing = (m: Choice) => m.if_offered === true && (all === h.modes || !all.some((o) => o.id === m.id))
+  const modes = all.filter((m) => (!gated.has(m.id) || model?.supports_auto_mode === true) && !missing(m))
   const stored = normalizeModeId(p.settings.permission_mode) ?? normalizeModeId(p.mode) ?? h.default_mode
   const chosen = h.modes.find((m) => m.id === stored)
-  const refused = !!model && !!chosen && gated.has(chosen.id) && model.supports_auto_mode !== true
+  const refused = !!chosen && (missing(chosen) || (!!model && gated.has(chosen.id) && model.supports_auto_mode !== true))
   const id = refused
     ? closestMode(
-        h.modes.filter((m) => !gated.has(m.id)),
+        h.modes.filter((m) => !gated.has(m.id) && !missing(m)),
         chosen,
         h.default_mode,
       )?.id

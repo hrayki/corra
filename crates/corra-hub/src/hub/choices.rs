@@ -153,7 +153,23 @@ fn renewed(known: &[Choice], seen: &[Choice]) -> Vec<Choice> {
     known.iter().map(now).collect()
 }
 
-fn with_session(known: Option<Listed>, seen: Listed) -> Option<Listed> {
+fn renewed_modes(agent: AgentKind, known: &[Choice], seen: &[Choice]) -> Vec<Choice> {
+    let mut out = renewed(known, seen);
+    if seen.is_empty() {
+        return out;
+    }
+    let harness = HarnessInfo::of(agent);
+    let sometimes = |id: &str| harness.mode(id).is_some_and(|m| m.if_offered == Some(true));
+    out.retain(|k| !sometimes(&k.id) || seen.iter().any(|s| s.id == k.id));
+    for (i, s) in seen.iter().enumerate() {
+        if sometimes(&s.id) && !out.iter().any(|k| k.id == s.id) {
+            out.insert(i.min(out.len()), s.clone());
+        }
+    }
+    out
+}
+
+fn with_session(agent: AgentKind, known: Option<Listed>, seen: Listed) -> Option<Listed> {
     if seen.models.is_empty() {
         return None;
     }
@@ -171,7 +187,7 @@ fn with_session(known: Option<Listed>, seen: Listed) -> Option<Listed> {
         .collect();
     let next = Listed {
         models: renewed(&known.models, &seen.models),
-        modes: renewed(&known.modes, &seen.modes),
+        modes: renewed_modes(agent, &known.modes, &seen.modes),
         extra: if brought.is_empty() {
             known.extra.clone()
         } else {
@@ -248,7 +264,7 @@ impl Hub {
             .db
             .write(move |c| -> rusqlite::Result<bool> {
                 let known = version_of(c, agent, &seen.version)?;
-                let Some(next) = with_session(known, seen) else {
+                let Some(next) = with_session(agent, known, seen) else {
                     return Ok(false);
                 };
                 save(c, agent, &next)?;
@@ -428,24 +444,42 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_only_some_accounts_get_comes_and_goes_with_what_sessions_offer() {
+        let with = |at: i64, modes: &[&str]| Listed {
+            at,
+            modes: modes.iter().map(|m| choice(m, m)).collect(),
+            ..listed("1.6.5", &[("neon", "neon")])
+        };
+        let agent = AgentKind::Antigravity;
+        let ids = |l: &Listed| l.modes.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let known = with(1, &["default", "plan", "bypassPermissions"]);
+        let offered = with(2, &["default", "plan", "auto", "bypassPermissions"]);
+        let next = with_session(agent, Some(known.clone()), offered).unwrap();
+        assert_eq!(ids(&next), ["default", "plan", "auto", "bypassPermissions"]);
+        let gone = with_session(agent, Some(next), at(3, known.clone())).unwrap();
+        assert_eq!(ids(&gone), ids(&known));
+    }
+
+    #[test]
     fn the_newest_report_names_a_model_and_an_older_one_changes_nothing() {
+        let agent = AgentKind::Claude;
         let known = at(
             5,
             listed("2.1.10", &[("opus", "opus-5-5"), ("haiku", "haiku-5-5")]),
         );
         let report = listed("2.1.10", &[("opus", "opus-5-6"), ("mine", "mine-1")]);
         assert_eq!(
-            with_session(Some(known.clone()), at(4, report.clone())),
+            with_session(agent, Some(known.clone()), at(4, report.clone())),
             None
         );
 
-        let next = with_session(Some(known.clone()), at(6, report.clone())).unwrap();
+        let next = with_session(agent, Some(known.clone()), at(6, report.clone())).unwrap();
         assert_eq!(
             next.models,
             [choice("opus", "opus-5-6"), choice("haiku", "haiku-5-5")]
         );
         assert_eq!(next.extra, [choice("mine", "mine-1")]);
-        assert_eq!(with_session(Some(next.clone()), at(7, report)), None);
+        assert_eq!(with_session(agent, Some(next.clone()), at(7, report)), None);
 
         let asked = at(8, listed("2.1.10", &[("opus", "opus-6")]));
         let next = from_machine(Some(next), asked);
@@ -454,9 +488,12 @@ mod tests {
             [choice("opus", "opus-6"), choice("mine", "mine-1")]
         );
 
-        assert_eq!(with_session(None, known.clone()), Some(known.clone()));
         assert_eq!(
-            with_session(Some(known), at(9, listed("2.1.10", &[]))),
+            with_session(agent, None, known.clone()),
+            Some(known.clone())
+        );
+        assert_eq!(
+            with_session(agent, Some(known), at(9, listed("2.1.10", &[]))),
             None
         );
     }
