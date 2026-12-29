@@ -82,7 +82,7 @@ export function FilesPanel(props: { thread: string }) {
   const [again, setAgain] = createSignal(0)
   const show = (o: Opened) => {
     setAgain(again() + 1)
-    if (o.line !== undefined || (o.path !== shown() && o.path !== open()?.path)) {
+    if (o.line !== undefined || open()?.line !== undefined || (o.path !== shown() && o.path !== open()?.path)) {
       setOpen(o)
       setShown(null)
     }

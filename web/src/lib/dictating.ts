@@ -10,7 +10,10 @@ export function startDictation(page: Page, place: Place, wanted: () => boolean) 
   context?.resume().catch((e) => console.warn("couldn't wake the sound", e))
   recorder().then(
     (r) => (wanted() ? r.start(page, place, context) : void context?.close()),
-    () => page.fail("Dictation didn't load. Check the connection and try again."),
+    () => {
+      void context?.close()
+      page.fail("Dictation didn't load. Check the connection and try again.")
+    },
   )
 }
 

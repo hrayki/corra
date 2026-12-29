@@ -131,6 +131,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   const req = () => props.r.request
   const trashed = createMemo(() => !props.r.response && !!state.threads[props.thread]?.hidden_at)
   const pending = createMemo(() => !props.r.response && !trashed())
+  createEffect(() => props.r.response && unanswered.delete(props.r.id))
   const access = () => accessAsk(req())
   const isSecret = () => req().type === 'hub_action' && (req() as { action: string }).action === 'secret.request'
   const isSignIn = () => req().type === 'hub_action' && (req() as { action: string }).action === 'agent.sign_in'

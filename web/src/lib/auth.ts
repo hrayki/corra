@@ -88,7 +88,7 @@ export async function newPairingCode(): Promise<string> {
 
 export async function signOut() {
   const bearer = deviceToken()
-  void clearCache(cacheScope(activeHubOrigin))
+  await clearCache(cacheScope(activeHubOrigin))
   await clearDeviceToken()
   await post('/auth/logout', {}, bearer).catch((e) => console.warn("couldn't sign out on the hub", e))
 }

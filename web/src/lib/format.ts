@@ -37,8 +37,8 @@ export function shortPath(p: unknown, cwd?: string): string {
 }
 
 export function tokens(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 999_950_000) return `${(n / 1_000_000_000).toFixed(1)}B`
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${Math.round(n / 1000)}k`
   return String(n)
 }
@@ -48,7 +48,7 @@ export function bytes(n: number): string {
   const units = ['KB', 'MB', 'GB', 'TB']
   let v = n / 1024
   let i = 0
-  while (v >= 1024 && i < units.length - 1) {
+  while (v >= 1023.5 && i < units.length - 1) {
     v /= 1024
     i++
   }

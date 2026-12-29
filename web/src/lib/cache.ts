@@ -239,7 +239,7 @@ export async function pruneCachedThreads(scope: string, keep: Set<string>): Prom
 }
 
 export async function clearCache(scope: string): Promise<void> {
-  void forgetAnswers(`${scope}|`)
+  await forgetAnswers(`${scope}|`)
   const db = await openDb()
   if (!db) return
   try {
