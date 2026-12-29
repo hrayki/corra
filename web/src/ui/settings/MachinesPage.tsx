@@ -4,28 +4,30 @@ import Check from 'lucide-solid/icons/check'
 import Smartphone from '~glyph/device-mobile'
 import { hubAround, state } from '../../lib/state'
 import { call } from '../../lib/transport'
-import { paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
+import { kindOf, paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
 import { clock, minutesText } from '../../lib/format'
-import { createPairingCode, diskText, isAwake, isPhone, machineLook, projectMachine, seenAgo } from '../../lib/machines'
+import { createPairingCode, diskText, isAwake, isPhone, machineLook, machineTitle, projectMachine, seenAgo } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
 import { AddRow, Btn, InlineConfirm, Pick, Toggle } from '../controls'
 import { updateSettings } from '../../lib/hub'
 import { ProjectIcon, ProviderIcon } from '../icons'
-import { Card, Fold, Page, Problem, Row, Setting } from '../kit'
+import { Card, Fold, Page, Problem, Row, Section, Setting } from '../kit'
+import { NameField } from '../NameField'
+import { Told } from '../Told'
 import { Dot } from '../status'
 import { MachineStanding, UpdateRunner } from '../MachineParts'
 import { href } from '../../lib/route'
 import { replaceRoute, route } from '../../lib/nav'
-import { useAction } from '../../lib/action'
+import { useAction, type Action } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
 import { HOSTS } from '../../lib/hosts'
 import { Servers } from './Servers'
 import { LinkBtn, code, counted, hasSecret, listed, panelText, wholeNumber, withCurrent } from './shared'
 
 type Entry =
-  | { kind: 'project'; key: string; name: string; project: Project; machine?: Machine }
+  | { kind: 'project'; key: string; name: string; project: Project; machine?: Machine; older: Machine[] }
   | { kind: 'computer'; key: string; name: string; machine: Machine; projects: Project[] }
   | { kind: 'other'; key: string; name: string; machine: Machine }
 
@@ -42,23 +44,35 @@ function entries(): Entry[] {
     const machine = projectMachine(p)
     if (machine && listedIds.has(machine.id)) continue
     if (machine) listedIds.add(machine.id)
-    out.push({ kind: 'project', key: p.id, name: p.name, project: p, machine })
+    const older = live.filter(
+      (m) => m.project === p.id && !m.ephemeral && !listedIds.has(m.id) && (m.status === 'failed' || m.status === 'destroying'),
+    )
+    for (const m of older) listedIds.add(m.id)
+    out.push({ kind: 'project', key: p.id, name: p.name, project: p, machine, older })
   }
   const others = live
     .filter((m) => !listedIds.has(m.id))
-    .map((m): Entry => {
-      const project = m.ephemeral && m.project ? state.projects[m.project]?.name : undefined
-      return { kind: 'other', key: m.id, name: project ? `${project} (temporary)` : m.name, machine: m }
-    })
-  const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name)
-  return [...out.sort(byName), ...others.sort(byName)]
+    .map((m): Entry => ({ kind: 'other', key: m.id, name: machineTitle(m), machine: m }))
+  return [...out, ...others]
+}
+
+function urgency(e: Entry): number {
+  const m = e.machine
+  if (!m) return 3
+  const tone = machineLook(m).tone
+  return tone === 'bad' ? 0 : tone === 'warn' ? 1 : isAwake(m) ? 2 : 3
+}
+
+function inOrder(list: Entry[], first: Map<string, number>): Entry[] {
+  for (const e of list) if (!first.has(e.key)) first.set(e.key, urgency(e))
+  return [...list].sort((a, b) => first.get(a.key)! - first.get(b.key)! || a.name.localeCompare(b.name))
 }
 
 export function MachinesPage() {
-  const list = createMemo(entries)
+  const first = new Map<string, number>()
+  const list = createMemo(() => inOrder(entries(), first))
   const keys = createMemo(() => list().map((e) => e.key))
   const machines = createMemo(() => Object.values(state.machines).filter((m) => m.status !== 'destroyed'))
-  const [error, setError] = createSignal('')
   return (
     <Page title="Machines" subtitle={machines().length ? `${machines().filter(isAwake).length} of ${machines().length} awake` : undefined}>
       <section>
@@ -67,14 +81,13 @@ export function MachinesPage() {
             each={keys()}
             fallback={<p class="px-4 py-3 text-[13px] text-mute">A project gets its machine when its first thread starts.</p>}
           >
-            {(key) => <Show when={list().find((e) => e.key === key)}>{(e) => <MachineFold entry={e()} onError={setError} />}</Show>}
+            {(key) => <Show when={list().find((e) => e.key === key)}>{(e) => <MachineFold entry={e()} />}</Show>}
           </For>
-          <Show when={hubAround() && state.settings}>{(settings) => <Phone settings={settings()} onError={setError} />}</Show>
+          <Show when={hubAround() && state.settings}>{(settings) => <Phone settings={settings()} />}</Show>
           <Show when={hubAround()}>
-            <PairComputer onError={setError} />
+            <PairComputer />
           </Show>
         </Card>
-        <Problem text={error()} />
       </section>
       <Servers />
       <Show when={hubAround() && state.settings}>{(settings) => <Running settings={settings()} />}</Show>
@@ -106,7 +119,9 @@ function where(e: Entry): string {
     const kind = m?.kind ?? (e.kind === 'project' ? e.project.kind : undefined)
     return `On ${state.servers.find((s) => s.id === kind)?.name ?? 'a removed server'}`
   }
-  const size = m ? sizeLabel(m.size) : e.kind === 'project' ? sizeLabel(e.project.size) : undefined
+  const kind = m?.kind ?? (e.kind === 'project' ? e.project.kind : undefined)
+  const wanted = m?.size ?? (e.kind === 'project' ? e.project.size : '')
+  const size = kindOf(provider, kind)?.limits && sizeLabel(wanted)
   const until = m?.ephemeral && m.expires_at ? `until ${clock(m.expires_at)}` : ''
   return [providerLabel(provider), size, until].filter(Boolean).join(' · ')
 }
@@ -121,7 +136,8 @@ function EntryIcon(props: { entry: Entry }) {
   )
 }
 
-function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
+function MachineFold(props: { entry: Entry }) {
+  const act = useAction()
   const [open, setOpen] = createSignal(false)
   const facts = () => {
     const e = props.entry
@@ -136,25 +152,48 @@ function MachineFold(props: { entry: Entry; onError: (e: string) => void }) {
       name={props.entry.name}
       detail={where(props.entry)}
       value={<MachineStanding machine={props.entry.machine} />}
+      problem={act.error()}
       open={open()}
       onToggle={() => setOpen(!open())}
     >
       <Show when={props.entry.kind === 'computer' && hubAround()}>
-        <ComputerSettings m={props.entry.machine!} onError={props.onError} />
+        <ComputerSettings m={props.entry.machine!} act={act} />
       </Show>
       <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
         <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
         <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
           <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
         </Show>
-        <Actions entry={props.entry} onError={props.onError} />
+        <Actions entry={props.entry} act={act} />
       </div>
+      <For each={props.entry.kind === 'project' ? props.entry.older : []}>{(m) => <OlderMachine m={m} act={act} />}</For>
     </Fold>
   )
 }
 
-function Actions(props: { entry: Entry; onError: (e: string) => void }) {
-  const act = useAction((e) => props.onError(e))
+function OlderMachine(props: { m: Machine; act: Action }) {
+  const failed = () => props.m.status === 'failed'
+  return (
+    <Row
+      indent
+      title={failed() ? 'An earlier machine that didn’t start' : 'An earlier machine'}
+      detail={<span class="font-mono text-[12px]">{props.m.name}</span>}
+    >
+      <Show when={failed()} fallback={<Dot tone={machineLook(props.m).tone} text={machineLook(props.m).word} />}>
+        <InlineConfirm
+          label="Delete"
+          kind="danger-ghost"
+          danger
+          class="max-md:h-10"
+          detail="Deletes what its provider may have made of it."
+          onConfirm={() => props.act.run(() => call({ op: 'destroy_machine', machine: props.m.id }))}
+        />
+      </Show>
+    </Row>
+  )
+}
+
+function Actions(props: { entry: Entry; act: Action }) {
   const m = () => props.entry.machine
   const computer = () => props.entry.kind === 'computer'
   const cloud = () => !computer() && (props.entry.kind !== 'project' || !paired(props.entry.project.provider))
@@ -164,9 +203,9 @@ function Actions(props: { entry: Entry; onError: (e: string) => void }) {
   const makes = () => !!project() && !!providerOf(project()!.provider)?.creates_machines
   const canWake = () => makes() && (!m() || m()!.status === 'asleep' || m()!.status === 'failed')
   const canSleep = () => makes() && !!m() && isAwake(m()!)
-  const run = (f: () => Promise<unknown>) => act.run(f)
+  const run = (f: () => Promise<unknown>) => props.act.run(f)
   const button = (label: string, f: () => Promise<unknown>) => (
-    <Btn small class="max-md:h-10" disabled={act.busy()} onClick={() => void run(f)}>
+    <Btn small class="max-md:h-10" disabled={props.act.busy()} onClick={() => void run(f)}>
       {label}
     </Btn>
   )
@@ -175,7 +214,7 @@ function Actions(props: { entry: Entry; onError: (e: string) => void }) {
       <Show when={canWake()}>{button('Wake', () => call({ op: 'wake_project', project: project()!.id }))}</Show>
       <Show when={canSleep()}>{button('Sleep now', () => call({ op: 'sleep_project', project: project()!.id }))}</Show>
       <Show when={m()?.update_pending && !gone()}>
-        <UpdateRunner machine={m()!} disabled={act.busy()} run={run} />
+        <UpdateRunner machine={m()!} disabled={props.act.busy()} run={run} />
       </Show>
       <For each={projects()}>
         {(p) => <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>}
@@ -218,13 +257,12 @@ function Actions(props: { entry: Entry; onError: (e: string) => void }) {
   )
 }
 
-function ComputerSettings(props: { m: Machine; onError: (e: string) => void }) {
-  const act = useAction((e) => props.onError(e))
-  const set = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
-    void act.run(() => call({ op: 'update_machine', machine: props.m.id, ...patch }))
+function ComputerSettings(props: { m: Machine; act: Action }) {
+  const set = (patch: { name?: string; use_hub_logins?: boolean; apply_setup?: boolean }) =>
+    props.act.run(() => call({ op: 'update_machine', machine: props.m.id, ...patch }))
   const row = (name: string, about: string, on: () => boolean, change: (on: boolean) => void) => (
     <Row title={name} detail={about} indent>
-      <Toggle label={name} on={on()} disabled={act.busy()} onChange={change} />
+      <Toggle label={name} on={on()} disabled={props.act.busy()} onChange={change} />
     </Row>
   )
   return (
@@ -233,21 +271,24 @@ function ComputerSettings(props: { m: Machine; onError: (e: string) => void }) {
         "Use the hub's agent logins",
         "Off uses this computer's own logins.",
         () => props.m.use_hub_logins,
-        (v) => set({ use_hub_logins: v }),
+        (v) => void set({ use_hub_logins: v }),
       )}
       {row(
         "Apply Corra's setup on this computer",
         "Projects' setup scripts and the shared skills. A script an agent changed waits here until you run it. Off, Corra still clones a project's repos with the tools they name themselves, and downloads an agent you start here that's missing.",
         () => props.m.apply_setup,
-        (v) => set({ apply_setup: v }),
+        (v) => void set({ apply_setup: v }),
       )}
+      <Row indent title="Name">
+        <NameField label="Computer name" name={props.m.name} maxLength={60} save={(name) => set({ name })} />
+      </Row>
     </>
   )
 }
 
-function PairComputer(props: { onError: (e: string) => void }) {
+function PairComputer() {
   const [pairing, setPairing] = createSignal<PairingCode | null>(null)
-  const start = useAction((e) => props.onError(e))
+  const start = useAction()
   const startPair = () => void start.run(async () => setPairing(await createPairingCode()))
   createEffect(
     on(route, (r) => {
@@ -259,9 +300,18 @@ function PairComputer(props: { onError: (e: string) => void }) {
   const computers = () => Object.values(state.machines).filter((m) => paired(m.provider) && m.status !== 'destroyed').length
   createEffect(on(computers, (now, before) => before !== undefined && now > before && setPairing(null), { defer: true }))
   return (
-    <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
-      {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={startPair} onDone={() => setPairing(null)} onError={props.onError} />}
-    </Show>
+    <div>
+      <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
+        {(p) => <PairingPanel code={p()} busy={start.busy()} onNew={startPair} onDone={() => setPairing(null)} onError={start.fail} />}
+      </Show>
+      <Show when={start.error()}>
+        {(text) => (
+          <p role="alert" class="px-4 pb-3 text-[12.5px] text-bad">
+            <Told text={text()} />
+          </p>
+        )}
+      </Show>
+    </div>
   )
 }
 
@@ -320,7 +370,7 @@ function Running(props: { settings: HubSettings }) {
     />
   )
   return (
-    <section>
+    <Section title="Sleep and limits">
       <Card>
         <Setting
           name="Sleep when idle"
@@ -398,14 +448,14 @@ function Running(props: { settings: HubSettings }) {
         </Show>
       </Card>
       <Problem text={error()} />
-    </section>
+    </Section>
   )
 }
 
 type LimitKey = 'project' | 'total'
 
-function Phone(props: { settings: HubSettings; onError: (e: string) => void }) {
-  const { run, busy } = useAction((e) => props.onError(e))
+function Phone(props: { settings: HubSettings }) {
+  const { run, busy, error, fail } = useAction()
   const [open, setOpen] = createSignal(false)
   const on = () => props.settings.phone
   const size = () => props.settings.phone_size
@@ -424,6 +474,7 @@ function Phone(props: { settings: HubSettings; onError: (e: string) => void }) {
       name="Android phone"
       detail={on() ? [provider()?.label, sizeText(size())].filter(Boolean).join(' · ') : undefined}
       value={standing()}
+      problem={error()}
       open={open()}
       onToggle={() => setOpen(!open())}
     >
@@ -459,7 +510,7 @@ function Phone(props: { settings: HubSettings; onError: (e: string) => void }) {
             shown={sizeText(size())}
             choices={(state.phone?.sizes ?? []).map((s) => ({ label: sizeText(s), value: s }))}
             save={(s) => updateSettings({ phone_size: s })}
-            onError={props.onError}
+            onError={fail}
           />
         </Setting>
         <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
