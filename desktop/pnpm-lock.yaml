@@ -15,8 +15,8 @@ importers:
         specifier: ^24.19.2
         version: 24.19.4
       electron:
-        specifier: ^45.6.1
-        version: 45.6.1
+        specifier: ^45.8.2
+        version: 45.8.2
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -599,8 +599,8 @@ packages:
       supports-color:
         optional: true
 
-  electron@45.6.1:
-    resolution: {integrity: sha512-HgOQLBBGC7adDbgrU/d75XczdR/MFledQootE+nLeXieizOCKaY32LmSb5yzz8MD7R4ILv8FF4ygkl8YmXk8Lw==}
+  electron@45.8.2:
+    resolution: {integrity: sha512-m8Nk0X0bvjDBzMiFaOAW55ZuL/Bd8E76RpWfKCLDnQSNck+pVjAVybLfSAd5ju6boPpZsetOKpTs/7/RND9mTQ==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -1008,7 +1008,7 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  electron@45.6.1:
+  electron@45.8.2:
     dependencies:
       '@electron-internal/extract-zip': 1.0.11
       '@electron/get': 5.1.0
