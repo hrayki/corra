@@ -9,11 +9,14 @@ use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
 use super::children::{self, Kids, Next};
 use super::client::{self, Rpc};
 use super::install;
-use super::stream::{Ask, AskKind, State, on_item_completed, tool_view, windows_of};
+use super::stream::{Ask, AskKind, State, close_plan, on_item_completed, tool_view, windows_of};
 use super::{
     config_for, is_compact, mode_policy, refused_mode, sandbox_policy, thread_params, user_input,
 };
 
+const AFTER_PLAN: &str = "workspace-write";
+const GO: &str = "Implement the plan.";
+const KEEP_PLANNING: RequestResponse = RequestResponse::Deny { message: None };
 const NOW_HOLDS: &str = "These are your instructions for this thread as they are now. Where earlier ones in this conversation differ, follow these.";
 const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -504,6 +507,7 @@ async fn prompt(
     if let Some(m) = &model {
         params["model"] = json!(m);
     }
+    let mut effort = None;
     if let Some(e) = &st.settings.effort {
         let offered: Vec<String> = model
             .as_ref()
@@ -511,9 +515,14 @@ async fn prompt(
             .and_then(|c| c.efforts.as_ref())
             .map(|list| list.iter().map(|c| c.id.clone()).collect())
             .unwrap_or_default();
-        let effort =
-            corra_proto::settings::nearest_effort(e, &offered).unwrap_or_else(|| e.clone());
-        params["effort"] = json!(effort);
+        let nearest = corra_proto::settings::nearest_effort(e, &offered);
+        params["effort"] = json!(effort.insert(nearest.unwrap_or_else(|| e.clone())));
+    }
+    if let Some(m) = &model {
+        params["collaborationMode"] = json!({
+            "mode": if st.planning() { "plan" } else { "default" },
+            "settings": { "model": m, "reasoning_effort": effort, "developer_instructions": null },
+        });
     }
     let id = rpc.request("turn/start", params).await?;
     driver.pending.insert(id, RpcKind::TurnStart);
@@ -573,6 +582,9 @@ async fn on_send(
     msg: Message,
 ) -> Result<()> {
     let msg = driver.msg(msg);
+    if let Some(request) = plan_asked(st) {
+        decide_plan(ctx, rpc, st, driver, &request, KEEP_PLANNING).await?;
+    }
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
             return begin(ctx, rpc, st, driver, msg).await;
@@ -632,7 +644,8 @@ async fn on_interrupt(
             }
             Native::Awaiting => driver.stop_asked = true,
             Native::None => {
-                finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+                let last = driver.last.clone();
+                finish_turn_at(ctx, st, TurnOutcome::Interrupted, None, last, None);
                 driver.stopping = false;
                 driver.after = Some(ThreadStatus::Idle);
             }
@@ -672,7 +685,11 @@ async fn on_command(
         }
         SessionCmd::Interrupt => on_interrupt(ctx, rpc, st, driver).await?,
         SessionCmd::Respond { request, response } => {
-            answer(ctx, rpc, st, &request, response).await?;
+            if plan_asked(st).as_ref() == Some(&request) {
+                decide_plan(ctx, rpc, st, driver, &request, response).await?;
+            } else {
+                answer(ctx, rpc, st, &request, response).await?;
+            }
             asks_moved(ctx, rpc, st, driver).await?;
         }
         SessionCmd::Settings(s) => {
@@ -775,7 +792,7 @@ async fn apply_settings(
         let ids: Vec<String> = st
             .asks
             .iter()
-            .filter(|(_, a)| !matches!(a.kind, AskKind::Question { .. }))
+            .filter(|(_, a)| !matches!(a.kind, AskKind::Question { .. } | AskKind::Plan { .. }))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -799,6 +816,17 @@ async fn answer(
         return Ok(());
     };
     let result = match (&ask.kind, &response) {
+        (AskKind::Plan { item }, _) => {
+            let status = if matches!(response, RequestResponse::Allow { .. }) {
+                ToolStatus::Completed
+            } else {
+                ToolStatus::Denied
+            };
+            close_plan(ctx, st, item.clone(), status);
+            st.asks
+                .resolved(&ctx.out, request, response, st.turns.is_open());
+            return Ok(());
+        }
         (AskKind::Question { ids }, RequestResponse::Answers { answers }) => {
             let mut map = serde_json::Map::new();
             for (id, picked) in ids.iter().zip(answers) {
@@ -829,6 +857,66 @@ async fn answer(
     st.asks
         .resolved(&ctx.out, request, response, st.turns.is_open());
     Ok(())
+}
+
+fn plan_asked(st: &State) -> Option<String> {
+    let mut asks = st.asks.iter();
+    asks.find(|(_, a)| matches!(a.kind, AskKind::Plan { .. }))
+        .map(|(id, _)| id.clone())
+}
+
+fn ask_plan(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, native: &str, item: Item) {
+    driver.native = Native::None;
+    driver.last = Some(native.to_string());
+    let early = std::mem::take(&mut driver.early);
+    for m in early {
+        driver.hold(m);
+    }
+    st.close_text(ctx);
+    st.retries = 0;
+    let turn = st.current_turn(ctx);
+    ctx.out.started(turn.clone(), item.clone());
+    let mut plan = String::new();
+    if let ItemBody::ToolCall { input, .. } = &item.body {
+        plan.push_str(input["plan"].as_str().unwrap_or_default());
+    }
+    st.asks.ask(
+        &ctx.out,
+        format!("codex-{}", uuid::Uuid::now_v7()),
+        turn,
+        AgentRequest::PlanApproval { plan },
+        Ask {
+            rpc: Value::Null,
+            kind: AskKind::Plan { item },
+        },
+    );
+}
+
+async fn decide_plan(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    request: &str,
+    response: RequestResponse,
+) -> Result<()> {
+    let starts = matches!(response, RequestResponse::Allow { .. });
+    answer(ctx, rpc, st, request, response).await?;
+    if !starts {
+        ended_turn(ctx, st, driver, TurnOutcome::Completed, None, None);
+        return Ok(());
+    }
+    if st.planning() {
+        let settings = AgentSettings {
+            permission_mode: Some(AFTER_PLAN.into()),
+            ..Default::default()
+        };
+        st.settings.merge(&settings);
+        ctx.out.event(Event::SettingsChanged { settings });
+        announce(ctx, st, driver);
+    }
+    let go = InputPart::Text { text: GO.into() };
+    prompt(ctx, rpc, st, driver, None, &[go]).await
 }
 
 fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
@@ -1186,6 +1274,13 @@ async fn turn_completed(
         Some("interrupted") => (TurnOutcome::Interrupted, None),
         _ => (TurnOutcome::Completed, None),
     };
+    if let Some(plan) = st.plan.take() {
+        if outcome == TurnOutcome::Completed && st.planning() && !driver.stopping {
+            ask_plan(ctx, st, driver, id, plan);
+            return Ok(());
+        }
+        close_plan(ctx, st, plan, ToolStatus::Completed);
+    }
     let resets_at = if limited && outcome == TurnOutcome::Failed {
         limit_reset(ctx, rpc, st).await?
     } else {
@@ -1302,6 +1397,7 @@ async fn on_notification(
             st.retries = 0;
             on_item_completed(ctx, st, &params["item"]);
         }
+        "item/plan/delta" if st.planning() => {}
         "item/agentMessage/delta" | "item/plan/delta" => {
             on_delta(ctx, st, params, false);
         }

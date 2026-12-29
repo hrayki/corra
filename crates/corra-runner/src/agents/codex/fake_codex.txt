@@ -293,6 +293,14 @@ for line in sys.stdin:
             basic_items(); complete_turn()
         elif scenario == "spend":
             spend_turn()
+        elif scenario == "plan":
+            state["n"] += 1
+            turn = "turn-%d" % state["n"]
+            began("thread-1",turn)
+            item("thread-1",turn,"completed",msg_item("msg-%d" % state["n"],"Here is the plan."))
+            if p["collaborationMode"]["mode"] == "plan":
+                item("thread-1",turn,"completed",{"type":"plan","id":"plan-%d" % state["n"],"text":"1. Test it"})
+            ended("thread-1",turn)
         elif scenario == "limited":
             limited()
         elif scenario == "reconnecting":

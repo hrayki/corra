@@ -97,6 +97,11 @@ some accounts, not with an API key, and only where its sandbox works, so the app
 thread set to Auto where it isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only
 read inside its sandbox without asking.
 
+Codex's Plan is its own plan mode (`collaborationMode` on every turn) inside the read-only sandbox. A plan it proposes
+waits in the thread for a yes. **Approve and start** moves the thread to Workspace access and tells Codex to go ahead in
+the same turn. **Keep planning**, or a message sent now instead of an answer, leaves it in Plan. Every other mode sends
+Codex's default collaboration mode, which also ends a plan mode the session was in.
+
 Codex keeps the approvals reviewer it was last given, so the runner sends `approvalsReviewer` on every thread start,
 resume and fork and on every turn: `auto_review` in Auto review and `user` in every other mode.
 

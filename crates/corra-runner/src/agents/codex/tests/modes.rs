@@ -139,6 +139,89 @@ async fn an_effort_the_model_lacks_becomes_the_nearest_lower_one() {
     assert_eq!(logged(&log, "turn/start")[0]["params"]["effort"], "high");
 }
 
+fn asked_plan(events: &[AgentOut]) -> Option<(String, String)> {
+    events.iter().find_map(|o| match o {
+        AgentOut::Event(Event::Request {
+            id,
+            request: corra_proto::AgentRequest::PlanApproval { plan },
+            ..
+        }) => Some((id.clone(), plan.clone())),
+        _ => None,
+    })
+}
+
+fn modes_sent(log: &[Value]) -> Vec<(String, String)> {
+    let said = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    logged(log, "turn/start")
+        .iter()
+        .map(|t| {
+            let p = &t["params"];
+            (
+                said(&p["collaborationMode"]["mode"]),
+                said(&p["sandboxPolicy"]["type"]),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_plan_waits_for_a_yes_and_only_then_may_codex_write() {
+    let plan = |s: &mut StartSpec| s.settings.permission_mode = Some("plan".into());
+    let planned = ("plan".to_string(), "readOnly".to_string());
+    for (response, then) in [
+        (RequestResponse::Deny { message: None }, None),
+        (
+            RequestResponse::Allow { always: false },
+            Some(("default".to_string(), "workspaceWrite".to_string())),
+        ),
+    ] {
+        let mut rig = start("plan", key(), plan, say("plan it"));
+        rig.until(|e| asked_plan(e).is_some()).await;
+        assert_eq!(ended(&rig.events), 0, "the turn ended before the answer");
+        let (request, text) = asked_plan(&rig.events).unwrap();
+        assert_eq!(text, "1. Test it");
+        rig.cmds
+            .send(SessionCmd::Respond { request, response })
+            .unwrap();
+        rig.until(|e| ended(e) == 1).await;
+        let (events, log, _) = rig.finish().await;
+        let sent: Vec<_> = [planned.clone()].into_iter().chain(then.clone()).collect();
+        assert_eq!(modes_sent(&log), sent);
+        let shown = events.iter().find_map(|o| match o {
+            AgentOut::Event(Event::SettingsChanged { settings }) => {
+                settings.permission_mode.clone()
+            }
+            _ => None,
+        });
+        assert_eq!(shown.is_some(), then.is_some());
+        assert_eq!(failures(&events), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_instead_of_an_answer_keeps_codex_planning() {
+    let mut rig = start(
+        "plan",
+        key(),
+        |s| s.settings.permission_mode = Some("plan".into()),
+        say("plan it"),
+    );
+    rig.until(|e| asked_plan(e).is_some()).await;
+    rig.cmds
+        .send(SessionCmd::Send {
+            id: corra_proto::message_id(None),
+            input: say("shorter"),
+            settings: None,
+            note: None,
+        })
+        .unwrap();
+    rig.until(|e| ended(e) == 1 && asked_plan(&e[e.len() - 2..]).is_some())
+        .await;
+    let (_, log, _) = rig.finish().await;
+    let modes: Vec<String> = modes_sent(&log).into_iter().map(|(mode, _)| mode).collect();
+    assert_eq!(modes, ["plan", "plan"]);
+}
+
 #[tokio::test]
 async fn a_rewound_thread_drops_every_codex_turn_after_the_one_it_goes_back_to() {
     for (last, dropped) in [("turn-a", Some("turn-b")), ("turn-c", None)] {

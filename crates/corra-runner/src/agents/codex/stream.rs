@@ -20,6 +20,7 @@ pub enum AskKind {
     FileChange,
     Permissions { permissions: Value },
     Question { ids: Vec<String> },
+    Plan { item: Item },
 }
 
 pub struct Ask {
@@ -45,6 +46,7 @@ pub struct State {
     pub compacted_from: Option<u64>,
     pub began: Option<std::time::Instant>,
     pub compacting: bool,
+    pub plan: Option<Item>,
 }
 
 impl State {
@@ -67,7 +69,12 @@ impl State {
             compacted_from: None,
             began: None,
             compacting: false,
+            plan: None,
         }
+    }
+
+    pub fn planning(&self) -> bool {
+        self.settings.permission_mode.as_deref() == Some("plan")
     }
 
     pub fn for_replay(ctx: &SessionCtx) -> State {
@@ -177,6 +184,16 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
         return;
     }
     match item["type"].as_str().unwrap_or("") {
+        "plan" if st.planning() => {
+            st.text.remove(&id);
+            let plan = item["text"].as_str().unwrap_or("").trim();
+            if !plan.is_empty() {
+                let newest = plan_item(&id, plan);
+                if let Some(older) = st.plan.replace(newest) {
+                    close_plan(ctx, st, older, ToolStatus::Completed);
+                }
+            }
+        }
         "agentMessage" | "plan" => {
             let text = item["text"]
                 .as_str()
@@ -258,6 +275,29 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
                 st.tools.remove(&id);
             }
         }
+    }
+}
+
+pub fn close_plan(ctx: &SessionCtx, st: &State, mut plan: Item, ended: ToolStatus) {
+    if let ItemBody::ToolCall { status, .. } = &mut plan.body {
+        *status = ended;
+    }
+    if let Some(turn) = st.turns.open_or_last() {
+        ctx.out.completed(turn, plan);
+    }
+}
+
+fn plan_item(id: &str, plan: &str) -> Item {
+    Item {
+        id: id.to_string(),
+        parent: None,
+        body: ItemBody::ToolCall {
+            name: "ExitPlanMode".into(),
+            input: json!({ "plan": plan }),
+            output: None,
+            status: ToolStatus::Running,
+            subagent: None,
+        },
     }
 }
 
