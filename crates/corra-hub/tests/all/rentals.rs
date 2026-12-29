@@ -372,3 +372,39 @@ async fn a_rented_server_can_still_join_after_the_hub_restarts() {
     assert!(hub.servers().await[0].joined);
     assert_eq!(join(&base, &code).await.status(), 401);
 }
+
+#[tokio::test]
+async fn a_key_from_an_account_without_the_rented_server_is_refused() {
+    let app = Router::new()
+        .route("/regions", get(|| async { Json(json!({ "regions": [{ "slug": "ams3", "name": "Amsterdam 3", "available": true }] })) }))
+        .route("/sizes", get(|| async { Json(json!({ "sizes": [
+            { "slug": "s-4vcpu-8gb", "vcpus": 4, "memory": 8192, "disk": 160, "price_monthly": 48.0, "price_hourly": 0.0714, "available": true, "regions": ["ams3"] },
+        ] })) }))
+        .route("/account/keys", get(|| async { Json(json!({ "ssh_keys": [{ "id": 1 }] })) }))
+        .route("/droplets", post(|| async { Json(json!({ "droplet": { "id": 4242 } })) }))
+        .route("/droplets/{id}", get(|headers: axum::http::HeaderMap| async move {
+            match headers["authorization"] == "Bearer mine" || headers["authorization"] == "Bearer mine-too" {
+                true => Ok(Json(json!({ "droplet": { "id": 4242 } }))),
+                false => Err(axum::http::StatusCode::NOT_FOUND),
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("the test cloud stopped: {e}");
+        }
+    });
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_DIGITALOCEAN_API", &api);
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = serve(dir.path()).await;
+    let save = async |key: &str| hub.set_credential("digitalocean.token", key).await;
+    save("mine").await.unwrap();
+    let (at, size) = ("ams3".into(), "s-4vcpu-8gb".into());
+    hub.rent_server("digitalocean", at, size, "Studio")
+        .await
+        .unwrap();
+    assert!(save("someone-elses").await.is_err());
+    save("mine-too").await.unwrap();
+}

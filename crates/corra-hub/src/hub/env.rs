@@ -119,6 +119,7 @@ impl Hub {
         self.providers
             .check_account(self, name, Some(value))
             .await?;
+        self.check_rented(name, value).await?;
         self.secrets.set(name, value.trim()).await?;
         self.credential_changed(name).await;
         Ok(())

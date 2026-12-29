@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::rentals::Wanted;
 use super::{Hub, Outbound, hash_token, new_token};
 use crate::lifecycle::Tell;
+use crate::providers::http::trying;
 use crate::rent::{Host, Order, Returned, refused};
 
 const CODE_FOR: Duration = Duration::from_secs(1800);
@@ -723,6 +724,36 @@ impl Hub {
         self.retire_all(machines, tell).await;
         self.refresh_servers().await;
         self.give_server_back(id).await
+    }
+
+    pub(super) async fn check_rented(&self, name: &str, value: &str) -> Result<()> {
+        let Some(host) = Host::ALL.into_iter().find(|h| h.key() == name) else {
+            return Ok(());
+        };
+        let gone = async |rental: &str| matches!(host.has(self, rental).await, Ok(false));
+        let mut lost = vec![];
+        for row in self.server_rows().await? {
+            let theirs = row
+                .server
+                .rented
+                .as_ref()
+                .is_some_and(|r| r.from == host.id());
+            let Some(rental) = row.rental.as_deref().filter(|_| theirs) else {
+                continue;
+            };
+            if trying(name, Some(value.trim()), gone(rental)).await && !gone(rental).await {
+                lost.push(row.server.name);
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "That's another {} account: it doesn't have {}, which Corra rented with the key saved now. Delete {} in Corra first, or it keeps costing money.",
+            host.label(),
+            lost.join(", "),
+            if lost.len() == 1 { "it" } else { "them" },
+        )
     }
 
     pub(super) async fn give_server_back(&self, id: ServerId) -> Result<()> {

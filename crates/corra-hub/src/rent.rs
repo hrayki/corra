@@ -8,7 +8,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::hub::Hub;
-use crate::providers::http::{Api, status_of};
+use crate::providers::http::{Api, optional_secret, status_of, unless_gone};
 
 pub const DIGITALOCEAN_KEY: &str = "digitalocean.token";
 pub const HETZNER_KEY: &str = "hetzner.token";
@@ -83,11 +83,10 @@ impl Host {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        let key =
-            hub.secrets().get(self.key()).await?.ok_or_else(|| {
-                anyhow!("add a {} key under Settings › Accounts first", self.label())
-            })?;
-        self.call_with(hub, key.trim(), method, path, body).await
+        let key = optional_secret(hub, self.key())
+            .await?
+            .ok_or_else(|| anyhow!("add a {} key under Settings › Accounts first", self.label()))?;
+        self.call_with(hub, &key, method, path, body).await
     }
 
     async fn call_with(
@@ -176,6 +175,14 @@ impl Host {
             Host::Advin => advin::find(hub, name).await,
             Host::Digitalocean => DIGITALOCEAN.find(self, hub, name).await,
             Host::Hetzner => HETZNER.find(self, hub, name).await,
+        }
+    }
+
+    pub async fn has(self, hub: &Hub, rental: &str) -> Result<bool> {
+        match self {
+            Host::Advin => advin::has(hub, rental).await,
+            Host::Digitalocean => DIGITALOCEAN.has(self, hub, rental).await,
+            Host::Hetzner => HETZNER.has(self, hub, rental).await,
         }
     }
 
@@ -288,11 +295,20 @@ impl Cloud {
             .and_then(|s| id_of(&s["id"])))
     }
 
-    async fn give_back(&self, host: Host, hub: &Hub, id: &str) -> Result<Returned> {
+    fn path(&self, host: Host, id: &str) -> Result<String> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             bail!("{id} isn't a {} server", host.label());
         }
-        let path = format!("{}/{id}", self.servers);
+        Ok(format!("{}/{id}", self.servers))
+    }
+
+    async fn has(&self, host: Host, hub: &Hub, id: &str) -> Result<bool> {
+        let path = self.path(host, id)?;
+        Ok(unless_gone(host.call(hub, Method::GET, &path, None).await)?.is_some())
+    }
+
+    async fn give_back(&self, host: Host, hub: &Hub, id: &str) -> Result<Returned> {
+        let path = self.path(host, id)?;
         match host.call(hub, Method::DELETE, &path, None).await {
             Ok(_) => Ok(Returned::Gone),
             Err(e) if status_of(&e) == Some(404) => Ok(Returned::Gone),

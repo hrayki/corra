@@ -202,6 +202,11 @@ async fn server_of(hub: &Hub, order: &str) -> Result<Option<String>> {
         .map(|s| text(&s["id"])))
 }
 
+pub(super) async fn has(hub: &Hub, rental: &str) -> Result<bool> {
+    let order = Rental::parse(rental)?.order;
+    Ok(server_of(hub, order).await?.is_some() || outstanding(hub, order).await?.is_some())
+}
+
 pub(super) async fn give_back(hub: &Hub, rental: &str) -> Result<Returned> {
     let Rental { order, script } = Rental::parse(rental)?;
     if let Some(server) = server_of(hub, order).await? {
