@@ -21,6 +21,7 @@ const SILENT_FOR: Duration = Duration::from_secs(60);
 const CHECK_TAKES: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
+const UPDATE_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 fn home() -> PathBuf {
     PathBuf::from("/etc/corra-server")
@@ -327,10 +328,16 @@ async fn work(work: ServerWork, turns: &Turns, tx: &Tx) -> Result<String> {
     }
 }
 
-async fn update(hub: &str, token: &str, want: &str) -> Result<()> {
-    match crate::update::fetch(hub, token, want).await {
+struct Newer {
+    build: String,
+    from: tokio::time::Instant,
+}
+
+async fn update(hub: &str, token: &str, newer: &mut Newer) -> Result<()> {
+    match crate::update::fetch(hub, token, &newer.build).await {
         Ok(next) => Err(crate::update::switch(next)),
         Err(e) => {
+            newer.from = tokio::time::Instant::now() + UPDATE_AGAIN;
             tracing::warn!("couldn't update to the hub's version, so this one goes on: {e:#}");
             Ok(())
         }
@@ -414,14 +421,16 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
     let mut repair = tokio::time::interval(REPAIR_EVERY);
     let mut news = tokio::time::interval(FACTS_EVERY);
     news.reset();
-    let mut newer: Option<String> = None;
+    let mut newer: Option<Newer> = None;
     let mut checks = tokio::task::JoinSet::new();
     let mut repaired = true;
     loop {
         if turns.idle()
-            && let Some(want) = newer.take()
+            && let Some(newer) = newer
+                .as_mut()
+                .filter(|n| n.from <= tokio::time::Instant::now())
         {
-            update(hub, token, &want).await?;
+            update(hub, token, newer).await?;
         }
         tokio::select! {
             _ = tokio::time::sleep_until(heard_at + SILENT_FOR) => bail!("the hub went silent"),
@@ -429,7 +438,11 @@ async fn serve(hub: &str, token: &str, build: Option<&str>, turns: &Turns) -> Re
                 heard_at = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                        Ok(msg) => newer = take(msg, build, turns, &tx).or(newer),
+                        Ok(msg) => {
+                            if let Some(build) = take(msg, build, turns, &tx) {
+                                newer = Some(Newer { build, from: heard_at });
+                            }
+                        }
                         Err(e) => tracing::warn!("couldn't read a message from the hub: {e}"),
                     },
                     Some(Ok(Message::Close(_))) | None => bail!("the hub closed the connection"),

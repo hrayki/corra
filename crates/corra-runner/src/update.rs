@@ -83,23 +83,29 @@ pub async fn fetch(hub: &str, token: &str, want: &str) -> Result<PathBuf> {
     let policy = Policy::from_env()?.latched(marker.exists());
     let bytes = fetch_verified(hub, token, want, &policy, &marker).await?;
     let next = exe.with_extension("next");
-    tokio::fs::write(&next, &bytes).await?;
-    tokio::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o755)).await?;
-    let ok = tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio::process::Command::new(&next)
-            .arg("--version")
-            .output(),
-    )
-    .await
-    .context("the new runner didn't answer")??
-    .status
-    .success();
-    if !ok {
-        let _ = tokio::fs::remove_file(&next).await;
-        bail!("the new runner doesn't run on this machine");
+    if let Err(e) = put_and_try(&next, &bytes, Duration::from_secs(15)).await {
+        if let Err(left) = tokio::fs::remove_file(&next).await {
+            tracing::warn!("couldn't delete {}: {left}", next.display());
+        }
+        return Err(e);
     }
     Ok(next)
+}
+
+async fn put_and_try(next: &Path, bytes: &[u8], within: Duration) -> Result<()> {
+    tokio::fs::write(next, bytes).await?;
+    tokio::fs::set_permissions(next, std::os::unix::fs::PermissionsExt::from_mode(0o755)).await?;
+    let answer = tokio::process::Command::new(next)
+        .arg("--version")
+        .kill_on_drop(true)
+        .output();
+    let ran = tokio::time::timeout(within, answer)
+        .await
+        .context("the new runner didn't answer")??;
+    if !ran.status.success() {
+        bail!("the new runner doesn't run on this machine");
+    }
+    Ok(())
 }
 
 pub fn switch(next: PathBuf) -> anyhow::Error {
