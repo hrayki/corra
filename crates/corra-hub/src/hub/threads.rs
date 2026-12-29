@@ -1638,27 +1638,32 @@ impl Hub {
             .map(drop)
     }
 
-    pub(crate) async fn prepare_paired(
-        &self,
-        project: ProjectId,
-        machine: MachineId,
-    ) -> Result<()> {
-        if self.makes_machine(machine).await || self.prepared(machine, project) {
-            return Ok(());
+    async fn ensure_set_up(&self, project: ProjectId, machine: MachineId) -> Result<bool> {
+        if self.set_up(machine, project).await {
+            return Ok(true);
         }
         let lock = self.setup_lock(machine, project);
         let _setup = lock.lock().await;
-        if self.makes_machine(machine).await || self.prepared(machine, project) {
-            return Ok(());
+        if self.set_up(machine, project).await {
+            return Ok(true);
         }
         let p = self
             .db
             .project(project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        self.prepare_setup_locked(&p, machine, false).await?;
-        self.mark_prepared(machine, project);
-        Ok(())
+        let (_, ran) = self.prepare_setup_locked(&p, machine, false).await?;
+        if ran {
+            self.mark_prepared(machine, project);
+        }
+        Ok(ran)
+    }
+
+    async fn set_up(&self, machine: MachineId, project: ProjectId) -> bool {
+        match self.makes_machine(machine).await {
+            true => !self.providers.owes_setup(machine),
+            false => self.prepared(machine, project),
+        }
     }
 
     pub async fn change_thread(

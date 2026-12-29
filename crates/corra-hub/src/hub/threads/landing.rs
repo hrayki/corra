@@ -5,6 +5,7 @@ use corra_proto::*;
 use serde::{Deserialize, Serialize};
 
 use crate::hub::Hub;
+use crate::hub::runner::NoAnswer;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approved {
@@ -168,16 +169,14 @@ impl Hub {
         match self.landing(t.machine).await? {
             Landing::Fresh(m) => {
                 self.may_land(approved, m).await?;
-                self.providers.ensure_ephemeral(self, &p, m).await
+                self.bring_up(&p, &Landing::Fresh(m)).await
             }
             Landing::Own(m) => {
                 self.may_land(approved, m.id).await?;
                 if self.offline_paired(&m) {
                     bail!("{} is offline", m.name);
                 }
-                if (!self.runner_connected(m.id) || self.providers.is_starting(m.id))
-                    && let Err(e) = self.providers.wake_own(self, &p, &m).await
-                {
+                if let Err(e) = self.bring_up(&p, &Landing::Own(m.clone())).await {
                     if self.providers.ours(&p, &m)
                         && matches!(self.landing(Some(m.id)).await?, Landing::Project)
                     {
@@ -192,11 +191,32 @@ impl Hub {
                     }
                     return Err(e);
                 }
-                self.prepare_paired(p.id, m.id).await?;
                 Ok(m.id)
             }
             Landing::Project => self.replace_machine(t, &p, approved).await,
         }
+    }
+
+    pub(crate) async fn bring_up(self: &Arc<Self>, p: &Project, to: &Landing) -> Result<MachineId> {
+        for _ in 0..3 {
+            let m = match to {
+                Landing::Fresh(m) => self.providers.ensure_ephemeral(self, p, *m).await?,
+                Landing::Own(m)
+                    if self.runner_connected(m.id) && !self.providers.is_starting(m.id) =>
+                {
+                    m.id
+                }
+                Landing::Own(m) => self.providers.wake_own(self, p, m).await?,
+                Landing::Project => self.providers.start_for_project(self, p).await?,
+            };
+            if self.ensure_set_up(p.id, m).await? {
+                return Ok(m);
+            }
+            if !self.makes_machine(m).await {
+                bail!(NoAnswer::Gone);
+            }
+        }
+        bail!("the machine keeps disconnecting before its setup is done")
     }
 
     async fn replace_machine(
@@ -210,7 +230,9 @@ impl Hub {
         if t.machine != Some(m) {
             self.keep_apart(p.id, p.trusted, m).await?;
         }
-        self.prepare_paired(p.id, m).await?;
+        let there = self.db.machine(m).await?;
+        let there = there.ok_or_else(|| anyhow!("the project's machine was removed"))?;
+        self.bring_up(p, &Landing::Own(Box::new(there))).await?;
         if t.machine != Some(m) {
             let cwd = t.machine.map(|_| Self::project_cwd(p));
             let moved = self

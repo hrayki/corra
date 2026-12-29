@@ -563,6 +563,42 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
 }
 
 #[tokio::test]
+async fn a_setup_the_connection_dropped_in_runs_before_the_message_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    let m = asleep(&hub, &p).await;
+    let t = thread(&hub, &p, m).await;
+    hub.send(t, text("hello"), None, false).await.unwrap();
+    fake.asked_to_wake().await;
+    let token = fake.wakes().await;
+    let mut ws = fresh_runner(&url, &token).await;
+    let setup = async |ws: &mut Ws| loop {
+        let msg = heard(ws).await;
+        let went = matches!(msg, HubMsg::Prompt { .. });
+        assert!(!went, "the message went before the setup");
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::Prepare { .. },
+        } = msg
+        {
+            return id;
+        }
+    };
+    setup(&mut ws).await;
+    drop(ws);
+    crate::until(&hub, "the drop", || async {
+        status(&hub, m).await == MachineStatus::Offline
+    })
+    .await;
+
+    let mut ws = fresh_runner(&url, &token).await;
+    let id = setup(&mut ws).await;
+    set_up(&mut ws, id).await;
+    assert_eq!(message_for(&mut ws, t).await, text("hello"));
+}
+
+#[tokio::test]
 async fn a_message_waits_for_a_running_machine_that_dropped_instead_of_replacing_it() {
     for was in [MachineStatus::Connected, MachineStatus::Offline] {
         let offline = was == MachineStatus::Offline;

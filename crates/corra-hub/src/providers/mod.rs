@@ -522,6 +522,7 @@ pub struct Providers {
     servers: Arc<server::Servers>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
     retiring: Arc<Mutex<HashSet<MachineId>>>,
+    owed_setup: Mutex<HashSet<MachineId>>,
     ephemeral_lock: tokio::sync::Mutex<()>,
     minting: tokio::sync::Mutex<()>,
     project_starts: OneAtATime<ProjectId>,
@@ -708,6 +709,7 @@ impl Providers {
             servers,
             starting: Arc::default(),
             retiring: Arc::default(),
+            owed_setup: Mutex::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
             minting: tokio::sync::Mutex::new(()),
             project_starts: OneAtATime::default(),
@@ -749,6 +751,18 @@ impl Providers {
 
     pub fn is_starting(&self, m: MachineId) -> bool {
         self.starting.lock().unwrap().contains(&m)
+    }
+
+    pub(crate) fn owes_setup(&self, m: MachineId) -> bool {
+        self.owed_setup.lock().unwrap().contains(&m)
+    }
+
+    pub(crate) fn owe_setup(&self, m: MachineId) {
+        self.owed_setup.lock().unwrap().insert(m);
+    }
+
+    pub(crate) fn setup_ran(&self, m: MachineId) {
+        self.owed_setup.lock().unwrap().remove(&m);
     }
 
     pub fn names(&self) -> Vec<&'static str> {

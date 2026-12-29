@@ -9,6 +9,8 @@ use corra_proto::runner::{MachineSetup, RunnerRequest, Skill, SkillFileRef};
 use corra_proto::*;
 use rusqlite::params;
 
+use super::runner::NoAnswer;
+use super::threads::Landing;
 use super::{Hub, NewProject, Outbound};
 use crate::db::NewSkillFile;
 
@@ -650,8 +652,7 @@ impl Hub {
             .project(project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let m = self.providers.start_for_project(self, &p).await?;
-        self.prepare_paired(p.id, m).await?;
+        let m = self.bring_up(&p, &Landing::Project).await?;
         self.used_beyond_compacting(m);
         self.touch_machine(m);
         Ok(m)
@@ -1022,7 +1023,7 @@ impl Hub {
     ) -> Result<SetupLog> {
         let lock = self.setup_lock(machine, p.id);
         let _setup = lock.lock().await;
-        self.prepare_setup_locked(p, machine, force).await
+        Ok(self.prepare_setup_locked(p, machine, force).await?.0)
     }
 
     pub(super) async fn prepare_setup_locked(
@@ -1030,8 +1031,11 @@ impl Hub {
         p: &Project,
         machine: MachineId,
         force: bool,
-    ) -> Result<SetupLog> {
+    ) -> Result<(SetupLog, bool)> {
         let hub = self;
+        if hub.makes_machine(machine).await {
+            hub.providers.owe_setup(machine);
+        }
         hub.current_runner(machine, p.id).await?;
         hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()))
             .await;
@@ -1046,6 +1050,10 @@ impl Hub {
             )
             .await;
         hub.set_project_stage(p.id, None).await;
+        let ran = !matches!(&result, Err(e) if e.downcast_ref() == Some(&NoAnswer::Gone));
+        if ran {
+            hub.providers.setup_ran(machine);
+        }
         let (ok, raw_log) = match &result {
             Ok(v) if v["ok"] == true => (true, v["log"].as_str().unwrap_or_default().to_string()),
             Ok(v) => (false, v["log"].as_str().unwrap_or_default().to_string()),
@@ -1063,7 +1071,7 @@ impl Hub {
             tracing::warn!(project = %p.name, "setup failed: {raw_log}");
         }
         hub.save_setup(p.id, &entry).await?;
-        Ok(entry)
+        Ok((entry, ran))
     }
 }
 
