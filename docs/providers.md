@@ -6,7 +6,15 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 
 - **Claude Code**: supported. The runner drives it through its stream-json interface, which isn't documented, so a
   Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`, or on a paired computer
-  that keeps its own logins, with the login Claude Code has there, which a thread can start itself.
+  that keeps its own logins, with the login Claude Code has there, which a thread can start itself. When Auto couldn't
+  check an action, Claude Code counts the whole run as an error even though Claude finished. The runner turns that off
+  (`CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR`), so such a turn ends as done and the action shows as refused. From
+  February 16, 2027 at 18:00 UTC, Auto needs [checks by Anthropic's
+  server](https://code.claude.com/docs/en/auto-mode-classifier-billing#keep-auto-modes-checks), and actions that need
+  one are refused without it. By then every machine has to run Claude Code 2.1.345 or later, also where a project's
+  setup installs it. The runner's usage proxy has to keep passing on the `anthropic-beta` header, the `safeguards` field
+  of a request and the `safeguard_results` of a reply unchanged, as it does now, and nobody may set
+  `CLAUDE_CODE_AUTO_MODE_SERVER=0`. An `ANTHROPIC_BASE_URL` of your own has to pass them on too.
 - **Antigravity** (`agy`): supported, through `agy`'s Agent Client Protocol server. Each machine signs in with Google
   through `agy`'s own login, or uses `gemini.api_key`. The runner starts `agy` without a display, so its sign-in never
   waits on `agy`'s own onboarding page; the link and the code go through the app. Google's terms (section 6, changed

@@ -320,7 +320,8 @@ fn spawn_claude(
         .env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
         .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
-        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1");
+        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
+        .env("CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR", "1");
     for (k, v) in &ctx.spec.agent_env {
         let (k, v) = claude_var(k, v);
         cmd.env(k, v);
