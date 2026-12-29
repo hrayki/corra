@@ -39,7 +39,7 @@ impl Hub {
             let words = input_text(&input);
             let attached = input
                 .iter()
-                .filter(|p| !matches!(p, InputPart::Text { .. }))
+                .filter(|p| matches!(p, InputPart::StoredImage(_) | InputPart::File { .. }))
                 .count();
             let with = match attached {
                 0 => String::new(),

@@ -16,7 +16,9 @@ struct Wanted {
 }
 
 async fn wanted(hub: &HubRef, input: &Value, threads: usize) -> Result<Wanted> {
-    let title = input["title"].as_str().map(|t| t.trim().to_string());
+    let title = input["title"]
+        .as_str()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
     if title.as_ref().is_some_and(String::is_empty) {
         bail!("title can't be empty");
     }

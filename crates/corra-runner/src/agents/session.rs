@@ -401,7 +401,7 @@ pub fn after_note(parts: &[Value]) -> &[Value] {
         [note, rest @ ..]
             if !rest.is_empty() && note["text"].as_str().is_some_and(|t| t.starts_with(NOTE)) =>
         {
-            rest
+            after_note(rest)
         }
         _ => parts,
     }
@@ -420,6 +420,11 @@ pub fn content(
         .iter()
         .flat_map(|p| match p {
             InputPart::Dictated => vec![json!({ "type": "text", "text": DICTATED })],
+            InputPart::Sender { .. } => p
+                .sender_line()
+                .map(|text| json!({ "type": "text", "text": text }))
+                .into_iter()
+                .collect(),
             InputPart::Text { text } => vec![json!({ "type": "text", "text": text })],
             InputPart::StoredImage(i) => image_blocks(i, shelf, &image),
             InputPart::File {

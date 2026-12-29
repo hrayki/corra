@@ -431,6 +431,11 @@ without spaces, signs and case, and never one made of everyday words (`everyday.
 A dictated message carries the part `dictated` before its text. The chat doesn't show it; the runner turns it into one
 line that tells the agent a word may be misheard. Runners from before API 11 don't get it.
 
+A message one agent sends another, and the prompt of a thread it starts, carries the part `sender`: the sending thread's
+id, title and project. The runner puts a line with these above the message, so the agent knows it isn't from the user.
+Corra's own notes start with `[corra]`, and the hub takes that off the front of an agent's message, so it can't pass for
+one. A runner from before API 13 gets the line as text. A `/compact` goes as it is.
+
 ## A project's setup
 
 A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub

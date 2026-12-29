@@ -44,6 +44,7 @@ fn asked(input: &[InputPart]) -> String {
         .iter()
         .map(|p| match p {
             InputPart::Dictated => "[dictated]".into(),
+            InputPart::Sender { .. } => p.sender_line().unwrap_or_default(),
             InputPart::Text { text } => text.clone(),
             InputPart::StoredImage(i) => format!("[image {}]", i.name.as_deref().unwrap_or("")),
             InputPart::File { name, path, .. } => format!("[file {name}: {path}]"),

@@ -338,9 +338,8 @@ async fn start_one(
             n.worktree = Some(Worktree { path, branch });
         }
     }
-    let input = vec![InputPart::Text {
-        text: one.prompt.clone(),
-    }];
+    let caller_project = hub.project_of(caller).await?;
+    let input = super::sender::parts(caller, &caller_project, &one.prompt)?;
     let made = n.worktree.clone().zip(n.machine);
     let unlisted = match &one.model {
         Some(model) => hub.unlisted_model(agent, model).await,

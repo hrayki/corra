@@ -620,8 +620,17 @@ pub enum RunnerUpdateReply {
 
 impl HubMsg {
     pub fn fit_runner(&mut self, api: u32) {
+        if api < 13 {
+            self.said_mut(|input| {
+                for p in input {
+                    if let Some(text) = p.sender_line() {
+                        *p = InputPart::Text { text };
+                    }
+                }
+            });
+        }
         if api < 11 {
-            self.forget_dictated();
+            self.said_mut(|input| input.retain(|p| *p != InputPart::Dictated));
         }
         if api >= 8 {
             return;
@@ -644,13 +653,14 @@ impl HubMsg {
         }
     }
 
-    fn forget_dictated(&mut self) {
+    fn said_mut(&mut self, change: impl Fn(&mut Vec<InputPart>)) {
         if let HubMsg::Prompt { input, .. } = self {
-            input.retain(|p| *p != InputPart::Dictated);
+            change(input);
         } else if let HubMsg::Fetched { events, .. } = self {
-            for e in events {
-                e.event.forget_dictated();
-            }
+            events
+                .iter_mut()
+                .filter_map(|e| e.event.said_mut())
+                .for_each(change);
         }
     }
 
@@ -786,9 +796,14 @@ mod tests {
     }
 
     #[test]
-    fn an_older_runner_isnt_told_a_message_was_dictated() {
+    fn an_older_runner_gets_only_the_message_parts_it_can_read() {
         let input = vec![
             InputPart::Dictated,
+            InputPart::Sender {
+                thread: crate::new_id(),
+                title: "Doors".into(),
+                project: "house".into(),
+            },
             InputPart::Text {
                 text: "Open the door.".into(),
             },
@@ -799,7 +814,13 @@ mod tests {
             settings: AgentSettings::default(),
             cause: None,
         };
-        for (api, kept) in [(5, false), (10, false), (11, true)] {
+        for (api, kept, names_sender) in [
+            (5, false, false),
+            (10, false, false),
+            (11, true, false),
+            (12, true, false),
+            (13, true, true),
+        ] {
             let mut msg = HubMsg::Fetched {
                 thread: crate::new_id(),
                 start: 1,
@@ -816,6 +837,8 @@ mod tests {
             let sent = serde_json::to_string(&msg).unwrap();
             assert_eq!(sent.contains("dictated"), kept, "{api} {sent}");
             assert!(sent.contains("Open the door."));
+            assert_eq!(sent.contains(r#""type":"sender""#), names_sender, "{api}");
+            assert!(sent.contains("Doors"), "{api} {sent}");
         }
     }
 

@@ -80,7 +80,10 @@ fn local_title_from(input: &[InputPart]) -> String {
                 let t = text.trim();
                 (!t.is_empty()).then_some(t)
             }
-            InputPart::Dictated | InputPart::StoredImage(_) | InputPart::File { .. } => None,
+            InputPart::Dictated
+            | InputPart::Sender { .. }
+            | InputPart::StoredImage(_)
+            | InputPart::File { .. } => None,
         })
         .unwrap_or("Local thread");
     let first_line = text.lines().next().unwrap_or("Local thread").trim();

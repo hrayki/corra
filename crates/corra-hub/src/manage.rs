@@ -14,6 +14,7 @@ mod list;
 pub mod machines;
 pub mod read;
 pub mod search;
+mod sender;
 pub mod start;
 
 pub fn agent_names() -> Vec<&'static str> {
@@ -492,7 +493,7 @@ async fn send_thread(
     let away = hub.offline_computer(t.id).await?;
     hub.send_checked(
         t.id,
-        vec![InputPart::Text { text: message }],
+        sender::parts(caller, from, &message)?,
         queue,
         approved,
     )
