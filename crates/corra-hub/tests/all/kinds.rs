@@ -518,6 +518,39 @@ async fn open_threads_follow_their_project_once_they_stop_working() {
 }
 
 #[tokio::test]
+async fn a_machine_an_older_hub_promised_to_keep_stays_until_its_threads_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("big".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let old = old_machine(&hub, p.id, "old").await;
+    let t = open_thread(&hub, p.id, old).await;
+    hub.db()
+        .modify_thread(t.id, |t| {
+            t.session_id = None;
+            true
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .change_project(p.id, |p| {
+            p.kind = Some("small".into());
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
+}
+
+#[tokio::test]
 async fn an_old_kind_machine_stays_while_a_session_is_only_there_and_goes_once_it_settles() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, fake) = setup(dir.path()).await;

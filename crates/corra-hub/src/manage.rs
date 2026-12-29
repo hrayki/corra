@@ -1068,12 +1068,7 @@ async fn keep_unpushed(hub: &HubRef, p: &Project, input: &Value) -> Result<()> {
     }
     let list: Vec<String> = left
         .iter()
-        .map(|u| {
-            format!(
-                "{}: {} commits and {} changed files",
-                u.folder, u.commits, u.files
-            )
-        })
+        .map(|u| format!("{}: {}", u.folder, u.summary()))
         .collect();
     bail!(
         "{}'s machine has work that isn't pushed and would be deleted with it: {}. Have it pushed first, or ask the user and pass lose_unpushed",

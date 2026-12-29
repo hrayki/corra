@@ -317,9 +317,12 @@ machine's own copy lacks and removes nothing. When a project changes provider or
 hub deletes the old machine once no thread on it is working, waiting for an answer or busy in the background, and each
 one's session files are saved, and their next messages go to the new machine as for any machine that's gone. Until then
 they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
-for commits no remote has and changed files in every worktree of the project's repos (`UnpushedWork`) and shows them;
-`projects.save` refuses the change while there are any, unless `lose_unpushed` is given. A size someone chose moves with
-the project; otherwise the project gets the new provider's usual one.
+for what would be lost (`UnpushedWork`) and shows it: commits no remote has on any branch, stashes, changed files in
+every worktree of the project's repos, and files in its folder outside a repo. A check that fails counts as not checked,
+never as clean. Only a change made this way takes open threads along: a machine an older hub left behind, having said
+its open threads keep it, stays until they're settled (`machines.replaced_at`). `projects.save` refuses the change while
+anything would be lost, unless `lose_unpushed` is given. A size someone chose moves with the project; otherwise the
+project gets the new provider's usual one.
 
 The line that pairs a computer runs `/pair/<code>` from the hub, which is `crates/corra-hub/src/pair.sh` with the hub's
 address and the code filled in. It downloads the runner from `/pair/<code>/runner`, which works while the code does, and
@@ -372,8 +375,9 @@ particular to each company is in `crates/corra-hub/src/rent.rs` and `rent/`.
 **Giving one back.** Deleting a rented server marks it as leaving and removes its machines at once. The hub then asks
 the company to delete it, every 30 seconds for ten minutes and every ten minutes after that, and forgets it only once
 the company says it's gone. An Advin order that failed can still turn into a server hours later, so the hub keeps
-looking for three days and cancels it when it comes. Until then the server stays in Settings with the last answer, and
-someone can have Corra forget it. Each order carries a name of its own, saved before it's placed: when the company's
+looking for three days and cancels it when it comes; one that did turn into a server is asked about until Advin no
+longer lists it, however long that takes. Until then the server stays in Settings with the last answer, and someone can
+have Corra forget it. Each order carries a name of its own, saved before it's placed: when the company's
 answer is lost, or the hub stops before saving the server's ID, the hub finds the server by that name. The first-boot
 line's code is saved as a hash too, so a server can still join after the hub restarted.
 

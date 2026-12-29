@@ -2326,6 +2326,8 @@ fn servers_agents_rent(tx: &Transaction) -> Result<()> {
          ALTER TABLE servers ADD COLUMN leaving_why TEXT;
          ALTER TABLE servers ADD COLUMN ordered_as TEXT;
          ALTER TABLE servers ADD COLUMN code_hash TEXT;
+         ALTER TABLE servers ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE machines ADD COLUMN replaced_at INTEGER;
          UPDATE servers
             SET rented = json_set(rented, '$.hourly', json_extract(rented, '$.monthly') / 672.0)
           WHERE rented IS NOT NULL;

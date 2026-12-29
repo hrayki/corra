@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use corra_proto::Unpushed;
 use serde_json::{Value, json};
 
@@ -167,36 +167,114 @@ pub async fn clean(dest: &Path) -> Result<Value> {
 
 const MAX_COMMITS: &str = "30";
 const MAX_FILES: usize = 100;
+const MAX_OUTSIDE: u32 = 10_000;
 
-pub async fn unpushed(root: &Path) -> Vec<Unpushed> {
+pub async fn unpushed(root: &Path) -> Result<Vec<Unpushed>> {
+    let mut found = repos(root);
+    if found.is_empty() {
+        let top = git(root, &["rev-parse", "--show-toplevel"], &[]).await;
+        found.extend(top.ok().map(|t| (".".into(), PathBuf::from(t))));
+    }
     let mut out = vec![];
-    for (name, repo) in repos(root) {
-        let Ok(list) = git(&repo, &["worktree", "list", "--porcelain"], &[]).await else {
-            continue;
+    for (name, repo) in &found {
+        let left = unpushed_in(name, repo).await;
+        out.extend(left.with_context(|| format!("couldn't check {}", repo.display()))?);
+    }
+    if !found.iter().any(|(name, _)| name == ".") {
+        let at = root.to_path_buf();
+        let files = tokio::task::spawn_blocking(move || outside_repos(&at)).await??;
+        if files > 0 {
+            out.push(Unpushed {
+                folder: text(root),
+                files,
+                ..Default::default()
+            });
+        }
+    }
+    Ok(out)
+}
+
+struct Checkout {
+    folder: PathBuf,
+    head: Option<String>,
+    bare: bool,
+}
+
+fn checkouts(listed: &str) -> Vec<Checkout> {
+    listed
+        .split("\n\n")
+        .filter_map(|block| {
+            let of = |key: &str| block.lines().find_map(|l| l.strip_prefix(key));
+            Some(Checkout {
+                folder: PathBuf::from(of("worktree ")?),
+                head: of("HEAD ")
+                    .filter(|h| h.bytes().any(|b| b != b'0'))
+                    .map(String::from),
+                bare: block.lines().any(|l| l == "bare"),
+            })
+        })
+        .collect()
+}
+
+async fn commits_on(repo: &Path, from: &str, except: &[&str]) -> Result<u32> {
+    let mut args = vec!["rev-list", "--count", from, "--not", "--remotes"];
+    args.extend(except);
+    Ok(git(repo, &args, &[]).await?.trim().parse()?)
+}
+
+async fn unpushed_in(name: &str, repo: &Path) -> Result<Vec<Unpushed>> {
+    let listed = git(repo, &["worktree", "list", "--porcelain"], &[]).await?;
+    let all = checkouts(&listed);
+    let heads: Vec<&str> = all.iter().filter_map(|c| c.head.as_deref()).collect();
+    let mut out = vec![];
+    for (i, c) in all.iter().enumerate() {
+        let mut left = Unpushed {
+            repo: name.into(),
+            folder: text(&c.folder),
+            ..Default::default()
         };
-        for folder in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
-            let at = Path::new(folder);
-            let ahead = ["rev-list", "--count", "HEAD", "--not", "--remotes"];
-            let commits = git(at, &ahead, &[]).await.ok();
-            let changed = git(at, &["status", "--porcelain"], &[]).await.ok();
-            let (Some(commits), Some(changed)) = (commits, changed) else {
-                continue;
-            };
-            let (commits, files) = (
-                commits.trim().parse().unwrap_or(0),
-                changed.lines().count() as u32,
-            );
-            if commits > 0 || files > 0 {
-                out.push(Unpushed {
-                    repo: name.clone(),
-                    folder: folder.into(),
-                    commits,
-                    files,
-                });
+        if i == 0 {
+            left.elsewhere = commits_on(repo, "--branches", &heads).await?;
+            let stashes = git(repo, &["stash", "list"], &[]).await?;
+            left.stashes = stashes.lines().count() as u32;
+        }
+        if let Some(head) = &c.head {
+            left.commits = commits_on(repo, head, &[]).await?;
+        }
+        if !c.bare && c.folder.exists() {
+            let changed = git(&c.folder, &["status", "--porcelain"], &[]).await?;
+            left.files = changed.lines().count() as u32;
+        }
+        if left.commits + left.elsewhere + left.stashes + left.files > 0 {
+            out.push(left);
+        }
+    }
+    Ok(out)
+}
+
+fn outside_repos(root: &Path) -> std::io::Result<u32> {
+    let mut files = 0;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for e in entries {
+            let e = e?;
+            if !e.file_type()?.is_dir() {
+                files += 1;
+            } else if !BUILT.iter().any(|b| e.file_name() == *b) && !e.path().join(".git").exists()
+            {
+                folders.push(e.path());
+            }
+            if files >= MAX_OUTSIDE {
+                return Ok(files);
             }
         }
     }
-    out
+    Ok(files)
 }
 
 pub async fn summary(root: &Path) -> Value {
@@ -358,12 +436,12 @@ mod tests {
         sh(tmp.path(), &["init", "-q", "--bare", &text(&remote)]);
         sh(&api, &["remote", "add", "origin", &text(&remote)]);
         sh(&api, &["push", "-q", "origin", "main"]);
-        let found = unpushed(&root).await;
+        let found = unpushed(&root).await.unwrap();
         let never = &found[0];
         assert_eq!((found.len(), never.repo.as_str()), (1, "local"));
         assert_eq!((never.commits, never.files), (1, 0));
         std::fs::remove_dir_all(root.join("local")).unwrap();
-        assert!(unpushed(&root).await.is_empty());
+        assert!(unpushed(&root).await.unwrap().is_empty());
 
         let work = tmp.path().join("work");
         add(&root, &work, "corra/one").await.unwrap();
@@ -372,13 +450,59 @@ mod tests {
         sh(&there, &["commit", "-qam", "second"]);
         std::fs::write(there.join("new.txt"), "x\n").unwrap();
         std::fs::write(api.join("a.txt"), "changed\n").unwrap();
-        let mut found = unpushed(&root).await;
+        let mut found = unpushed(&root).await.unwrap();
         found.sort_by_key(|u| u.commits);
         let seen: Vec<_> = found
             .iter()
             .map(|u| (u.folder.clone(), u.commits, u.files))
             .collect();
         assert_eq!(seen, [(at(&api), 0, 1), (at(&there), 1, 1)]);
+    }
+
+    #[tokio::test]
+    async fn work_on_other_branches_in_stashes_and_outside_repos_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, remote) = (tmp.path().join("project"), tmp.path().join("remote.git"));
+        let api = root.join("api");
+        repo(&api, "a.txt");
+        sh(tmp.path(), &["init", "-q", "--bare", &text(&remote)]);
+        sh(&api, &["remote", "add", "origin", &text(&remote)]);
+        sh(&api, &["push", "-q", "origin", "main"]);
+        sh(&api, &["switch", "-q", "-c", "idea"]);
+        std::fs::write(api.join("a.txt"), "idea\n").unwrap();
+        sh(&api, &["commit", "-qam", "idea"]);
+        sh(&api, &["switch", "-q", "main"]);
+        std::fs::write(api.join("a.txt"), "put away\n").unwrap();
+        sh(&api, &["stash"]);
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        sh(&empty, &["init", "-q"]);
+        std::fs::write(empty.join("new.txt"), "x\n").unwrap();
+        std::fs::create_dir_all(root.join("notes/node_modules")).unwrap();
+        std::fs::write(root.join("notes/plan.txt"), "x\n").unwrap();
+        std::fs::write(root.join("notes/node_modules/built.js"), "x\n").unwrap();
+
+        let seen: Vec<_> = unpushed(&root)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|u| (u.repo, u.commits, u.elsewhere, u.stashes, u.files))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("api".into(), 0, 1, 1, 0),
+                ("empty".into(), 0, 0, 0, 1),
+                (String::new(), 0, 0, 0, 1),
+            ]
+        );
+        std::fs::create_dir_all(api.join("deep")).unwrap();
+        let inside = unpushed(&api.join("deep")).await.unwrap();
+        assert_eq!((inside.len(), inside[0].elsewhere), (1, 1));
+        assert!(unpushed(&tmp.path().join("gone")).await.unwrap().is_empty());
+
+        std::fs::write(api.join(".git/HEAD"), "broken").unwrap();
+        assert!(unpushed(&root).await.is_err());
     }
 
     #[tokio::test]

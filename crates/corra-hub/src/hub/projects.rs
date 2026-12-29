@@ -166,6 +166,11 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         self.drop_lost_access().await?;
+        for m in self.db.machines().await? {
+            if self.providers.ours(&before, &m) && !self.providers.ours(&p, &m) {
+                self.db.set_machine_replaced(m.id, now_ms()).await?;
+            }
+        }
         crate::lifecycle::retire_replaced(self, p.id).await;
         self.publish_project(p.id).await;
         let setups = (

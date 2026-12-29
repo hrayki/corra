@@ -1237,7 +1237,7 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Unpushed {
@@ -1245,6 +1245,37 @@ pub struct Unpushed {
     pub folder: String,
     pub commits: u32,
     pub files: u32,
+    #[serde(default)]
+    pub elsewhere: u32,
+    #[serde(default)]
+    pub stashes: u32,
+}
+
+impl Unpushed {
+    pub fn summary(&self) -> String {
+        let counted = |n: u32, one: &str, many: &str| {
+            let what = if n == 1 { one } else { many };
+            (n > 0).then(|| format!("{n} {what}"))
+        };
+        let files = match self.repo.is_empty() {
+            true => ("file outside a repo", "files outside a repo"),
+            false => ("changed file", "changed files"),
+        };
+        let work: Vec<String> = [
+            counted(self.commits, "commit", "commits"),
+            counted(
+                self.elsewhere,
+                "commit on another branch",
+                "commits on other branches",
+            ),
+            counted(self.stashes, "stash", "stashes"),
+            counted(self.files, files.0, files.1),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        work.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -30,7 +30,7 @@ import { DeleteMachine, MachineStanding, MachineTrouble, UpdateRunner } from './
 import { NameField } from './NameField'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
-import { counted } from './settings/shared'
+import { counted, listed as together } from './settings/shared'
 import { MainLine, SetupLines } from './SetupLines'
 import { Dot } from './status'
 import { families } from '../lib/lists'
@@ -283,7 +283,15 @@ type Run = (f: () => Promise<unknown>) => Promise<boolean>
 const panel = 'px-4 py-3 sm:pl-[var(--indent,1rem)]'
 
 const where = (u: Unpushed) => {
-  const work = [u.commits && counted(u.commits, 'commit'), u.files && counted(u.files, 'changed file')].filter(Boolean).join(' and ')
+  const files = u.repo ? counted(u.files, 'changed file') : counted(u.files, 'file outside a repo', 'files outside a repo')
+  const work = together(
+    [
+      u.commits && counted(u.commits, 'commit'),
+      u.elsewhere && counted(u.elsewhere, 'commit on another branch', 'commits on other branches'),
+      u.stashes && counted(u.stashes, 'stash', 'stashes'),
+      u.files && files,
+    ].filter((x) => typeof x === 'string'),
+  )
   return { folder: u.folder.replace(/^\/root(?=\/|$)/, '~'), work }
 }
 
@@ -328,7 +336,9 @@ function MoveAsk(props: {
           </p>
         </Match>
         <Match when={clean()}>
-          <p class="text-mute">Everything on it is pushed, so nothing is lost.</p>
+          <p class="text-mute">
+            Everything in its project folder is pushed. Files Git ignores and files elsewhere on it are deleted with it.
+          </p>
         </Match>
         <Match when={lost().length}>
           <div>

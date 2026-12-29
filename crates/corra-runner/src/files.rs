@@ -90,7 +90,7 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::WorktreeClean { dest } => crate::worktree::clean(&expand(&dest)).await,
         RunnerRequest::WorkSummary { cwd } => Ok(crate::worktree::summary(&expand(&cwd)).await),
         RunnerRequest::Unpushed { root } => {
-            to_value(crate::worktree::unpushed(&expand(&root)).await)
+            to_value(crate::worktree::unpushed(&expand(&root)).await?)
         }
         RunnerRequest::Folders { path } => {
             to_value(tokio::task::spawn_blocking(move || folders(&path)).await?)

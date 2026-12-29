@@ -1174,6 +1174,28 @@ impl Db {
         .await
     }
 
+    pub async fn set_machine_replaced(&self, id: MachineId, at: i64) -> Result<()> {
+        self.write(move |c| {
+            c.execute(
+                "UPDATE machines SET replaced_at = ?2 WHERE id = ?1",
+                params![id.to_string(), at],
+            )
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn machine_replaced(&self, id: MachineId) -> Result<bool> {
+        self.read(move |c| {
+            c.query_row(
+                "SELECT replaced_at IS NOT NULL FROM machines WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+        })
+        .await
+    }
+
     pub async fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
         self.write(move |c| -> rusqlite::Result<()> {
             let n = c.execute(

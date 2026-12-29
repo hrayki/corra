@@ -1315,6 +1315,9 @@ async fn unused_old(hub: &Hub, m: &Machine, projects: &[Project]) -> Result<bool
     if open.is_empty() {
         return Ok(true);
     }
+    if !hub.db().machine_replaced(m.id).await? {
+        return Ok(false);
+    }
     let saved = hub.db().sessions_saved_since_their_turn(m.id).await?;
     Ok(open.iter().all(|t| {
         t.status != ThreadStatus::Waiting
