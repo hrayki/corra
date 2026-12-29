@@ -7,6 +7,7 @@ export type Call = {
   settings?: unknown
   version?: string
   machine?: string
+  anyway?: boolean
   thread?: string
   hidden?: boolean
 }
@@ -98,6 +99,7 @@ export function call(c: Call): Promise<unknown> {
     }
     return Promise.resolve(applySettings(change))
   }
+  if (c.op === 'destroy_machine') return Promise.resolve({ unsaved: c.anyway ? [] : ['t-unsaved'] })
   if (c.op === 'get_settings') return Promise.resolve(current)
   return Promise.resolve({})
 }

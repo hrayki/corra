@@ -161,7 +161,9 @@ test('a sleeping project machine opens to Wake, and a delete asks first', async 
     await alpha.getByRole('button', { name: 'Delete machine', exact: true }).click()
     assert.equal(await page.evaluate(() => window.settingsCalls.some((c) => c.op === 'destroy_machine')), false)
     await alpha.getByRole('button', { name: 'Delete machine', exact: true }).click()
-    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'destroy_machine' && c.machine === 'm-alpha'))
+    await alpha.getByRole('button', { name: 'Delete anyway', exact: true }).click()
+    await page.waitForFunction(() => window.settingsCalls.some((c) => c.op === 'destroy_machine' && c.machine === 'm-alpha' && c.anyway))
+    await alpha.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
     const beta = await opened(page, 'beta')
     await beta.getByRole('button', { name: 'Sleep now', exact: true }).waitFor({ timeout: 1000 })
   } finally {

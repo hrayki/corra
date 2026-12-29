@@ -17,7 +17,7 @@ import { Card, Fold, Page, Problem, Row, Section, Setting } from '../kit'
 import { NameField } from '../NameField'
 import { Told } from '../Told'
 import { Dot } from '../status'
-import { MachineStanding, UpdateRunner } from '../MachineParts'
+import { DeleteMachine, MachineStanding, MachineTrouble, UpdateRunner } from '../MachineParts'
 import { href } from '../../lib/route'
 import { replaceRoute, route } from '../../lib/nav'
 import { useAction, type Action } from '../../lib/action'
@@ -60,7 +60,7 @@ function urgency(e: Entry): number {
   const m = e.machine
   if (!m) return 3
   const tone = machineLook(m).tone
-  return tone === 'bad' ? 0 : tone === 'warn' ? 1 : isAwake(m) ? 2 : 3
+  return tone === 'bad' ? 0 : tone === 'warn' || m.trouble ? 1 : isAwake(m) ? 2 : 3
 }
 
 function inOrder(list: Entry[], first: Map<string, number>): Entry[] {
@@ -146,30 +146,38 @@ function MachineFold(props: { entry: Entry }) {
     const text = own.join(' · ')
     return e.machine ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
   }
+  const troubled = () => {
+    if (act.error()) return undefined
+    const older = props.entry.kind === 'project' ? props.entry.older : []
+    return [props.entry.machine, ...older].find((m) => m?.trouble)
+  }
   return (
-    <Fold
-      icon={<EntryIcon entry={props.entry} />}
-      name={props.entry.name}
-      detail={where(props.entry)}
-      value={<MachineStanding machine={props.entry.machine} />}
-      problem={act.error()}
-      open={open()}
-      onToggle={() => setOpen(!open())}
-    >
-      <Show when={props.entry.kind === 'computer' && hubAround()}>
-        <ComputerSettings m={props.entry.machine!} act={act} />
-      </Show>
-      <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
-        <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
-        <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
-          <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
+    <div>
+      <Fold
+        icon={<EntryIcon entry={props.entry} />}
+        name={props.entry.name}
+        detail={where(props.entry)}
+        value={<MachineStanding machine={props.entry.machine} />}
+        problem={act.error()}
+        open={open()}
+        onToggle={() => setOpen(!open())}
+      >
+        <Show when={props.entry.kind === 'computer' && hubAround()}>
+          <ComputerSettings m={props.entry.machine!} act={act} />
         </Show>
-        <Actions entry={props.entry} act={act} />
-      </div>
-      <Show when={props.entry.kind === 'project' && props.entry.older.length}>
-        <OlderMachines machines={(props.entry as { older: Machine[] }).older} act={act} />
-      </Show>
-    </Fold>
+        <div class="px-4 py-3 sm:pl-[var(--indent,1rem)]">
+          <p class="text-[12.5px] text-mute tabular-nums [overflow-wrap:anywhere]">{facts()}</p>
+          <Show when={props.entry.machine?.update_pending && !props.entry.machine.updating}>
+            <p class="mt-1 text-[12.5px] text-mute">Its runner updates itself once nothing is running here.</p>
+          </Show>
+          <Actions entry={props.entry} act={act} />
+        </div>
+        <Show when={props.entry.kind === 'project' && props.entry.older.length}>
+          <OlderMachines machines={(props.entry as { older: Machine[] }).older} act={act} />
+        </Show>
+      </Fold>
+      <MachineTrouble machine={troubled()} />
+    </div>
   )
 }
 
@@ -177,7 +185,7 @@ function OlderMachines(props: { machines: Machine[]; act: Action }) {
   const failed = () => props.machines.filter((m) => m.status === 'failed')
   const going = () => props.machines.length - failed().length
   const remove = async () => {
-    for (const m of failed()) await call({ op: 'destroy_machine', machine: m.id })
+    for (const m of failed()) await call({ op: 'destroy_machine', machine: m.id, anyway: true })
   }
   return (
     <Row
@@ -226,17 +234,16 @@ function Actions(props: { entry: Entry; act: Action }) {
         {(p) => <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>}
       </For>
       <Show when={cloud() && m() && !gone() && m()!.status !== 'destroying'}>
-        <InlineConfirm
-          label="Delete machine"
-          kind="danger-ghost"
-          danger
+        <DeleteMachine
+          machine={m()}
           class="max-md:h-10"
+          run={run}
           detail={
             m()!.ephemeral
               ? 'Deletes this temporary cloud machine and its disk.'
               : 'Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one.'
           }
-          onConfirm={() => run(() => call({ op: 'destroy_machine', machine: m()!.id }))}
+          remove={(anyway) => call({ op: 'destroy_machine', machine: m()!.id, anyway })}
         />
       </Show>
       <Show when={cloud() && gone()}>
@@ -246,7 +253,7 @@ function Actions(props: { entry: Entry; act: Action }) {
           danger
           class="max-md:h-10"
           detail="Removes it from Corra. Anything it left on its provider stays there."
-          onConfirm={() => run(() => call({ op: 'destroy_machine', machine: m()!.id }))}
+          onConfirm={() => run(() => call({ op: 'destroy_machine', machine: m()!.id, anyway: true }))}
         />
       </Show>
       <Show when={computer()}>

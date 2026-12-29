@@ -7,7 +7,7 @@ use crate::files::SessionFile;
 use crate::{
     AgentAccount, AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, Event, FoldBlock,
     GithubSignIn, HubVersion, MachineId, Project, ProviderInfo, Queued, Server, ServerLine,
-    ServerOffers, SetupLog, StoredEvent, Thread,
+    ServerOffers, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -55,6 +55,21 @@ pub struct Sent {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Interrupted {
     pub unsent: Vec<Queued>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Deletion {
+    pub unsaved: Vec<ThreadId>,
+}
+
+impl Deletion {
+    pub fn kept_for(unsaved: &[Thread]) -> Deletion {
+        Deletion {
+            unsaved: unsaved.iter().map(|t| t.id).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,7 +371,7 @@ pub struct AppReplies {
     pub rerun_setup: SetupLog,
     pub dismiss_setup_failure: (),
     pub project_setup_log: ProjectRuntime,
-    pub reset_machine: (),
+    pub reset_machine: Deletion,
     pub list_repos: Vec<GithubRepo>,
     pub list_env: Vec<EnvSecret>,
     pub set_env: EnvSecret,
@@ -435,7 +450,7 @@ pub struct AppReplies {
     pub push_test: (),
     pub ping: (),
     pub use_hub: (),
-    pub destroy_machine: (),
+    pub destroy_machine: Deletion,
     pub remove_machine: (),
     pub update_project: Project,
     pub list_dir: DirListing,

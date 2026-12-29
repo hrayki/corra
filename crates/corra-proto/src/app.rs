@@ -138,6 +138,8 @@ pub enum AppCall {
     },
     ResetMachine {
         project: ProjectId,
+        #[serde(default)]
+        anyway: bool,
     },
     ListRepos,
     ListEnv,
@@ -452,6 +454,8 @@ pub enum AppCall {
     },
     DestroyMachine {
         machine: MachineId,
+        #[serde(default)]
+        anyway: bool,
     },
     RemoveMachine {
         machine: MachineId,

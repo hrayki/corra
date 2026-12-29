@@ -211,7 +211,10 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         tool(
             "machines.destroy",
             "Destroy a machine Corra made, disk and all. Its threads carry on on a new machine at their next message.",
-            json!({ "machine": { "type": "string" } }),
+            json!({
+                "machine": { "type": "string" },
+                "anyway": { "type": "boolean", "description": "True to delete it though a thread's latest conversation on it couldn't be saved." },
+            }),
             &["machine"],
         ),
         tool(
@@ -641,7 +644,19 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
         "machines.wake" => machines::wake(hub, &input).await,
         "machines.destroy" => {
             let m = find_machine(hub, &text(&input, "machine")?).await?;
-            crate::lifecycle::delete_machine(hub, m.id).await?;
+            if input["anyway"] == true {
+                crate::lifecycle::delete_machine(hub, m.id).await?;
+            } else {
+                let unsaved = crate::lifecycle::delete_once_saved(hub, m.id).await?;
+                if !unsaved.is_empty() {
+                    let titles: Vec<&str> = unsaved.iter().map(|t| t.title.as_str()).collect();
+                    bail!(
+                        "{} is still there: the latest of what the agents in these threads remember is only on it, and couldn't be saved: {}. Wake it and try again, or pass anyway to delete it and lose that",
+                        m.name,
+                        titles.join("; ")
+                    );
+                }
+            }
             Ok(json!({ "destroyed": m.name }))
         }
         "env.list" => list_env(hub).await,

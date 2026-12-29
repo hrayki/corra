@@ -628,12 +628,12 @@ async fn rerun_setup(hub: &HubRef, call: AppCall) -> Result<SetupLog> {
     hub.rerun_setup(project, machine).await
 }
 
-async fn reset_machine(hub: &HubRef, call: AppCall) -> Result<()> {
-    let AppCall::ResetMachine { project } = call else {
+async fn reset_machine(hub: &HubRef, call: AppCall) -> Result<Deletion> {
+    let AppCall::ResetMachine { project, anyway } = call else {
         return Err(misrouted());
     };
-    crate::lifecycle::reset_project(hub, project).await?;
-    Ok(())
+    let unsaved = crate::lifecycle::reset_project(hub, project, anyway).await?;
+    Ok(Deletion::kept_for(&unsaved))
 }
 
 async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
@@ -970,12 +970,16 @@ async fn remove_machine(hub: &HubRef, call: AppCall) -> Result<()> {
     Ok(())
 }
 
-async fn destroy_machine(hub: &HubRef, call: AppCall) -> Result<()> {
-    let AppCall::DestroyMachine { machine } = call else {
+async fn destroy_machine(hub: &HubRef, call: AppCall) -> Result<Deletion> {
+    let AppCall::DestroyMachine { machine, anyway } = call else {
         return Err(misrouted());
     };
-    crate::lifecycle::delete_machine(hub, machine).await?;
-    Ok(())
+    if anyway {
+        crate::lifecycle::delete_machine(hub, machine).await?;
+        return Ok(Deletion::default());
+    }
+    let unsaved = crate::lifecycle::delete_once_saved(hub, machine).await?;
+    Ok(Deletion::kept_for(&unsaved))
 }
 
 async fn term_open(hub: &HubRef, call: AppCall) -> Result<TermOpened> {

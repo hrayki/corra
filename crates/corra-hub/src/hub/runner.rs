@@ -2050,10 +2050,13 @@ enum Standing {
     Lacks,
 }
 
+const SAVES_WITHIN: Duration = Duration::from_secs(20);
+
 #[derive(Default)]
 pub(super) struct Unsaved {
     threads: std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>,
     failing: std::sync::Mutex<HashSet<(MachineId, ThreadId)>>,
+    answered: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -2210,6 +2213,57 @@ impl Hub {
             )
             .await;
         }
+        self.unsaved.answered.notify_waiters();
+    }
+
+    pub async fn save_what_isnt(&self, m: &Machine) -> Result<Vec<Thread>> {
+        let left = self.unsaved_threads(m).await?;
+        if left.is_empty() || !self.runner_connected(m.id) {
+            return Ok(left);
+        }
+        let asked: Vec<_> = left.iter().map(|t| (m.id, t.id)).collect();
+        self.unsaved
+            .failing
+            .lock()
+            .unwrap()
+            .retain(|f| !asked.contains(f));
+        let ask = self.ask_to_save(m.id).await?;
+        self.send_runner(m.id, ask)?;
+        let saved = async {
+            loop {
+                let answered = self.unsaved.answered.notified();
+                tokio::pin!(answered);
+                answered.as_mut().enable();
+                let left = self.unsaved_threads(m).await?;
+                let waits = {
+                    let failing = self.unsaved.failing.lock().unwrap();
+                    left.iter().any(|t| !failing.contains(&(m.id, t.id)))
+                };
+                if !waits {
+                    return Ok(left);
+                }
+                answered.await;
+            }
+        };
+        match tokio::time::timeout(SAVES_WITHIN, saved).await {
+            Ok(left) => left,
+            Err(_) => self.unsaved_threads(m).await,
+        }
+    }
+
+    async fn unsaved_threads(&self, m: &Machine) -> Result<Vec<Thread>> {
+        let mut threads = self.db.threads_on_machine(m.id).await?;
+        threads.retain(|t| t.hidden_at.is_none() && t.session_id.is_some());
+        let tells = m.info.as_ref().is_none_or(|i| i.takes_work());
+        if self.runner_connected(m.id) && tells {
+            let unsaved = self.unsaved.threads.lock().unwrap();
+            let unsaved = unsaved.get(&m.id);
+            threads.retain(|t| unsaved.is_some_and(|u| u.contains(&t.id)));
+        } else {
+            let saved = self.db.sessions_saved_since_their_turn(m.id).await?;
+            threads.retain(|t| !saved.contains(&t.id));
+        }
+        Ok(threads)
     }
 
     pub async fn holds_files(&self, m: &Machine) -> bool {
@@ -2234,6 +2288,11 @@ impl Hub {
         machine: MachineId,
         tx: &mpsc::UnboundedSender<HubMsg>,
     ) -> anyhow::Result<()> {
+        tell(tx, self.ask_to_save(machine).await?);
+        Ok(())
+    }
+
+    async fn ask_to_save(&self, machine: MachineId) -> anyhow::Result<HubMsg> {
         let saved = self.db.sessions_saved_since_their_turn(machine).await?;
         let sessions: Vec<LocalSession> = self
             .db
@@ -2253,7 +2312,6 @@ impl Hub {
         for s in &sessions {
             self.session_saved(machine, s.thread, false);
         }
-        tell(tx, HubMsg::SaveSessions { sessions });
-        Ok(())
+        Ok(HubMsg::SaveSessions { sessions })
     }
 }

@@ -26,7 +26,7 @@ import { Btn, InlineConfirm } from './controls'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { Card, Fold, Line, Problem, Section } from './kit'
 import { LogBox } from './LogBox'
-import { MachineStanding, UpdateRunner } from './MachineParts'
+import { DeleteMachine, MachineStanding, MachineTrouble, UpdateRunner } from './MachineParts'
 import { NameField } from './NameField'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
@@ -555,19 +555,19 @@ function MachineLine(props: { p: Project; machine?: Machine; stage?: string; act
               <UpdateRunner machine={props.machine!} disabled={waiting()} run={props.act.run} />
             </Show>
             <Show when={props.machine && makes()}>
-              <InlineConfirm
-                label="Delete machine"
-                kind="danger-ghost"
-                danger
+              <DeleteMachine
+                machine={props.machine}
                 class={`max-md:h-10 ${props.machine?.update_pending ? '' : 'sm:-ml-2.5'}`}
                 disabled={waiting()}
                 detail="Deletes the machine and its saved disk. Anything not pushed is lost. The next message or Wake starts a fresh one."
-                onConfirm={() => props.act.run(() => call({ op: 'reset_machine', project: props.p.id }))}
+                run={props.act.run}
+                remove={(anyway) => call({ op: 'reset_machine', project: props.p.id, anyway })}
               />
             </Show>
           </div>
         </div>
       </Fold>
+      <MachineTrouble machine={props.stage || props.act.error() ? undefined : props.machine} />
       <Show when={props.stage}>
         <div class="flex items-center gap-3 border-t border-line px-4 py-2.5 text-[12.5px] text-mute" role="status">
           <span class="flex w-5 shrink-0 justify-center">

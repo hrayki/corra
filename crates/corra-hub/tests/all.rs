@@ -199,6 +199,7 @@ mod all {
     mod machine_lifecycle;
     mod media;
     mod merge;
+    mod outages;
     mod outdated;
     mod permissions;
     mod phone;

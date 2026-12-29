@@ -250,6 +250,7 @@ export function InlineConfirm(props: {
   class?: string
   title?: string
   onConfirm: () => Promise<unknown> | void
+  onCancel?: () => void
 }) {
   const [asking, setAsking] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
@@ -262,6 +263,10 @@ export function InlineConfirm(props: {
     const out: Element[] = []
     for (let el: Element | null = box; el && el !== document.body; el = el.parentElement) out.push(el)
     return out
+  }
+  const cancel = () => {
+    ask(false)
+    props.onCancel?.()
   }
   const go = async () => {
     if (busy()) return
@@ -280,7 +285,7 @@ export function InlineConfirm(props: {
     }
   }
   return (
-    <span ref={box} class="contents" onKeyDown={(e) => e.key === 'Escape' && asking() && !busy() && ask(false)}>
+    <span ref={box} class="contents" onKeyDown={(e) => e.key === 'Escape' && asking() && !busy() && cancel()}>
       <Show
         when={asking()}
         fallback={
@@ -310,7 +315,7 @@ export function InlineConfirm(props: {
             <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
               {busy() ? '…' : (props.confirmLabel ?? props.label)}
             </Btn>
-            <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => ask(false)}>
+            <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={cancel}>
               Cancel
             </Btn>
           </span>

@@ -745,7 +745,7 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         self.settle_project(project).await?;
-        crate::lifecycle::reset_project(self, project).await?;
+        crate::lifecycle::delete_with_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
         self.forget_setup_locks_for_project(project);
         let kept = self.db.delete_project(project).await?;

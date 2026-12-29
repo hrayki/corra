@@ -1156,22 +1156,57 @@ pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     retire(hub, machine, Tell::Nobody).await
 }
 
-pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
-    let machines: Vec<Machine> = hub
-        .db()
-        .machines()
-        .await?
-        .into_iter()
-        .filter(|m| {
-            m.project == Some(project) && !m.ephemeral && m.status != MachineStatus::Destroyed
-        })
-        .collect();
-    for m in machines {
-        let Some(provider) = hub.providers().get(&m.provider) else {
-            continue;
-        };
-        if !provider.creates_machines() {
-            continue;
+pub async fn delete_once_saved(hub: &Arc<Hub>, machine: MachineId) -> Result<Vec<Thread>> {
+    if let Some(m) = hub.db().machine(machine).await? {
+        let unsaved = hub.save_what_isnt(&m).await?;
+        if !unsaved.is_empty() {
+            return Ok(unsaved);
+        }
+    }
+    delete_machine(hub, machine).await?;
+    Ok(vec![])
+}
+
+async fn made_for(hub: &Hub, project: ProjectId) -> Result<Vec<Machine>> {
+    let mut machines = hub.db().machines().await?;
+    machines.retain(|m| {
+        m.project == Some(project)
+            && !m.ephemeral
+            && hub
+                .providers()
+                .get(&m.provider)
+                .is_some_and(|p| p.creates_machines())
+    });
+    Ok(machines)
+}
+
+pub async fn reset_project(
+    hub: &Arc<Hub>,
+    project: ProjectId,
+    anyway: bool,
+) -> Result<Vec<Thread>> {
+    let machines = made_for(hub, project).await?;
+    let mut unsaved = vec![];
+    if !anyway {
+        for m in &machines {
+            unsaved.extend(hub.save_what_isnt(m).await?);
+        }
+    }
+    if unsaved.is_empty() {
+        for m in machines {
+            delete_machine(hub, m.id).await?;
+        }
+    }
+    Ok(unsaved)
+}
+
+pub async fn delete_with_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
+    for m in made_for(hub, project).await? {
+        match delete_machine(hub, m.id).await {
+            Err(e) if hub.removed(m.id).await => {
+                tracing::warn!(machine = %m.name, "couldn't delete a deleted project's machine yet, will try again: {e:#}");
+            }
+            deleted => deleted?,
         }
     }
     Ok(())

@@ -482,7 +482,7 @@ const wake: Act = async (w, r, app) => {
 const scrap: Act = async (w, r, app) => {
   const p = r.pick(w.projects.slice(0, 2))!;
   w.disturbed.push({ what: "machine deleted", at: Date.now() });
-  await app.call({ op: "reset_machine", project: p.id });
+  await app.call({ op: "reset_machine", project: p.id, anyway: true });
   return `deleted ${p.name}'s machine`;
 };
 
