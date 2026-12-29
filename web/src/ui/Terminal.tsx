@@ -7,6 +7,10 @@ import { state } from '../lib/state'
 import { machineAway } from '../lib/machines'
 import { WakeNotice } from './panel/WakeNotice'
 import { errorText } from '../lib/action'
+import { desktop } from '../lib/bridge'
+import { copyText } from '../lib/clipboard'
+import type { MenuItem } from './menus'
+import { offers } from './rightclick'
 
 let ready: Promise<void> | undefined
 
@@ -123,6 +127,20 @@ export function TerminalPanel(props: { thread: string }) {
     if (wanted && (inPanel() || document.activeElement === document.body)) host.focus()
   }
 
+  const items = (): MenuItem[] => {
+    const text = term?.getSelection() ?? ''
+    return [
+      { label: 'Copy', disabled: !text, onSelect: () => void copyText(text) },
+      {
+        label: 'Paste',
+        onSelect: () => {
+          host.focus()
+          void desktop()?.windows.edit({ kind: 'paste' })
+        },
+      },
+    ]
+  }
+
   const needsWake = () => machineAway(props.thread)
   const reachable = createMemo(() => state.conn === 'open' && !needsWake())
 
@@ -161,7 +179,14 @@ export function TerminalPanel(props: { thread: string }) {
       <Show when={!needsWake() && status() === 'starting'}>
         <p class="appear-late absolute p-3 text-[12.5px] text-mute">Opening the terminal</p>
       </Show>
-      <div ref={host} class="min-h-0 flex-1 overflow-hidden p-2" classList={{ hidden: needsWake() }} />
+      <div
+        ref={(el) => {
+          host = el
+          offers(el, () => (status() === 'open' ? items() : []))
+        }}
+        class="min-h-0 flex-1 overflow-hidden p-2"
+        classList={{ hidden: needsWake() }}
+      />
     </div>
   )
 }

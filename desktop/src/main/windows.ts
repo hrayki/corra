@@ -7,12 +7,18 @@ import {
   nativeTheme,
   protocol,
   session,
+  type ContextMenuParams,
   type DownloadItem,
   shell,
   type Session,
   type WebContents,
 } from "electron";
-import type { Events, OmarchyTheme } from "../shared/bridge.ts";
+import type {
+  Edit,
+  Events,
+  OmarchyTheme,
+  WindowKey,
+} from "../shared/bridge.ts";
 import type { ConfigStore } from "./config.ts";
 import { hubPartition } from "./config.ts";
 import {
@@ -261,6 +267,64 @@ export class WindowManager {
     void win.loadURL(target);
   }
 
+  private configureMenu(win: BrowserWindow): void {
+    win.webContents.on("context-menu", (_e, on: ContextMenuParams) => {
+      if (!on.isEditable && !on.selectionText) return;
+      const zoom = win.webContents.getZoomFactor();
+      const framed = !!on.frame?.parent;
+      send(win.webContents, "corra:edit-menu", {
+        editable: on.isEditable && !framed,
+        text: on.selectionText,
+        framed: framed ? { x: on.x / zoom, y: on.y / zoom } : undefined,
+        word: on.misspelledWord,
+        suggestions: on.dictionarySuggestions.slice(0, 5),
+        can: {
+          undo: on.editFlags.canUndo,
+          cut: on.editFlags.canCut,
+          copy: on.editFlags.canCopy,
+          paste: on.editFlags.canPaste,
+          selectAll: on.editFlags.canSelectAll,
+        },
+      });
+    });
+  }
+
+  edit(on: WebContents, how: Edit): void {
+    switch (how.kind) {
+      case "undo":
+        return on.undo();
+      case "cut":
+        return on.cut();
+      case "copy":
+        return on.copy();
+      case "paste":
+        return on.paste();
+      case "selectAll":
+        return on.selectAll();
+      case "correct":
+        void on.replaceMisspelling(how.word);
+        return;
+      case "learn":
+        on.session.addWordToSpellCheckerDictionary(how.word);
+    }
+  }
+
+  press(from: WebContents, key: WindowKey): void {
+    const win = BrowserWindow.fromWebContents(from);
+    switch (key) {
+      case "close":
+        return win?.close();
+      case "fullscreen":
+        return win?.setFullScreen(!win.isFullScreen());
+      case "new":
+        return this.navigate("#/new");
+      case "settings":
+        return this.navigate("#/settings");
+      case "quit":
+        app.quit();
+    }
+  }
+
   savePlace(): void {
     const win = this.mainWindow;
     if (!win || win.isDestroyed()) return;
@@ -288,6 +352,7 @@ export class WindowManager {
     win.removeMenu();
     this.configureSecurity(win);
     this.configureZoom(win);
+    this.configureMenu(win);
     this.recover(win);
     this.track(win);
   }

@@ -4,6 +4,7 @@ import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
 import { Picture, isPicture, pictureSrc } from './pictures'
 import { highlightCode, langOfPath } from '../lib/markdown'
+import { copies } from './rightclick'
 
 export function ToolDetail(props: { name: string; input: JsonValue | null | undefined; output?: ToolOutput | null }) {
   const name = () => props.name
@@ -16,7 +17,8 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
     (name() === 'Edit' && (i().old_string !== undefined || i().new_string !== undefined)) ||
     (name() === 'MultiEdit' && Array.isArray(i().edits))
   const hasWrite = () => name() === 'Write' && i().content !== undefined
-  const hasBash = () => name() === 'Bash' && Boolean(i().command ?? i().CommandLine)
+  const command = () => String(i().command ?? i().CommandLine ?? '')
+  const hasBash = () => name() === 'Bash' && !!command()
   const shown = () => {
     const obj = i()
     if (!props.input || Object.keys(obj).length === 0) return undefined
@@ -44,7 +46,7 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
         <CodeBlock code={String(i().content ?? '')} path={String(i().file_path ?? '')} />
       </Show>
       <Show when={hasBash()}>
-        <Pre text={`$ ${i().command ?? i().CommandLine ?? ''}`} />
+        <Pre text={`$ ${command()}`} copy={command()} />
       </Show>
       <Show when={!hasDiff() && !hasWrite() && !hasBash() && shown()}>
         <Pre text={JSON.stringify(shown(), null, 2)} />
@@ -59,11 +61,12 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
   )
 }
 
-export function Pre(props: { text: string; error?: boolean }) {
+export function Pre(props: { text: string; copy?: string; error?: boolean }) {
   const text = () => (props.text.length > 30000 ? props.text.slice(0, 30000) + '\n…' : props.text)
   return (
     <pre
       data-ui="code-block"
+      ref={(el) => copies(el, 'Copy', () => props.copy ?? props.text)}
       class="max-h-72 overflow-auto rounded-lg border border-line px-3 py-2 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap"
       classList={{ 'text-bad': props.error }}
     >
@@ -94,7 +97,14 @@ export function CodeBlock(props: { code: string; path?: string; line?: number })
   })
   const plain = () => (props.code.length > 60000 ? props.code.slice(0, 60000) + '\n…' : props.code)
   return (
-    <div data-ui="code-block" ref={el} class="max-h-96 overflow-auto rounded-lg border border-line font-mono text-[12px] leading-[1.55]">
+    <div
+      data-ui="code-block"
+      ref={(d) => {
+        el = d
+        copies(d, 'Copy code', () => props.code)
+      }}
+      class="max-h-96 overflow-auto rounded-lg border border-line font-mono text-[12px] leading-[1.55]"
+    >
       <Show
         when={html()}
         fallback={
@@ -143,14 +153,18 @@ function Patch(props: { text: string; added: boolean; removed: boolean }) {
   const lines = () => props.text.replace(/\n$/, '').split('\n')
   const sign = (l: string) => (signed() ? l[0] : props.added ? '+' : props.removed ? '-' : ' ')
   return (
-    <div data-ui="code-block" class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]">
+    <div
+      data-ui="code-block"
+      ref={(el) => copies(el, 'Copy diff', () => props.text)}
+      class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]"
+    >
       <For each={lines()}>
         {(l) => (
           <div class="flex px-2" classList={{ 'bg-ok/10': sign(l) === '+', 'bg-bad/10': sign(l) === '-', 'text-faint': sign(l) === '@' }}>
             <span class="w-4 shrink-0 select-none" classList={{ 'text-ok': sign(l) === '+', 'text-bad': sign(l) === '-' }}>
               {sign(l) === '+' || sign(l) === '-' ? sign(l) : ''}
             </span>
-            <span class="min-w-0 whitespace-pre-wrap">{signed() && l[0] !== '@' ? l.slice(1) : l}</span>
+            <span class="min-w-0 whitespace-pre-wrap">{(signed() && l[0] !== '@' ? l.slice(1) : l) || '\n'}</span>
           </div>
         )}
       </For>
@@ -161,7 +175,17 @@ function Patch(props: { text: string; added: boolean; removed: boolean }) {
 export function MiniDiff(props: { before: string; after: string }) {
   const lines = createMemo(() => lineDiff(props.before, props.after))
   return (
-    <div data-ui="code-block" class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]">
+    <div
+      data-ui="code-block"
+      ref={(el) =>
+        copies(el, 'Copy diff', () =>
+          lines()
+            .map((l) => l.t + l.s)
+            .join('\n'),
+        )
+      }
+      class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]"
+    >
       <For each={lines()}>
         {(l) => (
           <div class="flex px-2" classList={{ 'bg-ok/10': l.t === '+', 'bg-bad/10': l.t === '-' }}>
@@ -171,7 +195,7 @@ export function MiniDiff(props: { before: string; after: string }) {
             >
               {l.t === ' ' ? '' : l.t}
             </span>
-            <span class="min-w-0 whitespace-pre-wrap">{l.s}</span>
+            <span class="min-w-0 whitespace-pre-wrap">{l.s || '\n'}</span>
           </div>
         )}
       </For>

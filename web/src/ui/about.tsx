@@ -60,11 +60,12 @@ export function About(props: { name: string; class?: string; children: JSX.Eleme
     }
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
+    const onResize = () => place(tip!)
+    window.addEventListener('resize', onResize)
     onCleanup(() => {
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
+      window.removeEventListener('resize', onResize)
     })
   })
   return (

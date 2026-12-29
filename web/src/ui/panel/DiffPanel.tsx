@@ -7,6 +7,7 @@ import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals } from '../../lib/changes'
 import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
+import { isFile, copies } from '../rightclick'
 import { machineAway, threadMachine } from '../../lib/machines'
 import { NOT_KEPT, WakeNotice } from './WakeNotice'
 import { FileIcon } from '../fileicon'
@@ -105,7 +106,17 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
     ),
   )
   return (
-    <div ref={el} class="border-b border-line">
+    <div
+      ref={(d) => {
+        el = d
+        isFile(
+          d,
+          () => props.thread,
+          () => (props.repo && props.repo !== '.' ? `${props.repo}/${props.f.path}` : props.f.path),
+        )
+      }}
+      class="border-b border-line"
+    >
       <button
         data-ui="button"
         class="sticky top-0 z-10 flex w-full items-center gap-2 bg-bg px-3 py-2 text-left text-[12px] hover:bg-panel max-md:min-h-11"
@@ -136,10 +147,12 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
   )
 }
 
+const diffText = (f: FileDiff) => f.hunks.flatMap((h) => [h.header, ...h.lines.map((l) => l.kind + l.text)].filter(Boolean)).join('\n')
+
 function Hunks(props: { f: FileDiff }) {
   return (
     <Show when={!props.f.binary} fallback={<p class="px-3 pb-2 text-[12px] text-mute">Binary file</p>}>
-      <div class="overflow-x-auto pb-1 font-mono text-[12px] leading-[1.5]">
+      <div ref={(el) => copies(el, 'Copy diff', () => diffText(props.f))} class="overflow-x-auto pb-1 font-mono text-[12px] leading-[1.5]">
         <For each={props.f.hunks}>
           {(h, hi) => (
             <>
@@ -154,7 +167,7 @@ function Hunks(props: { f: FileDiff }) {
                     <span class="w-4 shrink-0 select-none" classList={{ 'text-ok': l.kind === '+', 'text-bad': l.kind === '-' }}>
                       {l.kind === ' ' ? '' : l.kind}
                     </span>
-                    <span class="pr-4 whitespace-pre">{l.text}</span>
+                    <span class="pr-4 whitespace-pre">{l.text || '\n'}</span>
                   </div>
                 )}
               </For>

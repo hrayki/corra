@@ -9,6 +9,7 @@ import { accessAsk, askedBy, secretAnswer, type RequestView } from '../lib/timel
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
+import { copies } from './rightclick'
 import { ToolDetail } from './tools'
 import { toolSummary } from '../lib/steps'
 import { Markdown } from './Markdown'
@@ -224,7 +225,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                     when={tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write'}
                     fallback={
                       <Show when={body}>
-                        <div class="mt-2 max-h-40 overflow-auto rounded-lg bg-bg/70 px-3 py-2 font-mono text-[12px] break-all whitespace-pre-wrap">
+                        <div
+                          ref={(el) => copies(el, 'Copy', () => body)}
+                          class="mt-2 max-h-40 overflow-auto rounded-lg bg-bg/70 px-3 py-2 font-mono text-[12px] break-all whitespace-pre-wrap"
+                        >
                           {body}
                         </div>
                       </Show>

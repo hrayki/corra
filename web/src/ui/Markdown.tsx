@@ -3,9 +3,12 @@ import { highlightIn, keptMarkdown, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
+import { hubOrigin } from '../lib/auth'
+import { href, parse } from '../lib/route'
 import { copyText } from '../lib/clipboard'
 import { fileIconSrc } from './fileicon'
 import { viewPicture } from './pictures'
+import { copies } from './rightclick'
 
 function copyButton(text: () => string) {
   const b = document.createElement('button')
@@ -37,10 +40,9 @@ function decorate(el: HTMLElement, base?: string, skipHighlight = false) {
     const wrap = document.createElement('div')
     wrap.className = 'codewrap'
     pre.replaceWith(wrap)
-    wrap.append(
-      pre,
-      copyButton(() => pre.innerText),
-    )
+    const text = () => pre.innerText
+    copies(wrap, 'Copy code', text)
+    wrap.append(pre, copyButton(text))
   }
 }
 
@@ -135,11 +137,21 @@ export function Markdown(props: { text: string; base?: string; thread?: string; 
   )
 }
 
+function threadLink(to: string): string | undefined {
+  if (!to.startsWith('#') && !URL.canParse(to)) return undefined
+  const { origin, pathname, hash } = new URL(to, location.href)
+  if (pathname !== '/' || (origin !== location.origin && origin !== hubOrigin())) return undefined
+  const at = parse(hash)
+  return at.kind === 'thread' ? href(at) : undefined
+}
+
 function markFiles(root: HTMLElement, base?: string) {
   const at = (ref: FileRef | null) => (ref && base !== undefined ? { ...ref, path: joinPath(base, ref.path) } : ref)
   for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const thread = threadLink(a.getAttribute('href')!)
     const ref = at(fileInHref(a.getAttribute('href')!))
-    if (ref) {
+    if (thread) a.setAttribute('href', thread)
+    else if (ref) {
       a.dataset.file = ref.path
       if (ref.line) a.dataset.line = String(ref.line)
       a.title = `Open ${ref.path}`
@@ -215,8 +227,9 @@ function clickFile(e: MouseEvent | KeyboardEvent) {
     return
   }
   const t = target.closest<HTMLElement>('[data-file]')
-  const sel = window.getSelection()
-  if (!t || (sel && !sel.isCollapsed && sel.containsNode(t, true))) return
+  if (!t) return
   e.preventDefault()
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed && sel.containsNode(t, true)) return
   openFile({ path: t.dataset.file!, line: t.dataset.line ? Number(t.dataset.line) : undefined })
 }

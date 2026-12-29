@@ -38,7 +38,14 @@
   app is one typed contract, `desktop/src/shared/bridge.ts`, which its main process, preload and the app all check
   against. It checks spelling with the English dictionaries it ships, never one Electron would fetch from Google, so in
   another language nothing is checked. It also handles multi-hub switching, the system tray, pop-out thread windows and
-  signed self-updates. On Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`): the palette from `colors.toml` in
+  signed self-updates. With no hub saved it starts on hub setup, until someone picks "Use this computer offline"
+  (`prefs.withoutHub`). Its windows stay on the app's own page (`isAppPage`): any other address opens outside, only that
+  page's calls are answered (`ipc.ts`), and the page may only record sound, write to the clipboard and keep the screen on.
+  A page that crashes reloads, and asks first when it crashed within the last minute. A notification keeps its object
+  until it is clicked, closed or its thread is read, since Electron drops a collected one's click. Closing the main window
+  hides it in the tray; on Wayland without a tray host (asked over D-Bus with `busctl`) it closes. The right-click menu is
+  the app's own (`web/src/ui/desk.ts`), only on Desktop: an element says what it copies with `copies`, `isFile` or
+  `offers` (`rightclick.ts`), and Electron's `context-menu` event adds spelling and editing for text boxes. On Linux it reads the Omarchy theme (`desktop/src/main/omarchy.ts`): the palette from `colors.toml` in
   `~/.local/state/omarchy/current/theme/` (Omarchy 3's `~/.config/omarchy/current/theme/` when that's missing), the
   monospace font from `fc-match monospace` and the corner radius from `hyprctl`. It watches those folders and
   fontconfig's and Hyprland's, and sends a changed theme to every window; `web/src/lib/omarchy.ts` turns the palette
@@ -125,9 +132,14 @@ reloads paint before the socket finishes syncing (pruned against each hub snapsh
 subscribe, and cleared on sign-out); `feed.ts` keeps up to 16 inactive threads' histories in memory while protecting
 subscribed threads and in-flight fold loads, and drops live events of a thread that isn't open unless they continue what
 it has or start at the beginning; unknown thread or project IDs stay loading until a live snapshot lands. The service
-worker (`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load two seconds after
-start, or when opened if the browser saves data, behind an inline retry error boundary, reloading only when the hub
-reports a newer build and no calls are unsent (deferring the reload until pending calls settle). `conn.ts` treats any
+worker (`web/public/sw.js`) caches hashed `/assets/*` files cache-first and keeps the last page the hub served with the
+assets it names, so an installed app opens without a network. It asks the hub for the page first, and uses its copy only
+when the hub doesn't answer within 4 seconds or answers with a server error. Secondary screens load two seconds after
+start, or when opened if the browser saves data, behind an inline retry error boundary. The app reloads only when the hub
+reports a newer build, no calls are unsent and no draft holds a file: `drafts.ts` keeps a draft's text in `localStorage`
+and its pictures in IndexedDB (`corra-drafts`), those of a message still being sent included, while other files live only
+in the open page. Files are dropped anywhere
+on a thread or the new-thread page (`drop.ts`). Opening a thread closes the notification it left on that device. `conn.ts` treats any
 received frame as proof the socket is alive, reconnects once with no delay after a drop, probes when a hidden tab
 becomes visible or the browser goes offline with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
 calls carrying a `client_id` (a client-generated UUIDv7 for new threads) that the hub deduplicates, and `connect.ts`

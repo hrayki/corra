@@ -15,10 +15,11 @@ import X from 'lucide-solid/icons/x'
 import Minimize2 from '~glyph/arrows-in-simple'
 import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
-import { ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
+import { onceBack, ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
+import { copies, offers, pathItems } from './rightclick'
 import { forkThread } from '../lib/changeThread'
 import {
   hubNote,
@@ -41,7 +42,7 @@ import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../l
 import { Btn } from './controls'
 import { Thumbs } from './pictures'
 import { ToolDetail } from './tools'
-import { kindsIn, linesChanged, nowDoing, stepKind, toolSummary } from '../lib/steps'
+import { kindsIn, linesChanged, nowDoing, stepFile, stepKind, toolSummary } from '../lib/steps'
 import { LineCount, StepGlyph, StepPile, StepWhat } from './step'
 import { AgentRow, ThreadRow } from './Agents'
 import { isAgentCall, runningHere, startedThreads } from '../lib/agents'
@@ -484,7 +485,7 @@ function WaitsForHub(props: { message: string }) {
   return (
     <Show when={waitsForHub(props.message)}>
       <div class="flex flex-wrap items-center justify-end gap-0.5 text-[12.5px] text-faint">
-        <span class="pr-1">Sends when the hub is back</span>
+        <span class="pr-1">{onceBack('send')}</span>
         <button data-ui="button" type="button" class={actionBtn} onClick={() => withdraw(props.message, true)}>
           <Pencil size={13} />
           Edit
@@ -540,13 +541,15 @@ function HubNote(props: { text: string; find?: string }) {
         </Show>
       </div>
       <Show when={shown()}>
-        <div class="px-3.5 pt-0.5 pb-3 [&_.md]:text-[13px]">
+        <div ref={(el) => copies(el, 'Copy message', () => note().body)} class="px-3.5 pt-0.5 pb-3 [&_.md]:text-[13px]">
           <Markdown text={sought() ? props.text : note().body} find={props.find} />
         </div>
       </Show>
     </div>
   )
 }
+
+const said = (parts: InputPart[]) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n')
 
 function Said(props: { parts: InputPart[]; at?: number; note?: string; find?: string; children?: JSX.Element }) {
   const line = 'num pr-0.5 text-[11.5px] text-faint'
@@ -556,6 +559,7 @@ function Said(props: { parts: InputPart[]; at?: number; note?: string; find?: st
       <Show when={props.parts.some((p) => p.type === 'text')}>
         <div
           data-ui="user-message"
+          ref={(el) => copies(el, 'Copy message', () => said(props.parts))}
           data-find={props.find}
           class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
         >
@@ -622,7 +626,10 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
         <Thumbs parts={props.turn.input} class="mb-1" />
         <Show when={texts().length}>
           <div
-            ref={(el) => arrives(el, props.turn.outcome ? undefined : props.thread, props.turn.id, 'sent')}
+            ref={(el) => {
+              arrives(el, props.turn.outcome ? undefined : props.thread, props.turn.id, 'sent')
+              copies(el, 'Copy message', () => said(props.turn.input))
+            }}
             data-ui="user-message"
             class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed wrap-anywhere whitespace-pre-wrap"
           >
@@ -730,6 +737,7 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
           return (
             <div
               tabIndex={-1}
+              ref={(el) => copies(el, 'Copy', () => n.text)}
               class="group/note flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2 text-[13px] outline-none"
               classList={{
                 'bg-bad/5 text-bad': n.level === 'error' && !isLimit(n.text),
@@ -775,7 +783,13 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         )}
       </Match>
       <Match when={b().type === 'agent_message'}>
-        <div data-ui="agent-message" ref={(el) => arrives(el, props.ended ? undefined : props.thread, props.item.id, 'reply')}>
+        <div
+          data-ui="agent-message"
+          ref={(el) => {
+            arrives(el, props.ended ? undefined : props.thread, props.item.id, 'reply')
+            copies(el, 'Copy message', () => props.item.live ?? (b() as { text: string }).text)
+          }}
+        >
           <Markdown
             text={props.item.live ?? (b() as { text: string }).text}
             thread={props.thread}
@@ -858,7 +872,7 @@ function Reasoning(props: { item: ItemView }) {
   const streaming = () => props.item.live !== undefined && !props.item.done
   return (
     <Show when={streaming() || text().trim()}>
-      <div class="text-[13px] text-mute">
+      <div class="text-[13px] text-mute" ref={(el) => copies(el, 'Copy', text)}>
         <button data-ui="button" class="flex items-center gap-1 hover:text-ink" aria-expanded={open()} onClick={() => setOpen(!open())}>
           <StepGlyph kind="think" live={streaming()} class="mr-1" />
           <span classList={{ 'breathes font-medium': streaming() }}>{streaming() ? 'Thinking' : 'Thought'}</span>
@@ -872,6 +886,11 @@ function Reasoning(props: { item: ItemView }) {
       </div>
     </Show>
   )
+}
+
+function toolPath(input: unknown): string {
+  const path = input && typeof input === 'object' && 'file_path' in input ? input.file_path : undefined
+  return typeof path === 'string' ? path : ''
 }
 
 function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, ItemView[]>; cwd?: string; ended?: boolean }) {
@@ -905,6 +924,14 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     >
       <button
         data-ui="button"
+        ref={(el) =>
+          offers(el, () => {
+            const { detail, full } = summary()
+            const path = stepFile(body().name, detail) && toolPath(body().input)
+            if (path) return pathItems(props.thread, path)
+            return full || detail ? [{ label: 'Copy', onSelect: () => void copyText(full || detail) }] : []
+          })
+        }
         class="group/step flex min-h-[22px] w-full items-center gap-2 text-left text-[13px] leading-[1.5]"
         aria-expanded={open()}
         onClick={toggle}

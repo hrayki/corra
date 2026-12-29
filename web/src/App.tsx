@@ -56,8 +56,23 @@ async function loadSoon() {
 export default function App() {
   onMount(() => {
     initDesktopBridge()
+    const d = desktop()
+    if (d) {
+      void import('./ui/desk')
+        .then((m) => m.actLikeAnApp(d))
+        .catch((e) => console.warn("couldn't load the window keys and right-click menus", e))
+    }
     void boot()
   })
+  return (
+    <>
+      <ContextMenuHost />
+      <Screens />
+    </>
+  )
+}
+
+function Screens() {
   return (
     <Switch>
       <Match when={screen() === 'loading'}>
@@ -134,7 +149,6 @@ function Main() {
         </LazyPane>
       </Show>
       <PictureViewer />
-      <ContextMenuHost />
       <ToastHost />
       <Show when={renaming()}>
         <RenameDialog />

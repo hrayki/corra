@@ -68,6 +68,9 @@ const api: CorraDesktopApi = {
     setActiveThread: invoke("corra:windows:active-thread"),
     notify: invoke("corra:windows:notify"),
     setTrayStats: invoke("corra:windows:tray-stats"),
+    press: invoke("corra:windows:press"),
+    edit: invoke("corra:windows:edit"),
+    onEditMenu: listen("corra:edit-menu"),
   },
   omarchy: {
     theme: invoke("corra:omarchy:theme"),

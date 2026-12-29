@@ -77,6 +77,20 @@ export type Downloading = {
   size: number;
 };
 
+export type EditMenu = {
+  editable: boolean;
+  text: string;
+  framed?: { x: number; y: number };
+  word: string;
+  suggestions: string[];
+  can: Record<"undo" | "cut" | "copy" | "paste" | "selectAll", boolean>;
+};
+
+export type Edit =
+  { kind: keyof EditMenu["can"] } | { kind: "correct" | "learn"; word: string };
+
+export type WindowKey = "close" | "quit" | "new" | "settings" | "fullscreen";
+
 export type FileHere = { id: string } | { path: string };
 
 export type Invokes = {
@@ -111,6 +125,8 @@ export type Invokes = {
   "corra:windows:active-thread": (threadId: string | null) => boolean;
   "corra:windows:notify": (payload: NotifyPayload) => boolean;
   "corra:windows:tray-stats": (stats: TrayStats) => boolean;
+  "corra:windows:press": (key: WindowKey) => void;
+  "corra:windows:edit": (how: Edit) => void;
   "corra:omarchy:theme": () => OmarchyTheme | null;
 };
 
@@ -122,6 +138,7 @@ export type Events = {
   "corra:updates:swapped": null;
   "corra:downloads:changed": Downloading;
   "corra:navigate": string;
+  "corra:edit-menu": EditMenu;
   "corra:omarchy:theme": OmarchyTheme | null;
 };
 
@@ -184,6 +201,9 @@ export type CorraDesktopApi = {
     setActiveThread: Invoke<"corra:windows:active-thread">;
     notify: Invoke<"corra:windows:notify">;
     setTrayStats: Invoke<"corra:windows:tray-stats">;
+    press: Invoke<"corra:windows:press">;
+    edit: Invoke<"corra:windows:edit">;
+    onEditMenu: Listen<"corra:edit-menu">;
   };
   omarchy: {
     theme: Invoke<"corra:omarchy:theme">;

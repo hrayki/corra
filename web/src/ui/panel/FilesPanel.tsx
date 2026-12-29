@@ -14,6 +14,7 @@ import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
 import { CodeBlock } from '../tools'
+import { isFile } from '../rightclick'
 import { Markdown } from '../Markdown'
 import { folderBasename, machineAway, projectOf } from '../../lib/machines'
 import { NOT_KEPT, WakeNotice } from './WakeNotice'
@@ -354,7 +355,17 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
   })
   return (
     <>
-      <div class="group/row flex items-center hover:bg-ink/5" classList={{ 'bg-ink/[0.06] font-medium': props.selected === props.path }}>
+      <div
+        ref={(el) =>
+          isFile(
+            el,
+            () => props.thread,
+            () => props.path,
+          )
+        }
+        class="group/row flex items-center hover:bg-ink/5"
+        classList={{ 'bg-ink/[0.06] font-medium': props.selected === props.path }}
+      >
         <button
           data-ui="button"
           ref={(b) =>
@@ -444,7 +455,15 @@ function FileView(props: {
     return ext === 'svg' ? 'image/svg+xml' : `image/${ext === 'jpg' ? 'jpeg' : ext}`
   }
   return (
-    <div>
+    <div
+      ref={(el) =>
+        isFile(
+          el,
+          () => props.thread,
+          () => path(),
+        )
+      }
+    >
       <div class="sticky top-0 z-10 flex h-10 items-center gap-1 border-b border-line bg-bg pr-2 pl-1.5 max-md:h-12">
         <button
           data-ui="button"

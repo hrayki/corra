@@ -299,6 +299,11 @@ function registerIpc(): void {
     return true;
   });
 
+  handle("corra:windows:press", (event, key) =>
+    windows.press(event.sender, key),
+  );
+  handle("corra:windows:edit", (event, how) => windows.edit(event.sender, how));
+
   handle("corra:omarchy:theme", () => omarchy.current());
 }
 
