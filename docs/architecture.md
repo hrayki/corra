@@ -106,8 +106,9 @@ the copy with the queued events after it. Any other runner keeps the queue alone
 older runner has its `local.db` moved into `copy.db` once, and the old file is kept as `local.db.old`. OpenCode keeps
 every session in one SQLite database per computer, so the runner starts one `opencode acp` per project and gives each of
 that project's OpenCode threads its own session on it, with its own folder, MCP servers, model, effort and mode; Codex
-and Antigravity keep one process per thread. The process exits when its last thread is done with it, and if it dies,
-each of its threads fails as it would alone and starts a fresh one at its next turn. A git helper on that process's
+and Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there
+would answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process
+of its own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone and starts a fresh one at its next turn. A git helper on that process's
 `PATH` adds each thread's `X-Corra-Thread` header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives
 every shell command. The runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is
 in WAL mode with a five-second busy timeout, and a command that still meets "database is locked" is tried again a few

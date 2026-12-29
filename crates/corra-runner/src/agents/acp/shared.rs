@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -13,7 +14,7 @@ use super::AcpAgent;
 use crate::agents::SessionCtx;
 use crate::agents::child::JsonlChild;
 
-static PROCESSES: LazyLock<Mutex<HashMap<String, Arc<Process>>>> =
+static PROCESSES: LazyLock<Mutex<HashMap<String, Vec<Arc<Process>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -40,12 +41,17 @@ pub(super) struct Route {
     dead: bool,
     exit_code: Option<Option<i32>>,
     stderr_tail: String,
-    attached: HashMap<u64, mpsc::UnboundedSender<ProcMsg>>,
+    attached: HashMap<u64, Attached>,
     pending: HashMap<u64, Pending>,
     sessions: HashMap<String, u64>,
     children: HashMap<String, u64>,
     next_req: u64,
     next_attachment: u64,
+}
+
+struct Attached {
+    tx: mpsc::UnboundedSender<ProcMsg>,
+    folder: PathBuf,
 }
 
 struct Pending {
@@ -150,13 +156,7 @@ impl Link {
             st.attached.is_empty()
         };
         if last {
-            if let Ok(mut map) = PROCESSES.lock()
-                && map
-                    .get(&self.proc.key)
-                    .is_some_and(|p| p.id == self.proc.id)
-            {
-                map.remove(&self.proc.key);
-            }
+            forget(&self.proc.key, self.proc.id);
             if self.proc.tx.send(Out::Kill).is_err() {
                 tracing::debug!("{}'s process already stopped", self.proc.program);
             }
@@ -195,11 +195,23 @@ pub(super) fn key(agent: &dyn AcpAgent, ctx: &SessionCtx) -> String {
     format!("{scope}:{}", &hex[..32])
 }
 
-fn attach_to(proc: &Arc<Process>, state: &mut Route) -> Link {
+fn forget(key: &str, id: u64) {
+    let Ok(mut map) = PROCESSES.lock() else {
+        return;
+    };
+    if let Some(running) = map.get_mut(key) {
+        running.retain(|p| p.id != id);
+        if running.is_empty() {
+            map.remove(key);
+        }
+    }
+}
+
+fn attach_to(proc: &Arc<Process>, state: &mut Route, folder: PathBuf) -> Link {
     state.next_attachment += 1;
     let attachment = state.next_attachment;
     let (tx, inbox) = mpsc::unbounded_channel();
-    state.attached.insert(attachment, tx);
+    state.attached.insert(attachment, Attached { tx, folder });
     Link {
         proc: proc.clone(),
         attachment,
@@ -209,21 +221,24 @@ fn attach_to(proc: &Arc<Process>, state: &mut Route) -> Link {
     }
 }
 
-pub(super) fn attach_or_spawn<F>(key: String, program: &'static str, spawn: F) -> Result<Link>
+pub(super) fn attach_or_spawn<F>(
+    key: String,
+    folder: &Path,
+    program: &'static str,
+    spawn: F,
+) -> Result<Link>
 where
     F: FnOnce() -> Result<JsonlChild>,
 {
+    let folder = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
     let mut map = PROCESSES.lock().unwrap();
-    if let Some(proc) = map.get(&key).cloned() {
+    for proc in map.get(&key).into_iter().flatten() {
         let mut st = proc.state.lock().unwrap();
-        if !st.dead {
-            let link = attach_to(&proc, &mut st);
-            drop(st);
-            drop(map);
-            return Ok(link);
+        if !st.dead && st.attached.values().all(|a| a.folder != folder) {
+            return Ok(attach_to(proc, &mut st, folder));
         }
-        drop(st);
-        map.remove(&key);
     }
     let child = spawn()?;
     let (tx, out_rx) = mpsc::unbounded_channel();
@@ -250,9 +265,9 @@ where
         done: done.clone(),
     });
     let mut st = state.lock().unwrap();
-    let link = attach_to(&proc, &mut st);
+    let link = attach_to(&proc, &mut st, folder);
     drop(st);
-    map.insert(key.clone(), proc);
+    map.entry(key.clone()).or_default().push(proc);
     drop(map);
     tokio::spawn(actor(child, key, id, state, out_rx, done));
     Ok(link)
@@ -312,25 +327,21 @@ fn finish(
         st.sessions.clear();
         st.children.clear();
     }
-    if let Ok(mut map) = PROCESSES.lock()
-        && map.get(key).is_some_and(|p| p.id == id)
-    {
-        map.remove(key);
-    }
+    forget(key, id);
     done.notify_waiters();
 }
 
 fn send_one(st: &Route, attachment: u64, msg: Value) {
-    if let Some(tx) = st.attached.get(&attachment)
-        && tx.send(ProcMsg::Json(msg)).is_err()
+    if let Some(to) = st.attached.get(&attachment)
+        && to.tx.send(ProcMsg::Json(msg)).is_err()
     {
         tracing::debug!("a shared ACP session stopped listening");
     }
 }
 
 fn broadcast(st: &Route, msg: &Value) {
-    for tx in st.attached.values() {
-        if tx.send(ProcMsg::Json(msg.clone())).is_err() {
+    for to in st.attached.values() {
+        if to.tx.send(ProcMsg::Json(msg.clone())).is_err() {
             tracing::debug!("a shared ACP session stopped listening");
         }
     }

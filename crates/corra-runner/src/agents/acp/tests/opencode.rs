@@ -3,6 +3,8 @@ use crate::agents::opencode::Opencode;
 
 const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
 
+const OTHER_FOLDER: &str = "/tmp/corra-another-folder";
+
 static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct SavedVar(&'static str, Option<std::ffi::OsString>);
@@ -806,7 +808,8 @@ async fn cancelling_or_stopping_one_thread_leaves_another_threads_turn_running()
             });
         let (mut rx2, cmd2, task2) =
             launch_shared(&Opencode, &fakes, corra_server(), "two", |spec| {
-                spec.project = Some(project)
+                spec.project = Some(project);
+                spec.cwd = OTHER_FOLDER.into();
             });
         let mut server = spawns.recv().await.unwrap();
         init_shared(&mut server).await;
@@ -882,7 +885,8 @@ async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_
         });
     let (mut rx2, _cmd2, task2) =
         launch_shared(&Opencode, &fakes, corra_server(), "second", |spec| {
-            spec.project = Some(project)
+            spec.project = Some(project);
+            spec.cwd = OTHER_FOLDER.into();
         });
     let mut server = spawns.recv().await.unwrap();
     init_shared(&mut server).await;
@@ -915,6 +919,7 @@ async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_
     let (mut rx4, cmd4, task4) =
         launch_shared(&Opencode, &fakes, corra_server(), "second again", |spec| {
             spec.project = Some(project);
+            spec.cwd = OTHER_FOLDER.into();
             spec.resume_session = Some("ses_2".into());
         });
     let mut fresh = spawns.recv().await.unwrap();
@@ -966,17 +971,34 @@ async fn a_dying_shared_process_fails_both_threads_and_each_next_turn_loads_its_
 }
 
 #[tokio::test]
+async fn threads_in_one_folder_get_a_process_each_so_neither_calls_corra_as_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("app");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let project = new_id();
+    two_processes([(project, &folder), (project, &link)]).await;
+}
+
+#[tokio::test]
 async fn threads_of_two_projects_get_two_processes() {
-    let a = new_id();
-    let b = new_id();
+    let dir = tempfile::tempdir().unwrap();
+    let folders = ["a", "b"].map(|f| dir.path().join(f));
+    two_processes([(new_id(), &folders[0]), (new_id(), &folders[1])]).await;
+}
+
+async fn two_processes([a, b]: [(ProjectId, &PathBuf); 2]) {
     let (fakes, mut spawns) = SharedFakes::new();
     let (mut rx1, cmd1, task1) =
         launch_shared(&Opencode, &fakes, corra_server(), "project a", |spec| {
-            spec.project = Some(a)
+            spec.project = Some(a.0);
+            spec.cwd = a.1.to_string_lossy().into_owned();
         });
     let (mut rx2, cmd2, task2) =
         launch_shared(&Opencode, &fakes, corra_server(), "project b", |spec| {
-            spec.project = Some(b)
+            spec.project = Some(b.0);
+            spec.cwd = b.1.to_string_lossy().into_owned();
         });
     let mut one = spawns.recv().await.unwrap();
     let mut two = spawns.recv().await.unwrap();
@@ -1067,7 +1089,10 @@ async fn loading_a_live_session_does_not_steal_its_notifications() {
     one.answer(&new, session_with("ses_live")).await;
     let prompt = one.expect("session/prompt").await;
 
-    let (ctx2, _rx2, _cmd2) = session_of(&Opencode, "", |spec| spec.project = Some(project));
+    let (ctx2, _rx2, _cmd2) = session_of(&Opencode, "", |spec| {
+        spec.project = Some(project);
+        spec.cwd = OTHER_FOLDER.into();
+    });
     let mut acp2 = Acp::open_with(&Opencode, &ctx2, false, || unreachable!())
         .await
         .unwrap();

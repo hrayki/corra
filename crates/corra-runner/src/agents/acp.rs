@@ -182,7 +182,7 @@ impl Acp {
     ) -> Result<Acp> {
         if agent.shares_process() {
             let key = shared::key(agent, ctx);
-            let link = shared::attach_or_spawn(key, agent.program(), spawn)?;
+            let link = shared::attach_or_spawn(key, &ctx.cwd, agent.program(), spawn)?;
             Ok(Acp::from_shared(agent, link, bypass))
         } else {
             let io = spawn()?;
