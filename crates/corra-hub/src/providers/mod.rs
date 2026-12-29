@@ -1094,6 +1094,7 @@ impl Providers {
     }
 
     async fn settle_failed_start(hub: &Arc<Hub>, m: &Machine, parked: Option<Parked>) {
+        let unsure = matches!(parked, Some(Parked::Unsure));
         match parked {
             Some(Parked::Asleep) => return,
             Some(Parked::Gone) => {
@@ -1102,18 +1103,15 @@ impl Providers {
                 }
             }
             Some(Parked::Unsure) => {
-                let since = hub.db().machine_since(m.id).await.unwrap_or_default();
-                if since.awake.is_none()
-                    && let Err(e) = hub.db().set_machine_awake(m.id, Some(now_ms())).await
-                {
-                    tracing::warn!(machine = %m.name, "couldn't record that a machine may be awake: {e:#}");
-                }
                 tracing::warn!(machine = %m.name, "a machine that didn't wake may still be awake, so the sweep will put it to sleep");
             }
             None => {}
         }
         if let Err(e) = hub.db().move_machine(m.id, MachineStatus::Failed).await {
             tracing::warn!(machine = %m.name, "couldn't mark a failed machine: {e:#}");
+        }
+        if unsure && let Err(e) = hub.db().set_machine_awake(m.id, Some(now_ms())).await {
+            tracing::warn!(machine = %m.name, "couldn't record that a machine may be awake: {e:#}");
         }
     }
 
