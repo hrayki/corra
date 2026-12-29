@@ -247,13 +247,14 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-fn asks(before: Option<&Seen>, found: &AgentSessions) -> bool {
-    let Some(before) = before else {
+fn asks(first_look: bool, known: &Outside, found: &AgentSessions) -> bool {
+    if first_look {
         return !found.sessions.is_empty();
-    };
-    let was_missed = |agent| before.outside.missed.iter().any(|m| m.agent == agent);
-    before.outside.asks && !found.sessions.is_empty()
-        || found.sessions.iter().any(|s| was_missed(s.agent))
+    }
+    let was_missed = |agent| known.missed.iter().any(|m| m.agent == agent);
+    known.bringing.is_none()
+        && (known.asks && !found.sessions.is_empty()
+            || found.sessions.iter().any(|s| was_missed(s.agent)))
 }
 
 pub async fn look(hub: &HubRef, machine: MachineId) -> Result<()> {
@@ -285,7 +286,8 @@ async fn look_now(hub: &HubRef, machine: MachineId) -> Result<()> {
         s.at = now_ms();
         s.outside = Outside {
             count: count(found.sessions.len()),
-            asks: asks(before.as_ref(), &found),
+            asks: asks(before.is_none(), &s.outside, &found),
+            bringing: s.outside.bringing,
             failed: s
                 .outside
                 .failed

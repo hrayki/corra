@@ -6,7 +6,7 @@ use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 const DAY: i64 = 86_400_000;
 
@@ -16,6 +16,7 @@ struct Laptop {
     missed: Vec<Value>,
     asked: Vec<RunnerRequest>,
     drops_at: Option<String>,
+    thinks_until: Option<Arc<Notify>>,
 }
 
 struct Rig {
@@ -122,6 +123,10 @@ async fn connect(
                     l.asked.push(body);
                     said
                 };
+                let thinks = on_it.lock().unwrap().thinks_until.take();
+                if let Some(done) = thinks {
+                    done.notified().await;
+                }
                 match said {
                     Some(v) => hub.resolve_pending(machine, id, Ok(v)),
                     None => {
@@ -264,6 +269,22 @@ async fn an_import_cut_off_halfway_carries_on_after_a_restart_without_doubles() 
     got.sort();
     assert_eq!(got, ["s0", "s1", "s2", "s3", "s4", "s5"]);
     assert_eq!(outside(&r), Outside::default());
+}
+
+#[tokio::test]
+async fn threads_asked_for_while_a_look_is_running_still_come_in() {
+    let r = rig(vec![session("claude", "s1", "/home/me", None, 1)]).await;
+    look(&r).await;
+    let done = Arc::new(Notify::new());
+    r.on_it.lock().unwrap().thinks_until = Some(done.clone());
+    let (hub, laptop) = (r.hub.clone(), r.laptop.id);
+    let looking = tokio::spawn(async move { corra_hub::import::look(&hub, laptop).await });
+    until(&r, |r| outside(r).looking).await;
+    corra_hub::import::bring(&r.hub, laptop).await.unwrap();
+    done.notify_one();
+    looking.await.unwrap().unwrap();
+    until(&r, |r| outside(r).bringing.is_none()).await;
+    assert!(thread_of(&r, "s1").await.is_some());
 }
 
 #[tokio::test]
