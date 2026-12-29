@@ -514,6 +514,7 @@ pub enum RunnerRequest {
         term: String,
     },
     Secret {
+        thread: ThreadId,
         name: String,
         value: String,
     },

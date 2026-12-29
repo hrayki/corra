@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use corra_proto::ThreadId;
 
 pub const KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
 
 pub fn dir() -> PathBuf {
     crate::paths::home().join(".corra/secrets")
+}
+
+pub fn of(dir: &Path, thread: ThreadId) -> PathBuf {
+    dir.join(thread.to_string())
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -42,6 +47,15 @@ pub fn sweep(dir: &Path, kept_for: Duration) {
         return;
     };
     for e in entries.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            sweep(&e.path(), kept_for);
+            if let Err(e) = std::fs::remove_dir(e.path())
+                && e.kind() != std::io::ErrorKind::DirectoryNotEmpty
+            {
+                tracing::warn!("couldn't remove an old secrets folder: {e}");
+            }
+            continue;
+        }
         let old = e
             .metadata()
             .and_then(|m| m.modified())
@@ -61,10 +75,14 @@ mod tests {
     #[test]
     fn a_secret_lands_in_a_file_only_its_owner_reads_and_is_swept_when_old() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("secrets");
+        let all = tmp.path().join("secrets");
+        let [dir, other] = [0, 0].map(|_| of(&all, corra_proto::new_id()));
+        let theirs = write(&other, "API_KEY", "another thread's").unwrap();
         let path = write(&dir, "API_KEY", "first").unwrap();
         let path = write(&dir, "API_KEY", "s3cret\n").and(Ok(path)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "s3cret\n");
+        let kept = std::fs::read_to_string(&theirs).unwrap();
+        assert_eq!(kept, "another thread's");
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&dir), 0o700);
@@ -74,9 +92,9 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 
-        sweep(&dir, Duration::from_secs(3600));
-        assert!(path.exists());
-        sweep(&dir, Duration::ZERO);
-        assert!(!path.exists());
+        sweep(&all, Duration::from_secs(3600));
+        assert!(path.exists() && theirs.exists());
+        sweep(&all, Duration::ZERO);
+        assert!(!dir.exists() && !other.exists());
     }
 }

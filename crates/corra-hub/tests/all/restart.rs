@@ -596,8 +596,14 @@ async fn a_secret_request_survives_a_hub_restart() {
         match next(&mut ws).await {
             HubMsg::Request {
                 id,
-                body: RunnerRequest::Secret { name, value },
+                body:
+                    RunnerRequest::Secret {
+                        thread,
+                        name,
+                        value,
+                    },
             } => {
+                assert_eq!(thread, rig.thread);
                 assert_eq!((name.as_str(), value.as_str()), ("API_KEY", "s3cr3t"));
                 send(
                     &mut ws,

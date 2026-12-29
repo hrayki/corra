@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use corra_proto::ThreadId;
 use corra_proto::reply::{DirEntry, DirListing, FileContent, FolderEntry, Folders, GitOutput};
 use corra_proto::runner::RunnerRequest;
 use serde_json::{Value, json};
@@ -104,7 +105,11 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::AgentSessions { agents } => {
             to_value(crate::agents::found_sessions(agents, tokens).await)
         }
-        RunnerRequest::Secret { name, value } => save_secret(&name, &value),
+        RunnerRequest::Secret {
+            thread,
+            name,
+            value,
+        } => save_secret(thread, &name, &value),
         r @ (RunnerRequest::AgentSignIn { .. }
         | RunnerRequest::AgentSignInCode { .. }
         | RunnerRequest::AgentSignInStop { .. }) => crate::sign_in::handle(r).await,
@@ -130,10 +135,10 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value> {
     Ok(serde_json::to_value(v)?)
 }
 
-fn save_secret(name: &str, value: &str) -> Result<Value> {
+fn save_secret(thread: ThreadId, name: &str, value: &str) -> Result<Value> {
     let dir = crate::secrets::dir();
     crate::secrets::sweep(&dir, crate::secrets::KEPT_FOR);
-    let path = crate::secrets::write(&dir, name, value)?;
+    let path = crate::secrets::write(&crate::secrets::of(&dir, thread), name, value)?;
     Ok(json!({ "path": path.to_string_lossy() }))
 }
 

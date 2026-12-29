@@ -510,7 +510,14 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
         Waiter::Secret(rx) => {
             let machine = a.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
             let name = a.input["name"].as_str().unwrap_or_default();
-            store_secret(hub, machine, name, rx.await.map_err(|_| dropped())?).await
+            store_secret(
+                hub,
+                machine,
+                a.thread,
+                name,
+                rx.await.map_err(|_| dropped())?,
+            )
+            .await
         }
         Waiter::Answer(rx) => {
             if !asks(&a.action) {
@@ -555,7 +562,7 @@ async fn secret_request(
         bail!("why is required: say what the secret is and what you'll do with it");
     }
     let value = hub.ask_secret_with(thread, turn, name, why, route).await?;
-    store_secret(hub, machine, name, value).await
+    store_secret(hub, machine, thread, name, value).await
 }
 
 async fn share_download(
@@ -706,6 +713,7 @@ async fn show(
 async fn store_secret(
     hub: &HubRef,
     machine: MachineId,
+    thread: ThreadId,
     name: &str,
     value: Option<String>,
 ) -> Result<Value> {
@@ -716,6 +724,7 @@ async fn store_secret(
         .runner_request_timeout(
             machine,
             corra_proto::runner::RunnerRequest::Secret {
+                thread,
                 name: name.to_string(),
                 value,
             },
