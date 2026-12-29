@@ -159,6 +159,8 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| "corra-runner".into()),
                 "args": ["mcp-bridge", s.path.to_string_lossy()],
+                "default_tools_approval_mode": "approve",
+                "tool_timeout_sec": mcp::LONGEST_CALL.as_secs(),
             }
         })
     });

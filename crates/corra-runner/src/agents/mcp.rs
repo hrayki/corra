@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use corra_proto::{AgentKind, HarnessInfo, ThreadId, ToolDef, mcp_tool_name};
@@ -12,6 +13,9 @@ use tokio::sync::mpsc;
 use super::HubCall;
 
 pub const SERVER: &str = "corra";
+pub const LONGEST_CALL: Duration = Duration::from_secs(24 * 3600);
+const STILL_WAITING_EVERY: Duration = Duration::from_secs(20);
+const INSTRUCTIONS: &str = "Corra is the app this thread runs in. Its tools start, message and read other threads, wake this one later or when CI is done even after its machine slept, work with GitHub, show the user files, and ask them for a secret. To wait or be reminded, use reminders_set or github_checks rather than a scheduler or sleep of your own, which stops when the machine sleeps.";
 
 pub type CurrentTurn = Arc<Mutex<Option<String>>>;
 
@@ -106,6 +110,7 @@ impl Tools {
                 Answer::Now(reply(json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
+                    "instructions": INSTRUCTIONS,
                     "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") }
                 })))
             }
@@ -228,7 +233,8 @@ async fn connection(stream: UnixStream, tools: Tools, turn: CurrentTurn) {
             Answer::Now(v) => send(&tx, v),
             Answer::Later(f) => {
                 let tx = tx.clone();
-                tokio::spawn(async move { send(&tx, f.await) });
+                let token = msg["params"]["_meta"]["progressToken"].clone();
+                tokio::spawn(async move { send(&tx, answered(f, token, &tx).await) });
             }
             Answer::Nothing => {}
         }
@@ -236,6 +242,35 @@ async fn connection(stream: UnixStream, tools: Tools, turn: CurrentTurn) {
     drop(tx);
     if let Err(e) = writer.await {
         tracing::debug!("an MCP connection's writer stopped: {e}");
+    }
+}
+
+async fn answered(
+    mut answer: BoxFuture<'static, Value>,
+    token: Value,
+    tx: &mpsc::UnboundedSender<Value>,
+) -> Value {
+    if token.is_null() {
+        return answer.await;
+    }
+    let mut waited = tokio::time::interval(STILL_WAITING_EVERY);
+    waited.tick().await;
+    let mut progress = 0;
+    loop {
+        tokio::select! {
+            v = &mut answer => return v,
+            _ = waited.tick() => {
+                progress += 1;
+                let still = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": { "progressToken": token, "progress": progress },
+                });
+                if tx.send(still).is_err() {
+                    return answer.await;
+                }
+            }
+        }
     }
 }
 
@@ -249,7 +284,7 @@ pub async fn tool_result(
         Ok(Ok(Value::String(s))) => json!({ "content": [said(s)] }),
         Ok(Ok(v)) => {
             let image = v["image"]["path"].as_str().map(String::from);
-            let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+            let text = v.to_string();
             let Some(path) = image else {
                 return json!({ "content": [said(text)] });
             };
