@@ -80,8 +80,24 @@ const draft = createRoot(() => {
       setSetup(NO_SETUP)
     })
   return {
-    ...{ repos, setRepos, where, setWhere, kindName, setKindName, chosenSize, setChosenSize, chosenDisk, setChosenDisk },
-    ...{ allowMain, setAllowMain, name, setName, setup, setSetup, started, clear },
+    repos,
+    setRepos,
+    where,
+    setWhere,
+    kindName,
+    setKindName,
+    chosenSize,
+    setChosenSize,
+    chosenDisk,
+    setChosenDisk,
+    allowMain,
+    setAllowMain,
+    name,
+    setName,
+    setup,
+    setSetup,
+    started,
+    clear,
   }
 })
 

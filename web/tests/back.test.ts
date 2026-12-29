@@ -109,3 +109,17 @@ test('the arrow back to the list leaves nothing to go back to', () =>
     await at('#/')
     assert.deepEqual(await page.evaluate(() => history.state.trail), [])
   }))
+
+test('a page that rewrites its own link on arrival still goes back to the page before', () =>
+  onPhone('tests/settings/index.html#/settings/threads', async (page, back, at) => {
+    await page.getByRole('heading', { name: 'Threads', level: 1 }).waitFor()
+    await page.evaluate(() => {
+      const link = document.createElement('a')
+      link.href = '#/settings/machines?pair='
+      document.body.append(link)
+      link.click()
+    })
+    await at('#/settings/machines')
+    await back()
+    await at('#/settings/threads')
+  }))

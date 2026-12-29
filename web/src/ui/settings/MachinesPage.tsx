@@ -166,27 +166,33 @@ function MachineFold(props: { entry: Entry }) {
         </Show>
         <Actions entry={props.entry} act={act} />
       </div>
-      <For each={props.entry.kind === 'project' ? props.entry.older : []}>{(m) => <OlderMachine m={m} act={act} />}</For>
+      <Show when={props.entry.kind === 'project' && props.entry.older.length}>
+        <OlderMachines machines={(props.entry as { older: Machine[] }).older} act={act} />
+      </Show>
     </Fold>
   )
 }
 
-function OlderMachine(props: { m: Machine; act: Action }) {
-  const failed = () => props.m.status === 'failed'
+function OlderMachines(props: { machines: Machine[]; act: Action }) {
+  const failed = () => props.machines.filter((m) => m.status === 'failed')
+  const going = () => props.machines.length - failed().length
+  const remove = async () => {
+    for (const m of failed()) await call({ op: 'destroy_machine', machine: m.id })
+  }
   return (
     <Row
       indent
-      title={failed() ? 'An earlier machine that didn’t start' : 'An earlier machine'}
-      detail={<span class="font-mono text-[12px]">{props.m.name}</span>}
+      title={counted(props.machines.length, 'earlier machine')}
+      detail={[failed().length && `${failed().length} didn’t start`, going() && `${going()} being removed`].filter(Boolean).join(', ')}
     >
-      <Show when={failed()} fallback={<Dot tone={machineLook(props.m).tone} text={machineLook(props.m).word} />}>
+      <Show when={failed().length}>
         <InlineConfirm
-          label="Delete"
+          label={failed().length === 1 ? 'Delete it' : 'Delete them'}
           kind="danger-ghost"
           danger
           class="max-md:h-10"
-          detail="Deletes what its provider may have made of it."
-          onConfirm={() => props.act.run(() => call({ op: 'destroy_machine', machine: props.m.id }))}
+          detail="Also deletes what the provider may have made of them."
+          onConfirm={() => props.act.run(remove)}
         />
       </Show>
     </Row>
@@ -258,7 +264,7 @@ function Actions(props: { entry: Entry; act: Action }) {
 }
 
 function ComputerSettings(props: { m: Machine; act: Action }) {
-  const set = (patch: { name?: string; use_hub_logins?: boolean; apply_setup?: boolean }) =>
+  const set = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
     props.act.run(() => call({ op: 'update_machine', machine: props.m.id, ...patch }))
   const row = (name: string, about: string, on: () => boolean, change: (on: boolean) => void) => (
     <Row title={name} detail={about} indent>
@@ -280,7 +286,7 @@ function ComputerSettings(props: { m: Machine; act: Action }) {
         (v) => void set({ apply_setup: v }),
       )}
       <Setting name="Name">
-        <NameField label="Computer name" name={props.m.name} maxLength={60} save={(name) => set({ name })} />
+        <NameField label="Computer name" name={props.m.name} save={(name) => call({ op: 'update_machine', machine: props.m.id, name })} />
       </Setting>
     </>
   )

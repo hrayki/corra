@@ -117,11 +117,28 @@ window.addEventListener('popstate', () => {
   settle()
 })
 
+let showing = false
+const after: (() => void)[] = []
+
+function travel(to: string, record: () => void) {
+  if (showing) {
+    after.push(record)
+    return show(to)
+  }
+  showing = true
+  try {
+    show(to)
+  } finally {
+    showing = false
+  }
+  soon(record)
+  for (const next of after.splice(0)) soon(next)
+}
+
 export function go(r: Route) {
   if (r.kind === 'home' && phone()) return goUp(r)
   const to = href(r)
-  show(to)
-  soon(() => {
+  travel(to, () => {
     if (to === here) return
     const next = { trail: [...entry.trail, here], over: 0 }
     if (entry.over) backBy(entry.over - 1, () => put('replaceState', next, to))
@@ -132,8 +149,7 @@ export function go(r: Route) {
 
 export function replaceRoute(r: Route) {
   const to = href(r)
-  show(to)
-  soon(() => {
+  travel(to, () => {
     const next = { trail: entry.trail, over: 0 }
     backBy(entry.over, () => put('replaceState', next, to))
     settle()
@@ -142,8 +158,7 @@ export function replaceRoute(r: Route) {
 
 export function goUp(r: Route) {
   const to = href(r)
-  show(to)
-  soon(() => {
+  travel(to, () => {
     const { trail, over } = entry
     if (to === here) return
     const at = trail.lastIndexOf(to)

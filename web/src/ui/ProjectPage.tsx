@@ -194,7 +194,7 @@ export function ProjectPage(props: { id: string }) {
                 <Section title="Settings">
                   <Card>
                     <Line name="Name">
-                      <NameField label="Project name" name={project().name} maxLength={60} save={(name) => update({ name })} />
+                      <NameField label="Project name" name={project().name} save={(name) => send({ name })} />
                     </Line>
                     <Repos p={project()} busy={busy()} run={run} />
                     <SetupLines
