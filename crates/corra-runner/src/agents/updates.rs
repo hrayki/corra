@@ -1342,23 +1342,41 @@ mod tests {
         assert!(!cloud.claude_launcher().exists());
     }
 
-    #[tokio::test]
-    async fn a_version_still_running_is_not_removed() {
+    fn start_running(bin: &Path, args: &[&str]) -> std::process::Child {
+        let child = loop {
+            match std::process::Command::new(bin)
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(c) => break c,
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::yield_now(),
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let exe = PathBuf::from(format!("/proc/{}/exe", child.id()));
+        while std::fs::read_link(&exe).unwrap() != bin {
+            std::thread::yield_now();
+        }
+        child
+    }
+
+    #[test]
+    fn a_version_still_running_is_not_removed() {
         let home = tempfile::tempdir().unwrap();
         for v in ["0.1.0", "0.2.0", "0.3.0"] {
             std::fs::create_dir_all(home.path().join(v)).unwrap();
         }
         let bin = home.path().join("0.1.0/agent");
         std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut child = tokio::process::Command::new(&bin)
-            .arg("600")
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = start_running(&bin, &["600"]);
         prune_dirs(home.path(), &[PathBuf::from("0.3.0")]);
         assert!(bin.exists());
         assert!(!home.path().join("0.2.0").exists());
-        child.kill().await.unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
         prune_dirs(home.path(), &[PathBuf::from("0.3.0")]);
         assert!(!bin.exists());
     }
@@ -1459,19 +1477,7 @@ mod tests {
             put(&versions.join(v), &shell);
         }
         put(&versions.join("notes"), b"x");
-        let mut held = loop {
-            match std::process::Command::new(versions.join("2.1.1"))
-                .args(["-c", "read _"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(c) => break c,
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::yield_now(),
-                Err(e) => panic!("{e}"),
-            }
-        };
+        let mut held = start_running(&versions.join("2.1.1"), &["-c", "read _"]);
         prune(&versions, &[versions.join("2.1.4"), versions.join("2.1.3")]);
         let _ = held.kill();
         let _ = held.wait();

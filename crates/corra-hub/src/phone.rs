@@ -421,7 +421,9 @@ pub async fn reconcile(hub: &HubRef) -> Result<()> {
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
     }
-    if let Some(m) = hub.db().phone_machine().await? {
+    if let Some(m) = hub.db().phone_machine().await?
+        && !hub.settings().phone
+    {
         crate::lifecycle::delete_machine(hub, m.id).await?;
     }
     publish_status(hub).await;
