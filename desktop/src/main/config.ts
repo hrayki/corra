@@ -3,13 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { HubProfile } from "../shared/bridge.ts";
-import type { WindowBounds } from "../shared/types.ts";
+import type { WindowBounds, WindowSize } from "../shared/types.ts";
 import { clampZoom } from "./zoom.ts";
 
 export type DesktopConfig = {
   hubs: HubProfile[];
   activeHubId: string | null;
   windowBounds?: WindowBounds;
+  popoutSize?: WindowSize;
   zoomLevel: number;
   autoPairedHubs: string[];
 };
@@ -47,11 +48,11 @@ const isHub = (v: unknown): v is HubProfile =>
   typeof (v as HubProfile).name === "string" &&
   typeof (v as HubProfile).url === "string";
 
-const isBounds = (v: unknown): v is WindowBounds =>
+const isSize = (v: unknown): v is WindowSize =>
   !!v &&
   typeof v === "object" &&
-  typeof (v as WindowBounds).width === "number" &&
-  typeof (v as WindowBounds).height === "number";
+  typeof (v as WindowSize).width === "number" &&
+  typeof (v as WindowSize).height === "number";
 
 function readJsonObject(file: string): Record<string, unknown> {
   let raw: string;
@@ -113,7 +114,8 @@ export class ConfigStore {
     return {
       hubs: hubs.map((h) => ({ id: h.id, name: h.name, url: h.url })),
       activeHubId: typeof raw.activeHubId === "string" ? raw.activeHubId : null,
-      windowBounds: isBounds(raw.windowBounds) ? raw.windowBounds : undefined,
+      windowBounds: isSize(raw.windowBounds) ? raw.windowBounds : undefined,
+      popoutSize: isSize(raw.popoutSize) ? raw.popoutSize : undefined,
       zoomLevel: clampZoom(Number(raw.zoomLevel ?? 0)),
       autoPairedHubs: Array.isArray(raw.autoPairedHubs)
         ? raw.autoPairedHubs.filter((h): h is string => typeof h === "string")

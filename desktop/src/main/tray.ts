@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { promisify } from "node:util";
 import {
   Menu,
   Tray,
@@ -6,6 +8,29 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import type { HubProfile, TrayStats } from "../shared/bridge.ts";
+
+const HOST = "org.kde.StatusNotifierWatcher";
+
+async function hostedOnWayland(): Promise<boolean> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      "busctl",
+      [
+        "--user",
+        "get-property",
+        HOST,
+        "/StatusNotifierWatcher",
+        HOST,
+        "IsStatusNotifierHostRegistered",
+      ],
+      { timeout: 1_000 },
+    );
+    return stdout.trim() === "b true";
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return true;
+    return false;
+  }
+}
 
 export type TrayCallbacks = {
   onShow: () => void;
@@ -118,7 +143,8 @@ export class DesktopTray {
       this.tray.setToolTip("Corra");
       this.tray.on("click", () => this.cb.onShow());
       this.refresh();
-    } catch {
+    } catch (e) {
+      console.warn("couldn't make a tray icon", e);
       this.tray = null;
     }
   }
@@ -134,8 +160,9 @@ export class DesktopTray {
     this.refresh();
   }
 
-  present(): boolean {
-    return !!this.tray && !this.tray.isDestroyed();
+  async hosted(): Promise<boolean> {
+    if (!this.tray || this.tray.isDestroyed()) return false;
+    return process.env.WAYLAND_DISPLAY ? hostedOnWayland() : true;
   }
 
   destroy(): void {

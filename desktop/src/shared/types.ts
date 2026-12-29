@@ -1,8 +1,9 @@
-export type WindowBounds = {
+export type WindowSize = { width: number; height: number };
+
+export type WindowBounds = WindowSize & {
   x?: number;
   y?: number;
-  width: number;
-  height: number;
+  maximized?: boolean;
 };
 
 export type CliAction =

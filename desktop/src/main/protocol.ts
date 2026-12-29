@@ -28,13 +28,18 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+const OPENS_OUTSIDE = new Set(["https:", "http:", "mailto:"]);
+
 export function isAllowedExternalUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    return u.protocol === "https:" || u.protocol === "http:";
-  } catch {
-    return false;
-  }
+  return URL.canParse(raw) && OPENS_OUTSIDE.has(new URL(raw).protocol);
+}
+
+export function isAppPage(raw: string, devUrl?: string): boolean {
+  if (!URL.canParse(raw)) return false;
+  const at = new URL(raw);
+  if (at.pathname !== "/") return false;
+  if (at.protocol === `${CORRA_APP_SCHEME}:`) return at.host === "local";
+  return !!devUrl && at.origin === new URL(devUrl).origin;
 }
 
 export function resolveStartTarget(opts: {
@@ -365,10 +370,11 @@ export async function handleCorraAppRequest(
     try {
       const upstream = await (opts.fetchImpl ?? fetch)(target, init);
       const respHeaders = new Headers();
+      const unpacked = upstream.headers.has("content-encoding");
       for (const key of [
         "content-type",
         "content-disposition",
-        "content-length",
+        ...(unpacked ? [] : ["content-length"]),
         "cache-control",
         "x-content-type-options",
         "content-security-policy",

@@ -5,7 +5,7 @@ import { call } from './transport'
 import { listenNotices } from './connect'
 import { hubConnected } from './state'
 import { href, parse } from './route'
-import { go } from './nav'
+import { go, route } from './nav'
 
 const focused = () => document.visibilityState === 'visible' && document.hasFocus()
 let reported: boolean | null = null
@@ -23,9 +23,21 @@ export function reportPresence(force = false) {
   })
 }
 
-window.addEventListener('focus', () => reportPresence())
+async function clearRead() {
+  const at = route()
+  if (at.kind !== 'thread' || !canServiceWorker() || document.visibilityState !== 'visible') return
+  const reg = await navigator.serviceWorker.getRegistration()
+  for (const n of (await reg?.getNotifications?.({ tag: at.id })) ?? []) n.close()
+}
+
+const lookedAt = () => {
+  reportPresence()
+  void clearRead().catch((e) => console.warn("couldn't clear a read thread's notification", e))
+}
+
+window.addEventListener('focus', lookedAt)
 window.addEventListener('blur', () => reportPresence())
-document.addEventListener('visibilitychange', () => reportPresence())
+document.addEventListener('visibilitychange', lookedAt)
 setInterval(() => reportPresence(focused()), 60_000)
 createRoot(() =>
   createEffect(() => {
@@ -193,3 +205,5 @@ if (canServiceWorker()) {
     if (open) go(parse(open))
   })
 }
+
+createRoot(() => createEffect(lookedAt))

@@ -5,7 +5,7 @@ import { Menu, Notification, app, shell, webContents } from "electron";
 import { enableAutoscroll, launchArgv, parseCliTrigger } from "./cli.ts";
 import { ConfigStore } from "./config.ts";
 import { Downloads, downloadsFolder, opens } from "./downloads.ts";
-import { handle, send } from "./ipc.ts";
+import { answerOnly, handle, send } from "./ipc.ts";
 import type { FileHere } from "../shared/bridge.ts";
 import { WindowPipes } from "./localPipe.ts";
 import { LocalSocketClient, socketReachable } from "./localSocket.ts";
@@ -29,7 +29,7 @@ import {
   readInstalledVersion,
   relaunchOptions,
 } from "./updater.ts";
-import { WindowManager, registerCorraAppScheme } from "./windows.ts";
+import { WindowManager, ourPage, registerCorraAppScheme } from "./windows.ts";
 
 enableAutoscroll(app.commandLine);
 app.setDesktopName("corra-desktop.desktop");
@@ -48,16 +48,17 @@ try {
 }
 
 const config = new ConfigStore();
-const notifications = new NotificationCenter((payload, onClick) => {
-  if (!Notification.isSupported()) return false;
+const notifications = new NotificationCenter((payload, heard) => {
+  if (!Notification.isSupported()) return null;
   const n = new Notification({
     title: payload.title,
     body: payload.body,
     silent: payload.kind === "done",
   });
-  n.on("click", onClick);
+  n.on("click", heard.clicked);
+  n.on("close", heard.gone);
   n.show();
-  return true;
+  return n;
 });
 
 let lastWaitingThread: string | null = null;
@@ -74,7 +75,7 @@ const currentVersion = readInstalledVersion(installDir);
 const tray = new DesktopTray({
   onShow: () => windows.showOrFocus(),
   onNewThread: () => windows.navigate("#/new"),
-  onOpenThread: (id) => windows.navigate(`#/t/${encodeURIComponent(id)}`),
+  onOpenThread: (id) => windows.openThread(id),
   onSwitchHub: (id) => {
     config.switchHub(id);
     tray.updateHubs(config.listHubs(), id);
@@ -121,12 +122,13 @@ const downloads = new Downloads(
 const windows = new WindowManager(
   config,
   preloadPath,
-  () => tray.present(),
+  () => tray.hosted(),
   () => localDirs,
   {
     currentTheme: () => omarchy.latest(),
     onFocus: () => {
       void omarchy.refresh();
+      notifications.read(windows.threadOnScreen());
     },
     onWindowGone: (id) => pipes.closeWindow(id),
     onDownload: (item) => downloads.began(item),
@@ -136,6 +138,7 @@ const updater = new DesktopUpdater({
   currentVersion,
   installDir,
   onRelaunch: () => {
+    windows.savePlace();
     windows.markQuitting();
     const opts = relaunchOptions(installDir, process.argv);
     app.relaunch(opts.execPath ? opts : undefined);
@@ -154,7 +157,7 @@ function handleAction(argv: readonly string[]): void {
       return;
     case "focus_waiting":
       if (lastWaitingThread) {
-        windows.navigate(`#/t/${encodeURIComponent(lastWaitingThread)}`);
+        windows.openThread(lastWaitingThread);
       } else {
         windows.showOrFocus();
       }
@@ -281,12 +284,13 @@ function registerIpc(): void {
   });
   handle("corra:windows:active-thread", (event, threadId) => {
     windows.setShownThread(event.sender, threadId);
+    notifications.read(windows.threadOnScreen());
     return true;
   });
   handle("corra:windows:notify", (_e, payload) =>
     notifications.notify(payload, {
       onScreen: windows.threadOnScreen(),
-      onClick: (id) => windows.navigate(`#/t/${encodeURIComponent(id)}`),
+      onClick: (id) => windows.openThread(id),
     }),
   );
   handle("corra:windows:tray-stats", (_e, stats) => {
@@ -388,7 +392,9 @@ if (gotLock) {
   void app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     runnerReady = checkRunner();
+    answerOnly(ourPage);
     registerIpc();
+    updater.tidy();
     updater.on("state", (st) => windows.broadcast("corra:updates:state", st));
     updater.on("swapped", () =>
       windows.broadcast("corra:updates:swapped", null),

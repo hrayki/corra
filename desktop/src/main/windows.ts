@@ -3,11 +3,13 @@ import path from "node:path";
 import {
   BrowserWindow,
   app,
+  dialog,
   nativeTheme,
   protocol,
   session,
   type DownloadItem,
   shell,
+  type Session,
   type WebContents,
 } from "electron";
 import type { Events, OmarchyTheme } from "../shared/bridge.ts";
@@ -17,6 +19,7 @@ import {
   CORRA_APP_SCHEME,
   handleCorraAppRequest,
   isAllowedExternalUrl,
+  isAppPage,
   resolveStartTarget,
   type LocalDirs,
   previousWebDir,
@@ -39,6 +42,33 @@ export function registerCorraAppScheme(): void {
   ]);
 }
 
+const CRASHED_AGAIN_MS = 60_000;
+const POPOUT = { width: 960, height: 760 };
+const ALLOWED = new Set([
+  "media",
+  "clipboard-sanitized-write",
+  "screen-wake-lock",
+]);
+
+export const ourPage = (url: string): boolean =>
+  isAppPage(url, process.env.CORRA_DESKTOP_URL);
+
+function openOutside(url: string): void {
+  if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+}
+
+function limitPermissions(ses: Session): void {
+  ses.setPermissionCheckHandler((_wc, permission, _origin, details) => {
+    if (!details.isMainFrame || !ALLOWED.has(permission)) return false;
+    return permission !== "media" || details.mediaType !== "video";
+  });
+  ses.setPermissionRequestHandler((_wc, permission, answer, details) => {
+    const video =
+      "mediaTypes" in details && details.mediaTypes?.includes("video");
+    answer(details.isMainFrame && ALLOWED.has(permission) && !video);
+  });
+}
+
 export type WindowManagerOptions = {
   currentTheme?: () => OmarchyTheme | null;
   onFocus?: () => void;
@@ -51,9 +81,10 @@ export class WindowManager {
   private popouts = new Map<string, BrowserWindow>();
   private shown = new Map<number, string | null>();
   private quitting = false;
+  private readonly maximizedSinceOpened = new WeakSet<BrowserWindow>();
   private readonly config: ConfigStore;
   private readonly preloadPath: string;
-  private readonly canHide: () => boolean;
+  private readonly canHide: () => Promise<boolean>;
   private readonly localDirs: () => LocalDirs | null;
   private readonly currentTheme: () => OmarchyTheme | null;
   private readonly onFocus: () => void;
@@ -64,7 +95,7 @@ export class WindowManager {
   constructor(
     config: ConfigStore,
     preloadPath: string,
-    canHide: () => boolean,
+    canHide: () => Promise<boolean>,
     localDirs: () => LocalDirs | null,
     options: WindowManagerOptions = {},
   ) {
@@ -89,6 +120,31 @@ export class WindowManager {
   threadOnScreen(): string | null {
     const focused = BrowserWindow.getFocusedWindow();
     return focused ? (this.shown.get(focused.webContents.id) ?? null) : null;
+  }
+
+  private recover(win: BrowserWindow): void {
+    let crashedAt = 0;
+    win.webContents.on("render-process-gone", (_e, { reason }) => {
+      if (this.quitting || reason === "clean-exit") return;
+      console.error(`a window's page stopped: ${reason}`);
+      const again = Date.now() - crashedAt < CRASHED_AGAIN_MS;
+      crashedAt = Date.now();
+      if (!again) return win.webContents.reload();
+      void dialog
+        .showMessageBox(win, {
+          type: "error",
+          message: "This window stopped twice in a minute",
+          detail: "Your threads keep running, and what you typed is saved.",
+          buttons: ["Reload", "Close"],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        .then(({ response }) => {
+          if (win.isDestroyed()) return;
+          if (response === 0) win.webContents.reload();
+          else win.close();
+        });
+    });
   }
 
   private track(win: BrowserWindow): void {
@@ -142,6 +198,7 @@ export class WindowManager {
     if (this.registeredPartitions.has(partition)) return;
     this.registeredPartitions.add(partition);
     const ses = session.fromPartition(partition);
+    limitPermissions(ses);
     checkSpellingOffline(ses, app.getPath("userData"));
     ses.on("will-download", (_e, item) => this.onDownload(item));
     ses.protocol.handle(CORRA_APP_SCHEME, (req) =>
@@ -157,10 +214,13 @@ export class WindowManager {
   private configureSecurity(win: BrowserWindow): void {
     win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (isAllowedExternalUrl(url)) {
-        void shell.openExternal(url);
-      }
+      openOutside(url);
       return { action: "deny" };
+    });
+    win.webContents.on("will-navigate", (event) => {
+      if (ourPage(event.url)) return;
+      event.preventDefault();
+      openOutside(event.url);
     });
   }
 
@@ -201,6 +261,37 @@ export class WindowManager {
     void win.loadURL(target);
   }
 
+  savePlace(): void {
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed()) return;
+    const place = this.maximizedSinceOpened.has(win)
+      ? this.config.get().windowBounds
+      : undefined;
+    this.config.update({
+      windowBounds: {
+        ...(place ?? win.getNormalBounds()),
+        maximized: win.isMaximized(),
+      },
+    });
+  }
+
+  private async hideOrQuit(win: BrowserWindow): Promise<void> {
+    if (await this.canHide()) {
+      if (!win.isDestroyed()) win.hide();
+      return;
+    }
+    this.savePlace();
+    win.destroy();
+  }
+
+  private setUp(win: BrowserWindow): void {
+    win.removeMenu();
+    this.configureSecurity(win);
+    this.configureZoom(win);
+    this.recover(win);
+    this.track(win);
+  }
+
   createMain(hash?: string): BrowserWindow {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       return this.mainWindow;
@@ -230,21 +321,24 @@ export class WindowManager {
         zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
-    win.removeMenu();
-    this.configureSecurity(win);
-    this.configureZoom(win);
-    this.track(win);
+    this.setUp(win);
+    if (saved?.maximized) {
+      this.maximizedSinceOpened.add(win);
+      win.once("show", () => win.maximize());
+      win.once("unmaximize", () => {
+        this.maximizedSinceOpened.delete(win);
+        const { maximized: _, ...place } = saved;
+        win.setBounds(place);
+      });
+    }
     win.once("ready-to-show", () => win.show());
     win.on("close", (e) => {
-      if (!this.quitting && this.canHide()) {
+      if (!this.quitting) {
         e.preventDefault();
-        win.hide();
+        void this.hideOrQuit(win);
         return;
       }
-      const b = win.getBounds();
-      this.config.update({
-        windowBounds: { x: b.x, y: b.y, width: b.width, height: b.height },
-      });
+      if (this.mainWindow === win) this.savePlace();
     });
     win.on("closed", () => {
       if (this.mainWindow === win) this.mainWindow = null;
@@ -256,6 +350,7 @@ export class WindowManager {
 
   showOrFocus(hash?: string): BrowserWindow {
     const win = this.createMain(hash);
+    if (win.webContents.isCrashed()) win.webContents.reload();
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -298,14 +393,23 @@ export class WindowManager {
         ? this.mainWindow
         : null;
     if (old) {
-      const bounds = old.getBounds();
-      this.config.update({ windowBounds: bounds });
+      this.savePlace();
       this.mainWindow = null;
     }
     this.showOrFocus();
     if (old && !old.isDestroyed()) {
       old.destroy();
     }
+  }
+
+  openThread(id: string): void {
+    const popout = [...this.popouts.values()].find(
+      (w) => !w.isDestroyed() && this.shown.get(w.webContents.id) === id,
+    );
+    if (!popout) return this.navigate(`#/t/${encodeURIComponent(id)}`);
+    if (popout.isMinimized()) popout.restore();
+    popout.show();
+    popout.focus();
   }
 
   openThreadPopout(threadId: string): BrowserWindow {
@@ -319,8 +423,7 @@ export class WindowManager {
     const partition = this.partition();
     this.ensureProtocolForPartition(partition);
     const win = new BrowserWindow({
-      width: 960,
-      height: 760,
+      ...(this.config.get().popoutSize ?? POPOUT),
       minWidth: 540,
       minHeight: 440,
       title: "Corra",
@@ -337,10 +440,11 @@ export class WindowManager {
         zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
-    win.removeMenu();
-    this.configureSecurity(win);
-    this.configureZoom(win);
-    this.track(win);
+    this.setUp(win);
+    win.on("close", () => {
+      const { width, height } = win.getNormalBounds();
+      this.config.update({ popoutSize: { width, height } });
+    });
     win.on("closed", () => {
       if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });

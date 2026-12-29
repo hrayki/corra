@@ -8,6 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 import { blobSrc } from "../../web/src/lib/upload.ts";
 import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
 
@@ -17,6 +18,7 @@ import { WindowPipes, type PipeEvent } from "../src/main/localPipe.ts";
 import {
   CORRA_APP_ORIGIN,
   handleCorraAppRequest,
+  isAppPage,
   resolveStaticAsset,
   setHubAuthToken,
 } from "../src/main/protocol.ts";
@@ -345,6 +347,58 @@ test("Desktop signs proxied blob requests with the shared token, forgets refused
     }
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("an answer the hub compressed arrives whole", async () => {
+  const text = JSON.stringify({ path: "/up/" + "notes ".repeat(500) });
+  const server = http.createServer((_req, res) => {
+    const packed = zlib.gzipSync(text);
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-encoding": "gzip",
+      "content-length": packed.length,
+    });
+    res.end(packed);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const { port } = server.address() as net.AddressInfo;
+    const res = await handleCorraAppRequest(
+      new Request("corra-app://local/auth/state"),
+      {
+        webDir: () => os.tmpdir(),
+        activeHubUrl: () => `http://127.0.0.1:${port}`,
+      },
+    );
+    const said = res.headers.get("content-length");
+    const body = await res.text();
+    assert.equal(body, text);
+    assert.ok(said === null || Number(said) === Buffer.byteLength(text));
+  } finally {
+    server.close();
+  }
+});
+
+test("only Corra's own page counts as Corra", () => {
+  for (const [url, own] of [
+    ["corra-app://local/#/t/1", true],
+    ["corra-app://local/?popout=1#/t/1", true],
+    ["corra-app://local/page.html", false],
+    ["corra-app://local.evil.test/", false],
+    ["https://local/", false],
+    ["file:///", false],
+    ["data:text/html,hi", false],
+  ] as const) {
+    assert.equal(isAppPage(url), own, url);
+  }
+  assert.equal(
+    isAppPage("http://127.0.0.1:7820/#/", "http://127.0.0.1:7820/"),
+    true,
+  );
+  assert.equal(
+    isAppPage("http://127.0.0.1:7999/", "http://127.0.0.1:7820"),
+    false,
+  );
 });
 
 test("Desktop's page may talk to its own hub's socket and no other", async () => {
@@ -978,7 +1032,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
 
     tamperTar = true;
     const failed = await updater.install();
-    assert.equal(failed.status, "error");
+    assert.equal(failed.status, "failed");
     assert.equal(
       fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
       "old-build",
@@ -1113,9 +1167,9 @@ test("checking for updates while one downloads leaves the download alone", async
     assert.equal(updater.install(), installing);
     release();
     const done = await installing;
-    assert.equal(done.status, "error");
+    assert.equal(done.status, "failed");
     assert.deepEqual(asked, ["VERSION", "SHA256SUMS"]);
-    assert.deepEqual(seen, ["checking", "available", "downloading", "error"]);
+    assert.deepEqual(seen, ["checking", "available", "downloading", "failed"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1141,6 +1195,25 @@ const PACKS = Object.fromEntries(
     return [name, tar];
   }),
 );
+
+test("a check that fails after an update was found still offers it", async () => {
+  let up = true;
+  const updater = new DesktopUpdater({
+    currentVersion: "v0.1.0",
+    installDir: path.join(os.tmpdir(), "corra-desktop-nowhere", "desktop"),
+    releasesUrl: "https://releases.example.test",
+    fetchImpl: (async () => {
+      if (up) return new Response("v0.2.0\n");
+      throw new TypeError("fetch failed", { cause: new Error("offline") });
+    }) as typeof fetch,
+  });
+  assert.equal((await updater.check()).status, "available");
+  up = false;
+  const after = await updater.check();
+  assert.equal(after.status, "available");
+  assert.equal(after.availableVersion, "v0.2.0");
+  assert.ok(after.error);
+});
 
 test("a release that changes only the app replaces the app alone, by itself once the hub has it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-app-"));
@@ -1267,19 +1340,19 @@ test("desktop updater refuses unsigned releases and a VERSION the signed SHA256S
 
   try {
     const unsigned = await updater().install();
-    assert.equal(unsigned.status, "error");
+    assert.equal(unsigned.status, "failed");
     untouched();
 
     release.sums = sumsFor(asset, "2026.12.04-090000-0000000");
     release.sig = sign(release.sums);
     const otherVersion = await updater().install();
-    assert.equal(otherVersion.status, "error");
+    assert.equal(otherVersion.status, "failed");
     untouched();
 
     release.sums = sumsFor(asset, null);
     release.sig = sign(release.sums);
     const noVersion = await updater().install();
-    assert.equal(noVersion.status, "error");
+    assert.equal(noVersion.status, "failed");
     untouched();
 
     release.sums = goodSums;
@@ -1305,7 +1378,10 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
     "scripts",
     "install-desktop.sh",
   );
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-"));
+  const dir = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-")),
+    "my $5 home",
+  );
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
   const asset = ASSET;
   const nextVersion = "v0.13.0";
@@ -1349,6 +1425,13 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
     for (const wrong of [
       {},
       { sums: sumsFor(asset, null) },
+      {
+        sums: Buffer.from(
+          sumsFor(asset, nextVersion)
+            .toString()
+            .replace(sha256(RUNNER), sha256("another runner")),
+        ),
+      },
       { version: ".." },
     ]) {
       Object.assign(release, wrong);
@@ -1373,9 +1456,18 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
       fs.readFileSync(path.join(dir, "bin", "corra-runner")),
       RUNNER,
     );
+    const entry = path.join(dir, "data", "applications");
+    assert.match(
+      fs.readFileSync(path.join(entry, "corra-desktop.desktop"), "utf8"),
+      /^Exec="\/[^"$]*\/my \\\\\$5 home\/bin\/corra-desktop" %u$/m,
+    );
+    assert.match(
+      fs.readFileSync(path.join(dir, "bin", "corra-desktop"), "utf8"),
+      /^exec \/\S*\/my\\ \\\$5\\ home\/desktop\/corra-desktop "\$@"$/m,
+    );
   } finally {
     await server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
   }
 });
 
