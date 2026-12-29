@@ -26,8 +26,10 @@ export function About(props: { name: string; class?: string; children: JSX.Eleme
     pinned = false
     setOpen(false)
   }
-  const enter = (e: PointerEvent) => {
-    if (e.pointerType === 'mouse' && !e.buttons) after(open() ? 0 : REST_MS, () => setOpen(true))
+  const move = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse' || e.buttons) return
+    if (open()) clearTimeout(timer)
+    else if (e.movementX || e.movementY) after(REST_MS, () => setOpen(true))
   }
   const leave = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && !pinned) after(LEAVE_MS, close)
@@ -73,7 +75,7 @@ export function About(props: { name: string; class?: string; children: JSX.Eleme
         type="button"
         class={`group inline-flex items-center gap-1.5 text-left ${props.class ?? ''}`}
         aria-describedby={open() ? id : undefined}
-        onPointerEnter={enter}
+        onPointerMove={move}
         onPointerLeave={leave}
         onFocus={() => btn.matches(':focus-visible') && setOpen(true)}
         onBlur={close}
