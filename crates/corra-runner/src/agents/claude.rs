@@ -278,7 +278,7 @@ fn spawn_claude(
     session: &SessionRef,
     proxy_url: Option<&str>,
 ) -> Result<Proc> {
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = claude_command();
     cmd.arg("-p")
         .arg("--output-format")
         .arg("stream-json")
@@ -312,18 +312,13 @@ fn spawn_claude(
     mcp_args(&mut cmd, ctx);
     shared_args(&mut cmd, ctx);
     cmd.current_dir(&ctx.cwd)
-        .env_remove("CLAUDECODE")
-        .env_remove("NODE_OPTIONS")
-        .env_remove("CORRA_TOKEN")
-        .env_remove("CORRA_TOKEN_FILE")
         .env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
         .env_remove("DISABLE_AUTO_COMPACT")
         .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
         .env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
         .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
-        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
-        .env("DISABLE_AUTOUPDATER", "1");
+        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1");
     for (k, v) in &ctx.spec.agent_env {
         let (k, v) = claude_var(k, v);
         cmd.env(k, v);
@@ -346,6 +341,16 @@ fn spawn_claude(
     );
     let io = JsonlChild::spawn(cmd, "claude", "claude", rec)?;
     Ok(Proc { io, next_req: 0 })
+}
+
+fn claude_command() -> Command {
+    let mut cmd = Command::new(claude_bin());
+    cmd.env_remove("CLAUDECODE")
+        .env_remove("NODE_OPTIONS")
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE")
+        .env("DISABLE_AUTOUPDATER", "1");
+    cmd
 }
 
 fn claude_bin() -> String {

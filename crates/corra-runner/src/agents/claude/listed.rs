@@ -2,16 +2,15 @@ use anyhow::{Result, anyhow};
 use corra_proto::runner::AgentLaunch;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use super::system::models_of;
-use super::{claude_bin, telemetry_env};
+use super::{claude_command, telemetry_env};
 use crate::agents::Listed;
 use crate::agents::title::Scratch;
 
 pub async fn choices(launch: AgentLaunch) -> Result<Listed> {
     let scratch = Scratch::new()?;
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = claude_command();
     cmd.args([
         "-p",
         "--input-format",

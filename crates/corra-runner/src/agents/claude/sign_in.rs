@@ -7,7 +7,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use super::{State, claude_bin, config_dir, start_turn};
+use super::{State, claude_command, config_dir, start_turn};
 use crate::agents::acp::login::Login;
 use crate::agents::{Message, SessionCmd, SessionCtx, session_env};
 
@@ -49,15 +49,10 @@ pub(super) fn says_signed_out(status: &Value) -> bool {
 }
 
 fn command(env: &[(String, String)], args: [&str; 2]) -> Command {
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = claude_command();
     cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .env_remove("CLAUDECODE")
-        .env_remove("NODE_OPTIONS")
-        .env_remove("CORRA_TOKEN")
-        .env_remove("CORRA_TOKEN_FILE")
         .env("BROWSER", "true")
-        .env("DISABLE_AUTOUPDATER", "1")
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);

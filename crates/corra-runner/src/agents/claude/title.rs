@@ -2,11 +2,10 @@ use anyhow::{Result, anyhow};
 use corra_proto::runner::AgentLaunch;
 use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::Value;
-use tokio::process::Command;
 
 use super::files::session_base;
 use super::turns::model_usage;
-use super::{claude_bin, telemetry_env};
+use super::{claude_command, telemetry_env};
 use crate::agents::Titled;
 use crate::agents::title::{Scratch, clean_title};
 
@@ -27,7 +26,7 @@ async fn ask(dir: &std::path::Path, prompt: &str, launch: AgentLaunch) -> Result
     let model = HarnessInfo::of(AgentKind::Claude)
         .title_model
         .unwrap_or_default();
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = claude_command();
     cmd.args([
         "-p",
         "--model",
