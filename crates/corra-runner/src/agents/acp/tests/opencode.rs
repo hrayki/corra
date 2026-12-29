@@ -1135,3 +1135,74 @@ async fn loading_a_live_session_does_not_steal_its_notifications() {
     drop(cmd1);
     task1.await.unwrap();
 }
+
+fn mid_turn(text: &str) -> SessionCmd {
+    SessionCmd::Send {
+        id: corra_proto::message_id(None),
+        input: vec![InputPart::Text { text: text.into() }],
+        settings: None,
+        note: None,
+    }
+}
+
+fn started_with(out: &[AgentOut]) -> Vec<String> {
+    out.iter()
+        .filter_map(|o| {
+            let AgentOut::Event(Event::TurnStarted { input, .. }) = o else {
+                return None;
+            };
+            Some(corra_core::find::typed(input))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_opencode_queued_as_its_turn_ended_gets_a_turn_and_isnt_sent_twice() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    oc.send(up(json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_1","content":{"type":"text","text":"Done."}}))).await;
+    drain(&mut rx, |o| matches!(o, AgentOut::Delta { .. })).await;
+    cmd.send(mid_turn("and the docs")).unwrap();
+    let steer = oc.next().await;
+    assert_eq!(steer["method"], "_session/steering");
+    assert_eq!(steer["params"]["prompt"][0]["text"], "and the docs");
+    oc.answer(&steer, json!({ "outcome": "injected" })).await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let nudge = oc.next().await;
+    assert_eq!(nudge["method"], "session/prompt");
+    let block = &nudge["params"]["prompt"][0];
+    assert_eq!(block["annotations"]["audience"], json!(["assistant"]));
+    assert!(!nudge.to_string().contains("and the docs"));
+    oc.send(up(json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_2","content":{"type":"text","text":"Docs too."}}))).await;
+    oc.answer(&nudge, json!({ "stopReason": "end_turn" })).await;
+    let mut out = drain(&mut rx, ended).await;
+    out.extend(drain(&mut rx, ended).await);
+    assert_eq!(agent_texts(&out), ["Done.", "Docs too."]);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, AgentOut::Event(Event::Unread { .. })))
+    );
+}
+
+#[tokio::test]
+async fn a_message_opencode_was_too_late_to_take_runs_as_the_next_turn() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    cmd.send(mid_turn("and the docs")).unwrap();
+    let steer = oc.expect("_session/steering").await;
+    oc.answer(
+        &steer,
+        json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }),
+    )
+    .await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let next = oc.expect("session/prompt").await;
+    assert_eq!(next["params"]["prompt"][0]["text"], "and the docs");
+    oc.answer(&next, json!({ "stopReason": "end_turn" })).await;
+    let mut out = drain(&mut rx, ended).await;
+    out.extend(drain(&mut rx, ended).await);
+    assert_eq!(started_with(&out), ["fix the build", "and the docs"]);
+}
+

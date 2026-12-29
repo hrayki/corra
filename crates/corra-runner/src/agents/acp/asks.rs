@@ -3,7 +3,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::tools::{tool_input, tool_name};
-use super::turn::{close_text, current, prompt};
+use super::steer::say;
+use super::turn::{close_text, current};
 use super::{Acp, State};
 use crate::agents::SessionCtx;
 
@@ -77,9 +78,8 @@ pub(super) async fn resolved(
     st.asks
         .resolved(&ctx.out, request, response, st.turns.is_open());
     if st.asks.is_empty() {
-        while let Some((item, input)) = st.held.pop_front() {
-            let rpc = prompt(acp, st, &input).await?;
-            st.steers.insert(rpc, item);
+        for (item, input) in std::mem::take(&mut st.held) {
+            say(acp, st, item, input).await?;
         }
     }
     Ok(())

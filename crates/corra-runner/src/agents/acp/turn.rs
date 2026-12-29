@@ -20,7 +20,7 @@ pub(super) fn content(note: Option<&str>, input: &[InputPart]) -> Vec<Value> {
     out
 }
 
-fn is_command(input: &[InputPart]) -> bool {
+pub(super) fn is_command(input: &[InputPart]) -> bool {
     corra_core::find::typed(input).trim_start().starts_with('/')
 }
 

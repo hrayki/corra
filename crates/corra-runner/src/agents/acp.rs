@@ -21,6 +21,7 @@ mod open;
 mod quota;
 mod settings;
 mod shared;
+mod steer;
 mod stream;
 pub mod titled;
 mod tools;
@@ -32,6 +33,7 @@ use asks::{Ask, answer, form_fields, on_form, on_permission};
 use children::{Child, on_child, on_child_update, on_side};
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
 use settings::apply_settings;
+use steer::{Steers, drop_steers, nudge, on_steer_reply, say};
 use stream::{on_timers, on_update};
 use tools::Tool;
 use turn::{close_text, drop_held, finish_turn, hold, idle, prompt, start_turn};
@@ -630,6 +632,8 @@ struct State {
     turns: Turns,
     prompts: Vec<u64>,
     steers: HashMap<u64, String>,
+    steering: bool,
+    injected: Steers,
     stop: Option<String>,
     failed: Option<String>,
     text: Option<Slot>,
@@ -686,6 +690,8 @@ impl State {
             turns: Turns::default(),
             prompts: vec![],
             steers: HashMap::new(),
+            steering: false,
+            injected: Steers::default(),
             stop: None,
             failed: None,
             text: None,
@@ -964,6 +970,7 @@ async fn exited(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> anyhow::Erro
     let code = code.map_or_else(|| "killed".into(), |c| c.to_string());
     tracing::warn!("{} exited ({code})", acp.program);
     drop_held(ctx, st);
+    drop_steers(ctx, st);
     let open = st.turns.is_open();
     let text = stopped(
         st.agent.kind().name(),
@@ -1114,9 +1121,9 @@ async fn send_command(
         Some(_) if !st.asks.is_empty() => hold(ctx, st, msg),
         Some(running) => {
             close_text(ctx, st);
+            st.noted(msg.note);
             ctx.out.user_message(&running, &msg.id, msg.input.clone());
-            let rpc = prompt(acp, st, &msg.input).await?;
-            st.steers.insert(rpc, msg.id);
+            say(acp, st, msg.id, msg.input).await?;
         }
     }
     Ok(())
@@ -1135,6 +1142,7 @@ async fn interrupt_command(
     acp.notify("session/cancel", json!({ "sessionId": st.session }))
         .await?;
     drop_held(ctx, st);
+    st.injected.stop();
     for id in st.asks.ids() {
         answer(ctx, acp, st, &id, RequestResponse::CANCELLED).await?;
     }
@@ -1150,6 +1158,7 @@ async fn interrupt_command(
 
 async fn stop_command(ctx: &mut SessionCtx, acp: &mut Acp, st: &mut State) -> Result<bool> {
     drop_held(ctx, st);
+    drop_steers(ctx, st);
     finish_turn(ctx, st, TurnOutcome::Interrupted, None);
     cancel_shared(acp, st).await;
     Ok(false)
@@ -1202,6 +1211,8 @@ async fn on_message(
                 on_prompt_reply(ctx, acp, bin, servers, st, id, &msg).await?;
             } else if let Some(what) = st.pending.remove(&id) {
                 on_option_reply(ctx, st, &what, &msg);
+            } else if let Some(steer) = st.injected.answered(id) {
+                on_steer_reply(ctx, acp, st, steer, &msg).await?;
             }
         }
         (None, None) => {}
@@ -1250,6 +1261,7 @@ async fn on_prompt_reply(
         return Ok(());
     }
     let (outcome, error) = prompt_outcome(st);
+    let missed = st.injected.missed() && outcome == TurnOutcome::Completed;
     finish_turn(ctx, st, outcome, error);
     idle(ctx, st);
     st.failed = None;
@@ -1259,6 +1271,8 @@ async fn on_prompt_reply(
     if let Some((id, next)) = st.held.pop_front() {
         start_turn(ctx, st, id, next.clone());
         prompt(acp, st, &next).await?;
+    } else if missed {
+        nudge(ctx, acp, st).await?;
     }
     Ok(())
 }

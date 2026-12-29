@@ -87,6 +87,7 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
         return;
     };
     let message = u["messageId"].as_str().map(String::from);
+    st.injected.said(message.as_deref());
     if thought {
         if st
             .text

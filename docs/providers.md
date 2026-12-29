@@ -25,7 +25,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
-  logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models.
+  logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models. OpenCode 1 and 2
+  both work. OpenCode 2 refuses a second prompt while one runs, so a message sent now goes through its
+  `_session/steering`; a slash command sent then waits for the turn to end.
 
 The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
 project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates
