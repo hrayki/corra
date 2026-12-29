@@ -27,7 +27,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 13;
+pub const RUNNER_API: u32 = 14;
 
 pub const WORK_API: u32 = 5;
 
@@ -222,6 +222,9 @@ pub struct HarnessInfo {
     pub supports_fork_at_turn: bool,
     #[serde(default)]
     pub supports_rewind: bool,
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub rewinds_since: u32,
     #[serde(default)]
     pub supports_subagents: bool,
     #[serde(default)]
@@ -372,6 +375,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         supports_fork: false,
         supports_fork_at_turn: false,
         supports_rewind: false,
+        rewinds_since: 1,
         supports_subagents: false,
         supports_background_work: false,
         supports_stop_task: false,
@@ -497,6 +501,8 @@ impl HarnessInfo {
                 supports_subagents: true,
                 supports_fork: true,
                 supports_fork_at_turn: true,
+                supports_rewind: true,
+                rewinds_since: 14,
                 compaction: Compaction {
                     auto_window_max: Some(784_800),
                     ..Compaction::of("/compact", Some(30), Some(30), false, true)

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, NewThread, hash_token, new_token};
-use corra_proto::runner::HubMsg;
+use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -297,7 +297,25 @@ async fn rewind_is_refused_where_the_harness_cant_and_the_thread_still_resumes()
         turn(&s, t.id, "t1", Some("a1")).await;
         turn(&s, t.id, "t2", Some("a2")).await;
         let before = s.hub.db().events_after(t.id, 0, 100).await.unwrap();
-        s.hub.rewind_thread(t.id, "t2".into()).await.unwrap_err();
+        let rewinding = tokio::spawn({
+            let (hub, id) = (s.hub.clone(), t.id);
+            async move { hub.rewind_thread(id, "t2".into()).await }
+        });
+        if HarnessInfo::of(agent).supports_rewind {
+            let (id, session) = loop {
+                let HubMsg::Request { id, body } = s.rx.recv().await.unwrap() else {
+                    continue;
+                };
+                if let RunnerRequest::Rewind { session, .. } = body {
+                    break (id, session);
+                }
+                s.hub.resolve_pending(s.machine, id, Ok(json!({})));
+            };
+            assert_eq!(session.as_deref(), Some("sess-1"));
+            s.hub
+                .resolve_pending(s.machine, id, Err("an older format".into()));
+        }
+        rewinding.await.unwrap().unwrap_err();
         let after = s.hub.db().events_after(t.id, 0, 100).await.unwrap();
         assert_eq!(after, before, "{agent:?}");
         let kept = s.hub.db().thread(t.id).await.unwrap().unwrap();

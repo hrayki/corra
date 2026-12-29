@@ -396,6 +396,10 @@ for line in sys.stdin:
         ended("thread-1","turn-compact")
     elif m == "thread/list":
         result({"data":[thread_obj("thread-1",False,"First thread","/tmp"),thread_obj("thread-2",False,"","/tmp/work")],"nextCursor":None,"backwardsCursor":None})
+    elif m == "thread/turns/list" and p.get("sortDirection") == "desc":
+        result({"data":[turn_of(t,"completed") for t in ("turn-c","turn-b","turn-a")],"nextCursor":None,"backwardsCursor":None})
+    elif m == "thread/revert":
+        result({"thread":thread_obj(p.get("threadId")),"turnsBackwardsCursor":None,"itemsBackwardsCursor":None})
     elif m == "thread/turns/list":
         def past(n, ask, reply):
             return {"id":"hist-%d"%n,"clientTurnId":None,"rootTurnId":None,"items":[{"type":"userMessage","id":"u%d"%n,"clientId":None,"content":[{"type":"text","text":ask,"text_elements":[]}]},dict(msg_item("a%d"%n,reply))],"itemsView":p.get("itemsView"),"status":"completed","error":None,"startedAt":1700000000+n,"completedAt":1700000001+n,"durationMs":1000}

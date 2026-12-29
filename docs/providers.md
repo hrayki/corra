@@ -61,7 +61,10 @@ Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode
 telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed
 directly to `codex app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its
 features need. Claude Code forks from any turn and rewinds. Codex forks from the last turn, and from an earlier one it
-ran through Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`; it can't rewind. Antigravity and
+ran through Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`. It rewinds with `thread/revert`,
+which takes turns out of the conversation; Corra undoes their file changes itself, as for Claude Code. Codex can't
+rewind a conversation it saved in its older format, so the runner looks at the format first (`history_mode` at the top
+of the session file) and refuses with the reason before anything changed. Antigravity and
 OpenCode fork their whole session, so they fork from the last turn only, when the session says it can, and can't rewind.
 Subagents, background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools
 are named `corra.<tool>` in the timeline whatever name the harness gave them.

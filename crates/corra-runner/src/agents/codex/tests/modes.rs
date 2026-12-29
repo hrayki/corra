@@ -138,3 +138,23 @@ async fn an_effort_the_model_lacks_becomes_the_nearest_lower_one() {
     let (_, log, _) = rig.finish().await;
     assert_eq!(logged(&log, "turn/start")[0]["params"]["effort"], "high");
 }
+
+#[tokio::test]
+async fn a_rewound_thread_drops_every_codex_turn_after_the_one_it_goes_back_to() {
+    for (last, dropped) in [("turn-a", Some("turn-b")), ("turn-c", None)] {
+        let mut rig = start(
+            "basic",
+            key(),
+            |s| {
+                s.resume_session = Some("thread-1".into());
+                s.resume_at = Some(last.into());
+            },
+            say("go on"),
+        );
+        rig.until(|e| ended(e) == 1).await;
+        let (_, log, _) = rig.finish().await;
+        let reverts = logged(&log, "thread/revert");
+        let from = reverts.first().map(|r| r["params"]["beforeTurnId"].clone());
+        assert_eq!(from, dropped.map(Value::from));
+    }
+}

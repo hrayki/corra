@@ -214,12 +214,11 @@ fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra
     let mut history = vec![];
     for turn in turns {
         let input = stream::input_of_turn(turn);
-        let turn_id = turn["id"].as_str().unwrap_or_default().to_string();
-        let turn_id = if turn_id.is_empty() {
-            uuid::Uuid::now_v7().to_string()
-        } else {
-            turn_id
-        };
+        let native = turn["id"].as_str().filter(|id| !id.is_empty());
+        let native = native.map(String::from);
+        let turn_id = native
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         Turns::start(
             &mut st.turns,
             &ctx.out,
@@ -242,7 +241,7 @@ fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra
             },
             Some(Default::default()),
             error,
-            None,
+            native,
             None,
         );
         let at = turn["startedAt"].as_f64().map_or(at, ms_of);

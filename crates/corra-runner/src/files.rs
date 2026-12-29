@@ -61,7 +61,14 @@ pub async fn handle_with_git_proxy(
             thread,
             turn,
             turns,
+            agent,
+            session,
         } => {
+            if let (Some(agent), Some(session)) = (agent, session)
+                && let Some(why) = crate::agents::harness(agent).refuses_rewind(&session)
+            {
+                bail!("{why}");
+            }
             let root = expand(&cwd);
             let done = crate::git::rewind_all(&root, &thread.to_string(), &turn, &turns).await?;
             Ok(json!({ "repos": done }))

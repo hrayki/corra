@@ -963,7 +963,14 @@ async fn a_message_and_a_rewind_wait_for_each_other() {
     let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
     for (turn, seq) in [("a", 1), ("b", 3)] {
         report(&hub, machine, started_with(thread, turn, seq, turn)).await;
-        let done = turn_event(thread, turn, seq + 1, Some(TurnOutcome::Completed));
+        let mut done = turn_event(thread, turn, seq + 1, Some(TurnOutcome::Completed));
+        if let RunnerMsg::Event {
+            event: Event::TurnCompleted { anchor, .. },
+            ..
+        } = &mut done
+        {
+            *anchor = Some(format!("{turn}-end"));
+        }
         report(&hub, machine, done).await;
     }
 

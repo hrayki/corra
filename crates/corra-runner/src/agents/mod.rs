@@ -262,6 +262,10 @@ pub trait Harness: Sync {
 
     fn drop_written_login(&self, _given: &Env) {}
 
+    fn refuses_rewind(&self, _session: &str) -> Option<String> {
+        None
+    }
+
     fn sessions(
         &'static self,
         launch: AgentLaunch,

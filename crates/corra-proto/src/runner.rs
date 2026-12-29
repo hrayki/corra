@@ -499,6 +499,10 @@ pub enum RunnerRequest {
         turn: String,
         #[serde(default)]
         turns: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     TermOpen {
         term: String,
@@ -736,7 +740,6 @@ impl RunnerRequest {
             RunnerRequest::ListDir { .. }
             | RunnerRequest::ReadFile { .. }
             | RunnerRequest::Git { .. }
-            | RunnerRequest::Rewind { .. }
             | RunnerRequest::TermOpen { .. }
             | RunnerRequest::TermAttach { .. }
             | RunnerRequest::Phone { .. }
@@ -756,6 +759,7 @@ impl RunnerRequest {
             RunnerRequest::AgentSignIn { .. }
             | RunnerRequest::AgentSignInCode { .. }
             | RunnerRequest::AgentSignInStop { .. } => 4,
+            RunnerRequest::Rewind { agent, .. } => agent.map_or(1, |a| a.harness().rewinds_since),
             RunnerRequest::Prepare { .. } => WORK_API,
             RunnerRequest::CheckAgents
             | RunnerRequest::UpdateAgent { .. }

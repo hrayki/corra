@@ -56,6 +56,7 @@ struct Driver {
     kids: Kids,
     current: mcp::CurrentTurn,
     instructions: Option<String>,
+    last: Option<String>,
 }
 
 impl Driver {
@@ -214,6 +215,7 @@ async fn talk(
         kids: Kids::default(),
         current: current.clone(),
         instructions: None,
+        last: None,
     };
     if let Some(msg) = ctx.initial.take() {
         driver.reserved = Some(driver.msg(msg));
@@ -288,6 +290,10 @@ async fn start(
         .as_str()
         .ok_or_else(|| anyhow!("Codex opened a conversation without an id"))?
         .to_string();
+    if let (Some(_), Some(last)) = (&ctx.spec.resume_session, &ctx.spec.resume_at) {
+        super::rewind::back_to(rpc, &driver.thread_id, last).await?;
+        driver.last = Some(last.clone());
+    }
     if let Some(m) = opened["model"].as_str() {
         st.model = Some(m.to_string());
     }
@@ -1053,8 +1059,9 @@ fn ended_turn(
 ) {
     let anchor = match std::mem::replace(&mut driver.native, Native::None) {
         Native::Active(turn) => Some(turn),
-        Native::Awaiting | Native::None => None,
+        Native::Awaiting | Native::None => driver.last.take(),
     };
+    driver.last.clone_from(&anchor);
     driver.stop_asked = false;
     driver.stopping = false;
     let early = std::mem::take(&mut driver.early);

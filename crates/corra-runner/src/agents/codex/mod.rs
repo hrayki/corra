@@ -4,6 +4,7 @@ pub mod client;
 mod found;
 mod install;
 mod listed;
+mod rewind;
 mod session;
 mod spend;
 mod stream;
@@ -58,6 +59,9 @@ impl Harness for Codex {
         Box::pin(session::run(ctx))
     }
 
+    fn refuses_rewind(&self, session: &str) -> Option<String> {
+        rewind::refusal(session)
+    }
     fn drop_written_login(&self, given: &Env) {
         auth::drop_written_key(&store_dir(), given);
     }

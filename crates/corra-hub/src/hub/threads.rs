@@ -2246,6 +2246,9 @@ impl Hub {
         marks.retain(|e| e.seq > since);
         let (seq, anchor) =
             turn_before(&marks, turn).ok_or_else(|| anyhow!("can't rewind to that turn"))?;
+        if anchor.is_none() && answered_before(&marks, seq) {
+            bail!("the agent has no point to go back to before that turn");
+        }
         let turns = marks
             .iter()
             .filter(|e| e.seq > seq)
@@ -2292,6 +2295,8 @@ impl Hub {
                 thread,
                 turn: turn.clone(),
                 turns,
+                agent: Some(t.agent),
+                session: t.session_id.clone().filter(|_| anchor.is_some()),
             },
             Duration::from_secs(60),
         )
@@ -2329,11 +2334,24 @@ fn turn_before(events: &[StoredEvent], turn: &str) -> Option<(i64, Option<String
         .iter()
         .find(|e| matches!(&e.event, Event::TurnStarted { turn: t, .. } if t == turn))?
         .seq;
-    let prev = events.iter().rev().find_map(|e| match &e.event {
-        Event::TurnCompleted { anchor, .. } if e.seq < start => Some(anchor.clone()),
+    let anchor = events.iter().rev().find_map(|e| match &e.event {
+        Event::TurnCompleted { anchor, .. } if e.seq < start => anchor.clone(),
         _ => None,
     });
-    Some((start - 1, prev.flatten()))
+    Some((start - 1, anchor))
+}
+
+fn answered_before(events: &[StoredEvent], seq: i64) -> bool {
+    events.iter().any(|e| {
+        let done = matches!(
+            e.event,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        );
+        done && e.seq <= seq
+    })
 }
 
 pub struct LaunchNotes {
