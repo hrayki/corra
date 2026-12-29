@@ -158,7 +158,8 @@ over `.github/workflows/`, and the tests of the guard, the pre-push hook and wha
 new top-level folder reaches every check until `scripts/affected` says otherwise. CI installs the tools `mise.toml` pins
 with `scripts/ci-tools`, so a version bump there needs the new release's sha256 in that script.
 
-Under nextest, a test that runs past 10 seconds fails (`.config/nextest.toml`).
+Under nextest, a test that runs past 10 seconds fails, except the one that migrates every old database, which gets 30
+(`.config/nextest.toml`).
 
 Write a test for a failure that would hurt: lost or misdelivered messages, access that goes too far, old data that no
 longer opens, a machine left running, an agent's or provider's real output misread. A test that repeats a constant, a
@@ -220,7 +221,7 @@ sides together.
 | Tests use real code, not doubles | `scripts/guard` (landmines/no-test-doubles) |
 | The app's first load and hub wire payloads stay within budget | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs` |
 | Shell scripts and workflows are sound | `scripts/check scripts` |
-| CI and `mise install` use the same tool versions | `scripts/ci-tools`, version checks in `scripts/guard` and `scripts/check` |
+| CI and `mise install` use the same tool versions | `mise.toml`, read by `scripts/ci-tools` and `scripts/check scripts`; Rust's version is also in `rust-toolchain.toml` and the workflows |
 
 ## Branches and releases
 

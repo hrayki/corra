@@ -24,7 +24,8 @@ load() {
   [[ -f $pointer ]] || die "no dev hub is up in this checkout; start one with scripts/dev-hub up"
   state=$(sed -n 's/^STATE=//p' "$pointer")
   [[ -f $state/hub.env ]] || die "$pointer points at $state, which is gone; remove $pointer"
-  source "$state/hub.env"
+  local key value
+  while IFS='=' read -r key value; do printf -v "$key" %s "$value"; done <"$state/hub.env"
   # shellcheck disable=SC2153
   node=$NODE
 }
