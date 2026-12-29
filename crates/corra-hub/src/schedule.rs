@@ -228,15 +228,15 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         }
         add_try(hub.db(), thread).await?;
         tracing::info!(%thread, "the usage limit reset, so the thread continues");
-        hub.send(
-            thread,
-            vec![InputPart::Text {
-                text: CONTINUE.into(),
-            }],
-            None,
-            false,
-        )
-        .await?;
+        let input = vec![InputPart::Text {
+            text: CONTINUE.into(),
+        }];
+        if let Err(e) = hub.send(thread, input, None, false).await {
+            tracing::warn!(%thread, "couldn't continue after the usage limit: {e:#}");
+            if tries(hub, thread).await < MAX_TRIES {
+                set_continue(hub.db(), thread, Some(at)).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -451,8 +451,16 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             ),
         )
         .await;
-        hub.send(thread, vec![InputPart::Text { text: command }], None, false)
-            .await?;
+        let sent = hub
+            .send(thread, vec![InputPart::Text { text: command }], None, false)
+            .await;
+        if let Err(e) = sent {
+            tracing::warn!(%thread, "couldn't compact an idle thread: {e:#}");
+            take_quiet_turn(hub, thread);
+            if let Some(m) = t.machine {
+                hub.used_beyond_compacting(m);
+            }
+        }
     }
     Ok(())
 }
