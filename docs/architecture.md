@@ -1160,7 +1160,8 @@ again since they can still change. The bill is for all of Corra's machines there
 (including $0 hours) is shared among the machines awake in that hour by their full price; hours it hasn't billed
 yet are priced at the share of the last billed week. Paired computers cost nothing and don't show, and
 a machine with no project, like the phone, shows under its own name. Each Exa search or fetch the hub makes is kept in
-`exa_calls` with its thread, project and list price.
+`exa_calls` with its thread, project and list price. A report always lists the machines and searches of every project;
+the app narrows them to the project it filters by, and adds them to each project's row.
 
 The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in

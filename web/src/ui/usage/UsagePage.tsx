@@ -169,7 +169,12 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
 
 function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFilter; pick: (key: FilterKey, value: string) => void }) {
   const [measure, setMeasure] = createSignal<Measure>('cost')
-  const r = () => props.report
+  const r = createMemo((): UsageReport => {
+    const only = props.filter.project
+    if (!only) return props.report
+    const here = <T extends { project?: string }>(all: T[] | undefined) => all?.filter((x) => x.project === only)
+    return { ...props.report, machines: here(props.report.machines), exa: here(props.report.exa) }
+  })
   const hasAgent = () => r().totals.turns > 0 || allTokens(r().totals) > 0
   const hasMachines = () => !props.filter.agent && !props.filter.model && ((r().machines?.length ?? 0) > 0 || (r().exa?.length ?? 0) > 0)
   const rangeWords = () =>
@@ -216,7 +221,14 @@ function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFi
             <UsageChart buckets={r().buckets} step={r().step} measure={measure()} onPick={(a) => props.pick('agent', a)} />
           </section>
         </Show>
-        <SpendList report={r()} filter={props.filter} agents={hasAgent()} machines={hasMachines()} pick={props.pick} />
+        <SpendList
+          report={r()}
+          everywhere={props.report}
+          filter={props.filter}
+          agents={hasAgent()}
+          machines={hasMachines()}
+          pick={props.pick}
+        />
       </div>
     </Show>
   )

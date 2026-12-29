@@ -28,6 +28,7 @@ import type { UsageReport } from '../../proto/UsageReport'
 import type { UsageTotals } from '../../proto/UsageTotals'
 import { Segmented } from '../controls'
 import { AgentIcon } from '../icons'
+import { machineTitle } from '../../lib/machines'
 import { Bar } from './parts'
 
 const MOST_THREADS = 10
@@ -44,11 +45,13 @@ const LABELS: Record<ViewName, string> = {
 type Row = {
   key: string
   name: string
+  hint?: string
   detail?: string
   gone?: boolean
   icon?: JSX.Element
   color?: string
   size: number
+  machines?: { usd: number; text: string }
   amount: string
   amountDetail?: string
   tokens?: string
@@ -107,15 +110,29 @@ function threadRow(t: ThreadUsage, byCost: boolean): Row {
 
 function machineRow(m: MachineTotal): Row {
   const made = `${m.provider_label} ${m.sizes.join(' and ')}`
+  const live = state.machines[m.machine]
   const hours = Math.round(m.awake_ms / 3_600_000)
-  const parts = [m.project ? projectName(m.project) : undefined, made, `awake ${hours > 0 ? `${hours}h` : duration(m.awake_ms)}`]
+  const parts = [made, `awake ${hours > 0 ? `${hours}h` : duration(m.awake_ms)}`]
   return {
     key: m.machine,
-    name: m.name,
-    detail: parts.filter(Boolean).join(' · '),
+    name: live ? machineTitle(live) : m.project ? projectName(m.project) : m.name,
+    hint: m.name,
+    detail: parts.join(' · '),
     size: m.usd,
     amount: upTo(m.usd, m.at_most),
   }
+}
+
+type Beside = { usd: number; at_most: boolean }
+
+const together = (a: Beside | undefined, b: Beside | undefined): Beside | undefined =>
+  a && b ? { usd: a.usd + b.usd, at_most: a.at_most || b.at_most } : (a ?? b)
+
+function projectMachines(r: UsageReport): Map<string, Beside> {
+  const out = new Map<string, Beside>()
+  for (const m of r.machines ?? [])
+    if (m.project) out.set(m.project, together(out.get(m.project), { usd: m.usd, at_most: m.at_most && m.usd > 0 })!)
+  return out
 }
 
 function searchRow(report: UsageReport): Row[] {
@@ -152,14 +169,46 @@ function listOf(view: ViewName, r: UsageReport): List {
         rest: others,
       }
     case 'projects': {
-      const { groups, deleted } = withDeletedTogether(r.projects, (id) => !!state.projects[id])
+      const beside = projectMachines(r)
+      const spent = [...beside.values()].some((m) => m.usd > 0)
+      const nothing = Object.fromEntries(Object.keys(r.totals).map((key) => [key, 0])) as UsageTotals
+      const used = new Set(r.projects.map((g) => g.key))
+      const idle = [...beside.keys()].filter((id) => !used.has(id)).map((key): UsageGroup => ({ key, totals: nothing }))
+      const all = [...r.projects, ...idle]
+      const { groups, deleted } = withDeletedTogether(all, (id) => !!state.projects[id])
+      const row = (key: string, name: string, t: UsageTotals, ids: string[]): Row => {
+        const agents = usageRow(key, name, t, byCost || spent)
+        if (!spent) return agents
+        const m = ids.map((id) => beside.get(id)).reduce(together, undefined)
+        return {
+          ...agents,
+          detail: [agents.detail, allTokens(t) > 0 && `${agents.tokens} tokens`].filter(Boolean).join(' · ') || undefined,
+          size: agents.size + (m?.usd ?? 0),
+          machines: m && { usd: m.usd, text: `${upTo(m.usd, m.at_most)} machines` },
+          amount: cost(t) > 0 || !allTokens(t) ? `${agents.amount} agents` : agents.amount,
+          tokens: undefined,
+        }
+      }
       const rows = groups.map((g): Row => ({
-        ...usageRow(g.key, projectName(g.key), g.totals, byCost),
+        ...row(g.key, projectName(g.key), g.totals, [g.key]),
         pick: 'project',
         gone: !state.projects[g.key],
       }))
-      if (deleted) rows.push({ ...usageRow(deleted.key, deleted.name!, deleted.totals, byCost), gone: true })
-      return { rows, rest: others }
+      if (deleted) {
+        const gone = all.map((g) => g.key).filter((id) => !state.projects[id])
+        rows.push({ ...row(deleted.key, deleted.name!, deleted.totals, gone), gone: true })
+      }
+      const rest = (folded: Row[]) => {
+        const machines = folded.reduce((n, x) => n + (x.machines?.usd ?? 0), 0)
+        const agents = folded.reduce((n, x) => n + x.size, 0) - machines
+        return machines
+          ? `${money(agents)} agents, ${upTo(
+              machines,
+              [...beside.values()].some((m) => m.at_most),
+            )} machines`
+          : others(folded)
+      }
+      return { rows, rest }
     }
     case 'threads': {
       const rows = r.threads.map((t) => threadRow(t, byCost))
@@ -194,6 +243,7 @@ function listOf(view: ViewName, r: UsageReport): List {
 
 export function SpendList(props: {
   report: UsageReport
+  everywhere: UsageReport
   filter: UsageFilter
   agents: boolean
   machines: boolean
@@ -222,7 +272,7 @@ export function SpendList(props: {
         </Show>
       </div>
       <Show when={view()} keyed>
-        {(v) => <Rows list={listOf(v, props.report)} picked={props.filter} pick={props.pick} />}
+        {(v) => <Rows list={listOf(v, v === 'projects' ? props.everywhere : props.report)} picked={props.filter} pick={props.pick} />}
       </Show>
     </section>
   )
@@ -232,13 +282,14 @@ function Rows(props: { list: List; picked: UsageFilter; pick: (key: FilterKey, v
   const [all, setAll] = createSignal(false)
   const split = () => foldSmall(props.list.rows, (r) => r.size, props.list.most)
   const most = () => Math.max(...props.list.rows.map((r) => r.size), 0)
+  const wide = () => props.list.rows.some((r) => !!r.machines)
   const unlisted = () => props.list.unlisted ?? { count: 0, size: 0 }
   const hidden = () => split().folded.length + unlisted().count
   return (
     <>
       <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
         <For each={[...split().shown, ...(all() ? split().folded : [])]}>
-          {(r) => <RowView row={r} most={most()} picked={r.pick ? props.picked[r.pick] : undefined} pick={props.pick} />}
+          {(r) => <RowView row={r} wide={wide()} most={most()} picked={r.pick ? props.picked[r.pick] : undefined} pick={props.pick} />}
         </For>
         <Show when={split().folded.length > 0}>
           <button
@@ -266,16 +317,22 @@ function Rows(props: { list: List; picked: UsageFilter; pick: (key: FilterKey, v
   )
 }
 
-function RowView(props: { row: Row; most: number; picked?: string; pick: (key: FilterKey, value: string) => void }) {
+function RowView(props: { row: Row; wide: boolean; most: number; picked?: string; pick: (key: FilterKey, value: string) => void }) {
   const r = () => props.row
   const picked = () => props.picked === r().key
   const dim = () => props.picked !== undefined && !picked()
   const body = () => (
-    <div class="grid-cols-[minmax(0,1fr)_32%_96px] items-center gap-x-6 px-4 py-2.5 sm:grid">
+    <div
+      class="items-center gap-x-6 px-4 py-2.5 sm:grid"
+      classList={{
+        'grid-cols-[minmax(0,1fr)_32%_96px]': !props.wide,
+        'grid-cols-[minmax(0,1fr)_32%_150px]': !!props.wide,
+      }}
+    >
       <div class="flex items-center gap-3 sm:contents">
         <div class="flex min-w-0 flex-1 items-center gap-2">
           {r().icon}
-          <span class="truncate text-[13.5px] leading-5" classList={{ 'text-ink': !r().gone, 'text-mute': !!r().gone }}>
+          <span class="truncate text-[13.5px] leading-5" title={r().hint} classList={{ 'text-ink': !r().gone, 'text-mute': !!r().gone }}>
             {r().name}
           </span>
         </div>
@@ -289,12 +346,13 @@ function RowView(props: { row: Row; most: number; picked?: string; pick: (key: F
             {r().detail}
           </div>
         </Show>
-        <Show when={r().tokens}>
-          <div class="num ml-auto text-right text-faint sm:col-start-3">{r().tokens}</div>
+        <Show when={r().machines?.text ?? r().tokens}>
+          {(under) => <div class="num ml-auto text-right whitespace-nowrap text-faint sm:col-start-3">{under()}</div>}
         </Show>
       </div>
       <Bar
-        part={r().size}
+        part={r().size - (r().machines?.usd ?? 0)}
+        more={r().machines?.usd}
         of={props.most}
         color={r().color}
         dim={dim()}

@@ -133,15 +133,23 @@ export function ModelCosts(props: { models: UsageGroup[] }) {
   )
 }
 
-export function Bar(props: { part: number; of: number; color?: string; dim?: boolean; class?: string }) {
-  const pct = () => (props.of > 0 && props.part > 0 ? Math.max(1, (props.part / props.of) * 100) : 0)
+export function Bar(props: { part: number; more?: number; of: number; color?: string; dim?: boolean; class?: string }) {
+  const share = (n: number) => (props.of > 0 && n > 0 ? Math.max(1, (n / props.of) * 100) : 0)
+  const pct = () => share(props.part)
   return (
-    <div class={`h-1.5 rounded-full bg-ink/[0.07] ${props.class ?? ''}`} aria-hidden="true">
+    <div class={`flex h-1.5 gap-px overflow-hidden rounded-full bg-ink/[0.07] ${props.class ?? ''}`} aria-hidden="true">
       <div
         class="h-full rounded-full"
         classList={{ 'bg-ink/65': !props.color, 'opacity-40': !!props.dim }}
         style={{ width: `${pct()}%`, ...(props.color ? { background: props.color } : {}) }}
       />
+      <Show when={props.more}>
+        <div
+          class="h-full rounded-full bg-ink/30"
+          classList={{ 'opacity-40': !!props.dim }}
+          style={{ width: `${share(props.more ?? 0)}%` }}
+        />
+      </Show>
     </div>
   )
 }
