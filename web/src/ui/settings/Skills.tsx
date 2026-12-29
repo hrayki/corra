@@ -7,7 +7,6 @@ import { errorText, useAction } from '../../lib/action'
 import { goUp, replaceRoute, route } from '../../lib/nav'
 import { href } from '../../lib/route'
 import {
-  MAX_BYTES,
   MAX_TOTAL_BYTES,
   checkSkillSize,
   checkTotalSize,
@@ -93,7 +92,7 @@ export function Skills() {
       hint="Folders with a SKILL.md that agents load when a task needs them."
       note={
         shared().skills.length
-          ? `${sizeText(usedBytes())} of ${sizeText(MAX_TOTAL_BYTES)} used, up to ${sizeText(MAX_BYTES)} each. A paired computer gets them only while it applies Corra's setup.`
+          ? `${usedBytes() > MAX_TOTAL_BYTES / 2 ? `${sizeText(usedBytes())} of ${sizeText(MAX_TOTAL_BYTES)} used. ` : ''}A paired computer gets them only while it applies Corra's setup.`
           : undefined
       }
     >

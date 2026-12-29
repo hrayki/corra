@@ -92,7 +92,7 @@ You can't pick fewer scopes, and `repo` covers every repo your account can reach
 
 Outside manager projects, a cloud machine's git goes through the hub, which allows only the repos of that machine's
 projects, and one you allowed a thread for a while. Pushing to the default branch or a tag, and merging, wait for your
-yes unless the project's **Main and tags** setting allows them. Other branches, pull requests and new repos don't ask.
+yes unless the project's **Push to main** setting allows them. Other branches, pull requests and new repos don't ask.
 Protect the branch on GitHub too, because this guard has a gap: an agent can push a workflow to another branch, and
 GitHub Actions may run it with the repo's secrets or let it write to main.
 

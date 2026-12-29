@@ -72,54 +72,50 @@ function GitHub() {
   }
   const problem = () => error() || (auth()?.state === 'signed_out' ? (auth() as SignedOut).error : undefined)
   return (
-    <>
-      <Fold
-        icon={<GitHubIcon size={17} class="text-ink" />}
-        name="GitHub"
-        detail={<Dot tone={standing().tone} text={standing().text} />}
-        action={
-          <Show when={auth()?.state === 'signed_out' || auth()?.state === 'expired'}>
-            <Btn small kind="primary" class="max-md:h-10" onClick={() => void act('github_sign_in')}>
-              {auth()?.state === 'expired' ? 'Sign in again' : 'Sign in'}
-            </Btn>
-          </Show>
-        }
-        open={open()}
-        onToggle={() => setOpen(!open())}
-      >
-        <Row indent title="GitHub account" detail="Repos, pull requests, issues, and gh on manager machines.">
-          <Switch>
-            <Match when={auth()?.state === 'signed_in'}>
-              <InlineConfirm
-                label="Sign out"
-                confirmLabel="Sign out"
-                danger
-                kind="plain"
-                class="min-w-[4.5rem] max-md:h-10"
-                detail="Agents lose repos, pull requests, issues and gh until someone signs in again."
-                onConfirm={() => act('github_sign_out')}
-              />
-            </Match>
-            <Match when={auth()?.state === 'expired'}>
-              <Btn small kind="ghost" class="max-md:h-10" onClick={() => void act('github_sign_out')}>
-                Sign out
-              </Btn>
-            </Match>
-            <Match when={auth()?.state === 'waiting'}>
-              <Btn small kind="ghost" class="max-md:h-10" onClick={() => void act('github_cancel_sign_in')}>
-                Cancel
-              </Btn>
-            </Match>
-          </Switch>
-        </Row>
-        <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
-          {(w) => <SignInCode code={w().user_code} url={w().verification_uri} expires={w().expires_at} />}
+    <Fold
+      icon={<GitHubIcon size={17} class="text-ink" />}
+      problem={problem()}
+      name="GitHub"
+      detail={<Dot tone={standing().tone} text={standing().text} />}
+      action={
+        <Show when={auth()?.state === 'signed_out' || auth()?.state === 'expired'}>
+          <Btn small kind="primary" class="max-md:h-10" onClick={() => void act('github_sign_in')}>
+            {auth()?.state === 'expired' ? 'Sign in again' : 'Sign in'}
+          </Btn>
         </Show>
-      </Fold>
-      <Show when={problem()}>
-        <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[var(--indent,1rem)]">{problem()}</p>
+      }
+      open={open()}
+      onToggle={() => setOpen(!open())}
+    >
+      <Row indent title="GitHub account" detail="Repos, pull requests, issues, and gh on manager machines.">
+        <Switch>
+          <Match when={auth()?.state === 'signed_in'}>
+            <InlineConfirm
+              label="Sign out"
+              confirmLabel="Sign out"
+              danger
+              kind="plain"
+              class="min-w-[4.5rem] max-md:h-10"
+              detail="Agents lose repos, pull requests, issues and gh until someone signs in again."
+              onConfirm={() => act('github_sign_out')}
+            />
+          </Match>
+          <Match when={auth()?.state === 'expired'}>
+            <Btn small kind="ghost" class="max-md:h-10" onClick={() => void act('github_sign_out')}>
+              Sign out
+            </Btn>
+          </Match>
+          <Match when={auth()?.state === 'waiting'}>
+            <Btn small kind="ghost" class="max-md:h-10" onClick={() => void act('github_cancel_sign_in')}>
+              Cancel
+            </Btn>
+          </Match>
+        </Switch>
+      </Row>
+      <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
+        {(w) => <SignInCode code={w().user_code} url={w().verification_uri} expires={w().expires_at} />}
       </Show>
-    </>
+    </Fold>
   )
 }
 

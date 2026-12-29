@@ -17,6 +17,7 @@ import type { AgentUsage } from '../proto/AgentUsage'
 import type { UsageWindow } from '../proto/UsageWindow'
 import { ago } from '../lib/format'
 import { SeatIcon } from './icons'
+import { Told } from './Told'
 
 export type Limits = { id: string; agent: AgentKind; name: string; badge: string; usage?: AgentUsage }
 
@@ -29,7 +30,7 @@ function emptyText(agent: AgentKind): string {
   const harness = state.harnesses.find((h) => h.kind === agent)
   if (harness?.protocol !== 'codex_app_server') return `No limits to show yet. ${harness?.name ?? 'It'} reports them only on a plan.`
   if (state.chatgpt?.state === 'signed_out' || state.chatgpt?.state === 'ended') {
-    return 'Continue with ChatGPT in Settings › Accounts to see Codex limits here. An API key doesn’t report them.'
+    return 'Sign in with ChatGPT in Settings › Accounts to see Codex limits here. An API key doesn’t report them.'
   }
   return 'No live limit readings available yet.'
 }
@@ -99,7 +100,9 @@ function Agent(props: Limits & { columns: string[]; now: number }) {
           <div class="py-2.5">
             {name}
             <Show when={!usage()?.error}>
-              <p class="mt-0.5 pl-[23px] text-[12px] leading-snug text-mute">{emptyText(props.agent)}</p>
+              <p class="mt-0.5 pl-[23px] text-[12px] leading-snug text-mute">
+                <Told text={emptyText(props.agent)} />
+              </p>
             </Show>
           </div>
         }

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from 'solid-js'
+import { For, Show, createMemo, createSignal, untrack } from 'solid-js'
 import TrashIcon from '~glyph/trash'
 import Undo2 from '~glyph/arrow-u-up-left'
 import { state } from '../../lib/state'
@@ -12,15 +12,19 @@ import type { AutoCompact } from '../../proto/AutoCompact'
 import type { HubSettings } from '../../proto/HubSettings'
 import type { Thread } from '../../proto/Thread'
 import { projectLabel } from '../../lib/machines'
+import { computers, needsBringing } from '../../lib/outside'
 import { Btn, InlineConfirm, Pick, Toggle } from '../controls'
 import { Card, Fold, Line, Page, Problem, Section, Setting } from '../kit'
 import { ThreadsOutside } from './ThreadsOutside'
 import { counted, wholeNumber, withCurrent } from './shared'
 
 export function ThreadsPage() {
+  const outsideFirst = untrack(() => computers().some(needsBringing))
   return (
     <Page title="Threads">
-      <ThreadsOutside />
+      <Show when={outsideFirst}>
+        <ThreadsOutside />
+      </Show>
       <Show when={state.settings}>
         {(settings) => (
           <>
@@ -28,6 +32,9 @@ export function ThreadsPage() {
             <Trash settings={settings()} />
           </>
         )}
+      </Show>
+      <Show when={!outsideFirst}>
+        <ThreadsOutside />
       </Show>
     </Page>
   )
@@ -74,7 +81,7 @@ function Behaviour(props: { settings: HubSettings }) {
     if (!props.settings.compact_idle) await updateSettings({ compact_idle: true })
   }
   return (
-    <section>
+    <Section title="While they run">
       <Card>
         <Setting
           name="Compact long threads"
@@ -150,7 +157,7 @@ function Behaviour(props: { settings: HubSettings }) {
         </Setting>
       </Card>
       <Problem text={error()} />
-    </section>
+    </Section>
   )
 }
 

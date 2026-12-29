@@ -121,7 +121,7 @@ function AddAccount(props: { agent: AgentKind; done: () => void }) {
           )}
         </Show>
         <Btn kind="primary" type="submit" class="max-md:h-10" disabled={!ready() || !hubConnected()}>
-          {login().paste ? 'Save' : 'Continue with ChatGPT'}
+          {login().paste ? 'Save' : 'Sign in with ChatGPT'}
         </Btn>
       </div>
       <Show when={error()}>

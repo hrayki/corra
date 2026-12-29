@@ -42,6 +42,7 @@ function Account(props: {
   standing: Standing
   about: string
   needsYou?: boolean
+  problem?: string
   action?: JSX.Element
   children: JSX.Element
 }) {
@@ -54,7 +55,8 @@ function Account(props: {
       icon={<AgentIcon agent={props.agent} size={17} />}
       name={props.name}
       detail={<Dot {...(props.standing.tone === 'off' && !secretsKnown() ? CHECKING : props.standing)} />}
-      action={props.action}
+      action={open() ? undefined : props.action}
+      problem={open() ? undefined : props.problem}
       open={open()}
       onToggle={() => setOpen(!open())}
     >
@@ -166,96 +168,94 @@ function Codex() {
     return error() || (a && a.state !== 'signed_in' ? (a.error ?? '') : '')
   }
   const signIn = () => (
-    <Btn
-      small
-      kind="primary"
-      class="max-md:h-10"
-      disabled={busy() || !hubConnected()}
-      onClick={() => void act('chatgpt_sign_in')}
-      title="Continue with ChatGPT"
-    >
-      Continue with ChatGPT
+    <Btn small kind="primary" class="max-md:h-10" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
+      {auth()?.state === 'ended' ? 'Sign in again' : 'Sign in'}
     </Btn>
   )
   const about = () => {
     const a = auth()
     if (a?.state === 'signed_in') return `${a.email}. Used before a key.`
-    if (a?.state === 'ended') return `The sign-in as ${a.email} ended. Continue with ChatGPT to use your plan again.`
+    if (a?.state === 'ended') return `The sign-in as ${a.email} ended. Sign in again to use your plan.`
     return 'One sign-in on the hub, used before a key.'
   }
   return (
-    <>
-      <Account
-        agent="codex"
-        name="Codex"
-        standing={codexStanding(auth())}
-        about="Runs on your ChatGPT plan, or with an OpenAI API key."
-        needsYou={auth()?.state === 'waiting'}
-        action={
-          <Show when={unset()}>
-            <Btn small kind="primary" class="max-md:h-10" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
-              Sign in
-            </Btn>
-          </Show>
+    <Account
+      agent="codex"
+      name="Codex"
+      standing={codexStanding(auth())}
+      about="Runs on your ChatGPT plan, or with an OpenAI API key."
+      needsYou={auth()?.state === 'waiting'}
+      problem={problem()}
+      action={<Show when={unset() || auth()?.state === 'ended'}>{signIn()}</Show>}
+    >
+      <Row
+        indent
+        title="ChatGPT plan"
+        detail={
+          <>
+            {about()}
+            <Show when={auth()?.state === 'signed_in'}>
+              {' '}
+              <ExtLink href="https://chatgpt.com/settings/usage" label="Manage usage" />
+            </Show>
+            <Show when={problem()}>
+              <p role="alert" class="mt-0.5 text-bad">
+                {problem()}
+              </p>
+            </Show>
+          </>
         }
       >
-        <Row
-          indent
-          title="ChatGPT plan"
-          detail={
-            <>
-              {about()}
-              <Show when={auth()?.state === 'signed_in'}>
-                {' '}
-                <ExtLink href="https://chatgpt.com/settings/usage" label="Manage usage" />
-              </Show>
-            </>
-          }
-        >
-          <Switch fallback={signIn()}>
-            <Match when={auth()?.state === 'signed_in'}>
-              <InlineConfirm
-                label="Sign out"
-                confirmLabel="Sign out"
-                danger
-                kind="plain"
-                class="min-w-[4.5rem] max-md:h-10"
-                detail="Agents lose this ChatGPT sign-in. Threads can use a Codex access token or an OpenAI API key instead."
-                onConfirm={() => act('chatgpt_sign_out')}
-              />
-            </Match>
-            <Match when={auth()?.state === 'ended'}>
-              <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_sign_out')}>
-                Sign out
-              </Btn>
-              {signIn()}
-            </Match>
-            <Match when={auth()?.state === 'waiting'}>
-              <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_cancel_sign_in')}>
-                Cancel
-              </Btn>
-            </Match>
-          </Switch>
-        </Row>
-        <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
-          {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve Corra. It finishes on its own." />}
-        </Show>
-        <KeyRow name="codex.access_token" label="Codex access token" hint="Used when ChatGPT isn't signed in, before an OpenAI API key." />
-        <KeyRow
-          name="openai.api_key"
-          label="OpenAI API key"
-          hint={
-            <>
-              From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when ChatGPT and a Codex access
-              token aren't set. OpenCode uses it too.
-            </>
-          }
-        />
-      </Account>
-      <Show when={problem()}>
-        <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[var(--indent,1rem)]">{problem()}</p>
+        <Switch fallback={signIn()}>
+          <Match when={auth()?.state === 'signed_in'}>
+            <InlineConfirm
+              label="Sign out"
+              confirmLabel="Sign out"
+              danger
+              kind="plain"
+              class="min-w-[4.5rem] max-md:h-10"
+              detail="Agents lose this ChatGPT sign-in. Threads can use a Codex access token or an OpenAI API key instead."
+              onConfirm={() => act('chatgpt_sign_out')}
+            />
+          </Match>
+          <Match when={auth()?.state === 'ended'}>
+            <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_sign_out')}>
+              Sign out
+            </Btn>
+            {signIn()}
+          </Match>
+          <Match when={auth()?.state === 'waiting'}>
+            <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_cancel_sign_in')}>
+              Cancel
+            </Btn>
+          </Match>
+        </Switch>
+      </Row>
+      <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
+        {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve Corra. It finishes on its own." />}
       </Show>
-    </>
+      <KeyRow
+        name="codex.access_token"
+        label="Codex access token"
+        hint={
+          <>
+            For ChatGPT Business and Enterprise, made as{' '}
+            <ExtLink href="https://learn.chatgpt.com/docs/enterprise/access-tokens" label="OpenAI's guide" /> shows. Used when the ChatGPT
+            plan isn't signed in.
+          </>
+        }
+      />
+      <KeyRow
+        name="openai.api_key"
+        label="OpenAI API key"
+        hint={
+          <>
+            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when neither of these is set.
+            OpenCode uses it too.
+          </>
+        }
+      />
+    </Account>
   )
 }
 

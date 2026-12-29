@@ -24,6 +24,9 @@ export const progress = (m: Machine) => {
   return b && `${Math.min(b.done + 1, b.total).toLocaleString('en-US')} of ${b.total.toLocaleString('en-US')}`
 }
 
+export const needsBringing = (m: Machine) =>
+  !!m.outside && (!!m.outside.bringing || !!m.outside.failed || !!m.outside.count || !!m.outside.missed?.length)
+
 export const toOffer = () => computers().find((m) => m.outside?.bringing || (m.outside?.asks && isAwake(m)))
 
 const tell = (e: unknown) => pushToast(errorText(e))
