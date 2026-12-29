@@ -34,6 +34,7 @@ export function UpdateButton() {
   const deskChecking = () => deskState()?.status === 'checking' && !!deskState()?.availableVersion
   const hasDeskUpdate = () => desktopUpdateReady(deskState()) || deskChecking()
   const hasHubUpdate = () => !!hubUpdate() || !!going()
+  const deskStartable = () => hasDeskUpdate() && ['available', 'failed'].includes(deskState()?.status ?? '')
   const agents = () => changes().filter((c) => c.state !== 'away')
   const apart = () => (hasDeskUpdate() ? 1 : 0) + (hasHubUpdate() ? 1 : 0)
   const updateCount = () => apart() + agents().length
@@ -44,7 +45,7 @@ export function UpdateButton() {
       .filter((c) => (c.state === 'ready' || c.state === 'failed') && !updatingAgent(c))
       .map((c: AgentChange) => () => updateAgent(c)),
     ...(hubUpdate() && !going() ? [() => switchHub(hubUpdate()!.version)] : []),
-    ...(hasDeskUpdate() && deskState()?.status === 'available' ? [installApp] : []),
+    ...(deskStartable() ? [installApp] : []),
   ]
 
   const [checking, setChecking] = createSignal(false)
@@ -101,6 +102,7 @@ export function UpdateButton() {
 
   const installApp = async () => {
     const next = await desk()!.updates.install()
+    if (next.status === 'failed' && !open()) pushToast(`Couldn't update the desktop app. ${next.error ?? ''}`.trim())
     if (next.status === 'error' && next.error) throw new Error(next.error)
   }
 
@@ -252,7 +254,7 @@ export function UpdateButton() {
                   )}
                 </Show>
                 <Show
-                  when={d().status === 'available' || deskChecking()}
+                  when={deskStartable() || deskChecking()}
                   fallback={
                     <div class="mt-2">
                       <Show when={d().status === 'downloading'}>
@@ -264,6 +266,9 @@ export function UpdateButton() {
                     </div>
                   }
                 >
+                  <Show when={d().status === 'failed'}>
+                    <p class="mt-1.5 text-[12.5px] text-bad">Couldn&apos;t update. {d().error}</p>
+                  </Show>
                   <div class="mt-2.5 flex items-center gap-2">
                     <Btn
                       small
@@ -271,7 +276,7 @@ export function UpdateButton() {
                       disabled={desktopBusy() || deskChecking()}
                       onClick={() => void start([installApp])}
                     >
-                      Update desktop
+                      {d().status === 'failed' ? 'Try again' : 'Update desktop'}
                     </Btn>
                   </div>
                 </Show>

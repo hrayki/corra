@@ -4,6 +4,9 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import type { UpdateState, UpdateStatus } from "../shared/bridge.ts";
 
@@ -311,12 +314,16 @@ export async function fetchSignedSums(
 ): Promise<string> {
   const sumsRes = await fetchImpl(`${base}/SHA256SUMS`);
   if (!sumsRes.ok) {
-    throw new Error(`Failed to fetch SHA256SUMS (${sumsRes.status})`);
+    throw new Error(
+      `The release server answered ${sumsRes.status} for SHA256SUMS`,
+    );
   }
   const sumsBytes = Buffer.from(await sumsRes.arrayBuffer());
   const sigRes = await fetchImpl(`${base}/SHA256SUMS.sig`);
   if (!sigRes.ok) {
-    throw new Error(`Failed to fetch SHA256SUMS.sig (${sigRes.status})`);
+    throw new Error(
+      `The release server answered ${sigRes.status} for SHA256SUMS.sig`,
+    );
   }
   const sigBytes = Buffer.from(await sigRes.arrayBuffer());
   verifyReleaseSignature(pubKeyJson, sumsBytes, sigBytes);
@@ -327,6 +334,18 @@ export async function fetchSignedSums(
     crypto.createHash("sha256").update(`${version}\n`).digest("hex"),
   );
   return sumsText;
+}
+
+const ARCHIVE = ".corra-desktop-update-";
+
+export function plainProblem(e: unknown): string {
+  const { message, code, cause } = e as NodeJS.ErrnoException & {
+    cause?: NodeJS.ErrnoException;
+  };
+  if (code === "ENOSPC") return "This computer's disk is full.";
+  if (cause && message === "fetch failed")
+    return "The release server didn't answer.";
+  return message;
 }
 
 const INSTALLING: UpdateStatus[] = ["downloading", "verifying", "restarting"];
@@ -372,6 +391,14 @@ export class DesktopUpdater extends EventEmitter {
     };
   }
 
+  tidy(): void {
+    const parent = path.dirname(this.installDir);
+    if (!fs.existsSync(parent)) return;
+    for (const name of fs.readdirSync(parent)) {
+      if (name.startsWith(ARCHIVE)) fs.rmSync(path.join(parent, name));
+    }
+  }
+
   state(): UpdateState {
     return { ...this.current };
   }
@@ -404,7 +431,7 @@ export class DesktopUpdater extends EventEmitter {
       `${this.releasesUrl}/latest/download/VERSION`,
     );
     if (!res.ok) {
-      throw new Error(`Release server answered ${res.status}`);
+      throw new Error(`The release server answered ${res.status}`);
     }
     const latest = (await res.text()).trim();
     if (!validVersion(latest)) {
@@ -483,10 +510,7 @@ export class DesktopUpdater extends EventEmitter {
 
   private async followTo(version: string): Promise<UpdateState> {
     if (!(await this.sameShell(version))) return this.state();
-    const done = await this.replaceApp(version);
-    if (done.status !== "error") return done;
-    console.warn(`couldn't follow the hub to ${version}: ${done.error}`);
-    return this.patch({ status: "idle", error: undefined });
+    return this.replaceApp(version);
   }
 
   private async findUpdate(): Promise<UpdateState> {
@@ -496,7 +520,10 @@ export class DesktopUpdater extends EventEmitter {
       return this.installing ? this.state() : await this.found(latest);
     } catch (e) {
       if (this.installing) return this.state();
-      return this.patch({ status: "error", error: (e as Error).message });
+      return this.patch({
+        status: this.current.availableVersion ? "available" : "error",
+        error: plainProblem(e),
+      });
     }
   }
 
@@ -505,7 +532,7 @@ export class DesktopUpdater extends EventEmitter {
     try {
       version ??= await this.latest();
     } catch (e) {
-      return this.patch({ status: "error", error: (e as Error).message });
+      return this.patch({ status: "error", error: plainProblem(e) });
     }
     if (!isNewer(version, this.current.currentVersion)) {
       return this.patch({ status: "up_to_date", availableVersion: undefined });
@@ -564,7 +591,7 @@ export class DesktopUpdater extends EventEmitter {
     const parent = path.dirname(this.installDir);
     const archive = path.join(
       parent,
-      `.corra-desktop-update-${process.pid}-${Date.now()}.tar.gz`,
+      `${ARCHIVE}${process.pid}-${Date.now()}.tar.gz`,
     );
     try {
       fs.mkdirSync(parent, { recursive: true });
@@ -577,7 +604,13 @@ export class DesktopUpdater extends EventEmitter {
       await execFileAsync("tar", ["-xzf", archive, "-C", next]);
       swap();
     } catch (e) {
-      this.patch({ status: "error", error: (e as Error).message });
+      this.patch({
+        status: "failed",
+        availableVersion: version,
+        appOnly: undefined,
+        progressPct: undefined,
+        error: plainProblem(e),
+      });
     }
     fs.rmSync(archive, { force: true });
     fs.rmSync(next, { recursive: true, force: true });
@@ -587,20 +620,15 @@ export class DesktopUpdater extends EventEmitter {
   private async save(url: string, to: string): Promise<string> {
     const res = await this.fetchImpl(url);
     if (!res.ok || !res.body) {
-      throw new Error(`Failed to download ${url} (${res.status})`);
+      throw new Error(`The release server answered ${res.status} for ${url}`);
     }
     const total = Number(res.headers.get("content-length") ?? 0);
     const hash = crypto.createHash("sha256");
-    const out = fs.createWriteStream(to);
     let received = 0;
     let shown = 0;
-    for await (const part of res.body) {
-      const chunk = Buffer.from(part);
+    const count = (chunk: Buffer) => {
       hash.update(chunk);
       received += chunk.length;
-      if (!out.write(chunk)) {
-        await new Promise<void>((resolve) => out.once("drain", resolve));
-      }
       const pct = total
         ? Math.min(99, Math.round((received / total) * 100))
         : 0;
@@ -608,11 +636,15 @@ export class DesktopUpdater extends EventEmitter {
         shown = pct;
         this.patch({ status: "downloading", progressPct: pct });
       }
-    }
-    await new Promise<void>((resolve, reject) => {
-      out.on("error", reject);
-      out.end(() => resolve());
-    });
+      return chunk;
+    };
+    await pipeline(
+      Readable.fromWeb(res.body as ReadableStream<Uint8Array>),
+      async function* (parts: AsyncIterable<Uint8Array>) {
+        for await (const part of parts) yield count(Buffer.from(part));
+      },
+      fs.createWriteStream(to),
+    );
     return hash.digest("hex");
   }
 }

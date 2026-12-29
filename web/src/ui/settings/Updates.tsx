@@ -54,7 +54,8 @@ export function Updates() {
   const managed = () => !!hub()?.managed
   const retry = () => failedUpdate(hub())
   const hubUpdate = () => (hubConnected() && managed() && !retry() ? (hub()?.update ?? null) : null)
-  const appBusy = () => installing.busy() || (desktopUpdateReady(desktopUpdate()) && desktopUpdate()?.status !== 'available')
+  const appStartable = () => desktopUpdateReady(desktopUpdate()) && ['available', 'failed'].includes(desktopUpdate()!.status)
+  const appBusy = () => installing.busy() || (desktopUpdateReady(desktopUpdate()) && !appStartable())
 
   const checkNow = () =>
     checking.run(async () => {
@@ -66,7 +67,7 @@ export function Updates() {
   const install = () =>
     installing.run(async () => {
       const next = await app!.updates.install()
-      if (next.status === 'error' && next.error) throw new Error(next.error)
+      if (next.error) throw new Error(`Couldn't update the app. ${next.error}`)
     })
 
   const check = () => (
@@ -104,15 +105,12 @@ export function Updates() {
               />
             }
           >
-            <Show
-              when={desktopUpdate()?.status === 'available' && desktopUpdateReady(desktopUpdate())}
-              fallback={hub() && !hubUpdate() ? undefined : check()}
-            >
+            <Show when={appStartable()} fallback={hub() && !hubUpdate() ? undefined : check()}>
               <span class="text-[12.5px]">
                 <Show when={desktopUpdate()?.changesUrl}>{(url) => <ExtLink href={url()} label="What's new" />}</Show>
               </span>
               <Btn small kind="primary" class="ml-1 max-md:h-10" disabled={installing.busy()} onClick={() => void install()}>
-                Update app
+                {desktopUpdate()?.status === 'failed' ? 'Try again' : 'Update app'}
               </Btn>
             </Show>
           </Line>

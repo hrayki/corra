@@ -12,6 +12,7 @@ export type UpdateStatus =
   | "verifying"
   | "restarting"
   | "up_to_date"
+  | "failed"
   | "error";
 
 export type UpdateState = {

@@ -14,9 +14,11 @@ export { desktopUpdate }
 
 export const followsHub = (u: UpdateState | null) => !!u?.appOnly && hubConnected()
 
+const READY = new Set<UpdateState['status']>(['available', 'failed', 'downloading', 'verifying', 'restarting'])
+
 export function desktopUpdateReady(u: UpdateState | null): boolean {
   if (followsHub(u)) return false
-  return !!u && (u.status === 'available' || u.status === 'downloading' || u.status === 'verifying' || u.status === 'restarting')
+  return !!u && READY.has(u.status)
 }
 
 let initialized = false

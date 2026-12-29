@@ -19,7 +19,7 @@ export async function checkForUpdates(hub: boolean): Promise<Checked> {
   const version = hubRes.status === 'fulfilled' ? hubRes.value : null
   const app = appRes.status === 'fulfilled' ? appRes.value : null
   const hubError = hubRes.status === 'rejected' ? errorText(hubRes.reason) : version?.check_error
-  const appError = appRes.status === 'rejected' ? errorText(appRes.reason) : app?.status === 'error' ? app.error : undefined
+  const appError = appRes.status === 'rejected' ? errorText(appRes.reason) : app?.status === 'failed' ? undefined : app?.error
   const agentsError = agentsRes.status === 'rejected' ? errorText(agentsRes.reason) : undefined
   const agents = changes().some((c) => c.state !== 'away')
   return { hub: version, found: !!version?.update || desktopUpdateReady(app) || agents, error: hubError || appError || agentsError || '' }
