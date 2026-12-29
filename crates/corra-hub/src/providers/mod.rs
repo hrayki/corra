@@ -550,6 +550,7 @@ impl Drop for Starting {
 const RUNNER_WAIT: Duration = Duration::from_secs(300);
 const STATUS_EVERY: Duration = Duration::from_secs(5);
 const STOPPED_GRACE: Duration = Duration::from_secs(60);
+const ASKING_FOR: Duration = Duration::from_secs(60);
 
 pub async fn await_runner(
     hub: &Hub,
@@ -568,16 +569,21 @@ pub async fn await_runner(
         if hub.runner_connected(machine) {
             return Ok(());
         }
-        if began.elapsed() >= RUNNER_WAIT {
+        let left = RUNNER_WAIT.saturating_sub(began.elapsed());
+        if left.is_zero() {
             return Err("the machine didn't connect within 5 minutes");
         }
         if checked.elapsed() >= every {
             checked = tokio::time::Instant::now();
-            match provider.status(hub, r).await {
-                Ok(ProviderStatus::Gone) => {
+            let status = tokio::select! {
+                () = up.as_mut() => continue,
+                status = tokio::time::timeout(left, provider.status(hub, r)) => status,
+            };
+            match status {
+                Ok(Ok(ProviderStatus::Gone)) => {
                     return Err("the machine stopped before its runner connected");
                 }
-                Ok(ProviderStatus::Stopped) if began.elapsed() >= STOPPED_GRACE => {
+                Ok(Ok(ProviderStatus::Stopped)) if began.elapsed() >= STOPPED_GRACE => {
                     return Err("the machine stopped before its runner connected");
                 }
                 _ => {}
@@ -1575,10 +1581,13 @@ impl Providers {
                 MachineStatus::Connected => {}
                 MachineStatus::Offline => {
                     let quiet = now_ms() - cur.last_seen.unwrap_or(cur.created_at);
-                    let overdue = quiet >= crate::lifecycle::LOST_AFTER_MS;
-                    if overdue || checked.is_none_or(|c| c.elapsed() >= every) {
+                    if checked.is_none_or(|c| c.elapsed() >= every) {
                         checked = Some(tokio::time::Instant::now());
-                        let gone = crate::lifecycle::provider_gone(hub, provider, &cur).await?;
+                        let asked = crate::lifecycle::provider_gone(hub, provider, &cur);
+                        let gone = tokio::select! {
+                            () = up.as_mut() => continue,
+                            gone = tokio::time::timeout(ASKING_FOR, asked) => gone.unwrap_or(Ok(false))?,
+                        };
                         let still = hub
                             .db()
                             .machine(m)
