@@ -774,7 +774,12 @@ Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Co
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
 `developerInstructions`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP
 server has no system prompt.
-A change to any of them restarts an idle thread's agent on the same session at its next message.
+A change to any of them restarts an idle thread's agent on the same session at its next message. Claude Code would go on
+with the prompt it recorded at the session's first request until it compacts, also in a fork, so the runner starts it
+with `--system-prompt-snapshot off`, which needs Claude Code 2.1.257 or later. The prompt stays the same between turns
+and restarts as long as nothing in it changed, so this doesn't cost the prompt cache. Codex keeps the
+`developerInstructions` a session began with too, also in a fork, so every turn of a resumed or forked session carries
+the current ones as `additionalContext`. Codex adds them to the conversation once, and again only when they changed.
 
 The hub reaches GitHub only through its own GitHub sign-in, an OAuth App's device flow asking for the `repo`, `workflow`,
 `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes. A sign-in's access token can expire; the hub

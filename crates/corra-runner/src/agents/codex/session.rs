@@ -14,6 +14,7 @@ use super::{
     config_for, is_compact, mode_policy, refused_mode, sandbox_policy, thread_params, user_input,
 };
 
+const NOW_HOLDS: &str = "These are your instructions for this thread as they are now. Where earlier ones in this conversation differ, follow these.";
 const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 enum RpcKind {
@@ -54,6 +55,7 @@ struct Driver {
     seq: u64,
     kids: Kids,
     current: mcp::CurrentTurn,
+    instructions: Option<String>,
 }
 
 impl Driver {
@@ -211,6 +213,7 @@ async fn talk(
         seq: 0,
         kids: Kids::default(),
         current: current.clone(),
+        instructions: None,
     };
     if let Some(msg) = ctx.initial.take() {
         driver.reserved = Some(driver.msg(msg));
@@ -296,6 +299,7 @@ async fn start(
     }
     read_limits(ctx, rpc, st).await?;
     driver.kept = ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some();
+    driver.instructions = driver.kept.then_some(instructions);
     announce(ctx, st, driver);
     Ok(())
 }
@@ -485,6 +489,11 @@ async fn prompt(
         "approvalsReviewer": policy.reviewer,
         "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd, &ctx.extra_dirs),
     });
+    if let Some(text) = &driver.instructions {
+        params["additionalContext"] = json!({
+            "corra": { "kind": "application", "value": format!("{NOW_HOLDS}\n\n{text}") }
+        });
+    }
     let model = st.settings.model.clone().or_else(|| st.model.clone());
     if let Some(m) = &model {
         params["model"] = json!(m);

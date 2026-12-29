@@ -28,7 +28,7 @@ fn failures(events: &[AgentOut]) -> usize {
 }
 
 #[tokio::test]
-async fn no_mode_runs_auto_review_and_every_start_resume_and_turn_names_the_reviewer() {
+async fn no_mode_runs_auto_review_every_turn_names_the_reviewer_and_a_resumed_one_the_rules() {
     for resume in [None, Some("thread-1".to_string())] {
         let mut rig = start(
             "numbered",
@@ -36,6 +36,7 @@ async fn no_mode_runs_auto_review_and_every_start_resume_and_turn_names_the_revi
             |s| {
                 s.settings.permission_mode = None;
                 s.resume_session = resume.clone();
+                s.rules = "Rules as they are now".into();
             },
             say("hello"),
         );
@@ -63,6 +64,9 @@ async fn no_mode_runs_auto_review_and_every_start_resume_and_turn_names_the_revi
         let turns = logged(&log, "turn/start");
         assert_eq!(turns.len(), 2, "{log:?}");
         assert_eq!(turns[0]["params"]["approvalsReviewer"], "auto_review");
+        let told = &turns[0]["params"]["additionalContext"]["corra"];
+        let rules = told["value"].as_str().unwrap_or_default();
+        assert_eq!(rules.contains("Rules as they are now"), resume.is_some());
         assert_eq!(turns[1]["params"]["approvalsReviewer"], "user");
         assert_eq!(turns[1]["params"]["approvalPolicy"], "on-request");
         assert_eq!(

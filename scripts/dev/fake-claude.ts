@@ -31,6 +31,7 @@ const FLAGS = {
   "--effort": 1,
   "--permission-mode": 1,
   "--append-system-prompt": 1,
+  "--system-prompt-snapshot": 1,
   "--allowedTools": 1,
   "--tools": 1,
   "--setting-sources": 1,

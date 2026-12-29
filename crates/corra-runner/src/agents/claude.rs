@@ -308,7 +308,9 @@ fn spawn_claude(
         cmd.arg("--add-dir").arg(d);
     }
     cmd.arg("--append-system-prompt")
-        .arg(super::runtime_context(ctx));
+        .arg(super::runtime_context(ctx))
+        .arg("--system-prompt-snapshot")
+        .arg("off");
     mcp_args(&mut cmd, ctx);
     shared_args(&mut cmd, ctx);
     cmd.current_dir(&ctx.cwd)
