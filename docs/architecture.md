@@ -323,7 +323,8 @@ differs from any other provider. The provider `server` offers each server as a k
 
 - **Files.** Everything is under `/var/lib/corra-host`. The base system is Ubuntu's own base archive, checked against
   its checksum, plus the hub's setup script; it's named by the hash of that script, so a changed script builds a new
-  one. A machine is a plain folder with a copy of it. The copy is unpacked inside the machine's own range of user IDs,
+  one. It's built without IPv6, which machines don't have either, since some downloads refuse a cloud's IPv6 addresses.
+  A machine is a plain folder with a copy of it. The copy is unpacked inside the machine's own range of user IDs,
   so its files belong to the right users on any kernel and file system.
 - **Walls.** Each machine is an unprivileged LXC container with 65,536 user IDs of its own. It keeps the capabilities
   Docker needs, which count only inside it. AppArmor or SELinux is used as the server has it: LXC 6's generated profile,

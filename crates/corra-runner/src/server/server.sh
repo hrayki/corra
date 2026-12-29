@@ -156,7 +156,8 @@ resolvers() {
 inside() {
   local at=$1
   shift
-  unshare --mount --pid --fork --kill-child bash -c '
+  systemd-run -q --wait --pipe --collect -p 'RestrictAddressFamilies=~AF_INET6' -- \
+    unshare --mount --pid --fork --kill-child bash -c '
     set -e
     mount --make-rprivate /
     mount -t proc proc "$0/proc"

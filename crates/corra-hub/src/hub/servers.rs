@@ -20,6 +20,13 @@ const NAME_MAX: usize = 60;
 const PREPARES_IN: Duration = Duration::from_secs(1200);
 const STATE_IN: Duration = Duration::from_secs(60);
 const LEAVES_IN: Duration = Duration::from_secs(300);
+const FIRST_BOOT: &str = "#!/bin/sh
+export HOME=/root DEBIAN_FRONTEND=noninteractive
+command -v curl >/dev/null || {
+  apt-get -o DPkg::Lock::Timeout=300 update -q
+  apt-get -o DPkg::Lock::Timeout=300 install -yq --no-install-recommends curl ca-certificates
+}
+";
 const LATE_FOR_MS: i64 = 3 * 86_400_000;
 const UNSEEN_FOR_MS: i64 = 10 * 60_000;
 
@@ -570,7 +577,8 @@ impl Hub {
             region: region.id.clone(),
             plan: plan.id.clone(),
             boot: format!(
-                "#!/bin/sh\ncurl -fsSL --retry 10 --retry-all-errors {hub}/server/{code} | sh\n"
+                "{}curl -fsSL --retry 10 --retry-all-errors {hub}/server/{code} | sh\n",
+                FIRST_BOOT
             ),
         };
         let (at, shown, text) = (now_ms(), name.to_string(), serde_json::to_string(&rented)?);
