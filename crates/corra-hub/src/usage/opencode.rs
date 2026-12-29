@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{DURING_TURNS_MS, ON_OPEN_MS, accounts, ingest_usage, parse_rfc3339_ms};
 use crate::hub::HubRef;
 
-pub const GO_USAGE: &str = "https://opencode.ai/zen/go/v1/usage";
+pub const GO_USAGE: &str = "https://opencode.ai/inference/go/v1/usage";
 const KEY: &str = "opencode.api_key";
 const VAR: &str = "OPENCODE_API_KEY";
 const WINDOWS: [(&str, &str, &str); 3] = [

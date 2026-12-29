@@ -1153,7 +1153,7 @@ A turn that hits a usage limit fails with the reset time, and a minute after the
 continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With **Resume after a usage
 limit** off in Settings › Threads, the hub plans no continues and drops any already planned within 30 seconds. Usage
 comes from each harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's
-`agy /usage`, OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the OpenCode key), and Codex's
+`agy /usage`, OpenCode Go's `https://opencode.ai/inference/go/v1/usage` (with the OpenCode key), and Codex's
 `https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five minutes while a thread of
 theirs works and when the usage panel in the sidebar opens, plus `account/rateLimits/read` and
 `account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN` logins) and the ACP quota
