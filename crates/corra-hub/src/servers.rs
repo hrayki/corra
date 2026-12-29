@@ -30,7 +30,7 @@ pub async fn line(
     ext: Extensions,
 ) -> Response {
     let client = s.auth.client(&headers, &ext);
-    if s.auth.locked_out(&client) || !s.hub.server_code_works(&code) {
+    if s.auth.locked_out(&client) || !s.hub.server_code_works(&code).await {
         s.auth.failed(&client);
         return script(
             "echo \"This line isn't valid any more. Get a new one in Corra under Settings, Machines.\" >&2\nexit 1\n"
@@ -52,7 +52,7 @@ pub async fn runner(
     ext: Extensions,
 ) -> Response {
     let client = s.auth.client(&headers, &ext);
-    if s.auth.locked_out(&client) || !s.hub.server_code_works(&code) {
+    if s.auth.locked_out(&client) || !s.hub.server_code_works(&code).await {
         s.auth.failed(&client);
         return StatusCode::UNAUTHORIZED.into_response();
     }

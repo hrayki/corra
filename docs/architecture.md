@@ -348,7 +348,9 @@ particular to each company is in `crates/corra-hub/src/rent.rs` and `rent/`.
 the company to delete it, every 30 seconds for ten minutes and every ten minutes after that, and forgets it only once
 the company says it's gone. An Advin order that failed can still turn into a server hours later, so the hub keeps
 looking for three days and cancels it when it comes. Until then the server stays in Settings with the last answer, and
-someone can have Corra forget it.
+someone can have Corra forget it. Each order carries a name of its own, saved before it's placed: when the company's
+answer is lost, or the hub stops before saving the server's ID, the hub finds the server by that name. The first-boot
+line's code is saved as a hash too, so a server can still join after the hub restarted.
 
 **Servers agents rent.** With a key saved for a company and "Servers agents rent" above zero, every thread has
 `servers.rent`, `servers.list` and `servers.change` (`renting.rs`, `hub/rentals.rs`), and none of them asks the user. An

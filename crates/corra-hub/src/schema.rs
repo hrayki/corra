@@ -2324,6 +2324,8 @@ fn servers_agents_rent(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE servers ADD COLUMN leaving_at INTEGER;
          ALTER TABLE servers ADD COLUMN leaving_why TEXT;
+         ALTER TABLE servers ADD COLUMN ordered_as TEXT;
+         ALTER TABLE servers ADD COLUMN code_hash TEXT;
          UPDATE servers
             SET rented = json_set(rented, '$.hourly', json_extract(rented, '$.monthly') / 672.0)
           WHERE rented IS NOT NULL;

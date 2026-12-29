@@ -8,7 +8,7 @@ use futures_util::future::join_all;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Hub;
-use super::servers::{Choice, Row, named};
+use super::servers::{Choice, named};
 use crate::manage::when;
 use crate::rent::Host;
 
@@ -17,6 +17,7 @@ const HOUR_MS: i64 = 3_600_000;
 const JOINS_WITHIN_MS: i64 = 8 * 60_000;
 const QUIET_FOR_MS: i64 = HOUR_MS;
 const SOON_MS: i64 = 10 * 60_000;
+const ORDERED_WITHIN_MS: i64 = 2 * 60_000;
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
 const HOURS_A_MONTH: f64 = 672.0;
 const TELL_IN_MS: i64 = 10_000;
@@ -356,11 +357,15 @@ impl Hub {
     }
 
     pub async fn tend_servers(self: &Arc<Self>) -> Result<()> {
-        for Row {
-            server, leaving_at, ..
-        } in self.server_rows().await?
-        {
-            let Some(since) = leaving_at else {
+        for row in self.server_rows().await? {
+            let server = &row.server;
+            let Some(since) = row.leaving_at else {
+                let lost = server.rented.is_some()
+                    && row.rental.is_none()
+                    && now_ms() - server.created_at > ORDERED_WITHIN_MS;
+                if lost && let Err(e) = self.find_rental(&row).await {
+                    tracing::warn!(server = %server.id, "couldn't look for a server whose order was cut short: {e:#}");
+                }
                 continue;
             };
             let looked = self

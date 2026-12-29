@@ -171,6 +171,14 @@ impl Host {
         }
     }
 
+    pub async fn find(self, hub: &Hub, name: &str) -> Result<Option<String>> {
+        match self {
+            Host::Advin => advin::find(hub, name).await,
+            Host::Digitalocean => DIGITALOCEAN.find(self, hub, name).await,
+            Host::Hetzner => HETZNER.find(self, hub, name).await,
+        }
+    }
+
     pub async fn joined(self, hub: &Hub, rental: &str) -> Result<()> {
         match self {
             Host::Advin => advin::joined(hub, rental).await,
@@ -197,6 +205,8 @@ impl Host {
 struct Cloud {
     keys: &'static str,
     servers: &'static str,
+    listed: &'static str,
+    named: fn(&str) -> String,
     made: &'static str,
     body: fn(&Order) -> Value,
 }
@@ -204,6 +214,8 @@ struct Cloud {
 const DIGITALOCEAN: Cloud = Cloud {
     keys: "/account/keys",
     servers: "/droplets",
+    listed: "droplets",
+    named: |name| format!("/droplets?name={name}"),
     made: "droplet",
     body: |o| {
         json!({
@@ -216,6 +228,8 @@ const DIGITALOCEAN: Cloud = Cloud {
 const HETZNER: Cloud = Cloud {
     keys: "/ssh_keys",
     servers: "/servers",
+    listed: "servers",
+    named: |name| format!("/servers?name={name}"),
     made: "server",
     body: |o| {
         json!({
@@ -242,9 +256,9 @@ impl Cloud {
     }
 
     async fn rent(&self, host: Host, hub: &Hub, order: &Order) -> Result<String> {
-        let mut keys = self.saved_keys(host, hub).await?;
+        let mut keys = self.saved_keys(host, hub).await.map_err(NotOrdered)?;
         let placeholder = match keys.is_empty() {
-            true => Some(self.placeholder_key(host, hub).await?),
+            true => Some(self.placeholder_key(host, hub).await.map_err(NotOrdered)?),
             false => None,
         };
         keys.extend(placeholder.clone());
@@ -261,10 +275,17 @@ impl Cloud {
             }
         }
         let made = &made?[self.made]["id"];
-        made.as_u64()
-            .map(|n| n.to_string())
-            .or_else(|| made.as_str().filter(|s| !s.is_empty()).map(String::from))
-            .with_context(|| format!("{} made a server without an id: {made}", host.label()))
+        id_of(made).with_context(|| format!("{} made a server without an id: {made}", host.label()))
+    }
+
+    async fn find(&self, host: Host, hub: &Hub, name: &str) -> Result<Option<String>> {
+        let found = host
+            .call(hub, Method::GET, &(self.named)(name), None)
+            .await?;
+        Ok(list(&found, self.listed)
+            .iter()
+            .find(|s| s["name"] == name)
+            .and_then(|s| id_of(&s["id"])))
     }
 
     async fn give_back(&self, host: Host, hub: &Hub, id: &str) -> Result<Returned> {
@@ -279,6 +300,27 @@ impl Cloud {
         }
     }
 }
+
+fn id_of(v: &Value) -> Option<String> {
+    v.as_u64()
+        .map(|n| n.to_string())
+        .or_else(|| v.as_str().filter(|s| !s.is_empty()).map(String::from))
+}
+
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.is::<NotOrdered>() || status_of(e).is_some_and(|s| (400..500).contains(&s) && s != 408)
+}
+
+#[derive(Debug)]
+pub struct NotOrdered(anyhow::Error);
+
+impl std::fmt::Display for NotOrdered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NotOrdered {}
 
 fn key_nobody_holds() -> String {
     use base64::Engine;

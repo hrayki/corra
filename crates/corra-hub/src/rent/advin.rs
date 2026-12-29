@@ -5,7 +5,7 @@ use corra_proto::{ServerOffers, ServerPlan, ServerRegion};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::{HOURS_A_MONTH, Host, Order, Returned, list, text};
+use super::{HOURS_A_MONTH, Host, NotOrdered, Order, Returned, list, text};
 use crate::hub::Hub;
 use crate::providers::http::status_of;
 
@@ -78,11 +78,15 @@ impl Rental<'_> {
 
 pub(super) async fn rent(hub: &Hub, order: &Order) -> Result<String> {
     let script = json!({ "name": order.name, "type": "bash", "content": order.boot });
-    let script = call(hub, Method::POST, "/user-scripts", Some(script)).await?;
-    let script = script["id"]
-        .as_str()
-        .with_context(|| format!("{} saved a script without an id", HOST.label()))?
-        .to_string();
+    let script = call(hub, Method::POST, "/user-scripts", Some(script))
+        .await
+        .and_then(|s| {
+            s["id"]
+                .as_str()
+                .map(String::from)
+                .with_context(|| format!("{} saved a script without an id", HOST.label()))
+        })
+        .map_err(NotOrdered)?;
     match place(hub, order, &script).await {
         Ok(made) => Ok(format!("{made}/{script}")),
         Err(e) => {
@@ -92,15 +96,20 @@ pub(super) async fn rent(hub: &Hub, order: &Order) -> Result<String> {
     }
 }
 
-async fn place(hub: &Hub, order: &Order, script: &str) -> Result<String> {
-    let quote = json!({ "plan_key": order.plan, "billing_cycle": "monthly" });
-    let quote = call(hub, Method::POST, "/servers/quote", Some(quote)).await?;
+async fn quote(hub: &Hub, order: &Order) -> Result<Value> {
+    let wanted = json!({ "plan_key": order.plan, "billing_cycle": "monthly" });
+    let quote = call(hub, Method::POST, "/servers/quote", Some(wanted)).await?;
     if quote["postpaid"] != true {
         bail!(
             "this {} team pays by the month up front; make one that pays by the hour, and a key for it",
             HOST.label()
         );
     }
+    Ok(quote)
+}
+
+async fn place(hub: &Hub, order: &Order, script: &str) -> Result<String> {
+    let quote = quote(hub, order).await.map_err(NotOrdered)?;
     let body = json!({
         "quote_token": quote["quote_token"], "quantity": 1,
         "hostnames": [order.name], "labels": [order.name],
@@ -112,6 +121,35 @@ async fn place(hub: &Hub, order: &Order, script: &str) -> Result<String> {
         .as_str()
         .map(String::from)
         .with_context(|| format!("{} took an order without an id: {made}", HOST.label()))
+}
+
+pub(super) async fn find(hub: &Hub, name: &str) -> Result<Option<String>> {
+    let ours = |v: &Value| v["label"] == name || v["name"] == name || v["hostname"] == name;
+    let orders = call(hub, Method::GET, "/servers/orders", None).await?;
+    let servers = call(hub, Method::GET, "/servers", None).await?;
+    let order = list(&orders, "items")
+        .iter()
+        .chain(servers.as_array().into_iter().flatten())
+        .find(|v| ours(v))
+        .map(|v| text(&v["uuid"]));
+    let scripts = call(hub, Method::GET, "/user-scripts", None).await?;
+    let script = scripts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"] == name)
+        .map(|s| text(&s["id"]));
+    Ok(match (order, script) {
+        (Some(order), script) => Some(format!(
+            "{order}/{}",
+            script.unwrap_or_else(|| order.clone())
+        )),
+        (None, Some(script)) => {
+            drop_script(hub, &script).await;
+            None
+        }
+        (None, None) => None,
+    })
 }
 
 async fn drop_script(hub: &Hub, script: &str) {

@@ -284,3 +284,85 @@ async fn an_order_that_fails_is_placed_elsewhere_and_cancelled_when_it_still_arr
     assert_eq!(*advin.scripts_deleted.lock().unwrap(), [SCRIPT]);
     assert_eq!(hub.servers().await.len(), 1);
 }
+
+async fn cloud_that_loses_its_answer() -> (String, Arc<Mutex<Vec<Value>>>) {
+    let made = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let app = Router::new()
+        .route("/regions", get(|| async { Json(json!({ "regions": [{ "slug": "ams3", "name": "Amsterdam 3", "available": true }] })) }))
+        .route("/sizes", get(|| async { Json(json!({ "sizes": [
+            { "slug": "s-4vcpu-8gb", "vcpus": 4, "memory": 8192, "disk": 160, "price_monthly": 48.0, "price_hourly": 0.0714, "available": true, "regions": ["ams3"] },
+        ] })) }))
+        .route("/account/keys", get(|| async { Json(json!({ "ssh_keys": [{ "id": 1 }] })) }))
+        .route("/droplets", get(|State(m): State<Arc<Mutex<Vec<Value>>>>| async move {
+            let all = m.lock().unwrap().clone();
+            Json(json!({ "droplets": all }))
+        }).post(|State(m): State<Arc<Mutex<Vec<Value>>>>, Json(b): Json<Value>| async move {
+            m.lock().unwrap().push(json!({ "id": 77, "name": b["name"] }));
+            axum::http::StatusCode::GATEWAY_TIMEOUT
+        }))
+        .route("/droplets/{id}", delete(|State(m): State<Arc<Mutex<Vec<Value>>>>, Path(id): Path<u64>| async move {
+            m.lock().unwrap().retain(|d| d["id"] != id);
+        }))
+        .with_state(made.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("the test cloud stopped: {e}");
+        }
+    });
+    (base, made)
+}
+
+#[tokio::test]
+async fn a_server_made_by_an_order_whose_answer_was_lost_is_found_and_deleted() {
+    let (api, made) = cloud_that_loses_its_answer().await;
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_DIGITALOCEAN_API", &api);
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = serve(dir.path()).await;
+    hub.set_credential("digitalocean.token", "dop")
+        .await
+        .unwrap();
+    let ordered = hub
+        .rent_server(
+            "digitalocean",
+            "ams3".into(),
+            "s-4vcpu-8gb".into(),
+            "Studio",
+        )
+        .await;
+    assert!(ordered.is_err());
+    assert_eq!(made.lock().unwrap().len(), 1);
+    assert!(hub.servers().await[0].leaving);
+    hub.tend_servers().await.unwrap();
+    assert!(made.lock().unwrap().is_empty());
+    assert!(hub.servers().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_rented_server_can_still_join_after_the_hub_restarts() {
+    let (api, orders, _) = cloud().await;
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_DIGITALOCEAN_API", &api);
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (hub, _) = serve(dir.path()).await;
+        hub.set_credential("digitalocean.token", "dop")
+            .await
+            .unwrap();
+        hub.rent_server(
+            "digitalocean",
+            "ams3".into(),
+            "s-4vcpu-8gb".into(),
+            "Studio",
+        )
+        .await
+        .unwrap();
+    }
+    let (hub, base) = serve(dir.path()).await;
+    let code = code_in(orders.lock().unwrap()[0]["user_data"].as_str().unwrap());
+    assert_eq!(join(&base, &code).await.status(), 200);
+    assert!(hub.servers().await[0].joined);
+    assert_eq!(join(&base, &code).await.status(), 401);
+}

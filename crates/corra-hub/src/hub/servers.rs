@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::rentals::Wanted;
 use super::{Hub, Outbound, hash_token, new_token};
-use crate::rent::{Host, Order, Returned};
+use crate::rent::{Host, Order, Returned, refused};
 
 const CODE_FOR: Duration = Duration::from_secs(1800);
 const JOINS_IN_MS: i64 = 15 * 60 * 1000;
@@ -21,6 +21,7 @@ const PREPARES_IN: Duration = Duration::from_secs(1200);
 const STATE_IN: Duration = Duration::from_secs(60);
 const LEAVES_IN: Duration = Duration::from_secs(300);
 const LATE_FOR_MS: i64 = 3 * 86_400_000;
+const UNSEEN_FOR_MS: i64 = 10 * 60_000;
 
 struct Code {
     made: Instant,
@@ -51,6 +52,7 @@ pub(super) struct Row {
     pub(super) server: Server,
     pub(super) rental: Option<String>,
     pub(super) leaving_at: Option<i64>,
+    ordered_as: Option<String>,
 }
 
 pub(super) struct Choice {
@@ -59,7 +61,7 @@ pub(super) struct Choice {
     pub(super) plan: ServerPlan,
 }
 
-const ROW: &str = "SELECT s.id, s.name, s.joined, s.created_at, s.facts, s.rented, s.rental, s.leaving_at, s.leaving_why, a.thread, a.ends_at
+const ROW: &str = "SELECT s.id, s.name, s.joined, s.created_at, s.facts, s.rented, s.rental, s.leaving_at, s.leaving_why, a.thread, a.ends_at, s.ordered_as
       FROM servers s LEFT JOIN agent_rentals a ON a.server = s.id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
@@ -89,6 +91,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         },
         rental: r.get(6)?,
         leaving_at,
+        ordered_as: r.get(11)?,
     })
 }
 
@@ -197,10 +200,38 @@ impl Hub {
         code
     }
 
-    pub fn server_code_works(&self, code: &str) -> bool {
-        let mut codes = self.server_links.codes.lock().unwrap();
-        codes.retain(|_, c| c.made.elapsed() < CODE_FOR);
-        codes.contains_key(code)
+    pub async fn server_code_works(&self, code: &str) -> bool {
+        let known = {
+            let mut codes = self.server_links.codes.lock().unwrap();
+            codes.retain(|_, c| c.made.elapsed() < CODE_FOR);
+            codes.contains_key(code)
+        };
+        known
+            || self
+                .rented_with(code)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("couldn't look up a rented server's code: {e:#}");
+                    None
+                })
+                .is_some()
+    }
+
+    async fn rented_with(&self, code: &str) -> Result<Option<ServerId>> {
+        let hash = hash_token(code.trim());
+        let since = now_ms() - CODE_FOR.as_millis() as i64;
+        let found: Option<String> = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT id FROM servers WHERE code_hash = ?1 AND joined = 0 AND leaving_at IS NULL AND created_at > ?2",
+                    params![hash, since],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        found.map(|id| Ok(id.parse()?)).transpose()
     }
 
     pub fn server_line(&self) -> ServerLine {
@@ -218,17 +249,21 @@ impl Hub {
             codes.retain(|_, c| c.made.elapsed() < CODE_FOR);
             codes.remove(code.trim())
         };
-        let Some(code) = taken else {
-            return Ok(None);
+        let server = match taken {
+            Some(code) => code.server,
+            None => match self.rented_with(code).await? {
+                Some(id) => Some(id),
+                None => return Ok(None),
+            },
         };
         let token = new_token("cs");
         let hash = hash_token(&token);
-        let joined = match code.server {
+        let joined = match server {
             Some(id) => {
                 self.db
                     .write(move |c| {
                         c.execute(
-                            "UPDATE servers SET token_hash = ?2, joined = 1 WHERE id = ?1 AND leaving_at IS NULL",
+                            "UPDATE servers SET token_hash = ?2, joined = 1, code_hash = NULL WHERE id = ?1 AND leaving_at IS NULL",
                             params![id.to_string(), hash],
                         )
                     })
@@ -528,20 +563,6 @@ impl Hub {
             currency: plan.currency.clone(),
         };
         let id = new_id();
-        let (at, shown, text) = (now_ms(), name.to_string(), serde_json::to_string(&rented)?);
-        let wanted = wanted.cloned();
-        self.db
-            .write(move |c| -> Result<()> {
-                c.execute(
-                    "INSERT INTO servers (id, name, joined, created_at, rented) VALUES (?1, ?2, 0, ?3, ?4)",
-                    params![id.to_string(), shown, at, text],
-                )?;
-                if let Some(w) = wanted {
-                    w.keep(c, id, at)?;
-                }
-                Ok(())
-            })
-            .await?;
         let hub = self.providers.hub_url.trim_end_matches('/');
         let code = self.server_code(Some(id));
         let order = Order {
@@ -552,11 +573,33 @@ impl Hub {
                 "#!/bin/sh\ncurl -fsSL --retry 10 --retry-all-errors {hub}/server/{code} | sh\n"
             ),
         };
+        let (at, shown, text) = (now_ms(), name.to_string(), serde_json::to_string(&rented)?);
+        let (wanted, ordered_as, code) = (wanted.cloned(), order.name.clone(), hash_token(&code));
+        self.db
+            .write(move |c| -> Result<()> {
+                c.execute(
+                    "INSERT INTO servers (id, name, joined, created_at, rented, ordered_as, code_hash) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+                    params![id.to_string(), shown, at, text, ordered_as, code],
+                )?;
+                if let Some(w) = wanted {
+                    w.keep(c, id, at)?;
+                }
+                Ok(())
+            })
+            .await?;
         let rental = match host.rent(self, &order).await {
             Ok(rental) => rental,
-            Err(e) => {
+            Err(e) if refused(&e) => {
                 self.forget_server(id).await?;
                 return Err(e);
+            }
+            Err(e) => {
+                tracing::warn!(server = %id, "{} may have made a server, so Corra looks for it: {e:#}", host.label());
+                self.let_go_unseen(id).await?;
+                return Err(e.context(format!(
+                    "it isn't clear whether {} made the server; Corra looks for it and deletes it",
+                    host.label()
+                )));
             }
         };
         tracing::info!(server = %id, %rental, "rented a server from {}", host.label());
@@ -570,6 +613,39 @@ impl Hub {
             .await?;
         self.refresh_servers().await;
         Ok(id)
+    }
+
+    async fn let_go_unseen(&self, id: ServerId) -> Result<()> {
+        let now = now_ms();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE servers SET leaving_at = ?2 WHERE id = ?1 AND leaving_at IS NULL",
+                    params![id.to_string(), now],
+                )
+            })
+            .await?;
+        self.refresh_servers().await;
+        Ok(())
+    }
+
+    pub(super) async fn find_rental(&self, row: &Row) -> Result<Option<String>> {
+        let (Some(r), Some(name)) = (&row.server.rented, &row.ordered_as) else {
+            return Ok(None);
+        };
+        let Some(rental) = Host::parse(&r.from)?.find(self, name).await? else {
+            return Ok(None);
+        };
+        let (id, found) = (row.server.id, rental.clone());
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE servers SET rental = ?2 WHERE id = ?1",
+                    params![id.to_string(), found],
+                )
+            })
+            .await?;
+        Ok(Some(rental))
     }
 
     async fn forget_server(&self, id: ServerId) -> Result<()> {
@@ -596,14 +672,9 @@ impl Hub {
                 bail!("an agent is working on {}; stop it first", row.server.name);
             }
         }
-        match (&row.server.rented, &row.rental) {
-            (Some(_), Some(_)) => self.let_server_go(id, None).await,
-            (Some(r), None) => bail!(
-                "Corra doesn't know which {} server this is. Delete it in {}'s own console first.",
-                r.label,
-                r.label
-            ),
-            (None, _) => {
+        match &row.server.rented {
+            Some(_) => self.let_server_go(id, None).await,
+            None => {
                 let connected = self.server_links.links.lock().unwrap().contains_key(&id);
                 if connected {
                     self.server_work(id, ServerWork::Leave, LEAVES_IN).await?;
@@ -646,15 +717,10 @@ impl Hub {
     }
 
     pub(super) async fn give_server_back(&self, id: ServerId) -> Result<()> {
-        let Some(Row {
-            server,
-            rental: Some(rental),
-            leaving_at: Some(since),
-        }) = self.server_row(id).await?
-        else {
+        let Some(row) = self.server_row(id).await? else {
             return Ok(());
         };
-        let Some(r) = &server.rented else {
+        let (Some(r), Some(since)) = (&row.server.rented, row.leaving_at) else {
             return Ok(());
         };
         self.server_links
@@ -662,15 +728,27 @@ impl Hub {
             .lock()
             .unwrap()
             .insert(id, Instant::now());
-        let why = match Host::parse(&r.from)?.give_back(self, &rental).await {
+        let answer = match &row.rental {
+            Some(rental) => Host::parse(&r.from)?.give_back(self, rental).await,
+            None => match self.find_rental(&row).await {
+                Ok(Some(rental)) => Host::parse(&r.from)?.give_back(self, &rental).await,
+                Ok(None) if now_ms() - since > UNSEEN_FOR_MS => Ok(Returned::Gone),
+                Ok(None) => Ok(Returned::NotYet(format!(
+                    "{} doesn't show it, so it may never have been made",
+                    r.label
+                ))),
+                Err(e) => Err(e),
+            },
+        };
+        let why = match answer {
             Ok(Returned::Gone) => {
-                tracing::info!(server = %id, %rental, "{} deleted a server", r.label);
+                tracing::info!(server = %id, "{} deleted a server", r.label);
                 self.forget_server(id).await?;
                 self.refresh_servers().await;
                 return Ok(());
             }
             Ok(Returned::NotYet(_)) if now_ms() - since > LATE_FOR_MS => {
-                tracing::warn!(server = %id, %rental, "{} never delivered a server, so Corra stops looking for it", r.label);
+                tracing::warn!(server = %id, "{} never delivered a server, so Corra stops looking for it", r.label);
                 self.forget_server(id).await?;
                 self.refresh_servers().await;
                 return Ok(());
