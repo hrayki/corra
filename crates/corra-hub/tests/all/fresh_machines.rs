@@ -603,7 +603,7 @@ async fn a_thread_whose_fresh_machine_is_gone_continues_on_its_projects_machine(
     let expired = on_fresh(&g, MachineStatus::Asleep, now_ms() - hour).await;
     let failed = on_fresh(&g, MachineStatus::Failed, now_ms() + hour).await;
     let deleted = on_fresh(&g, MachineStatus::Connected, now_ms() + hour).await;
-    corra_hub::lifecycle::retire(&g.hub, deleted.1, None)
+    corra_hub::lifecycle::retire(&g.hub, deleted.1, corra_hub::lifecycle::Tell::Nobody)
         .await
         .unwrap();
     for (t, _) in [expired, failed, deleted] {

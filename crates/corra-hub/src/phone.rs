@@ -371,7 +371,7 @@ pub async fn down(hub: &HubRef) -> Result<()> {
         crate::lifecycle::sleep_machine(
             hub,
             m.id,
-            Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
+            "The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens.",
         )
         .await?;
     }

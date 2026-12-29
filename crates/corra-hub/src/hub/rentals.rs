@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Hub;
 use super::servers::{Choice, named};
+use crate::lifecycle::Tell;
 use crate::manage::when;
 use crate::rent::Host;
 
@@ -376,7 +377,7 @@ impl Hub {
     pub async fn end_rental(self: &Arc<Self>, server: ServerId) -> Result<()> {
         self.let_server_go(
             server,
-            Some("The rented server this ran on was given back, so the agent stopped."),
+            Tell::Stopped("The rented server this ran on was given back, so the agent stopped."),
         )
         .await
     }
@@ -444,7 +445,7 @@ impl Hub {
         };
         if now >= r.wanted.ends_at {
             let notice = "The rented server this ran on reached its end and was given back. The thread continues on the project's machine.";
-            return self.let_server_go(r.server, Some(notice)).await;
+            return self.let_server_go(r.server, Tell::Everyone(notice)).await;
         }
         match r.stage {
             Stage::Ordered if s.connected => self.rental_ready(r, &s).await,
@@ -455,7 +456,7 @@ impl Hub {
                         None => return self.set_quiet(r.server, Some(now)).await,
                         Some(at) if now - at >= QUIET_FOR_MS => {
                             tracing::info!(server = %r.server, "giving back a rented server nothing has used for an hour");
-                            return self.let_server_go(r.server, None).await;
+                            return self.let_server_go(r.server, Tell::Nobody).await;
                         }
                         Some(_) => {}
                     }
@@ -565,7 +566,7 @@ impl Hub {
             None => return Ok(()),
         };
         tracing::warn!(server = %r.server, "a rented server didn't work out: {why}");
-        self.let_server_go(r.server, None).await?;
+        self.let_server_go(r.server, Tell::Nobody).await?;
         self.tell_renter(
             r,
             &format!(

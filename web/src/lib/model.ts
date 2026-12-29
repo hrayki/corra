@@ -226,6 +226,7 @@ const NO_MACHINE_EXTRAS: Record<OptionalKey<Machine>, undefined> = {
   updating: undefined,
   agents_wanted: undefined,
   outside: undefined,
+  trouble: undefined,
 }
 
 function putMachine(s: State, m: Machine) {

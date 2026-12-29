@@ -149,7 +149,7 @@ pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
         crate::lifecycle::sleep_machine(
             hub,
             m.id,
-            Some("The machine was put to sleep. Send a message to wake it."),
+            "The machine was put to sleep. Send a message to wake it.",
         )
         .await?;
     } else {

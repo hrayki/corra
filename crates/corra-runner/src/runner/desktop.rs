@@ -145,6 +145,7 @@ impl Runner {
             apply_setup: false,
             updating: None,
             agents_wanted: vec![],
+            trouble: None,
             outside: None,
         }
     }

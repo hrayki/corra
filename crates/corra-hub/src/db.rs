@@ -1101,6 +1101,21 @@ impl Db {
             .await
     }
 
+    pub async fn keep_machine_sleep(&self, id: MachineId, r: &str) -> Result<bool> {
+        let r = r.to_string();
+        self.write(move |c| -> rusqlite::Result<bool> {
+            let n = c.execute(
+                "UPDATE machines SET sleep_ref = ?2 WHERE id = ?1 AND status NOT IN ('destroying', 'destroyed')",
+                params![id.to_string(), r],
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(n > 0)
+        })
+        .await
+    }
+
     pub async fn machine_sleep_ref(&self, id: MachineId) -> Result<Option<String>> {
         self.machine_text_col(id, "sleep_ref").await
     }
@@ -2207,6 +2222,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         apply_setup: r.get(13)?,
         updating: None,
         agents_wanted: vec![],
+        trouble: None,
         outside: None,
         disk_gb: r.get(14)?,
     })

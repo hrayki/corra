@@ -726,7 +726,7 @@ async fn a_message_for_a_machine_that_died_before_it_ever_slept_gets_a_new_one()
     assert_eq!(message_for(&mut ws, t).await, text("hello"));
     assert_ne!(hub.db().thread(t).await.unwrap().unwrap().machine, Some(m));
     assert_eq!(machines(&hub).await, 1);
-    assert_eq!(notices(&hub, t).await, Vec::<String>::new());
+    assert_eq!(notices(&hub, t).await.len(), 1, "its files went unsaid");
 }
 
 #[tokio::test]
@@ -903,7 +903,7 @@ async fn a_message_its_machine_never_took_wakes_it_once_it_sleeps() {
     }
 
     fake.nap.notify_one();
-    corra_hub::lifecycle::sleep_machine(&hub, m, None)
+    corra_hub::lifecycle::sleep_machine(&hub, m, "slept")
         .await
         .unwrap();
     fake.asked_to_wake().await;

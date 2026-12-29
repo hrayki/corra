@@ -227,7 +227,11 @@ forgotten one doesn't run up a bill. The next
 message wakes it with its disk as it was; running programs aren't kept, except on E2B, Agent37 and Sail, which keep a
 machine's memory. A provider that sleeps by saving a copy of the disk (`sleep_keeps_machine` is false) only makes the
 copy in `sleep`; the hub records it and then deletes the machine, so a lost answer or a failed write never costs the
-newest copy. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake right
+newest copy, and it deletes a copy of a machine that was removed meanwhile. Before it stops a working agent to put its
+machine to sleep, the hub checks that the provider answers; if the sleep then fails, the thread says why it stopped. The
+hub looks after every machine on its own every 30 seconds, so one that a provider keeps waiting doesn't hold up the
+others. What last kept a machine from starting, waking, sleeping or being deleted (`Machine.trouble`) shows under it on
+the project page and in Settings › Machines until it works. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake right
 after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
 its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits for it; after
 ten minutes, or once its provider says it's gone, it counts as dead. One sent to a machine that slept or died before
@@ -286,7 +290,8 @@ mode as careful as the thread's. A new thread uses the same menu.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
-deleted, or its time limit runs out. Settings › Machines limits temporary machines to 3 per project and 6 in total by
+deleted, or its time limit runs out. The agent is told when that is as it starts, and the thread says so when it
+happens. Settings › Machines limits temporary machines to 3 per project and 6 in total by
 default (each 1 to 100), and a start that would go over either fails. An agent can also put such a machine on a server
 it rented, as [below](#a-server-split-into-machines).
 

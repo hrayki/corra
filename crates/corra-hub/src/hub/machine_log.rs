@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use corra_proto::{MachineId, now_ms};
+use corra_proto::{MachineId, MachineStep, MachineTrouble, now_ms};
 
 use super::Hub;
 
@@ -13,6 +13,7 @@ struct Log {
     connected: Option<i64>,
     drops: VecDeque<i64>,
     error: Option<(i64, String)>,
+    trouble: Option<MachineTrouble>,
 }
 
 #[derive(Default)]
@@ -26,8 +27,13 @@ pub struct Recent {
 }
 
 impl Hub {
-    pub fn machine_failed(&self, machine: MachineId, error: String) {
-        self.machine_log.failed(machine, error);
+    pub fn machine_failed(&self, machine: MachineId, step: MachineStep, why: String) {
+        self.machine_log
+            .failed(machine, MachineTrouble { step, why });
+    }
+
+    pub(crate) fn machine_recovered(&self, machine: MachineId) -> bool {
+        self.machine_log.recovered(machine)
     }
 
     pub fn machine_health(&self, machine: MachineId) -> Recent {
@@ -37,7 +43,10 @@ impl Hub {
 
 impl MachineLogs {
     pub fn connected(&self, machine: MachineId) {
-        self.0.lock().unwrap().entry(machine).or_default().connected = Some(now_ms());
+        let mut logs = self.0.lock().unwrap();
+        let log = logs.entry(machine).or_default();
+        log.connected = Some(now_ms());
+        log.trouble = None;
     }
 
     pub fn dropped(&self, machine: MachineId, error: Option<String>) {
@@ -55,8 +64,27 @@ impl MachineLogs {
         }
     }
 
-    pub fn failed(&self, machine: MachineId, error: String) {
-        self.0.lock().unwrap().entry(machine).or_default().error = Some((now_ms(), error));
+    fn failed(&self, machine: MachineId, trouble: MachineTrouble) {
+        let step = match trouble.step {
+            MachineStep::Start => "starting",
+            MachineStep::Wake => "waking",
+            MachineStep::Sleep => "sleeping",
+            MachineStep::Delete => "deleting",
+        };
+        let mut logs = self.0.lock().unwrap();
+        let log = logs.entry(machine).or_default();
+        log.error = Some((now_ms(), format!("{step} failed: {}", trouble.why)));
+        log.trouble = Some(trouble);
+    }
+
+    fn recovered(&self, machine: MachineId) -> bool {
+        let mut logs = self.0.lock().unwrap();
+        logs.get_mut(&machine)
+            .is_some_and(|log| log.trouble.take().is_some())
+    }
+
+    pub(super) fn trouble(&self, machine: MachineId) -> Option<MachineTrouble> {
+        self.0.lock().unwrap().get(&machine)?.trouble.clone()
     }
 
     pub fn recent(&self, machine: MachineId) -> Recent {

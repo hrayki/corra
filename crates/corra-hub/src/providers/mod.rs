@@ -677,6 +677,13 @@ pub fn dns_name(name: &str, max: usize) -> String {
     format!("{}-{tail}", out[..max - 7].trim_end_matches('-'))
 }
 
+fn start_step(woke: bool) -> MachineStep {
+    match woke {
+        true => MachineStep::Wake,
+        false => MachineStep::Start,
+    }
+}
+
 struct ProjectStageGuard(Arc<Hub>, ProjectId);
 
 impl Drop for ProjectStageGuard {
@@ -1240,10 +1247,7 @@ impl Providers {
         match started {
             Ok(r) => Ok(r),
             Err(e) => {
-                hub.machine_failed(
-                    m.id,
-                    format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
-                );
+                hub.machine_failed(m.id, start_step(woke), format!("{e:#}"));
                 if !woke {
                     Self::delete_half_made(hub, provider.as_ref(), m).await;
                 }
@@ -1272,7 +1276,7 @@ impl Providers {
                 .await;
         }
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, r).await {
-            hub.machine_failed(m.id, failure.to_string());
+            hub.machine_failed(m.id, start_step(woke), failure.to_string());
             let sleep_ref = hub.db().machine_sleep_ref(m.id).await?;
             let parked = match sleep_ref.filter(|_| woke) {
                 None => None,

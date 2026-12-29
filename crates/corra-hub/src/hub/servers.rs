@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::rentals::Wanted;
 use super::{Hub, Outbound, hash_token, new_token};
+use crate::lifecycle::Tell;
 use crate::rent::{Host, Order, Returned, refused};
 
 const CODE_FOR: Duration = Duration::from_secs(1800);
@@ -681,7 +682,7 @@ impl Hub {
             }
         }
         match &row.server.rented {
-            Some(_) => self.let_server_go(id, None).await,
+            Some(_) => self.let_server_go(id, Tell::Nobody).await,
             None => {
                 let connected = self.server_links.links.lock().unwrap().contains_key(&id);
                 if connected {
@@ -689,16 +690,16 @@ impl Hub {
                 }
                 let machines = self.machines_on(id).await?;
                 self.forget_server(id).await?;
-                self.retire_all(machines, None).await;
+                self.retire_all(machines, Tell::Nobody).await;
                 self.refresh_servers().await;
                 Ok(())
             }
         }
     }
 
-    async fn retire_all(self: &Arc<Self>, machines: Vec<Machine>, notice: Option<&str>) {
+    async fn retire_all(self: &Arc<Self>, machines: Vec<Machine>, tell: Tell<'_>) {
         for m in machines {
-            if let Err(e) = crate::lifecycle::retire(self, m.id, notice).await {
+            if let Err(e) = crate::lifecycle::retire(self, m.id, tell).await {
                 tracing::warn!(machine = %m.name, "couldn't mark a removed server's machine as gone: {e:#}");
             }
         }
@@ -707,7 +708,7 @@ impl Hub {
     pub(super) async fn let_server_go(
         self: &Arc<Self>,
         id: ServerId,
-        notice: Option<&str>,
+        tell: Tell<'_>,
     ) -> Result<()> {
         let machines = self.machines_on(id).await?;
         let now = now_ms();
@@ -719,7 +720,7 @@ impl Hub {
                 )
             })
             .await?;
-        self.retire_all(machines, notice).await;
+        self.retire_all(machines, tell).await;
         self.refresh_servers().await;
         self.give_server_back(id).await
     }

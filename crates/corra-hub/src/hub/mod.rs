@@ -555,6 +555,7 @@ impl Hub {
         m.sleeping = self.going_to_sleep(m.id);
         self.updates.decorate(m);
         m.outside = self.outsiders.of(m.id);
+        m.trouble = self.machine_log.trouble(m.id);
         let prefs = Self::prefs_of(m);
         m.use_hub_logins = prefs.use_hub_logins;
         m.apply_setup = prefs.apply_setup;
@@ -1093,6 +1094,7 @@ impl Hub {
     pub(crate) async fn mark_asleep(&self, m: &Machine) {
         let why = match self.db.move_machine(m.id, MachineStatus::Asleep).await {
             Ok(true) => {
+                self.machine_recovered(m.id);
                 self.close_tunnels(crate::tunnels::tunnels().forget_machine(m.id));
                 self.detach_runner(m.id);
                 self.kick_removed();
