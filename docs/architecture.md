@@ -609,6 +609,12 @@ permissions it asked for, and the card follows the decisions Codex offers. The a
 "always" means remember, not this session, and OpenCode's also covers other threads that share its process. **Allow
 once** never picks that option, and neither does an approval that a bypass mode answers.
 
+A thread shows the permission mode its agent is really in. Claude Code answers each change of mode with the one now on
+and says when its mode changes by itself, as when a plan is approved, and the runner passes that on. When it refuses a
+mode, the thread goes back to the one it's in, with a notice that says why. Claude Code takes Bypass permissions in a
+running session only when it was started ready for it, so the runner always starts it that way
+(`--allow-dangerously-skip-permissions`), except as root without `IS_SANDBOX=1`, where Claude Code wouldn't start.
+
 A file an agent shares with `files.download` downloads through the hub. In a browser the browser takes it from there.
 Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
 progress and Cancel on the card. It opens only the kinds of file in its list, never a program or a shortcut, and a file

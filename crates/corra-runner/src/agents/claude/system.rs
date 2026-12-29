@@ -1,7 +1,7 @@
 use corra_proto::*;
 use serde_json::Value;
 
-use super::turns::{background, finish_open_turn};
+use super::turns::{background, finish_open_turn, mode_told};
 use super::{AgentMeta, BackgroundTask, Compacting, State, UNENDED_TURN};
 use crate::agents::SessionCtx;
 
@@ -67,6 +67,7 @@ pub(super) fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 }
 
 fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
+    mode_told(ctx, st, &msg["permissionMode"]);
     let id = msg["session_id"].as_str().unwrap_or_default().to_string();
     if st.session_announced && id == st.session_id {
         return;
@@ -105,6 +106,7 @@ fn on_init(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 }
 
 fn on_status(ctx: &SessionCtx, st: &mut State, msg: &Value) {
+    mode_told(ctx, st, &msg["permissionMode"]);
     if msg["status"] == "compacting" {
         if st.compaction.as_ref().is_none_or(|c| c.done) {
             begin_compaction(ctx, st, msg);

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ANYTHING_ELSE, keywordIn, keywordList } from "./keywords.ts";
 
-const VERSION = "2.1.330 (Claude Code)";
+const VERSION = "2.1.358 (Claude Code)";
 const FLAGS = {
   "-p": 0,
   "--print": 0,
@@ -291,8 +291,21 @@ function onControl(m) {
       return;
     }
     case "set_permission_mode":
+      if (
+        r.mode === "bypassPermissions" &&
+        !flags.has("--allow-dangerously-skip-permissions")
+      )
+        return out({
+          type: "control_response",
+          response: {
+            subtype: "error",
+            request_id: m.request_id,
+            error:
+              "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions",
+          },
+        });
       permissionMode = r.mode || permissionMode;
-      return ctl(m.request_id);
+      return ctl(m.request_id, { mode: permissionMode });
     case "stop_task":
       return stopAgent(r.task_id, m.request_id);
     default:

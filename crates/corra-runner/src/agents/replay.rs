@@ -735,6 +735,42 @@ async fn allowing_for_the_session_gives_only_what_claude_code_suggested() {
 }
 
 #[tokio::test]
+async fn the_thread_shows_the_mode_claude_code_is_really_in() {
+    let (mut ctx, mut out, cmds) = claude_session("go");
+    ctx.spec.settings.permission_mode = Some("default".into());
+    let mut claude = run(ctx);
+    written(&mut claude.reads, "user").await;
+    let mut shown = async || loop {
+        if let AgentOut::Event(Event::SettingsChanged { settings }) = out.recv().await.unwrap() {
+            break settings.permission_mode.unwrap();
+        }
+    };
+    let pick = |mode: &str| {
+        let settings = AgentSettings {
+            permission_mode: Some(mode.into()),
+            ..Default::default()
+        };
+        cmds.send(SessionCmd::Settings(settings)).unwrap();
+    };
+    let status =
+        json!({ "type": "system", "subtype": "status", "status": null, "permissionMode": "plan" });
+
+    pick("bypassEverything");
+    assert_eq!(shown().await, "bypassEverything");
+    let ask = written(&mut claude.reads, "control_request").await;
+    assert_eq!(ask["request"]["mode"], "bypassPermissions");
+    let refusal = json!({ "type": "control_response", "response": { "subtype": "error", "request_id": ask["request_id"], "error": "not launched for it" } });
+    let lines = format!("{status}\n{refusal}\n");
+    claude.writes.write_all(lines.as_bytes()).await.unwrap();
+    assert_eq!(shown().await, "default");
+
+    let line = format!("{status}\n");
+    claude.writes.write_all(line.as_bytes()).await.unwrap();
+    assert_eq!(shown().await, "plan");
+    claude.session.abort();
+}
+
+#[tokio::test]
 async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     let out = replay("background_agent").await;
     let turns = turns(&out);

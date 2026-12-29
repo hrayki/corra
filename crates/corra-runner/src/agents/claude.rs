@@ -39,8 +39,8 @@ pub use files::{config_dir, session_base};
 use stream::{on_assistant, on_stream, on_user};
 use system::{drop_queued, models_of, on_lifecycle, on_system};
 use turns::{
-    apply_settings, close_running_tools, close_tools, finish_open_turn, next_or_idle, on_result,
-    send_user, start_turn,
+    apply_settings, close_running_tools, close_tools, finish_open_turn, next_or_idle,
+    on_mode_reply, on_result, send_user, start_turn,
 };
 
 pub struct Claude;
@@ -301,7 +301,7 @@ fn spawn_claude(
     }
     let mode = own_mode(settings.permission_mode.as_deref().unwrap_or("default"));
     cmd.arg("--permission-mode").arg(mode);
-    if mode == "bypassPermissions" {
+    if mode == "bypassPermissions" || may_bypass_later(ctx) {
         cmd.arg("--allow-dangerously-skip-permissions");
     }
     for d in &ctx.extra_dirs {
@@ -354,6 +354,15 @@ fn claude_command() -> Command {
         .env_remove("CORRA_TOKEN_FILE")
         .env("DISABLE_AUTOUPDATER", "1");
     cmd
+}
+
+fn may_bypass_later(ctx: &SessionCtx) -> bool {
+    let given = ctx.spec.agent_env.iter().find(|(k, _)| k == "IS_SANDBOX");
+    let sandboxed = match given {
+        Some((_, v)) => v == "1",
+        None => std::env::var("IS_SANDBOX").is_ok_and(|v| v == "1"),
+    };
+    sandboxed || unsafe { libc::geteuid() } != 0
 }
 
 fn claude_bin() -> String {
@@ -465,6 +474,8 @@ struct State {
     streams: HashMap<Option<String>, StreamState>,
     message_blocks: HashMap<String, usize>,
     settings: AgentSettings,
+    mode: String,
+    mode_asks: HashMap<String, String>,
     init_request: Option<String>,
     models: Vec<Choice>,
     session_id: String,
@@ -517,6 +528,13 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         streams: HashMap::new(),
         message_blocks: HashMap::new(),
         settings: ctx.spec.settings.clone(),
+        mode: ctx
+            .spec
+            .settings
+            .permission_mode
+            .clone()
+            .unwrap_or_else(|| "default".into()),
+        mode_asks: HashMap::new(),
         init_request: None,
         models: vec![],
         session_id: String::new(),
@@ -790,6 +808,10 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         "control_request" => on_control_request(ctx, st, proc, &msg).await?,
         "control_response" => {
             let r = &msg["response"];
+            let asked = r["request_id"].as_str();
+            if let Some(mode) = asked.and_then(|id| st.mode_asks.remove(id)) {
+                on_mode_reply(ctx, st, mode, r);
+            }
             if r["subtype"] == "success"
                 && r["request_id"].as_str().is_some()
                 && r["request_id"].as_str() == st.init_request.as_deref()

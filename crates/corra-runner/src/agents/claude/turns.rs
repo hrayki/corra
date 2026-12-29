@@ -18,9 +18,12 @@ pub(super) async fn apply_settings(
             .await?;
         changed.model = s.model.clone();
     }
-    if s.permission_mode.is_some() && s.permission_mode != st.settings.permission_mode {
-        proc.control(json!({ "subtype": "set_permission_mode", "mode": s.permission_mode.as_deref().map(super::own_mode) }))
-            .await?;
+    if let Some(mode) = &s.permission_mode
+        && s.permission_mode != st.settings.permission_mode
+    {
+        let ask = json!({ "subtype": "set_permission_mode", "mode": super::own_mode(mode) });
+        let id = proc.control(ask).await?;
+        st.mode_asks.insert(id, mode.clone());
         changed.permission_mode = s.permission_mode.clone();
     }
     if s.effort.is_some() && s.effort != st.settings.effort {
@@ -35,6 +38,57 @@ pub(super) async fn apply_settings(
         ctx.out.event(Event::SettingsChanged { settings: changed });
     }
     Ok(())
+}
+
+pub(super) fn on_mode_reply(ctx: &SessionCtx, st: &mut State, asked: String, reply: &Value) {
+    if reply["subtype"] == "error" {
+        let modes = HarnessInfo::of(AgentKind::Claude).modes;
+        let named = |id: &str| {
+            let mode = modes.iter().find(|m| m.id == id);
+            mode.map_or_else(|| id.to_string(), |m| m.name.clone())
+        };
+        ctx.out.notice(
+            NoticeLevel::Warning,
+            format!(
+                "Claude Code refused {} and stays in {}: {}",
+                named(&asked),
+                named(&st.mode),
+                reply["error"].as_str().unwrap_or("it gave no reason")
+            ),
+        );
+    } else {
+        let told = reply["response"]["mode"].as_str();
+        st.mode = match told.filter(|m| *m != super::own_mode(&asked)) {
+            Some(other) => other.to_string(),
+            None => asked,
+        };
+    }
+    show_mode(ctx, st);
+}
+
+pub(super) fn mode_told(ctx: &SessionCtx, st: &mut State, told: &Value) {
+    let Some(told) = told.as_str() else { return };
+    if !st.mode_asks.is_empty() || super::own_mode(&st.mode) == told {
+        return;
+    }
+    if super::refused_mode(Some(told)).is_some() {
+        tracing::warn!("Claude Code is in a permission mode Corra doesn't know: {told}");
+        return;
+    }
+    st.mode = told.to_string();
+    show_mode(ctx, st);
+}
+
+fn show_mode(ctx: &SessionCtx, st: &mut State) {
+    if !st.mode_asks.is_empty() || st.settings.permission_mode.as_ref() == Some(&st.mode) {
+        return;
+    }
+    let settings = AgentSettings {
+        permission_mode: Some(st.mode.clone()),
+        ..Default::default()
+    };
+    st.settings.merge(&settings);
+    ctx.out.event(Event::SettingsChanged { settings });
 }
 
 pub(super) async fn send_user(
