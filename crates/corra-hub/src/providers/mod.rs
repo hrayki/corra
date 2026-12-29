@@ -817,6 +817,59 @@ impl Providers {
         Ok(())
     }
 
+    pub async fn check_account(&self, hub: &Hub, name: &str, value: Option<&str>) -> Result<()> {
+        let all: Vec<_> = self.by_name.read().unwrap().values().cloned().collect();
+        let Some(p) = all.into_iter().find(|p| {
+            let keys = p.describe().credentials;
+            p.creates_machines()
+                && keys.iter().any(|c| c.name == name)
+                && keys.iter().any(|c| !c.optional)
+        }) else {
+            return Ok(());
+        };
+        let value = value.map(str::trim).filter(|v| !v.is_empty());
+        if http::optional_secret(hub, name).await?.as_deref() == value {
+            return Ok(());
+        }
+        for c in p.describe().credentials.iter().filter(|c| !c.optional) {
+            if http::optional_secret(hub, c.name).await?.is_none() {
+                return Ok(());
+            }
+        }
+        let gone = async |r: &str| {
+            let asked = tokio::time::timeout(ASKING_FOR, p.status(hub, r)).await;
+            matches!(asked, Ok(Ok(ProviderStatus::Gone)))
+        };
+        let mut made = vec![];
+        for m in hub.db().machines().await? {
+            if m.provider != p.name() || m.status == MachineStatus::Destroying {
+                continue;
+            }
+            let runs = hub.db().machine_provider_ref(m.id).await?;
+            let sleeps = hub.db().machine_sleep_ref(m.id).await?;
+            made.extend(runs.or(sleeps).map(|r| (m.name, r)));
+        }
+        let left_behind = made.iter().map(async |(machine, r)| {
+            let lost = http::trying(name, value, gone(r)).await && !gone(r).await;
+            lost.then_some(machine.as_str())
+        });
+        let left_behind: Vec<&str> = futures_util::future::join_all(left_behind)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        if left_behind.is_empty() {
+            return Ok(());
+        }
+        let label = p.describe().label;
+        bail!(
+            "That's another {label} account: it doesn't have {}, which Corra made with what's saved now. Delete {} in Corra first, or remove the {label} key and then add this one, which leaves {} behind.",
+            left_behind.join(", "),
+            if left_behind.len() == 1 { "it" } else { "them" },
+            if left_behind.len() == 1 { "it" } else { "them" },
+        )
+    }
+
     pub fn kind(&self, provider: &str, kind: Option<&str>) -> Option<KindInfo> {
         let kinds = self.get(provider)?.describe().kinds;
         match kind {

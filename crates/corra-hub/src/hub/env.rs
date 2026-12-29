@@ -116,6 +116,9 @@ impl Hub {
             bail!("Settings has no key called {name}");
         }
         self.providers.verify_credential(self, name, value).await?;
+        self.providers
+            .check_account(self, name, Some(value))
+            .await?;
         self.secrets.set(name, value.trim()).await?;
         self.credential_changed(name).await;
         Ok(())
@@ -125,6 +128,7 @@ impl Hub {
         if !self.in_settings(name) {
             bail!("Settings has no key called {name}");
         }
+        self.providers.check_account(self, name, None).await?;
         self.secrets.delete(name).await?;
         self.credential_changed(name).await;
         Ok(())

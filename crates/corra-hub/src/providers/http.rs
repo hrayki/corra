@@ -215,7 +215,21 @@ pub async fn secret(hub: &Hub, name: &str) -> Result<String> {
         })
 }
 
+tokio::task_local! {
+    static TRIED: (String, Option<String>);
+}
+
+pub async fn trying<T>(name: &str, value: Option<&str>, work: impl Future<Output = T>) -> T {
+    TRIED
+        .scope((name.to_string(), value.map(String::from)), work)
+        .await
+}
+
 pub async fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
+    let tried = TRIED.try_with(|(tried, value)| (tried == name).then(|| value.clone()));
+    if let Ok(Some(value)) = tried {
+        return Ok(value);
+    }
     Ok(hub
         .secrets()
         .get(name)

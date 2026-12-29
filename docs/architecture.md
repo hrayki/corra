@@ -239,7 +239,9 @@ hub restarts in the middle of a wake, starts one: the start script holds a lock 
 it. Delete machine on the project page or in Settings
 deletes the machine and its disk. The sidebar shows a project only while it has threads; New thread starts one in any of
 them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
-providers that it doesn't know.
+providers that it doesn't know. That's why saving a provider's key, or the address of its API, first asks with the new one
+for each machine made with the old: a key of another account would make them look gone, and is refused
+(`Providers::check_account`) until those machines or the old key are removed.
 
 A disk that was just restored is slow until each part of it has been read once: on Modal a plain read gets about 65 MB/s
 then, and several GB/s after. So a wake reads as little as it can and asks for the rest early. The start script sends
