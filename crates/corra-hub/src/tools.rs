@@ -35,6 +35,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "github.run.logs",
     "github.run.rerun",
     "github.issue.create",
+    "github.issue.update",
     "github.repo.create",
 ];
 
@@ -51,6 +52,7 @@ const REPO: &str = "owner/name, or name. Optional when the project has one repo.
 fn all_defs(trusted: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
+    let limit = json!({ "type": "integer", "description": "Defaults to 30, at most 100." });
     let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
     let mut agent_or_all = crate::manage::agent_names();
     agent_or_all.push("all");
@@ -251,7 +253,8 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             json!({
                 "repo": repo,
                 "what": { "type": "string", "enum": ["pulls", "issues"], "description": "Defaults to pulls." },
-                "state": { "type": "string", "enum": ["open", "closed", "all"] }
+                "state": { "type": "string", "enum": ["open", "closed", "all"], "description": "Defaults to open." },
+                "limit": limit
             }),
             &[],
         ),
@@ -264,7 +267,10 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         tool(
             "github.comment",
             "Comment on a pull request or an issue.",
-            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
+            json!({
+                "repo": repo, "number": number, "body": { "type": "string" },
+                "reply_to": { "type": "integer", "description": "A review comment's id from github.view, to answer it in its place." }
+            }),
             &["number", "body"],
         ),
         tool(
@@ -335,6 +341,17 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             "Open an issue.",
             json!({ "repo": repo, "title": { "type": "string" }, "body": { "type": "string" } }),
             &["title"],
+        ),
+        tool(
+            "github.issue.update",
+            "Close or reopen an issue, or change its title or text.",
+            json!({
+                "repo": repo, "number": number,
+                "state": { "type": "string", "enum": ["open", "closed"] },
+                "reason": { "type": "string", "enum": ["completed", "not_planned"], "description": "Why it's closed." },
+                "title": { "type": "string" }, "body": { "type": "string" }
+            }),
+            &["number"],
         ),
         tool(
             "github.repo.create",

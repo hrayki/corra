@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 use crate::hub::{Hub, HubRef};
 
 const ANSWERS_BYTES: usize = 4 << 20;
+const PER_PAGE: usize = 100;
+const MOST_PAGES: usize = 30;
+const LISTED: usize = 30;
+const COMMENTS: usize = 50;
+const LOG_LINES: usize = 300;
 
 struct Answer {
     url: String,
@@ -206,6 +211,55 @@ impl<'a> Gh<'a> {
             .await
     }
 
+    async fn page(&self, path: &str, key: Option<&str>, page: usize) -> Result<Vec<Value>> {
+        let and = if path.contains('?') { '&' } else { '?' };
+        let mut v = self
+            .get(&format!("{path}{and}per_page={PER_PAGE}&page={page}"))
+            .await?;
+        let list = match key {
+            Some(key) => v[key].take(),
+            None => v,
+        };
+        let Value::Array(items) = list else {
+            bail!("GitHub didn't answer with a list");
+        };
+        Ok(items)
+    }
+
+    async fn first(
+        &self,
+        path: &str,
+        key: Option<&str>,
+        most: usize,
+        keep: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        for page in 1..=MOST_PAGES {
+            let items = self.page(path, key, page).await?;
+            let last = items.len() < PER_PAGE;
+            out.extend(items.into_iter().filter(&keep));
+            if last || out.len() >= most {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn all(&self, path: &str, key: Option<&str>) -> Result<Vec<Value>> {
+        self.first(path, key, usize::MAX, |_| true).await
+    }
+
+    async fn newest(&self, path: &str, total: usize) -> Result<Vec<Value>> {
+        let last = total.div_ceil(PER_PAGE).max(1);
+        let mut out = self.page(path, None, last).await?;
+        if out.len() < COMMENTS && last > 1 {
+            let mut before = self.page(path, None, last - 1).await?;
+            before.append(&mut out);
+            out = before;
+        }
+        Ok(out)
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.api
             .call(reqwest::Method::POST, &self.path(path), Some(&body))
@@ -275,6 +329,11 @@ impl<'a> Repos<'a> {
             ),
         }
     }
+}
+
+pub fn full_name(given: &str) -> Option<&str> {
+    let (owner, name) = given.split_once('/')?;
+    (repo_name(owner) && repo_name(name)).then_some(name)
 }
 
 fn repo_name(name: &str) -> bool {
@@ -465,12 +524,72 @@ fn review_comment(c: &Value) -> Value {
 fn num(input: &Value, key: &str) -> Result<u64> {
     input[key]
         .as_u64()
-        .or_else(|| {
-            input[key]
-                .as_str()
-                .and_then(|s| s.trim_start_matches('#').parse().ok())
-        })
         .ok_or_else(|| anyhow!("{key} is required"))
+}
+
+fn issue_brief(i: &Value) -> Value {
+    let labels: Vec<&Value> = i["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| &l["name"])
+        .collect();
+    json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": labels, "url": i["html_url"] })
+}
+
+fn listed(key: &str, mut found: Vec<Value>, most: usize, brief: impl Fn(&Value) -> Value) -> Value {
+    let more = found.len() > most;
+    found.truncate(most);
+    let mut out = json!({ key: found.iter().map(brief).collect::<Vec<_>>() });
+    if more {
+        out["more"] = json!(true);
+    }
+    out
+}
+
+fn show(
+    out: &mut Value,
+    key: &str,
+    found: Result<Vec<Value>>,
+    total: Option<usize>,
+    brief: impl Fn(&Value) -> Value,
+) {
+    match found {
+        Ok(found) => {
+            let total = total.unwrap_or(found.len());
+            let shown = &found[found.len().saturating_sub(COMMENTS)..];
+            out[key] = shown.iter().map(brief).collect();
+            if total > shown.len() {
+                out[format!("{key}_left_out")] = json!(total - shown.len());
+            }
+        }
+        Err(e) => out[format!("{key}_error")] = json!(format!("{e:#}")),
+    }
+}
+
+fn comment(c: &Value) -> Value {
+    json!({ "by": c["user"]["login"], "body": c["body"], "at": c["created_at"] })
+}
+
+fn total(v: &Value, key: &str) -> usize {
+    v[key].as_u64().unwrap_or_default() as usize
+}
+
+fn plain(line: &str) -> String {
+    let stamped = line.split_once(' ');
+    let line = stamped
+        .filter(|(stamp, _)| crate::timestamps::parse_rfc3339_ms(stamp).is_some())
+        .map_or(line, |(_, rest)| rest);
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next() == Some('[') {
+            chars.find(|c| ('@'..='~').contains(c));
+        }
+    }
+    out
 }
 
 fn text(input: &Value, key: &str) -> Result<String> {
@@ -483,79 +602,72 @@ fn text(input: &Value, key: &str) -> Result<String> {
 pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -> Result<Value> {
     let gh = Gh::new(hub, repos, input).await?;
     match action {
-        "github.list" if input["what"].as_str() == Some("issues") => {
-            let state = input["state"].as_str().unwrap_or("open");
-            let v = gh
-                .get(&format!("/issues?state={state}&per_page=30"))
-                .await?;
-            Ok(json!(v
-                .as_array()
-                .map(|a| a
-                    .iter()
-                    .filter(|i| i["pull_request"].is_null())
-                    .map(|i| json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": i["labels"].as_array().map(|l| l.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()), "url": i["html_url"] }))
-                    .collect::<Vec<_>>())
-                .unwrap_or_default()))
-        }
         "github.list" => {
             let state = input["state"].as_str().unwrap_or("open");
-            let v = gh.get(&format!("/pulls?state={state}&per_page=30")).await?;
-            Ok(json!(
-                v.as_array()
-                    .map(|a| a.iter().map(pr_brief).collect::<Vec<_>>())
-                    .unwrap_or_default()
-            ))
+            let most = match input["limit"].as_u64() {
+                None => LISTED,
+                Some(n) => n.clamp(1, PER_PAGE as u64) as usize,
+            };
+            if input["what"].as_str() == Some("issues") {
+                let is_issue = |i: &Value| i["pull_request"].is_null();
+                let path = format!("/issues?state={state}");
+                let found = gh.first(&path, None, most + 1, is_issue).await?;
+                return Ok(listed("issues", found, most, issue_brief));
+            }
+            let path = format!("/pulls?state={state}");
+            let found = gh.first(&path, None, most + 1, |_| true).await?;
+            Ok(listed("pulls", found, most, pr_brief))
         }
         "github.view" => {
             let n = num(input, "number")?;
             let i = gh.get(&format!("/issues/{n}")).await?;
+            let comments = total(&i, "comments");
+            let newest = gh.newest(&format!("/issues/{n}/comments"), comments).await;
             if i["pull_request"].is_null() {
-                let comments = gh
-                    .get(&format!("/issues/{n}/comments?per_page=50"))
-                    .await
-                    .unwrap_or(json!([]));
-                return Ok(json!({
+                let mut out = json!({
                     "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
-                    "comments": comments.as_array().map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"] })).collect::<Vec<_>>()),
-                }));
+                });
+                show(&mut out, "comments", newest, Some(comments), comment);
+                return Ok(out);
             }
             let p = gh.get(&format!("/pulls/{n}")).await?;
             let sha = p["head"]["sha"].as_str().unwrap_or_default().to_string();
-            let checks = checks_summary(&gh, &sha).await.unwrap_or(Value::Null);
-            let reviews = gh
-                .get(&format!("/pulls/{n}/reviews?per_page=50"))
-                .await
-                .unwrap_or(json!([]));
-            let comments = gh
-                .get(&format!("/issues/{n}/comments?per_page=50"))
-                .await
-                .unwrap_or(json!([]));
-            let review_comments = gh
-                .get(&format!("/pulls/{n}/comments?per_page=50"))
-                .await
-                .unwrap_or(json!([]));
+            let inline = total(&p, "review_comments");
+            let (checks, reviews, review_comments) = tokio::join!(
+                checks_summary(&gh, &sha),
+                async { gh.all(&format!("/pulls/{n}/reviews"), None).await },
+                async { gh.newest(&format!("/pulls/{n}/comments"), inline).await },
+            );
             let mut out = pr_brief(&p);
-            out["body"] = p["body"].clone();
-            out["mergeable"] = p["mergeable"].clone();
-            out["mergeable_state"] = p["mergeable_state"].clone();
-            out["additions"] = p["additions"].clone();
-            out["deletions"] = p["deletions"].clone();
-            out["changed_files"] = p["changed_files"].clone();
+            for key in [
+                "body",
+                "mergeable",
+                "mergeable_state",
+                "additions",
+                "deletions",
+                "changed_files",
+            ] {
+                out[key] = p[key].clone();
+            }
             out["head_sha"] = json!(sha);
-            out["checks"] = checks;
-            out["reviews"] = json!(reviews
-                .as_array()
-                .map(|a| a.iter().map(|r| json!({ "by": r["user"]["login"], "state": r["state"], "body": r["body"] })).collect::<Vec<_>>())
-                .unwrap_or_default());
-            out["comments"] = json!(comments
-                .as_array()
-                .map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"], "at": c["created_at"] })).collect::<Vec<_>>())
-                .unwrap_or_default());
-            out["review_comments"] = json!(
-                review_comments
-                    .as_array()
-                    .map(|a| a.iter().map(review_comment).collect::<Vec<_>>())
-                    .unwrap_or_default()
+            match checks {
+                Ok(checks) => out["checks"] = checks,
+                Err(e) => out["checks_error"] = json!(format!("{e:#}")),
+            }
+            show(
+                &mut out,
+                "reviews",
+                reviews,
+                None,
+                |r| json!({ "by": r["user"]["login"], "state": r["state"], "body": r["body"] }),
+            );
+            show(&mut out, "comments", newest, Some(comments), comment);
+            show(
+                &mut out,
+                "review_comments",
+                review_comments,
+                Some(inline),
+                review_comment,
             );
             Ok(out)
         }
@@ -600,11 +712,12 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
         }
         "github.comment" => {
             let n = num(input, "number")?;
+            let to = match input["reply_to"].as_u64() {
+                Some(comment) => format!("/pulls/{n}/comments/{comment}/replies"),
+                None => format!("/issues/{n}/comments"),
+            };
             let c = gh
-                .post(
-                    &format!("/issues/{n}/comments"),
-                    json!({ "body": text(input, "body")? }),
-                )
+                .post(&to, json!({ "body": text(input, "body")? }))
                 .await?;
             Ok(json!({ "url": c["html_url"] }))
         }
@@ -623,10 +736,10 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
         "github.run.logs" => {
             let run = num(input, "run_id")?;
             let jobs = gh
-                .get(&format!("/actions/runs/{run}/jobs?per_page=50"))
+                .all(&format!("/actions/runs/{run}/jobs"), Some("jobs"))
                 .await?;
             let mut out = vec![];
-            for j in jobs["jobs"].as_array().cloned().unwrap_or_default() {
+            for j in &jobs {
                 let failed = j["conclusion"] == "failure" || j["conclusion"] == "timed_out";
                 if !failed && !input["all"].as_bool().unwrap_or(false) {
                     continue;
@@ -637,14 +750,18 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
                     .await
                     .unwrap_or_else(|e| format!("(no log: {e})"));
                 let lines: Vec<&str> = log.lines().collect();
-                let tail = lines[lines.len().saturating_sub(300)..].join("\n");
+                let tail: Vec<String> = lines[lines.len().saturating_sub(LOG_LINES)..]
+                    .iter()
+                    .map(|l| plain(l))
+                    .collect();
+                let tail = tail.join("\n");
                 out.push(
                     json!({ "job": j["name"], "conclusion": j["conclusion"], "log_tail": tail }),
                 );
             }
             if out.is_empty() {
                 return Ok(
-                    json!({ "message": "no failed jobs in this run", "jobs": jobs["jobs"].as_array().map(|a| a.iter().map(|j| json!({"name": j["name"], "status": j["status"], "conclusion": j["conclusion"]})).collect::<Vec<_>>()) }),
+                    json!({ "message": "no failed jobs in this run", "jobs": jobs.iter().map(|j| json!({"name": j["name"], "status": j["status"], "conclusion": j["conclusion"]})).collect::<Vec<_>>() }),
                 );
             }
             Ok(json!(out))
@@ -667,6 +784,27 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
                 .await?;
             Ok(json!({ "number": i["number"], "url": i["html_url"] }))
         }
+        "github.issue.update" => {
+            let n = num(input, "number")?;
+            let mut body = serde_json::Map::new();
+            for (field, key) in [
+                ("title", "title"),
+                ("body", "body"),
+                ("state", "state"),
+                ("reason", "state_reason"),
+            ] {
+                if let Some(v) = input[field].as_str() {
+                    body.insert(key.into(), json!(v));
+                }
+            }
+            if body.is_empty() {
+                bail!("nothing to change");
+            }
+            let i = gh
+                .patch(&format!("/issues/{n}"), Value::Object(body))
+                .await?;
+            Ok(issue_brief(&i))
+        }
         _ => bail!("unknown tool {action}"),
     }
 }
@@ -682,31 +820,37 @@ pub(crate) fn path_part(s: &str) -> String {
         .collect()
 }
 
+fn from_status(s: &Value) -> Value {
+    let (status, conclusion) = match s["state"].as_str() {
+        Some("success") => ("completed", Some("success")),
+        Some("pending") => ("in_progress", None),
+        _ => ("completed", Some("failure")),
+    };
+    json!({ "name": s["context"], "status": status, "conclusion": conclusion, "url": s["target_url"] })
+}
+
 pub(crate) async fn checks_summary(gh: &Gh<'_>, r: &str) -> Result<Value> {
     if r.is_empty() || r.split('/').any(|p| p == ".." || p == ".") {
         bail!("that isn't a branch, tag or commit");
     }
-    let v = gh
-        .get(&format!(
-            "/commits/{}/check-runs?per_page=100",
-            path_part(r)
-        ))
-        .await?;
-    let runs: Vec<Value> = v["check_runs"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|c| {
-                    let run_id = c["details_url"]
-                        .as_str()
-                        .and_then(|u| u.split("/runs/").nth(1))
-                        .and_then(|s| s.split('/').next())
-                        .and_then(|s| s.parse::<u64>().ok());
-                    json!({ "name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "run_id": run_id })
-                })
-                .collect()
+    let commit = format!("/commits/{}", path_part(r));
+    let (checks, statuses) = (format!("{commit}/check-runs"), format!("{commit}/status"));
+    let (checks, statuses) = tokio::try_join!(
+        gh.all(&checks, Some("check_runs")),
+        gh.all(&statuses, Some("statuses")),
+    )?;
+    let runs: Vec<Value> = checks
+        .iter()
+        .map(|c| {
+            let run_id = c["details_url"]
+                .as_str()
+                .and_then(|u| u.split("/runs/").nth(1))
+                .and_then(|s| s.split('/').next())
+                .and_then(|s| s.parse::<u64>().ok());
+            json!({ "name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "run_id": run_id })
         })
-        .unwrap_or_default();
+        .chain(statuses.iter().map(from_status))
+        .collect();
     let failing = runs
         .iter()
         .filter(|c| {
@@ -797,20 +941,12 @@ pub struct Reachable {
 
 pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
     let name = name.trim_end_matches(".git");
-    let Some((owner, repo)) = name.split_once('/') else {
-        return Ok(None);
-    };
-    if !repo_name(owner) || !repo_name(repo) {
+    if full_name(name).is_none() {
         return Ok(None);
     }
     let r = Api::new(hub)
         .await?
-        .request(
-            reqwest::Method::GET,
-            &format!("/repos/{owner}/{repo}"),
-            None,
-            None,
-        )
+        .request(reqwest::Method::GET, &format!("/repos/{name}"), None, None)
         .await?;
     if matches!(
         r.status(),

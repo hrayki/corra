@@ -30,6 +30,7 @@ const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
   github_checks: ['Checked CI', 'ref'],
   github_comment: ['Commented on GitHub', 'body'],
   github_issue_create: ['Opened issue', 'title'],
+  github_issue_update: ['Updated issue', 'number'],
   github_list: ['Listed GitHub', 'what'],
   github_pr_create: ['Opened pull request', 'title'],
   github_pr_merge: ['Merged pull request', 'number'],

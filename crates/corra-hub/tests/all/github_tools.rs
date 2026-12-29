@@ -12,6 +12,15 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+type Asked = axum::extract::Query<std::collections::HashMap<String, usize>>;
+
+fn paged(all: Vec<Value>, asked: &Asked) -> Value {
+    let per_page = asked.get("per_page").copied().unwrap_or(30);
+    let page = asked.get("page").copied().unwrap_or(1);
+    let from = (page - 1) * per_page;
+    all.into_iter().skip(from).take(per_page).collect()
+}
+
 async fn pull() -> Json<Value> {
     Json(json!({
         "number": 7,
@@ -32,6 +41,7 @@ async fn issue(Path(n): Path<u64>) -> Json<Value> {
         "title": if n == 7 { "Add the thing" } else { "It breaks" },
         "body": "What happens",
         "user": { "login": "author" },
+        "comments": if n == 9 { 130 } else { 1 },
     });
     if n == 7 {
         i["pull_request"] = json!({ "url": "https://api.github.com/repos/o/r/pulls/7" });
@@ -71,7 +81,7 @@ async fn count_what_github_counts(
     Response::from_parts(parts, Body::from(body))
 }
 
-async fn check_runs(State(ci): State<Ci>) -> Json<Value> {
+async fn check_runs(State(ci): State<Ci>, asked: Asked) -> Json<Value> {
     let runs: Vec<Value> = ci
         .lock()
         .unwrap()
@@ -86,7 +96,34 @@ async fn check_runs(State(ci): State<Ci>) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({ "check_runs": runs }))
+    Json(json!({ "check_runs": paged(runs, &asked) }))
+}
+
+async fn statuses(Path(sha): Path<String>) -> Json<Value> {
+    let failed =
+        json!([{ "context": "deploy", "state": "error", "target_url": "https://ci.test/1" }]);
+    let none = json!([]);
+    Json(json!({ "statuses": if sha == "older-ci" { failed } else { none } }))
+}
+
+async fn issues(asked: axum::extract::RawQuery) -> Json<Value> {
+    let asked = asked.0.unwrap_or_default();
+    let number = |key: &str| {
+        let value = asked.split('&').find_map(|kv| kv.strip_prefix(key));
+        value.and_then(|v| v.parse().ok()).unwrap()
+    };
+    let asked = [("per_page", number("per_page=")), ("page", number("page="))];
+    let all = (0..170)
+        .map(|n| {
+            let mut i = json!({ "number": 200 - n, "title": "t", "state": "open" });
+            if n < 120 {
+                i["pull_request"] = json!({});
+            }
+            i
+        })
+        .collect();
+    let asked = asked.map(|(k, v): (&str, usize)| (k.to_string(), v)).into();
+    Json(paged(all, &axum::extract::Query(asked)))
 }
 
 async fn workflow_runs(State(ci): State<Ci>) -> (StatusCode, Json<Value>) {
@@ -112,7 +149,11 @@ async fn reviews() -> Json<Value> {
     ]))
 }
 
-async fn issue_comments() -> Json<Value> {
+async fn issue_comments(Path(n): Path<u64>, asked: Asked) -> Json<Value> {
+    if n == 9 {
+        let all = (1..=130).map(|n| json!({ "user": { "login": "watcher" }, "body": n }));
+        return Json(paged(all.collect(), &asked));
+    }
     Json(json!([
         { "user": { "login": "watcher" }, "body": "Looks close.", "created_at": "2026-12-01T10:00:00Z" }
     ]))
@@ -153,9 +194,11 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci, Counted) {
         .route("/repos/o/r/pulls/7", get(pull))
         .route("/repos/o/r/pulls/7/reviews", get(reviews))
         .route("/repos/o/r/pulls/7/comments", get(review_comments))
+        .route("/repos/o/r/issues", get(issues))
         .route("/repos/o/r/issues/{n}", get(issue))
         .route("/repos/o/r/issues/{n}/comments", get(issue_comments))
         .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
+        .route("/repos/o/r/commits/{sha}/status", get(statuses))
         .route("/repos/o/r/commits/{sha}", get(commit))
         .route("/repos/o/r/actions/runs", get(workflow_runs))
         .with_state(ci.clone())
@@ -251,6 +294,58 @@ async fn viewing_a_number_shows_an_issue_as_an_issue_and_a_pull_request_with_its
         .await
         .unwrap();
     assert_eq!(pr["head_sha"], "a".repeat(40));
+}
+
+#[tokio::test]
+async fn issues_behind_a_page_of_pull_requests_are_listed_and_more_is_said() {
+    let (_dir, hub, t) = setup().await;
+    let ask = json!({ "what": "issues" });
+    let found = call(&hub, &t, "github.list", ask).await.unwrap();
+    let issues = found["issues"].as_array().unwrap();
+    assert_eq!((issues.len(), &found["more"]), (30, &json!(true)));
+    assert_eq!(issues[0]["number"], 80);
+    let ask = json!({ "what": "issues", "limit": 100 });
+    let found = call(&hub, &t, "github.list", ask).await.unwrap();
+    assert_eq!(found["issues"].as_array().unwrap().len(), 50);
+    assert!(found.get("more").is_none());
+}
+
+#[tokio::test]
+async fn a_long_issue_shows_its_newest_comments_and_counts_the_rest() {
+    let (_dir, hub, t) = setup().await;
+    let issue = call(&hub, &t, "github.view", json!({ "number": 9 }))
+        .await
+        .unwrap();
+    let shown = issue["comments"].as_array().unwrap();
+    assert_eq!(shown.len(), 50);
+    assert_eq!(
+        (&shown[0]["body"], &shown[49]["body"]),
+        (&json!(81), &json!(130))
+    );
+    assert_eq!(issue["comments_left_out"], 80);
+}
+
+#[tokio::test]
+async fn a_failure_past_the_first_hundred_checks_or_in_a_commit_status_counts() {
+    let (_dir, hub, t, ci, _) = setup_with_ci().await;
+    let mut runs = vec![("test", Some("success")); 100];
+    runs.push(("lint", Some("failure")));
+    ci.lock().unwrap().0 = runs;
+    let checks = call(&hub, &t, "github.checks", json!({ "ref": "next" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&checks["total"], &checks["failing"]),
+        (&json!(101), &json!(1))
+    );
+    ci.lock().unwrap().0 = vec![("test", Some("success"))];
+    let checks = call(&hub, &t, "github.checks", json!({ "ref": "older-ci" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&checks["total"], &checks["failing"]),
+        (&json!(2), &json!(1))
+    );
 }
 
 async fn woken(hub: &HubRef, t: &Thread, now: i64) -> Option<String> {

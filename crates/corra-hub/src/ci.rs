@@ -31,11 +31,9 @@ fn place(repo: &str, sha: &str, of: &str) -> String {
 }
 
 async fn unfinished(gh: &Gh<'_>, sha: &str) -> Result<bool> {
-    let path = format!("/actions/runs?per_page=100&head_sha={}", path_part(sha));
-    match gh.get(&path).await {
-        Ok(v) => Ok(v["workflow_runs"]
-            .as_array()
-            .is_some_and(|runs| runs.iter().any(|r| r["status"] != "completed"))),
+    let path = format!("/actions/runs?head_sha={}", path_part(sha));
+    match gh.all(&path, Some("workflow_runs")).await {
+        Ok(runs) => Ok(runs.iter().any(|r| r["status"] != "completed")),
         Err(e) if off_limits(&e.to_string()) => {
             tracing::debug!("a commit's workflow runs can't be listed: {e:#}");
             Ok(false)
