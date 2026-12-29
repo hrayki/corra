@@ -8,7 +8,7 @@ import X from 'lucide-solid/icons/x'
 import { Withdrawn, newUuidV7 } from '../lib/conn'
 import { addPending, dropPending, restoreDraft, settlePending } from '../lib/feed'
 import { call, waitsForHub, withdraw } from '../lib/transport'
-import { liveStatus, loaded, state } from '../lib/state'
+import { liveStatus, loaded, onceBack, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { defaultAgent, offers } from '../lib/harness'
 import {
@@ -229,7 +229,7 @@ export function NewThread(props: { project?: string }) {
         client_id: createId,
       })
       const sent = input.freeze()
-      release = holdSending('new', sent.text)
+      release = holdSending('new', sent.text, sent.images)
       input.clear(sent)
       setMaking({ id: createId, text: sent.text.trim() || 'Files' })
       if (sent.files.length || sent.images.length) {
@@ -451,7 +451,7 @@ export function NewThread(props: { project?: string }) {
               <div role="status" class="mb-1.5 flex items-center gap-1 rounded-xl border border-line bg-panel py-1 pr-1 pl-3 text-[13px]">
                 <span class="min-w-0 flex-1 py-0.5">
                   <span class="block truncate">{making()?.text}</span>
-                  <span class="block text-[11.5px] text-faint">Starts when the hub is back</span>
+                  <span class="block text-[11.5px] text-faint">{onceBack('start')}</span>
                 </span>
                 <IconBtn label="Edit" class="max-md:size-10" onClick={() => withdraw(making()!.id, true)}>
                   <Pencil size={13} />

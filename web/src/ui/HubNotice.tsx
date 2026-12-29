@@ -18,7 +18,7 @@ function Words() {
         <span class="mt-[5px] size-2 shrink-0 rounded-full bg-warn pulse" />
         <span class="min-w-0">
           <span class="block font-medium text-ink">Reconnecting to the hub</span>
-          <span class="block text-mute">Messages send when it’s back.</span>
+          <span class="block text-mute">Text sends when it’s back. Files need the hub.</span>
         </span>
       </Match>
       <Match when={hub() === 'offline'}>

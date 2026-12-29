@@ -265,6 +265,82 @@ test('a failed upload puts the message back in its own thread after you switch a
   }
 })
 
+test('a picture in a draft is still there after the app was closed', async () => {
+  const context = await browser.newContext()
+  try {
+    const page = await context.newPage()
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.locator('[data-composer]').fill('look')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
+    await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
+    await page.evaluate(() => window.draftsSaved())
+    await page.close()
+
+    const again = await context.newPage()
+    await again.goto(`${base}tests/composer/index.html`)
+    await again.getByLabel('Remove shot.png').click({ timeout: 5000 })
+    assert.equal(await again.locator('[data-composer]').inputValue(), 'look')
+    await again.evaluate(() => window.draftsSaved())
+    await again.reload()
+    await again.locator('[data-composer]').waitFor()
+    await again.evaluate(() => window.draftImages('a')).then((left) => assert.equal(left, 0))
+  } finally {
+    await context.close()
+  }
+})
+
+test('a message cut off while sending comes back with its picture', async () => {
+  const context = await browser.newContext()
+  try {
+    const page = await context.newPage()
+    const reached = new Promise<void>((resolve) => void page.route('**/upload/a?**', () => resolve()))
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.locator('[data-composer]').fill('look')
+    await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
+    await page.getByRole('button', { name: 'Send' }).click()
+    await reached
+    assert.equal(await page.locator('[data-composer]').inputValue(), '')
+    await page.evaluate(() => window.draftsSaved())
+    await page.close()
+
+    const again = await context.newPage()
+    await again.goto(`${base}tests/composer/index.html`)
+    await again.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
+    assert.equal(await again.locator('[data-composer]').inputValue(), 'look')
+  } finally {
+    await context.close()
+  }
+})
+
+test('files dropped beside the message box attach to it, and other drags do nothing', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    const drop = (kind: 'file' | 'text', on: string) =>
+      page.evaluate(
+        ([kind, on]) => {
+          const data = new DataTransfer()
+          if (kind === 'file') data.items.add(new File(['stops'], 'notes.txt', { type: 'text/plain' }))
+          else data.setData('text/plain', 'words')
+          return ['dragover', 'drop'].map((type) => {
+            const e = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true })
+            document.querySelector(on)!.dispatchEvent(e)
+            return e.defaultPrevented
+          })
+        },
+        [kind, on] as const,
+      )
+    assert.deepEqual(await drop('text', 'main'), [false, false])
+    assert.deepEqual(await drop('file', 'body'), [true, true])
+    assert.equal(await page.getByLabel('Remove notes.txt').count(), 0)
+    assert.deepEqual(await drop('file', 'main'), [true, true])
+    await page.getByLabel('Remove notes.txt').waitFor({ timeout: 5000 })
+  } finally {
+    await context.close()
+  }
+})
+
 test('a failed send gives its file back once, ready to send again', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

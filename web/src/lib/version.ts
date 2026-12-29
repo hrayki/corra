@@ -1,5 +1,5 @@
 import { createEffect, createRoot, createSignal } from 'solid-js'
-import { isSending, persistDrafts } from './drafts'
+import { draftsSaved, isSending, losesAttachments } from './drafts'
 import { desktop } from './bridge'
 import { build } from './build'
 import { prefs } from './prefs'
@@ -8,14 +8,16 @@ import { hasUnsentCalls } from './transport'
 
 const [updateAvailable, setUpdateAvailable] = createSignal(false)
 
+const losesWork = () => hasUnsentCalls() || isSending() || losesAttachments()
+
 export function canReloadForUpdate(): boolean {
-  return state.conn === 'open' && updateAvailable() && !hasUnsentCalls() && !isSending()
+  return state.conn === 'open' && updateAvailable() && !losesWork()
 }
 
 export function reloadForUpdate(): boolean {
   if (Date.now() - prefs.reloadedAt.get() < 30_000) return false
   prefs.reloadedAt.set(Date.now())
-  void persistDrafts().finally(() => location.reload())
+  void draftsSaved().finally(() => location.reload())
   return true
 }
 
@@ -32,7 +34,7 @@ export function checkBuild(theirs: string | undefined) {
   if (desktop()) return
   if (build && theirs && build !== theirs) {
     setUpdateAvailable(true)
-    if (!hasUnsentCalls() && !isSending()) reloadForUpdate()
+    if (!losesWork()) reloadForUpdate()
   }
 }
 

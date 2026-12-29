@@ -75,7 +75,7 @@ function post(
     }
     xhr.onerror = () => {
       done()
-      reject(new Error(`Couldn't upload ${name}: the connection to the hub dropped`))
+      reject(new Error(`Couldn't upload ${name}: the connection to the hub dropped. Send it again once it's back.`))
     }
     xhr.onload = () => {
       done()

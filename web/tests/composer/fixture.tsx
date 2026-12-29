@@ -4,6 +4,7 @@ import { render } from 'solid-js/web'
 import { Composer } from '../../src/ui/Composer'
 import { setState, state } from '../../src/lib/state'
 import { receiveDictated } from '../../src/lib/dictating'
+import { draftsSaved, loadDraftImages } from '../../src/lib/drafts'
 import type { Dictated } from '../../src/proto/Dictated'
 import type { Thread } from '../../src/proto/Thread'
 
@@ -34,7 +35,16 @@ const dictated = async (d: Dictated) => {
   await import('../../src/lib/dictation')
 }
 
-Object.assign(window, { dictated, connect: () => setState('conn', 'open') })
+const draftImages = async (key: string) => (await loadDraftImages(key)).length
+
+declare global {
+  interface Window {
+    draftsSaved: typeof draftsSaved
+    draftImages: typeof draftImages
+  }
+}
+
+Object.assign(window, { dictated, draftsSaved, draftImages, connect: () => setState('conn', 'open') })
 
 function Fixture() {
   const [open, setOpen] = createSignal('a')

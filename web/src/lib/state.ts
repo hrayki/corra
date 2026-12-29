@@ -35,6 +35,9 @@ export const hubConnected = () => {
   return state.connection === 'runner-linked' ? state.local.hubConnected : true
 }
 
+export const onceBack = (does: 'send' | 'start') =>
+  localActive() ? `${does === 'send' ? 'Sends' : 'Starts'} when the hub is back` : `Keep Corra open to ${does} it`
+
 const AWAY_FOR_GOOD_MS = 5 * 60_000
 const [hubAround, setHubAround] = createSignal(false)
 createRoot(() => {

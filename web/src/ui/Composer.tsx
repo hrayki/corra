@@ -52,7 +52,17 @@ import { isPicture, keepPreview, pictureFile, pressedBy, viewPicture } from './p
 import { SettingsPickers } from './Pickers'
 import { AccessMark } from './AccessMark'
 import { ContextPill } from './ContextPill'
-import { continueList, holdSending, loadDraft, takeCutOff, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
+import {
+  continueList,
+  holdDraftFiles,
+  holdSending,
+  loadDraft,
+  loadDraftImages,
+  takeCutOff,
+  saveDraftImages,
+  saveDraftText,
+  type DraftImage,
+} from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
@@ -63,6 +73,7 @@ import { cancelDictation } from '../lib/dictating'
 import { dictating, dictationSays, discarded, setDiscarded, type Page, type Place } from '../lib/talk'
 import { DICTATE, DictationStrip, MicButton, useDictation } from './Dictation'
 import { errorText } from '../lib/action'
+import { filesOver, takesFiles } from '../lib/drop'
 
 export { SettingsPickers }
 
@@ -142,9 +153,9 @@ type Draft = {
   error: Signal<string>
 }
 
-const blank = (text = '', images: Image[] = []): Draft => ({
+const blank = (text = ''): Draft => ({
   text: createSignal(text),
-  images: createSignal(images),
+  images: createSignal<Image[]>([]),
   files: createSignal<File[]>([]),
   uploaded: createSignal<Uploaded[]>([]),
   dictated: createSignal(false),
@@ -156,13 +167,23 @@ const drafts = new Map<string, Draft>()
 function draftOf(key: string): Draft {
   let d = drafts.get(key)
   if (!d) {
-    const saved = loadDraft(key)
-    d = blank(saved.text, saved.images)
+    const fresh = blank(loadDraft(key))
+    d = fresh
     drafts.set(key, d)
-    void takeCutOff(key).then((texts) => texts.length && giveBack(key, { text: texts.join('\n\n'), images: [], files: [], uploaded: [] }))
+    void loadDraftImages(key).then((had) => {
+      if (!had.length) return
+      const all = fresh.images[1]((now) => [...had, ...now])
+      if (all.length > had.length) saveDraftImages(key, all)
+    })
+    void takeCutOff(key, (cut) => {
+      const text = cut.flatMap((c) => c.text.trim() || []).join('\n\n')
+      giveBack(key, { text, images: cut.flatMap((c) => c.images), files: [], uploaded: [] })
+    })
   }
   return d
 }
+
+const holdFiles = (key: string, d: Draft) => holdDraftFiles(key, d.files[0]().length + d.uploaded[0]().length)
 
 export type Sent = { text: string; images: Image[]; files: File[]; uploaded: Uploaded[]; dictated?: boolean }
 
@@ -179,6 +200,7 @@ export function giveBack(key: string, sent: Sent, fresh = false) {
   saveDraftImages(key, d.images[0]())
   d.files[1]([...sent.files, ...d.files[0]()])
   d.uploaded[1]([...sent.uploaded, ...d.uploaded[0]()])
+  holdFiles(key, d)
 }
 
 type Next<T> = T | ((old: T) => T)
@@ -204,8 +226,14 @@ export function useInput(key?: () => string) {
     d().images[1](apply(next, images()))
     if (key) saveDraftImages(key(), images())
   }
-  const setFiles = (next: Next<File[]>) => d().files[1](apply(next, files()))
-  const setUploaded = (next: Next<Uploaded[]>) => d().uploaded[1](apply(next, uploaded()))
+  const setFiles = (next: Next<File[]>) => {
+    d().files[1](apply(next, files()))
+    if (key) holdFiles(key(), d())
+  }
+  const setUploaded = (next: Next<Uploaded[]>) => {
+    d().uploaded[1](apply(next, uploaded()))
+    if (key) holdFiles(key(), d())
+  }
   const setError = (e: string) => d().error[1](e)
   const addFile = (f: File) => {
     const image = picked(f)
@@ -228,12 +256,6 @@ export function useInput(key?: () => string) {
       e.preventDefault()
       addFile(f)
     }
-  }
-  const onDrop = (e: DragEvent) => {
-    const dropped = [...(e.dataTransfer?.files ?? [])]
-    if (!dropped.length) return
-    e.preventDefault()
-    dropped.forEach(addFile)
   }
   const setDictated = (on: boolean) => d().dictated[1](on)
   const page = (at?: number): Page => {
@@ -272,7 +294,6 @@ export function useInput(key?: () => string) {
     uploaded,
     setUploaded,
     onPaste,
-    onDrop,
     dictated,
     setDictated,
     page,
@@ -376,6 +397,10 @@ export function InputBox(props: {
       width = box.clientWidth
     })
     narrows.observe(box)
+    takesFiles(
+      () => box.closest('main') ?? box,
+      (files) => files.forEach(props.input.addFile),
+    )
     onCleanup(() => narrows.disconnect())
   })
   const matches = createMemo(() => {
@@ -484,8 +509,7 @@ export function InputBox(props: {
         data-ui="composer"
         ref={box}
         class="@container grid grid-cols-[auto_minmax(0,1fr)_auto] items-center rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
-        onDrop={props.input.onDrop}
-        onDragOver={(e) => e.preventDefault()}
+        classList={{ 'outline-2 outline-offset-2 outline-accent': filesOver() }}
       >
         <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
           <div class="col-span-3 flex max-h-36 flex-wrap items-center gap-2 overflow-y-auto px-3 pt-3 md:max-h-52">
@@ -710,7 +734,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const thread = props.thread.id
     const queued = busy() && !now
     const sent = input.freeze()
-    const release = holdSending(thread, sent.text)
+    const release = holdSending(thread, sent.text, sent.images)
     input.clear(sent)
     await deliver(thread, sent, queued).finally(release)
   }
