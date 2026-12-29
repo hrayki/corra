@@ -293,6 +293,8 @@ pub struct Compaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub auto_window_max: Option<u64>,
+    #[serde(default)]
+    pub in_timeline: bool,
 }
 
 pub const AUTO_COMPACT_VAR: &str = "CORRA_AUTO_COMPACT";
@@ -312,6 +314,7 @@ impl Compaction {
             auto_off,
             auto_window,
             auto_window_max: None,
+            in_timeline: true,
         }
     }
 }

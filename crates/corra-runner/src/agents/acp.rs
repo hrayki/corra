@@ -15,6 +15,7 @@ use super::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
 mod agent;
 mod asks;
 mod children;
+mod compaction;
 mod diffs;
 pub mod found;
 mod left;
@@ -669,6 +670,9 @@ struct State {
     timers: Vec<(tokio::time::Instant, String)>,
     left: tokio::task::JoinSet<String>,
     retry_said: Option<i64>,
+    context: Option<u64>,
+    asked_to_compact: bool,
+    compaction: Option<compaction::Compacting>,
     children: HashMap<String, Child>,
     waiting: HashMap<String, String>,
     subagents: HashMap<String, Subagent>,
@@ -732,6 +736,9 @@ impl State {
             timers: vec![],
             left: tokio::task::JoinSet::new(),
             retry_said: None,
+            context: None,
+            asked_to_compact: false,
+            compaction: None,
             children: HashMap::new(),
             waiting: HashMap::new(),
             subagents: HashMap::new(),

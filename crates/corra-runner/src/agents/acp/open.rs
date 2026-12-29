@@ -14,6 +14,9 @@ use crate::agents::{Message, SessionCmd, SessionCtx, SessionLost};
 
 pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
     let mut caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {}, "elicitation": { "form": {} } });
+    if st.harness.compaction.in_timeline {
+        caps["session"] = json!({ "compaction": {} });
+    }
     if let Some(meta) = st.agent.client_meta() {
         caps["_meta"] = meta;
     }

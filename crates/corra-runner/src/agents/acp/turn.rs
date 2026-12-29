@@ -45,6 +45,12 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
     st.stop = None;
     st.failed = None;
     st.retry_said = None;
+    st.asked_to_compact = corra_core::find::typed(&input)
+        .trim()
+        .starts_with("/compact");
+    if !st.asked_to_compact {
+        st.context = None;
+    }
     st.began = Some(tokio::time::Instant::now());
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }
@@ -52,6 +58,8 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
 pub(super) fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>) -> String {
     st.stop = None;
     st.failed = None;
+    st.asked_to_compact = false;
+    st.context = None;
     st.began = Some(tokio::time::Instant::now());
     let turn = st.turns.wake(&ctx.out, &st.settings, cause);
     for id in st.work.ids_of(WorkKind::Wait) {

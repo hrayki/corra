@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::agent::Retry;
 use super::children::{adopt, child_state, close_child_text};
+use super::compaction::{context_now, on_compaction};
 use super::left::Left;
 use super::script::show_script_calls;
 use super::tools::{SCRIPT, Tool, mcp_args, object_or_empty, output_text, tool_input, tool_view};
@@ -49,6 +50,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             rearm_wake(st);
             if let Some(used) = u["used"].as_u64() {
                 ctx.out.context(used, u["size"].as_u64());
+                context_now(ctx, st, used);
             }
             add_session_cost(st, u);
         }
@@ -74,6 +76,11 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             announce(ctx, st);
         }
         "subagent_update" => on_subagent_update(ctx, st, u),
+        "compaction_update" => {
+            close_for_step(ctx, st);
+            rearm_wake(st);
+            on_compaction(ctx, st, u);
+        }
         "session_info_update" => {
             on_retry(ctx, st, u);
             if let Some(title) = u["title"].as_str().filter(|t| !st.agent.untitled(t)) {

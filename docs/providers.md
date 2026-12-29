@@ -35,7 +35,8 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   its process ends, which the runner sees from the process ID OpenCode gives; like any background work, it doesn't keep
   a cloud machine awake. One left running inside a script or by a subagent has no ID and doesn't show. When a model call
   fails, OpenCode waits and tries again by itself; the thread gets a notice when that wait is 10 seconds or more, or
-  from the third retry on.
+  from the third retry on. OpenCode reports its compactions, which show in the timeline like Claude Code's and Codex's;
+  Antigravity doesn't report its own.
 
 The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
 project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates
