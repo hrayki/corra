@@ -120,10 +120,11 @@ export function Menu(props: {
     const onScroll = () => {
       if (moved(btn, at)) close()
     }
-    window.addEventListener('resize', close)
+    const onResize = () => setPos(boxOf(btn))
+    window.addEventListener('resize', onResize)
     window.addEventListener('scroll', onScroll, true)
     onCleanup(() => {
-      window.removeEventListener('resize', close)
+      window.removeEventListener('resize', onResize)
       window.removeEventListener('scroll', onScroll, true)
     })
   })
@@ -381,10 +382,10 @@ export function ContextMenuHost() {
     const onScroll = () => {
       if (!c.anchor || !c.anchor.isConnected || !c.box || moved(c.anchor, c.box)) close()
     }
-    window.addEventListener('resize', close)
+    window.addEventListener('resize', onScroll)
     window.addEventListener('scroll', onScroll, true)
     onCleanup(() => {
-      window.removeEventListener('resize', close)
+      window.removeEventListener('resize', onScroll)
       window.removeEventListener('scroll', onScroll, true)
     })
   })
