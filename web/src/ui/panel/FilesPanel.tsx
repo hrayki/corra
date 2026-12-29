@@ -540,6 +540,7 @@ function FileView(props: {
               }
             >
               <img
+                data-copies=""
                 class="m-4 max-w-[90%] rounded-lg border border-line"
                 alt={path().split('/').at(-1)}
                 src={f().base64 ? `data:${mime()};base64,${f().base64}` : `data:image/svg+xml;utf8,${encodeURIComponent(f().text ?? '')}`}

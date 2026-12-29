@@ -303,14 +303,16 @@ const NO_LONG_PRESS =
   (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1))
 const LONG_PRESS_MS = 500
 
+export function openMenuAt(at: { target: EventTarget | null; clientX: number; clientY: number }, items: MenuItem[]) {
+  const raw = at.target instanceof Element ? at.target : null
+  const anchor = raw?.closest('a,button,[tabindex]') ?? raw
+  setCtx({ x: at.clientX, y: at.clientY, items, anchor, box: anchor ? boxOf(anchor) : null })
+}
+
 export function contextMenu(items: () => MenuItem[]) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let held = false
-  const open = (at: { target: EventTarget | null; clientX: number; clientY: number }) => {
-    const raw = at.target instanceof Element ? at.target : null
-    const anchor = raw?.closest('a,button,[tabindex]') ?? raw
-    setCtx({ x: at.clientX, y: at.clientY, items: items(), anchor, box: anchor ? boxOf(anchor) : null })
-  }
+  const open = (at: { target: EventTarget | null; clientX: number; clientY: number }) => openMenuAt(at, items())
   const stop = () => clearTimeout(timer)
   onCleanup(stop)
   return {

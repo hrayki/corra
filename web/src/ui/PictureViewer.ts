@@ -1,3 +1,5 @@
+import { copyPicture } from '../lib/clipboard'
+
 const MAX = 4
 const CLICK = 2
 const STEP = 1.25
@@ -25,6 +27,7 @@ export function PictureViewer(props: { pictures: string[]; start: number; onClos
   img.alt = ''
   img.draggable = false
   img.tabIndex = -1
+  img.dataset.copies = ''
   root.append(img)
 
   const btn = (label: string, text: string, title: string, cls: string) => {
@@ -61,7 +64,10 @@ export function PictureViewer(props: { pictures: string[]; start: number; onClos
     'min-w-14 px-1 text-center text-[12.5px] tabular-nums hover:bg-white/20 rounded-full h-9',
   )
   const inBtn = btn('Zoom in', '+', 'Zoom in (+)', chromeBtn)
-  chrome.append(outBtn, pctBtn, inBtn)
+  const copyBtn = btn('Copy image', 'Copy', 'Copy image (Ctrl+C)', 'h-9 min-w-16 rounded-full px-3 text-[12.5px] hover:bg-white/20')
+  const rule = document.createElement('span')
+  rule.className = 'h-4 w-px bg-white/20'
+  chrome.append(outBtn, pctBtn, inBtn, rule, copyBtn)
   root.append(chrome)
 
   let scale = 1
@@ -113,6 +119,13 @@ export function PictureViewer(props: { pictures: string[]; start: number; onClos
     for (const near of [at + 1, at - 1]) if (props.pictures[near]) new Image().src = props.pictures[near]!
     return true
   }
+  let copied: ReturnType<typeof setTimeout> | undefined
+  const copy = async () => {
+    if (!(await copyPicture(props.pictures[at]!))) return
+    clearTimeout(copied)
+    copyBtn.textContent = 'Copied'
+    copied = setTimeout(() => (copyBtn.textContent = 'Copy'), 1500)
+  }
   const zoomTo = (next: number, px?: number, py?: number) => {
     const target = Math.min(largest(), Math.max(1, next))
     if (target === scale) return
@@ -154,6 +167,9 @@ export function PictureViewer(props: { pictures: string[]; start: number; onClos
       e.preventDefault()
       const i = btns.indexOf(document.activeElement as HTMLButtonElement)
       btns[e.shiftKey ? (i <= 0 ? btns.length - 1 : i - 1) : (i + 1) % btns.length].focus()
+    } else if (e.key.toLowerCase() === 'c' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      void copy()
     } else if (e.key === '+' || e.key === '=') zoomBy(STEP)
     else if (e.key === '-' || e.key === '_') zoomBy(1 / STEP)
     else if (e.key === '0') reset()
@@ -237,6 +253,7 @@ export function PictureViewer(props: { pictures: string[]; start: number; onClos
   outBtn.addEventListener('click', () => zoomBy(1 / STEP))
   inBtn.addEventListener('click', () => zoomBy(STEP))
   pctBtn.addEventListener('click', () => reset())
+  copyBtn.addEventListener('click', () => void copy())
 
   render()
   queueMicrotask(() => closeBtn.focus())

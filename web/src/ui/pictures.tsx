@@ -1,11 +1,14 @@
-import { For, Show, Suspense, createSignal, lazy } from 'solid-js'
+import { For, Show, Suspense, createSignal, lazy, onCleanup, onMount } from 'solid-js'
 import { FileIcon } from './fileicon'
 import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
 import { closes } from '../lib/nav'
 import { deviceToken } from '../lib/auth'
+import { desktop } from '../lib/bridge'
+import { copyPicture } from '../lib/clipboard'
 import { blobSrc } from '../lib/upload'
+import { openMenuAt } from './menus'
 const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
 
 const [viewing, setViewing] = createSignal<{ pictures: string[]; start: number } | null>(null)
@@ -113,7 +116,20 @@ export function Thumbs(props: { parts: InputPart[]; class?: string }) {
   )
 }
 
+function pictureMenu(e: MouseEvent) {
+  const img = e.target instanceof Element && e.target.closest<HTMLImageElement>('img:is([data-picture], [data-media-path], [data-copies])')
+  if (!img) return
+  e.preventDefault()
+  const src = img.dataset.picture ?? img.src
+  openMenuAt(e, [{ label: 'Copy image', onSelect: () => void copyPicture(src) }])
+}
+
 export function PictureViewer() {
+  onMount(() => {
+    if (!desktop()) return
+    document.addEventListener('contextmenu', pictureMenu)
+    onCleanup(() => document.removeEventListener('contextmenu', pictureMenu))
+  })
   const close = () => {
     const prev = returnTo
     returnTo = null
