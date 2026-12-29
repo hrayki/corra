@@ -39,9 +39,12 @@ pub(super) fn show(ctx: &SessionCtx, st: &State, snapshot: &Value) {
 }
 
 pub(super) fn resets_at(error: &Value) -> Option<i64> {
-    (error["code"].as_i64() == Some(EXCEEDED))
-        .then(|| error["data"]["resetsAt"].as_str().and_then(rfc3339_ms))
-        .flatten()
+    if error["code"].as_i64() != Some(EXCEEDED) {
+        return None;
+    }
+    let data = &error["data"];
+    let at = data["resetsAt"].as_str().and_then(rfc3339_ms);
+    at.or_else(|| Some(now_ms() + data["retryAfterMs"].as_i64()?))
 }
 
 fn rfc3339_ms(s: &str) -> Option<i64> {

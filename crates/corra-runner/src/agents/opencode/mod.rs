@@ -216,6 +216,18 @@ impl AcpAgent for Opencode {
         backgrounded(u)
     }
 
+    fn left_running(&self, u: &Value) -> Option<u32> {
+        let meta = &u["rawOutput"]["metadata"];
+        if meta["status"] != "running" || !meta["shellID"].is_string() {
+            return None;
+        }
+        meta["pid"].as_u64()?.try_into().ok()
+    }
+
+    fn left_env(&self, session: &str) -> String {
+        format!("OPENCODE_SESSION_ID={session}")
+    }
+
     fn known_as(&self, name: &str) -> Option<&'static str> {
         match name {
             "execute" => Some(SCRIPT),
@@ -231,6 +243,21 @@ impl AcpAgent for Opencode {
             .flatten()
             .filter_map(script_call)
             .collect()
+    }
+
+    fn retry(&self, u: &Value) -> Option<Retry> {
+        let retry = u["_meta"].get(RETRY)?;
+        if retry.is_null() {
+            return Some(Retry::Over);
+        }
+        let error = retry["error"]["message"].as_str().unwrap_or("no answer");
+        Some(Retry::Waits {
+            attempt: retry["attempt"].as_u64().unwrap_or(0),
+            until: retry["nextRetryAt"]
+                .as_str()
+                .and_then(super::antigravity::parse_rfc3339_ms),
+            error: error.lines().next().unwrap_or_default().trim().to_string(),
+        })
     }
 
     fn child_update(&self, method: &str, params: &Value) -> Option<ChildNotice> {
@@ -254,6 +281,8 @@ const SIGN_IN: &str = "OpenCode has no key for this model's provider: add an Ope
 const REFUSED: &str = "OpenCode couldn't sign in to this model's provider: check its key in Settings › Accounts, or pick a free model.";
 
 const CHILD: &str = "opencode/child-session";
+
+const RETRY: &str = "opencode/retry";
 
 const CHILD_UPDATE: &str = "opencode/session/child_update";
 

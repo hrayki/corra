@@ -30,7 +30,11 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   both work. OpenCode 2 refuses a second prompt while one runs, so a message sent now goes through its
   `_session/steering`; a slash command sent then waits for the turn to end. It runs MCP tools inside scripts (its
   `execute` tool), so the timeline shows the script and, once it ends, the first 50 calls it made: Corra's own tools
-  beside it with their results, the others under it.
+  beside it with their results, the others under it. A shell command it leaves in the background shows as running until
+  its process ends, which the runner sees from the process ID OpenCode gives; like any background work, it doesn't keep
+  a cloud machine awake. One left running inside a script or by a subagent has no ID and doesn't show. When a model call
+  fails, OpenCode waits and tries again by itself; the thread gets a notice when that wait is 10 seconds or more, or
+  from the third retry on.
 
 The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
 project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates

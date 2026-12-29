@@ -1206,3 +1206,45 @@ async fn a_message_opencode_was_too_late_to_take_runs_as_the_next_turn() {
     assert_eq!(started_with(&out), ["fix the build", "and the docs"]);
 }
 
+#[tokio::test]
+async fn a_command_left_in_the_background_shows_until_its_process_ends() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    let mut shell = std::process::Command::new("sh")
+        .args(["-c", "echo up; read end"])
+        .env("OPENCODE_SESSION_ID", "ses_root")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut up_line = String::new();
+    let stdout = shell.stdout.take().unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut up_line).unwrap();
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sh","name":"shell","title":"shell","kind":"execute","status":"pending","locations":[],"rawInput":{"command":"make"}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sh","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"Command moved to the background"}}],"rawOutput":{"metadata":{"status":"running","truncated":false,"shellID":"sh_1","pid":shell.id()}}}))).await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    assert_eq!(
+        last_work(&events(&out)),
+        Some(vec![("call_sh".to_string(), WorkKind::Command)])
+    );
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+    let over = |o: &AgentOut| matches!(o, AgentOut::Event(Event::Status { work: Some(w), .. }) if w.is_empty());
+    drain(&mut rx, over).await;
+}
+
+#[tokio::test]
+async fn a_quota_error_with_only_a_wait_still_says_when_it_resets() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    let asked = now_ms();
+    oc.send(json!({ "jsonrpc": "2.0", "id": p["id"], "error": {"code":-32003,"message":"You exceeded your current quota.","data":{"service":"session","errorName":"provider.quota","status":429,"retryAfterMs":3_600_000}} })).await;
+    let out = drain(&mut rx, ended).await;
+    let Some(AgentOut::Event(Event::TurnCompleted { resets_at, .. })) = out.last() else {
+        panic!()
+    };
+    assert!(resets_at.is_some_and(|at| at - asked >= 3_600_000));
+}

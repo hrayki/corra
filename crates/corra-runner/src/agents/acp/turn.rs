@@ -44,6 +44,7 @@ pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -
 pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
     st.stop = None;
     st.failed = None;
+    st.retry_said = None;
     st.began = Some(tokio::time::Instant::now());
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }

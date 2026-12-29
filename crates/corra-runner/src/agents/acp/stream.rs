@@ -1,12 +1,18 @@
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use super::agent::Retry;
 use super::children::{adopt, child_state, close_child_text};
+use super::left::Left;
 use super::script::show_script_calls;
 use super::tools::{SCRIPT, Tool, mcp_args, object_or_empty, output_text, tool_input, tool_view};
 use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
 use super::{AcpAgent, Slot, State, announce};
 use crate::agents::SessionCtx;
+
+const QUIET_RETRIES: u64 = 3;
+const QUIET_WAIT: i64 = 10;
+const LONG_WAIT: i64 = 60;
 
 fn add_session_cost(st: &mut State, u: &Value) {
     if !st.agent.trusts_session_cost() {
@@ -69,6 +75,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         }
         "subagent_update" => on_subagent_update(ctx, st, u),
         "session_info_update" => {
+            on_retry(ctx, st, u);
             if let Some(title) = u["title"].as_str().filter(|t| !st.agent.untitled(t)) {
                 ctx.out.title(title.trim());
             }
@@ -310,6 +317,7 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         .flatten()
         .filter(|_| t.subagent.is_some());
     let ended = matches!(u["status"].as_str(), Some("completed" | "failed"));
+    let command = t.input["command"].as_str().map(String::from);
     let calls = if ended && t.name == SCRIPT {
         agent.script_calls(u)
     } else {
@@ -343,6 +351,9 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         _ => {}
     }
     show_script_calls(ctx, st, id, calls);
+    if ended && let Some(pid) = agent.left_running(u) {
+        leave_running(ctx, st, id, command, pid);
+    }
     rearm_wake(st);
 }
 
@@ -408,6 +419,62 @@ pub(super) fn send_to_background(ctx: &SessionCtx, st: &mut State, tool: &str, c
             since: Some(now_ms()),
             until: None,
         },
+    );
+}
+
+fn leave_running(ctx: &SessionCtx, st: &mut State, id: &str, command: Option<String>, pid: u32) {
+    let Some(left) = Left::find(pid, &st.agent.left_env(&st.session)) else {
+        return;
+    };
+    let tool = id.to_string();
+    st.left.spawn(async move {
+        left.ended().await;
+        tool
+    });
+    st.work.add(
+        &ctx.out,
+        BackgroundWork {
+            id: id.to_string(),
+            kind: WorkKind::Command,
+            label: command,
+            since: Some(now_ms()),
+            until: None,
+        },
+    );
+}
+
+fn on_retry(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    let (attempt, until, error) = match st.agent.retry(u) {
+        None => return,
+        Some(Retry::Over) => {
+            st.retry_said = None;
+            return;
+        }
+        Some(Retry::Waits {
+            attempt,
+            until,
+            error,
+        }) => (attempt, until, error),
+    };
+    let wait = until.map_or(0, |at| (at - now_ms()).max(0) / 1000);
+    let news = match st.retry_said {
+        None => attempt > QUIET_RETRIES || wait >= QUIET_WAIT,
+        Some(said) => wait >= LONG_WAIT && wait > said * 2,
+    };
+    if !news {
+        return;
+    }
+    st.retry_said = Some(wait);
+    let name = st.agent.kind().name();
+    let next = match wait {
+        0..=1 => format!("{name} is trying again."),
+        2..=119 => format!("{name} tries again in {wait} seconds."),
+        _ => format!("{name} tries again in {} minutes.", (wait + 30) / 60),
+    };
+    let error = error.trim_end_matches('.');
+    ctx.out.notice(
+        NoticeLevel::Warning,
+        format!("The model's provider answered with an error: {error}. {next}"),
     );
 }
 

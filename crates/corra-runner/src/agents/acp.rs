@@ -17,6 +17,7 @@ mod asks;
 mod children;
 mod diffs;
 pub mod found;
+mod left;
 pub mod login;
 mod open;
 mod quota;
@@ -666,6 +667,8 @@ struct State {
     homes: HashMap<String, String>,
     work: Work,
     timers: Vec<(tokio::time::Instant, String)>,
+    left: tokio::task::JoinSet<String>,
+    retry_said: Option<i64>,
     children: HashMap<String, Child>,
     waiting: HashMap<String, String>,
     subagents: HashMap<String, Subagent>,
@@ -727,6 +730,8 @@ impl State {
             homes: HashMap::new(),
             work: Work::default(),
             timers: vec![],
+            left: tokio::task::JoinSet::new(),
+            retry_said: None,
             children: HashMap::new(),
             waiting: HashMap::new(),
             subagents: HashMap::new(),
@@ -951,6 +956,10 @@ async fn step(
                 None => st.watch = None,
             }
         }
+        Some(ended) = st.left.join_next() => match ended {
+            Ok(tool) => st.work.end(&ctx.out, &tool),
+            Err(e) => tracing::warn!("couldn't tell when a background command ended: {e}"),
+        },
         _ = async { tokio::time::sleep_until(timer.unwrap()).await }, if timer.is_some() => {
             on_timers(ctx, st);
         }

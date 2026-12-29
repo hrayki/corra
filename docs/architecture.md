@@ -1157,8 +1157,8 @@ comes from each harness: Claude Code's rate-limit headers through a local proxy 
 `https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five minutes while a thread of
 theirs works and when the usage panel in the sidebar opens, plus `account/rateLimits/read` and
 `account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN` logins) and the ACP quota
-extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset times from `-32003`
-errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same window keys
+extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset times or waits from
+`-32003` errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same window keys
 so they merge instead of duplicating. Each reading belongs to an account: a fingerprint of the login its session was
 started with, which the hub names, or the machine when that machine uses its own login. Switching logins or signing out
 shows the new account's windows and blocks, and a late reading of the old account can't change them. Empty ACP quota
