@@ -12,7 +12,8 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   waits on `agy`'s own onboarding page; the link and the code go through the app. Google's terms (section 6, changed
   November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
   outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
-  `agy` calls every MCP tool through its own `call_mcp_tool`, which Corra shows as the tool it calls.
+  `agy` calls every MCP tool through its own `call_mcp_tool`, which Corra shows as the tool it calls. A subagent is done
+  when it messages its parent or when `agy` says it went idle, whichever comes first.
 
 - **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner downloads
   Codex's build for the machine from npm into `~/.corra/codex/` the first time a thread needs it. It uses the ChatGPT

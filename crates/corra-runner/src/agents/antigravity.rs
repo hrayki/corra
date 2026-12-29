@@ -775,6 +775,8 @@ impl Transcript {
     }
 }
 
+const LAST_REPLY: &str = "This was the subagent's most recent response: ";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spawned {
     pub conversation: String,
@@ -795,6 +797,12 @@ pub fn parse_spawned(json: &str) -> Option<Spawned> {
 
 pub fn parse_message(json: &str) -> Option<(String, String)> {
     let v: Value = serde_json::from_str(json).ok()?;
+    let from = &v["sourceMetadata"];
+    if v["sender"] == "system" && from["contentKind"] == "CONTENT_KIND_CONVERSATION" {
+        let said = v["content"].as_str().unwrap_or_default();
+        let reply = said.split_once(LAST_REPLY).map_or(said, |(_, reply)| reply);
+        return Some((from["conversationId"].as_str()?.into(), reply.into()));
+    }
     Some((
         v["sender"].as_str()?.to_string(),
         v["content"].as_str().unwrap_or_default().to_string(),
@@ -1213,6 +1221,8 @@ mod tests {
         let (sender, text) = parse_message(r#"{"id":"6ea35812", "recipient":"0e296c20", "sender":"634410bb-d92a-4fb2-b766-5c010d8fc954", "priority":"MESSAGE_PRIORITY_HIGH", "timestamp":"2026-12-07T19:31:56.201794991Z", "renderDetails":{"messageTitle":"Message from File Counter (self)"}, "content":"Ran `ls`: 0 files (empty directory)."}"#).unwrap();
         assert_eq!(sender, "634410bb-d92a-4fb2-b766-5c010d8fc954");
         assert_eq!(text, "Ran `ls`: 0 files (empty directory).");
+        let idle = r#"{"id":"c5dc335c", "recipient":"0e296c20", "sender":"system", "priority":"MESSAGE_PRIORITY_HIGH", "hideFromUser":true, "content":"Subagent 634410bb-d92a-4fb2-b766-5c010d8fc954 has gone idle. This was the subagent's most recent response: 4 files.", "sourceMetadata":{"conversationId":"634410bb-d92a-4fb2-b766-5c010d8fc954", "stepIndex":3, "rootConversationId":"0e296c20", "contentKind":"CONTENT_KIND_CONVERSATION"}}"#;
+        assert_eq!(parse_message(idle).unwrap(), (sender, "4 files.".into()));
     }
 
     #[test]
