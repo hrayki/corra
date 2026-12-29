@@ -42,9 +42,9 @@ fn apart(word: &str) -> impl Iterator<Item = &str> {
             .count()
             == 2
             && next.starts_with(char::is_uppercase)
-            && (next == "I" || next.starts_with("I'") || next.len() > 2)
+            && (next == "I" || next.starts_with("I'") || next.chars().count() > 2)
             && !ENDINGS.contains(&next.to_lowercase().as_str())
-            && next[1..].chars().all(|c| c.is_lowercase() || c == '\'')
+            && next.chars().skip(1).all(|c| c.is_lowercase() || c == '\'')
     });
     let (first, second) = stop.map_or((word, None), |at| (&word[..=at], Some(&word[at + 1..])));
     std::iter::once(first).chain(second)
@@ -126,6 +126,7 @@ mod tests {
                 "Open Cargo.Toml, client.Rs and corra.build in the U.S.A.",
                 "Open Cargo.Toml, client.Rs and corra.build in the U.S.A.",
             ),
+            ("Am Ende.Äpfel sind da.", "Am Ende. Äpfel sind da."),
             ("Um.", ""),
             ("Open the uh-oh page.", "Open the uh-oh page."),
         ] {
