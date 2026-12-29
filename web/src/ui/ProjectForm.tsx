@@ -1,7 +1,9 @@
 import { Show } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, sizeLabel } from '../lib/catalog'
+import { cpuLabel, diskRange, fitDisk, fitSize, makers, paired, parseSize, providerOf, sizeLabel } from '../lib/catalog'
+import { machineLook } from '../lib/machines'
+import { go } from '../lib/nav'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -10,8 +12,8 @@ import { ProviderIcon } from './icons'
 export type ProjectPlace = { key: string; label: string; provider: string }
 
 export const MAIN_POLICY = [
-  { value: false, label: 'Wait for you', hint: 'Pushing to the default branch or a tag, and merging, wait for your yes.' },
-  { value: true, label: 'On its own', hint: 'It pushes to the default branch and tags, and merges, on its own.' },
+  { value: false, label: 'Ask me first', hint: 'Pushing to the default branch or a tag, and merging, wait for your yes.' },
+  { value: true, label: 'Without asking', hint: 'Agents push to the default branch and tags, and merge, without asking.' },
 ]
 
 export const formPill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
@@ -25,6 +27,12 @@ export function projectPlaces(): ProjectPlace[] {
   return out
 }
 
+function placeTrouble(place: ProjectPlace): string | undefined {
+  if (!place.key.startsWith('machine:')) return providerOf(place.provider)?.connected === false ? 'Needs its key' : undefined
+  const m = state.machines[place.key.slice(8)]
+  return m && m.status !== 'connected' ? machineLook(m).word : undefined
+}
+
 export function PlaceAndKindPicker(props: {
   places: ProjectPlace[]
   selectedPlace?: string
@@ -34,23 +42,39 @@ export function PlaceAndKindPicker(props: {
   selectedKind?: KindInfo
   onSelectKind: (kind: string) => void
 }) {
-  const current = () => props.places.find((x) => x.key === props.selectedPlace)
+  const current = (): ProjectPlace | undefined => {
+    const key = props.selectedPlace
+    const listed = props.places.find((x) => x.key === key)
+    if (listed || !key || !props.fallbackLabel) return listed
+    return { key, label: props.fallbackLabel, provider: state.machines[key.replace(/^machine:/, '')]?.provider ?? key }
+  }
+  const all = () => {
+    const now = current()
+    return now && !props.places.some((x) => x.key === now.key) ? [now, ...props.places] : props.places
+  }
   const currentLabel = () => current()?.label ?? props.fallbackLabel ?? ''
   return (
     <>
-      <Show when={props.places.length}>
+      <Show when={all().length}>
         <Menu
           label="Runs on"
           class={placePill}
-          items={props.places.map((x) => ({
-            label: x.label,
-            icon: <ProviderIcon provider={x.provider} size={14} />,
-            checked: x.key === props.selectedPlace,
-            onSelect: () => props.onSelectPlace(x.key),
-          }))}
+          items={[
+            ...all().map((x) => ({
+              label: x.label,
+              detail: placeTrouble(x),
+              icon: <ProviderIcon provider={x.provider} size={14} />,
+              checked: x.key === props.selectedPlace,
+              onSelect: () => props.onSelectPlace(x.key),
+            })),
+            'sep' as const,
+            { label: 'Add a cloud provider…', onSelect: () => go({ kind: 'settings', page: 'accounts' }) },
+            { label: 'Pair a computer…', onSelect: () => go({ kind: 'settings', page: 'machines', pair: true }) },
+          ]}
         >
           <Show when={current()}>{(c) => <ProviderIcon provider={c().provider} size={14} class="text-mute" />}</Show>
           <span>{currentLabel()}</span>
+          <Show when={current() && placeTrouble(current()!)}>{(text) => <span class="text-warn">{text()}</span>}</Show>
           <ChevronDown size={13} class="text-faint" />
         </Menu>
       </Show>

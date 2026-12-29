@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import KeyRound from '~glyph/key'
@@ -20,11 +20,12 @@ import { agentVersions } from '../lib/agentversions'
 import { projectIconPng } from '../lib/projectIcon'
 import { href } from '../lib/route'
 import { goUp } from '../lib/nav'
-import { errorText, useAction } from '../lib/action'
+import { errorText, useAction, type Action } from '../lib/action'
 import type { CallOf } from '../lib/reply'
 import { Btn, InlineConfirm } from './controls'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { Card, Fold, Line, Problem, Section } from './kit'
+import { LogBox } from './LogBox'
 import { MachineStanding, UpdateRunner } from './MachineParts'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
@@ -35,6 +36,7 @@ import { families } from '../lib/lists'
 import { ThreadLine } from './ThreadLine'
 
 const NEWEST = 5
+const SETTLED_PAGE = 20
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
@@ -46,6 +48,7 @@ export function ProjectPage(props: { id: string }) {
   )
   const { run, runEach, busy, error } = useAction()
   const iconAction = useAction()
+  const machineAction = useAction()
   let iconInput: HTMLInputElement | undefined
 
   const send = async (fields: Fields) => {
@@ -53,6 +56,7 @@ export function ProjectPage(props: { id: string }) {
     void runtime.ask()
   }
   const update = (fields: Fields) => runEach(() => send(fields))
+  const updateMachine = (fields: Fields) => machineAction.runEach(() => send(fields))
   const keepProject = (project: Project) => setState(produce((s) => putProject(s, project)))
   const changeIcon = async (file: File) => {
     let png: string
@@ -87,9 +91,15 @@ export function ProjectPage(props: { id: string }) {
       .open.filter((t) => t.project === props.id)
       .sort((a, b) => b.updated_at - a.updated_at),
   )
-  const settledCount = createMemo(() => kin().settled.filter((t) => t.project === props.id).length)
+  const settled = createMemo(() =>
+    kin()
+      .settled.filter((t) => t.project === props.id)
+      .sort((a, b) => b.updated_at - a.updated_at),
+  )
+  const [showSettled, setShowSettled] = createSignal(false)
+  const [settledShown, setSettledShown] = createSignal(SETTLED_PAGE)
   const stay = () => {
-    const n = openThreads().length + settledCount()
+    const n = openThreads().length + settled().length
     return n ? ` ${n === 1 ? 'Its thread stays' : `Its ${n} threads stay`} in Settled.` : ''
   }
   const [all, setAll] = createSignal(false)
@@ -134,25 +144,48 @@ export function ProjectPage(props: { id: string }) {
 
               <div class="space-y-7">
                 <Card>
-                  <MachineLine p={project()} machine={machine()} stage={stage()} busy={busy()} run={run} update={update} />
+                  <MachineLine p={project()} machine={machine()} stage={stage()} act={machineAction} update={updateMachine} />
                 </Card>
 
-                <Show when={openThreads().length || settledCount()}>
-                  <Section title="Threads" hint={`${openThreads().length} open · ${settledCount()} settled`}>
-                    <Show when={openThreads().length}>
-                      <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                        <For each={listed()}>{(t) => <ThreadLine t={t} />}</For>
-                        <Show when={openThreads().length > NEWEST + 1}>
+                <Show when={openThreads().length || settled().length}>
+                  <Section
+                    title="Threads"
+                    hint={
+                      <>
+                        {openThreads().length} open
+                        <Show when={settled().length}>
+                          {' · '}
                           <button
                             data-ui="button"
                             type="button"
-                            class="flex h-9 w-full items-center border-t border-line/60 px-3.5 text-[12.5px] text-mute hover:text-ink max-md:h-11"
-                            onClick={() => setAll(!all())}
+                            class="relative tap underline decoration-line underline-offset-2 hover:text-ink"
+                            aria-expanded={showSettled()}
+                            onClick={() => setShowSettled(!showSettled())}
                           >
-                            {all() ? 'Show fewer' : `Show all ${openThreads().length}`}
+                            {settled().length} settled
                           </button>
                         </Show>
-                      </div>
+                      </>
+                    }
+                  >
+                    <Show when={openThreads().length}>
+                      <ThreadList>
+                        <For each={listed()}>{(t) => <ThreadLine t={t} />}</For>
+                        <Show when={openThreads().length > NEWEST + 1}>
+                          <MoreLine onClick={() => setAll(!all())}>{all() ? 'Show fewer' : `Show all ${openThreads().length}`}</MoreLine>
+                        </Show>
+                      </ThreadList>
+                    </Show>
+                    <Show when={showSettled() && settled().length}>
+                      <h3 class="mt-4 mb-2 px-1 text-[12.5px] text-mute">Settled</h3>
+                      <ThreadList>
+                        <For each={settled().slice(0, settledShown())}>{(t) => <ThreadLine t={t} />}</For>
+                        <Show when={settled().length > settledShown()}>
+                          <MoreLine onClick={() => setSettledShown(settledShown() + SETTLED_PAGE)}>
+                            {settled().length - settledShown()} more
+                          </MoreLine>
+                        </Show>
+                      </ThreadList>
                     </Show>
                   </Section>
                 </Show>
@@ -178,13 +211,15 @@ export function ProjectPage(props: { id: string }) {
                       </Show>
                       <SetupRun
                         log={setupLog()}
+                        unread={runtime.value() || !runtime.error() ? undefined : errorText(runtime.error())}
+                        onRead={() => void runtime.ask()}
                         stage={stage()}
                         held={project().script_by === 'agent' && !makes()}
                         busy={busy()}
                         onRun={() => run(() => call({ op: 'rerun_setup', project: props.id }))}
                       />
                       <MainLine value={project().allow_main} onChange={(allow_main) => update({ allow_main })} />
-                      <Manager p={project()} tools={runtime.value()?.tools ?? []} busy={busy()} set={(trusted) => update({ trusted })} />
+                      <Manager p={project()} busy={busy()} set={(trusted) => update({ trusted })} />
                     </SetupLines>
                   </Card>
                   <input
@@ -222,6 +257,21 @@ export function ProjectPage(props: { id: string }) {
     </div>
   )
 }
+
+const ThreadList = (props: { children: JSX.Element }) => (
+  <div class="overflow-hidden rounded-xl border border-line bg-raised">{props.children}</div>
+)
+
+const MoreLine = (props: { onClick: () => void; children: JSX.Element }) => (
+  <button
+    data-ui="button"
+    type="button"
+    class="flex h-9 w-full items-center border-t border-line/60 px-3.5 text-[12.5px] text-mute hover:text-ink max-md:h-11"
+    onClick={() => props.onClick()}
+  >
+    {props.children}
+  </button>
+)
 
 type Fields = Omit<CallOf<'update_project'>, 'op' | 'project'>
 type Run = (f: () => Promise<unknown>) => Promise<boolean>
@@ -309,14 +359,7 @@ function MoveAsk(props: {
   )
 }
 
-function MachineLine(props: {
-  p: Project
-  machine?: Machine
-  stage?: string
-  busy: boolean
-  run: Run
-  update: (fields: Fields) => Promise<boolean>
-}) {
+function MachineLine(props: { p: Project; machine?: Machine; stage?: string; act: Action; update: (fields: Fields) => Promise<boolean> }) {
   const [open, setOpen] = createSignal(false)
   const places = createMemo(() => projectPlaces())
   const provider = () => providerOf(props.p.provider)
@@ -324,7 +367,7 @@ function MachineLine(props: {
   const placeKey = () => (makes() ? props.p.provider : `machine:${props.p.default_machine}`)
   const kinds = () => (makes() ? (provider()?.kinds ?? []) : [])
   const kind = () => (makes() ? kindOf(props.p.provider, props.p.kind) : undefined)
-  const waiting = () => props.busy || !!props.stage
+  const waiting = () => props.act.busy() || !!props.stage
   const name = () => places().find((x) => x.key === placeKey())?.label ?? providerLabel(props.p.provider)
   const detail = () => {
     if (!makes()) return 'Your computer'
@@ -348,6 +391,7 @@ function MachineLine(props: {
     ]
       .filter(Boolean)
       .join(' · ')
+      .replace(/^[a-z]/, (first) => first.toUpperCase())
   }
   const power = () => {
     if (!makes()) return undefined
@@ -364,7 +408,7 @@ function MachineLine(props: {
           disabled={waiting()}
           onClick={() => {
             const op = to().op
-            void props.run(() => call({ op, project: props.p.id }))
+            void props.act.run(() => call({ op, project: props.p.id }))
           }}
         >
           {to().label}
@@ -401,7 +445,7 @@ function MachineLine(props: {
     return paired(to.provider) ? `New threads run on ${to.label}` : `New threads start on a new ${to.label} machine${sized}`
   }
   return (
-    <div>
+    <div class="[&>*:first-child]:rounded-t-[inherit] [&>*:last-child]:rounded-b-[inherit]">
       <Fold
         icon={<ProviderIcon provider={props.machine?.provider ?? props.p.provider} size={17} />}
         name={name()}
@@ -414,6 +458,7 @@ function MachineLine(props: {
           />
         }
         action={powerButton('max-sm:hidden')}
+        problem={props.act.error()}
         open={open()}
         onToggle={() => setOpen(!open())}
       >
@@ -503,7 +548,7 @@ function MachineLine(props: {
           <div class="mt-2.5 flex flex-wrap items-center gap-2 empty:hidden">
             {powerButton('sm:hidden')}
             <Show when={props.machine?.update_pending}>
-              <UpdateRunner machine={props.machine!} disabled={waiting()} run={props.run} />
+              <UpdateRunner machine={props.machine!} disabled={waiting()} run={props.act.run} />
             </Show>
             <Show when={props.machine && makes()}>
               <InlineConfirm
@@ -513,7 +558,7 @@ function MachineLine(props: {
                 class={`max-md:h-10 ${props.machine?.update_pending ? '' : 'sm:-ml-2.5'}`}
                 disabled={waiting()}
                 detail="Deletes the machine and its saved disk. Anything not pushed is lost. The next message or Wake starts a fresh one."
-                onConfirm={() => props.run(() => call({ op: 'reset_machine', project: props.p.id }))}
+                onConfirm={() => props.act.run(() => call({ op: 'reset_machine', project: props.p.id }))}
               />
             </Show>
           </div>
@@ -574,7 +619,15 @@ function Repos(props: { p: Project; busy: boolean; run: Run }) {
   )
 }
 
-function SetupRun(props: { log?: SetupLog; stage?: string; held: boolean; busy: boolean; onRun: () => Promise<boolean> }) {
+function SetupRun(props: {
+  log?: SetupLog
+  unread?: string
+  onRead: () => void
+  stage?: string
+  held: boolean
+  busy: boolean
+  onRun: () => Promise<boolean>
+}) {
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
     if (props.log?.ok === false) setOpen(true)
@@ -582,6 +635,7 @@ function SetupRun(props: { log?: SetupLog; stage?: string; held: boolean; busy: 
   const standing = () => {
     const log = props.log
     if (props.held) return <Dot tone="warn" text="An agent changed the script" />
+    if (!log && props.unread) return <Dot tone="warn" text="Couldn’t be read" />
     if (!log) return <Dot tone="off" text="Not run yet" />
     return <Dot tone={log.ok ? 'ok' : 'bad'} text={`${log.ok ? 'Worked' : 'Failed'} ${agoText(log.at)}`} />
   }
@@ -603,11 +657,15 @@ function SetupRun(props: { log?: SetupLog; stage?: string; held: boolean; busy: 
             ? 'This is your own computer, so the new script waits for you. Read it above, then run it.'
             : 'Clones the repos, installs the tools they name and runs the setup script. A change applies at once on an awake machine, or at its next wake.'}
         </p>
-        <Show when={!props.held && props.log}>
-          {(log) => (
-            <pre class="mt-2.5 max-h-64 overflow-auto rounded-lg border border-line bg-raised px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-mute">
-              {log().log.trim() || 'No output recorded.'}
-            </pre>
+        <Show when={!props.held && props.log}>{(log) => <LogBox class="mt-2.5" text={log().log.trim() || 'No output recorded.'} />}</Show>
+        <Show when={!props.log && props.unread}>
+          {(why) => (
+            <p class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px] text-warn">
+              {why()}
+              <Btn small class="max-md:h-10" onClick={() => props.onRead()}>
+                Try again
+              </Btn>
+            </p>
           )}
         </Show>
       </div>
@@ -615,31 +673,25 @@ function SetupRun(props: { log?: SetupLog; stage?: string; held: boolean; busy: 
   )
 }
 
-function Manager(props: { p: Project; tools: string[]; busy: boolean; set: (trusted: boolean) => Promise<boolean> }) {
+function Manager(props: { p: Project; busy: boolean; set: (trusted: boolean) => Promise<boolean> }) {
   const [open, setOpen] = createSignal(false)
   return (
-    <Fold name="Manager" value={props.p.trusted ? 'On' : 'Off'} open={open()} onToggle={() => setOpen(!open())}>
+    <Fold name="Can manage Corra" value={props.p.trusted ? 'On' : 'Off'} open={open()} onToggle={() => setOpen(!open())}>
       <div class="px-4 py-3 text-[12.5px] text-mute">
         <p>
-          A manager's agents push to every repo without asking, get gh signed in as the hub's GitHub account on machines running only
-          manager threads, and control projects, machines, env vars, every agent's settings and every thread.
+          Makes this a manager project. Its agents push to every repo without asking, get gh signed in as the hub's GitHub account on
+          machines running only manager threads, and control projects, machines, env vars, every agent's settings and every thread.
         </p>
-        <Show when={props.tools.length}>
-          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span>{props.p.trusted ? 'Its tools:' : 'Its tools now:'}</span>
-            <For each={props.tools}>{(t) => <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11.5px]">{t}</span>}</For>
-          </div>
-        </Show>
         <div class="mt-2.5">
           <Show
             when={props.p.trusted}
             fallback={
               <InlineConfirm
-                label="Make it a manager"
+                label="Let it manage Corra"
                 kind="plain"
                 class="max-md:h-10"
                 disabled={props.busy}
-                confirmLabel={`Yes, make ${props.p.name} a manager`}
+                confirmLabel={`Yes, let ${props.p.name} manage Corra`}
                 onConfirm={() => props.set(true)}
               />
             }

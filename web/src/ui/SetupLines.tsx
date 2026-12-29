@@ -5,6 +5,8 @@ import { AddLabel, Pick, addRowClass } from './controls'
 import { Fold, Setting } from './kit'
 import { Menu } from './menus'
 import { MAIN_POLICY, formPill } from './ProjectForm'
+import { NewEnv } from './settings/EnvVars'
+import { Told } from './Told'
 import { SETUP_HINTS, TextBox, hasUnsaved } from './SetupFields'
 
 export type Setup = { rules: string; env: string[]; script: string }
@@ -21,12 +23,12 @@ const NAMES: Record<Part, string> = {
 
 const HINTS: Record<Part, string> = {
   ...SETUP_HINTS,
-  env: 'Saved once in Settings › Accounts, then attached to the projects that use them. Attaching one for a variable already here swaps it.',
+  env: 'Other projects can use a saved variable too. Change or remove it in Settings › Accounts.',
 }
 
 const ADDS: Record<Part, string> = {
   rules: 'What every agent here reads first.',
-  env: 'Keys and values you saved in Accounts.',
+  env: 'Keys and other values its agents need.',
   script: 'What a new machine needs, like ffmpeg or Node 22.',
 }
 
@@ -61,7 +63,9 @@ export function SetupLines(props: Lines & { more?: { name: string; detail: strin
           >
             <div class="px-4 py-3">
               <Field part={part} setup={props.setup} saving={props.saving} onChange={props.onChange} />
-              <p class="mt-1.5 text-[12.5px] text-mute">{HINTS[part]}</p>
+              <p class="mt-1.5 text-[12.5px] text-mute">
+                <Told text={HINTS[part]} />
+              </p>
             </div>
           </Fold>
         )}
@@ -133,78 +137,87 @@ function Field(props: Lines & { part: Part }) {
 
 function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
   const addable = () => (envSecrets() ?? []).filter((e) => !props.env.includes(e.key))
+  const [making, setMaking] = createSignal(false)
   return (
-    <div class="flex flex-wrap items-center gap-1.5">
-      <For each={props.env}>
-        {(key) => {
-          const saved = () => savedEnv(key)
-          return (
-            <span
-              class="inline-flex h-8 max-w-full items-center gap-1.5 rounded-md bg-ink/[0.05] pr-1 pl-2 text-[12.5px] max-md:h-10"
-              title={saved() ? `${saved()!.label} sets ${saved()!.var}` : envSecrets() ? 'It was removed from Settings' : undefined}
-            >
-              <Show
-                when={saved()}
-                fallback={
-                  <>
-                    <Show when={envSecrets()} fallback={<span class="text-mute">Loading…</span>}>
-                      <span class="text-warn">Removed variable</span>
-                    </Show>
-                  </>
-                }
+    <>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <For each={props.env}>
+          {(key) => {
+            const saved = () => savedEnv(key)
+            return (
+              <span
+                class="inline-flex h-8 max-w-full items-center gap-1.5 rounded-md bg-ink/[0.05] pr-1 pl-2 text-[12.5px] max-md:h-10"
+                title={saved() ? `${saved()!.label} sets ${saved()!.var}` : envSecrets() ? 'It was removed from Settings' : undefined}
               >
-                {(e) => (
-                  <>
-                    <span class="truncate">{e().label}</span>
-                    <Show when={e().label !== e().var}>
-                      <span class="font-mono text-[11.5px] text-faint">{e().var}</span>
-                    </Show>
-                  </>
-                )}
-              </Show>
-              <button
-                data-ui="button"
-                type="button"
-                aria-label={`Remove ${saved()?.label ?? 'this variable'}`}
-                class="flex size-6 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
-                onClick={() => props.onChange(props.env.filter((x) => x !== key))}
-              >
-                <X size={12} />
-              </button>
-            </span>
-          )
-        }}
-      </For>
-      <Show
-        when={addable().length}
-        fallback={
-          <Show when={!props.env.length}>
-            <span class="text-[13px] text-mute">{envSecrets() ? 'None saved yet.' : 'Loading…'}</span>
-          </Show>
-        }
-      >
-        <Menu
-          label="Attach an env var"
-          class={`${formPill} max-md:h-10`}
-          items={addable().map((e) => ({
-            label: e.label,
-            hint: e.label !== e.var ? e.var : undefined,
-            onSelect: () => props.onChange(attach(props.env, e.key)),
-          }))}
-        >
-          Attach
-        </Menu>
+                <Show
+                  when={saved()}
+                  fallback={
+                    <>
+                      <Show when={envSecrets()} fallback={<span class="text-mute">Loading…</span>}>
+                        <span class="text-warn">Removed variable</span>
+                      </Show>
+                    </>
+                  }
+                >
+                  {(e) => (
+                    <>
+                      <span class="truncate">{e().label}</span>
+                      <Show when={e().label !== e().var}>
+                        <span class="font-mono text-[11.5px] text-faint">{e().var}</span>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+                <button
+                  data-ui="button"
+                  type="button"
+                  aria-label={`Remove ${saved()?.label ?? 'this variable'}`}
+                  class="flex size-6 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
+                  onClick={() => props.onChange(props.env.filter((x) => x !== key))}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )
+          }}
+        </For>
+        <Show when={!envSecrets() && !props.env.length}>
+          <span class="text-[13px] text-mute">Loading…</span>
+        </Show>
+        <Show when={addable().length}>
+          <Menu
+            label="Attach an env var"
+            class={`${formPill} max-md:h-10`}
+            items={addable().map((e) => ({
+              label: e.label,
+              hint: e.label !== e.var ? e.var : undefined,
+              onSelect: () => props.onChange(attach(props.env, e.key)),
+            }))}
+          >
+            Attach a saved one
+          </Menu>
+        </Show>
+        <Show when={envSecrets() && !making()}>
+          <button data-ui="button" type="button" class={`${formPill} max-md:h-10`} onClick={() => setMaking(true)}>
+            New variable
+          </button>
+        </Show>
+      </div>
+      <Show when={making()}>
+        <div class="-mx-4 mt-2">
+          <NewEnv onSaved={(e) => props.onChange(attach(props.env, e.key))} close={() => setMaking(false)} />
+        </div>
       </Show>
-    </div>
+    </>
   )
 }
 
 export function MainLine(props: { value: boolean; onChange: (allowMain: boolean) => Promise<unknown> }) {
   const policy = () => MAIN_POLICY.find((m) => m.value === props.value)!
   return (
-    <Setting name="Main and tags" about={policy().hint}>
+    <Setting name="Push to main" about={policy().hint}>
       <Pick<boolean>
-        label="Main and tags"
+        label="Push to main"
         shown={policy().label}
         choices={MAIN_POLICY.map((m) => ({ label: m.label, detail: m.hint, value: m.value }))}
         save={props.onChange}

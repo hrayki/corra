@@ -1,8 +1,8 @@
 import { For, Show, createSignal, type JSX } from 'solid-js'
-import { deleteEnv, envFailed, envSecrets, saveEnv, usedBy } from '../../lib/envs'
+import { deleteEnv, envFailed, envSecrets, freeLabel, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import { AddRow, Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
-import { Card, Fold, Problem, Section } from '../kit'
+import { Card, Fold, Section } from '../kit'
 import { errorText, useAction } from '../../lib/action'
 import { counted, listed } from './shared'
 
@@ -16,14 +16,6 @@ function Fields(props: { draft: Draft; change: (d: Partial<Draft>) => void; keep
       <input
         data-ui="input"
         ref={(el) => props.keep || takesFocus(el)}
-        class={field}
-        aria-label="Label"
-        placeholder="Label, like Railway — corra"
-        value={props.draft.label}
-        onInput={(e) => props.change({ label: e.currentTarget.value })}
-      />
-      <input
-        data-ui="input"
         class={`${field} font-mono text-[12.5px]`}
         aria-label="Variable name"
         placeholder="NAME"
@@ -31,6 +23,14 @@ function Fields(props: { draft: Draft; change: (d: Partial<Draft>) => void; keep
         autocapitalize="characters"
         value={props.draft.var}
         onInput={(e) => props.change({ var: e.currentTarget.value })}
+      />
+      <input
+        data-ui="input"
+        class={field}
+        aria-label="Label"
+        placeholder="Label (optional), like Railway — corra"
+        value={props.draft.label}
+        onInput={(e) => props.change({ label: e.currentTarget.value })}
       />
       <input
         data-ui="input"
@@ -50,22 +50,41 @@ function Fields(props: { draft: Draft; change: (d: Partial<Draft>) => void; keep
 
 const EMPTY: Draft = { label: '', var: '', value: '' }
 
-export function EnvVars() {
-  const [adding, setAdding] = createSignal(false)
+const named = (d: Draft) => ({ label: d.label.trim() || d.var.trim(), var: d.var.trim() })
+
+export function NewEnv(props: { onSaved?: (e: EnvSecret) => void; close: () => void }) {
   const [draft, setDraft] = createSignal(EMPTY)
-  const { run, busy, error, clear } = useAction()
-  const list = () => envSecrets() ?? []
-  const ready = () => !!draft().label.trim() && !!draft().var.trim() && !!draft().value && !busy()
-  const close = () => {
-    setAdding(false)
-    setDraft(EMPTY)
-    clear()
-  }
+  const { run, busy, error } = useAction()
+  const ready = () => !!draft().var.trim() && !!draft().value && !busy()
   const add = async () => {
     if (!ready()) return
     const d = draft()
-    if (await run(() => saveEnv({ label: d.label.trim(), var: d.var.trim(), value: d.value }))) close()
+    const names = named(d)
+    const label = d.label.trim() ? names.label : freeLabel(names.label)
+    if (await run(async () => props.onSaved?.(await saveEnv({ ...names, label, value: d.value })))) props.close()
   }
+  return (
+    <div class="bg-panel">
+      <Fields draft={draft()} change={(d) => setDraft({ ...draft(), ...d })} onEnter={() => void add()}>
+        <Btn small kind="primary" class="max-md:h-10" disabled={!ready()} onClick={() => void add()}>
+          Add
+        </Btn>
+        <Btn small kind="ghost" class="max-md:h-10" onClick={props.close}>
+          Cancel
+        </Btn>
+      </Fields>
+      <Show when={error()}>
+        <p role="alert" class="px-4 pb-3 text-[12.5px] text-bad">
+          {error()}
+        </p>
+      </Show>
+    </div>
+  )
+}
+
+export function EnvVars() {
+  const [adding, setAdding] = createSignal(false)
+  const list = () => envSecrets() ?? []
   return (
     <Section title="Env vars" hint="Attach them on a project's page.">
       <Card>
@@ -74,19 +93,9 @@ export function EnvVars() {
         </Show>
         <For each={list()}>{(e) => <EnvRow e={e} />}</For>
         <Show when={adding()} fallback={<AddRow label="Add a variable" onClick={() => setAdding(true)} />}>
-          <div class="bg-panel">
-            <Fields draft={draft()} change={(d) => setDraft({ ...draft(), ...d })} onEnter={() => void add()}>
-              <Btn small kind="primary" class="max-md:h-10" disabled={!ready()} onClick={() => void add()}>
-                Add
-              </Btn>
-              <Btn small kind="ghost" class="max-md:h-10" onClick={close}>
-                Cancel
-              </Btn>
-            </Fields>
-          </div>
+          <NewEnv close={() => setAdding(false)} />
         </Show>
       </Card>
-      <Problem text={error()} />
     </Section>
   )
 }
@@ -98,7 +107,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const users = () => usedBy(props.e.key).map((p) => p.name)
   const used = () => (users().length > 1 ? counted(users().length, 'project') : (users()[0] ?? 'Not used'))
   const changed = () => draft().label.trim() !== props.e.label || draft().var.trim() !== props.e.var || !!draft().value
-  const ready = () => changed() && !!draft().label.trim() && !!draft().var.trim() && !busy()
+  const ready = () => changed() && !!draft().var.trim() && !busy()
   const toggle = () => {
     setDraft({ label: props.e.label, var: props.e.var, value: '' })
     clear()
@@ -107,7 +116,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const save = async () => {
     if (!ready()) return
     const d = draft()
-    const ok = await run(() => saveEnv({ key: props.e.key, label: d.label.trim(), var: d.var.trim(), value: d.value || undefined }))
+    const ok = await run(() => saveEnv({ key: props.e.key, ...named(d), value: d.value || undefined }))
     if (ok) setOpen(false)
   }
   return (

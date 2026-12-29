@@ -1,8 +1,8 @@
-import { For, Show, createMemo, createSignal } from 'solid-js'
+import { For, Show, batch, createMemo, createRoot, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
-import { hubConnected, state } from '../lib/state'
+import { hubAround, hubConnected, state } from '../lib/state'
 import { USUAL_SIZE, fitDisk, fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { About } from './about'
 import { Btn, inputClass } from './controls'
@@ -51,16 +51,44 @@ function ProjectCard(props: { p: Project }) {
   )
 }
 
+const NO_SETUP: Setup = { rules: '', env: [], script: '' }
+
 const link = 'text-ink underline decoration-line underline-offset-2 hover:decoration-ink'
 
-export function NewProject() {
-  const hubUp = () => hubConnected()
-  const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
+const draft = createRoot(() => {
   const [repos, setRepos] = createSignal<string[]>([])
-  const [where, setWhere] = createSignal<string>('')
+  const [where, setWhere] = createSignal('')
+  const [kindName, setKindName] = createSignal('')
+  const [chosenSize, setChosenSize] = createSignal<string>()
+  const [chosenDisk, setChosenDisk] = createSignal<number>()
   const [allowMain, setAllowMain] = createSignal(false)
   const [name, setName] = createSignal<string | null>(null)
-  const [setup, setSetup] = createSignal<Setup>({ rules: '', env: [], script: '' })
+  const [setup, setSetup] = createSignal<Setup>(NO_SETUP)
+  const started = () => {
+    const s = setup()
+    return repos().length > 0 || !!name() || !!where() || allowMain() || !!s.rules || !!s.script || s.env.length > 0
+  }
+  const clear = () =>
+    batch(() => {
+      setRepos([])
+      setWhere('')
+      setKindName('')
+      setChosenSize(undefined)
+      setChosenDisk(undefined)
+      setAllowMain(false)
+      setName(null)
+      setSetup(NO_SETUP)
+    })
+  return {
+    ...{ repos, setRepos, where, setWhere, kindName, setKindName, chosenSize, setChosenSize, chosenDisk, setChosenDisk },
+    ...{ allowMain, setAllowMain, name, setName, setup, setSetup, started, clear },
+  }
+})
+
+export function NewProject() {
+  const { repos, setRepos, where, setWhere, kindName, setKindName, chosenSize, setChosenSize, chosenDisk, setChosenDisk } = draft
+  const { allowMain, setAllowMain, name, setName, setup, setSetup, started, clear } = draft
+  const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const { run, busy, error } = useAction()
 
   const machineFor = (key?: string) => (key?.startsWith('machine:') ? state.machines[key.slice(8)] : undefined)
@@ -81,11 +109,8 @@ export function NewProject() {
       places()[0]
     )
   }
-  const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
-  const [chosenSize, setChosenSize] = createSignal<string>()
-  const [chosenDisk, setChosenDisk] = createSignal<number | undefined>(undefined)
   const size = () => {
     const limits = kind()?.limits
     return limits ? fitSize(limits, chosenSize()) : (chosenSize() ?? USUAL_SIZE)
@@ -107,7 +132,7 @@ export function NewProject() {
     while (taken.has(`${wanted}-${n}`)) n++
     return `You already have a ${wanted}, so this one will be called ${wanted}-${n}.`
   }
-  const ready = () => !!projectName() && !badName() && !!place() && !busy()
+  const ready = () => hubConnected() && !!projectName() && !badName() && !!place() && !busy()
   const placeText = () => [kind()?.about, kind()?.limits && providerOf(place()?.key)?.billed].filter(Boolean).join(' ')
 
   const create = () => {
@@ -126,6 +151,7 @@ export function NewProject() {
         ...setup(),
         allow_main: allowMain(),
       })
+      clear()
       replaceRoute({ kind: 'project', id: made.id })
     })
   }
@@ -147,7 +173,7 @@ export function NewProject() {
           </a>
           <h1 class="text-[20px] font-semibold tracking-tight">New project</h1>
         </div>
-        <Show when={hubUp()} fallback={<p class="text-[13.5px] text-mute">Reconnecting to the hub…</p>}>
+        <Show when={hubAround()} fallback={<p class="text-[13.5px] text-mute">Reconnecting to the hub…</p>}>
           <Card>
             <div class={row}>
               <span class={label}>Repo</span>
@@ -261,6 +287,11 @@ export function NewProject() {
             <Btn kind="primary" class="max-md:h-10" disabled={!ready()} onClick={() => void create()}>
               {busy() ? 'Creating…' : 'Create project'}
             </Btn>
+            <Show when={started() && !busy()}>
+              <Btn kind="ghost" class="max-md:h-10" onClick={clear}>
+                Clear
+              </Btn>
+            </Show>
             <Show when={!projectName() && place()}>
               <span class="text-[12.5px] text-mute">Pick a repo or type a name first.</span>
             </Show>
