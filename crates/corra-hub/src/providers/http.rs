@@ -137,9 +137,20 @@ impl Api {
                     tries += 1;
                     tokio::time::sleep(self.retry_every).await;
                 }
-                r => return r,
+                r => return r.map_err(|e| self.plainly(e)),
             }
         }
+    }
+
+    fn plainly(&self, e: anyhow::Error) -> anyhow::Error {
+        if !e.is::<reqwest::Error>() {
+            return e;
+        }
+        anyhow!(
+            "Corra can't reach {} right now ({}). Try again in a few minutes.",
+            self.provider,
+            e.root_cause()
+        )
     }
 
     pub async fn call(

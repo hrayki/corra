@@ -314,12 +314,6 @@ fn not_built(e: &anyhow::Error) -> bool {
 fn plainly(e: anyhow::Error) -> anyhow::Error {
     let mut e = match e.downcast::<ApiError>() {
         Ok(e) => e,
-        Err(e) if e.is::<reqwest::Error>() => {
-            return anyhow!(
-                "Corra can't reach Sail right now ({}). Try again in a few minutes.",
-                e.root_cause()
-            );
-        }
         Err(e) => return e,
     };
     let said = &e.message;
