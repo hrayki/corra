@@ -20,7 +20,7 @@ in_dir() {
 
 gofmt_clean() {
   local bad
-  bad=$(gofmt -l .)
+  bad=$(gofmt -l .) || return
   [[ -z $bad ]] && return 0
   echo "these Go files aren't formatted; run gofmt -w on them:" >&2
   echo "$bad" >&2

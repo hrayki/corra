@@ -24,7 +24,8 @@ git -C "$work/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 {
   echo 'constexpr const char * LICENSES[] = {'
   for file in "$work"/src/{LICENSE,ggml/LICENSE,src/third_party/*/LICENSE}; do
-    printf 'R"LICENSE(%s\n\n)LICENSE",\n' "$(cat "$file")"
+    text=$(cat "$file")
+    printf 'R"LICENSE(%s\n\n)LICENSE",\n' "$text"
   done
   echo '};'
 } > "$work/licenses.h"

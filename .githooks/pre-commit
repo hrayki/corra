@@ -54,7 +54,7 @@ mapfile -t rust < <(pick '\.rs$' '')
 ((${#rust[@]})) && run rust_formatted "${rust[@]}"
 mapfile -t go < <(pick '^helpers/modal/.*\.go$' 'helpers/modal/')
 if ((${#go[@]})); then
-  bad=$(cd helpers/modal && gofmt -l "${go[@]}")
+  bad=$(cd helpers/modal && gofmt -l "${go[@]}") || failed+=("gofmt")
   [[ -z $bad ]] || {
     echo "these Go files aren't formatted; run gofmt -w on them:" >&2
     echo "$bad" >&2

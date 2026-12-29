@@ -30,7 +30,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/ci-plan | tee -a "$GITHUB_OUTPUT"
+        run: |
+          plan=$(scripts/ci-plan)
+          echo "$plan" | tee -a "$GITHUB_OUTPUT"
 
   rust-lint:
     needs: [plan]

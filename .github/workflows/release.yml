@@ -46,7 +46,9 @@ jobs:
         id: checked
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "checked=$(scripts/ci-plan green)" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          checked=$(scripts/ci-plan green)
+          echo "checked=$checked" | tee -a "$GITHUB_OUTPUT"
 
   ci:
     needs: [prepare]
