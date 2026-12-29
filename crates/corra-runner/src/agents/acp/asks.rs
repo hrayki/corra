@@ -2,8 +2,8 @@ use anyhow::Result;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::tools::{tool_input, tool_name};
 use super::steer::say;
+use super::tools::{object_or_empty, tool_view};
 use super::turn::{close_text, current};
 use super::{Acp, State};
 use crate::agents::SessionCtx;
@@ -289,23 +289,16 @@ fn approval_request(st: &State, p: &Value, tool_call: String, options: &[Value])
     let kind = call_kind
         .or_else(|| tracked.map(|t| t.kind.as_str()).filter(|s| !s.is_empty()))
         .unwrap_or("");
-    let has_call_title = call["title"].as_str().is_some_and(|t| !t.is_empty());
-    let tool = if call_kind.is_some() || has_call_title {
-        tool_name(kind, call)
-    } else if let Some(prev) = tracked
-        && !prev.name.is_empty()
-    {
-        prev.name.clone()
-    } else {
-        tool_name(kind, call)
+    let says_what = call_kind.is_some() || call["title"].as_str().is_some_and(|t| !t.is_empty());
+    let (seen, more, _) = tool_view(st, kind, call);
+    let tool = match tracked {
+        Some(prev) if !prev.name.is_empty() && !says_what => prev.name.clone(),
+        _ => seen,
     };
     let mut input = tracked
-        .map(|t| t.input.clone())
-        .filter(|v| v.is_object())
+        .map(|t| object_or_empty(&t.input))
         .unwrap_or_else(|| json!({}));
-    if let Value::Object(more) = tool_input(kind, call)
-        && let Value::Object(base) = &mut input
-    {
+    if let (Value::Object(more), Value::Object(base)) = (more, &mut input) {
         for (k, v) in more {
             if !v.is_null() {
                 base.insert(k, v);

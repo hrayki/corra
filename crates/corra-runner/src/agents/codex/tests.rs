@@ -637,8 +637,12 @@ async fn an_image_a_corra_tool_returned_shows_on_its_call() {
         "sha256": "a".repeat(64), "media_type": "image/png", "size": 8,
     }))
     .unwrap();
-    rig.out
-        .park_tool_image("corra.threads_list".into(), json!({}), image.clone());
+    rig.out.park_tool_result(
+        "corra.threads_list".into(),
+        json!({}),
+        String::new(),
+        Some(image.clone()),
+    );
     rig.until(turn_completed).await;
     let (events, _, _) = rig.finish().await;
     let shown = events.iter().find_map(|o| {

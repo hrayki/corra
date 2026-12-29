@@ -507,7 +507,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
                 out: ctx.out.clone(),
                 agent: ctx.spec.agent,
                 shelf: crate::images::Shelf::here(),
-                parks_images: false,
+                parks_results: false,
             },
         ),
         tools: HashMap::new(),

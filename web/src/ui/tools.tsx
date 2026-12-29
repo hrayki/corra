@@ -19,6 +19,7 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
   const hasWrite = () => name() === 'Write' && i().content !== undefined
   const command = () => String(i().command ?? i().CommandLine ?? '')
   const hasBash = () => name() === 'Bash' && !!command()
+  const script = () => (name() === 'Script' && typeof i().code === 'string' ? (i().code as string) : undefined)
   const shown = () => {
     const obj = i()
     if (!props.input || Object.keys(obj).length === 0) return undefined
@@ -48,7 +49,8 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
       <Show when={hasBash()}>
         <Pre text={`$ ${command()}`} copy={command()} />
       </Show>
-      <Show when={!hasDiff() && !hasWrite() && !hasBash() && shown()}>
+      <Show when={script()}>{(code) => <CodeBlock code={code()} path="script.js" />}</Show>
+      <Show when={!hasDiff() && !hasWrite() && !hasBash() && !script() && shown()}>
         <Pre text={JSON.stringify(shown(), null, 2)} />
       </Show>
       <Show when={out() && (!(hasDiff() || hasWrite()) || props.output?.is_error)}>

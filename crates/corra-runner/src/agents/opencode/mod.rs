@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use super::Harness;
 use super::SessionCtx;
-use super::acp::{AcpAgent, ChildNotice, ChildUpdate};
+use super::acp::{ASKED, AcpAgent, ChildNotice, ChildUpdate, Retry, SCRIPT, ScriptCall};
 use super::updates::{
     MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, musl, npm_download,
     npm_latest, try_binary, unpack_one,
@@ -214,6 +214,23 @@ impl AcpAgent for Opencode {
 
     fn backgrounded(&self, u: &Value) -> Option<String> {
         backgrounded(u)
+    }
+
+    fn known_as(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "execute" => Some(SCRIPT),
+            "question" => Some(ASKED),
+            _ => None,
+        }
+    }
+
+    fn script_calls(&self, u: &Value) -> Vec<ScriptCall> {
+        let calls = u["rawOutput"]["metadata"]["toolCalls"].as_array();
+        calls
+            .into_iter()
+            .flatten()
+            .filter_map(script_call)
+            .collect()
     }
 
     fn child_update(&self, method: &str, params: &Value) -> Option<ChildNotice> {
@@ -466,6 +483,38 @@ fn subagent(name: &str, input: &Value) -> Option<Subagent> {
         effort: None,
         background: false,
         session: None,
+    })
+}
+
+fn script_call(call: &Value) -> Option<ScriptCall> {
+    let tool = call["tool"].as_str()?;
+    let mut input = call["input"].clone();
+    let name = match tool {
+        "shell" => "Bash".to_string(),
+        "read" => "Read".into(),
+        "edit" => "Edit".into(),
+        "write" => "Write".into(),
+        "glob" => "Glob".into(),
+        "grep" => "Grep".into(),
+        "fetch" => "WebFetch".into(),
+        "websearch" => "WebSearch".into(),
+        other => other.to_string(),
+    };
+    for (theirs, ours) in [
+        ("path", "file_path"),
+        ("oldString", "old_string"),
+        ("newString", "new_string"),
+    ] {
+        if matches!(name.as_str(), "Read" | "Edit" | "Write")
+            && let Some(v) = input.get(theirs).cloned()
+        {
+            input[ours] = v;
+        }
+    }
+    Some(ScriptCall {
+        name,
+        input,
+        failed: call["status"] != "completed",
     })
 }
 

@@ -22,7 +22,15 @@ pub struct Out {
 struct Parked {
     tool: String,
     input: Value,
-    image: ImageRef,
+    text: String,
+    image: Option<ImageRef>,
+}
+
+const MOST_PARKED: usize = 100;
+
+pub struct ToolResult {
+    pub text: String,
+    pub images: Vec<InputPart>,
 }
 
 impl Out {
@@ -57,27 +65,55 @@ impl Out {
     pub fn held(&self) -> HeldImages {
         let mut held = *self.held.lock().unwrap();
         for p in self.parked.lock().unwrap().iter() {
-            held.add(&p.image, &self.limits);
+            if let Some(image) = &p.image {
+                held.add(image, &self.limits);
+            }
         }
         held
     }
 
-    pub fn park_tool_image(&self, tool: String, input: Value, image: ImageRef) {
-        self.parked
-            .lock()
-            .unwrap()
-            .push(Parked { tool, input, image });
+    pub fn park_tool_result(
+        &self,
+        tool: String,
+        input: Value,
+        text: String,
+        image: Option<ImageRef>,
+    ) {
+        let mut parked = self.parked.lock().unwrap();
+        if parked.len() >= MOST_PARKED
+            && let Some(old) = parked.iter().position(|p| p.image.is_none())
+        {
+            parked.remove(old);
+        }
+        parked.push(Parked {
+            tool,
+            input,
+            text,
+            image,
+        });
     }
 
-    pub fn take_tool_image(&self, tool: &str, input: &Value) -> Vec<InputPart> {
+    pub fn take_tool_result(&self, tool: &str, input: &Value) -> Option<ToolResult> {
         let mut parked = self.parked.lock().unwrap();
         let at = parked
             .iter()
             .position(|p| p.tool == tool && p.input == *input)
             .or_else(|| parked.iter().position(|p| p.tool == tool));
-        at.map(|i| InputPart::StoredImage(parked.remove(i).image))
-            .into_iter()
-            .collect()
+        let found = parked.remove(at?);
+        Some(ToolResult {
+            text: found.text,
+            images: found
+                .image
+                .into_iter()
+                .map(InputPart::StoredImage)
+                .collect(),
+        })
+    }
+
+    pub fn take_tool_image(&self, tool: &str, input: &Value) -> Vec<InputPart> {
+        self.take_tool_result(tool, input)
+            .map(|r| r.images)
+            .unwrap_or_default()
     }
 
     fn send(&self, o: AgentOut) {

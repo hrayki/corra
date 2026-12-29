@@ -100,6 +100,8 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
         ? { verb: 'Ran', detail: String(desc), full: cmd ?? desc, plain: true, told: true }
         : { verb: 'Ran', detail: String(cmd ?? f('title') ?? '').split('\n')[0], full: cmd }
     }
+    case 'Script':
+      return { verb: 'Ran', detail: 'a script', plain: true }
     case 'Read':
       return { verb: 'Read', detail: path('file_path') }
     case 'Write':
@@ -233,6 +235,7 @@ export type StepKind = 'read' | 'find' | 'edit' | 'run' | 'test' | 'web' | 'agen
 
 const KINDS: Record<string, StepKind> = {
   Bash: 'run',
+  Script: 'run',
   Read: 'read',
   Write: 'edit',
   Edit: 'edit',

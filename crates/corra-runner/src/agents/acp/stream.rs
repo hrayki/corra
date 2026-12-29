@@ -2,7 +2,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::children::{adopt, child_state, close_child_text};
-use super::tools::{Tool, output_text, tool_input, tool_view};
+use super::script::show_script_calls;
+use super::tools::{SCRIPT, Tool, mcp_args, object_or_empty, output_text, tool_input, tool_view};
 use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
 use super::{AcpAgent, Slot, State, announce};
 use crate::agents::SessionCtx;
@@ -299,7 +300,7 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let Some(t) = st.tools.get_mut(id) else {
         return;
     };
-    let grew = merge_input(t, u);
+    let grew = merge_input(agent, t, u);
     let out = output_text(u);
     if !out.is_empty() {
         t.output = out;
@@ -309,6 +310,11 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         .flatten()
         .filter(|_| t.subagent.is_some());
     let ended = matches!(u["status"].as_str(), Some("completed" | "failed"));
+    let calls = if ended && t.name == SCRIPT {
+        agent.script_calls(u)
+    } else {
+        vec![]
+    };
     let sub = grew.then(|| refresh_subagent(agent, t)).flatten();
     if sub.is_some() || (grew && !ended && t.subagent.is_none()) {
         let item = Item {
@@ -336,21 +342,16 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         Some("failed") => complete_tool(ctx, st, &turn, id, true),
         _ => {}
     }
+    show_script_calls(ctx, st, id, calls);
     rearm_wake(st);
 }
 
-fn merge_input(t: &mut Tool, u: &Value) -> bool {
+fn merge_input(agent: &dyn AcpAgent, t: &mut Tool, u: &Value) -> bool {
     let kind = u["kind"].as_str().unwrap_or(&t.kind);
     let more = if t.name.contains('.') {
-        u.get("rawInput")
-            .filter(|r| r.is_object())
-            .map(|r| r.get("arguments").cloned().unwrap_or_else(|| r.clone()))
-            .unwrap_or_else(|| json!({}))
-    } else if t.subagent.is_some() {
-        u.get("rawInput")
-            .filter(|r| r.is_object())
-            .cloned()
-            .unwrap_or_else(|| json!({}))
+        mcp_args(agent, &t.raw, &u["rawInput"])
+    } else if t.subagent.is_some() || agent.known_as(&t.raw).is_some() {
+        object_or_empty(&u["rawInput"])
     } else {
         tool_input(kind, u)
     };

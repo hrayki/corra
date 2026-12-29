@@ -15,10 +15,12 @@ use super::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
 mod agent;
 mod asks;
 mod children;
+mod diffs;
 pub mod found;
 pub mod login;
 mod open;
 mod quota;
+mod script;
 mod settings;
 mod shared;
 mod steer;
@@ -28,7 +30,7 @@ mod tools;
 mod turn;
 
 use agent::command;
-pub use agent::{AcpAgent, ChildNotice, ChildUpdate};
+pub use agent::{AcpAgent, ChildNotice, ChildUpdate, Retry, ScriptCall};
 use asks::{Ask, answer, form_fields, on_form, on_permission};
 use children::{Child, on_child, on_child_update, on_side};
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
@@ -36,6 +38,7 @@ use settings::apply_settings;
 use steer::{Steers, drop_steers, nudge, on_steer_reply, say};
 use stream::{on_timers, on_update};
 use tools::Tool;
+pub use tools::{ASKED, SCRIPT};
 use turn::{close_text, drop_held, finish_turn, hold, idle, prompt, start_turn};
 
 const WAKE_QUIET: Duration = Duration::from_secs(5);
@@ -748,7 +751,7 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
                     out: ctx.out.clone(),
                     agent: ctx.spec.agent,
                     shelf: crate::images::Shelf::here(),
-                    parks_images: true,
+                    parks_results: true,
                 },
             ),
             turn.clone(),

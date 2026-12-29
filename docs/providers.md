@@ -12,6 +12,7 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   waits on `agy`'s own onboarding page; the link and the code go through the app. Google's terms (section 6, changed
   November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
   outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
+  `agy` calls every MCP tool through its own `call_mcp_tool`, which Corra shows as the tool it calls.
 
 - **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner downloads
   Codex's build for the machine from npm into `~/.corra/codex/` the first time a thread needs it. It uses the ChatGPT
@@ -27,7 +28,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
   logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models. OpenCode 1 and 2
   both work. OpenCode 2 refuses a second prompt while one runs, so a message sent now goes through its
-  `_session/steering`; a slash command sent then waits for the turn to end.
+  `_session/steering`; a slash command sent then waits for the turn to end. It runs MCP tools inside scripts (its
+  `execute` tool), so the timeline shows the script and, once it ends, the first 50 calls it made: Corra's own tools
+  beside it with their results, the others under it.
 
 The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
 project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates

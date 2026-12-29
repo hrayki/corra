@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use corra_proto::images::ImageRef;
 use corra_proto::{AgentKind, HarnessInfo, ThreadId, ToolDef, mcp_tool_name};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ pub struct Looks {
     pub out: super::session::Out,
     pub agent: AgentKind,
     pub shelf: crate::images::Shelf,
-    pub parks_images: bool,
+    pub parks_results: bool,
 }
 
 pub struct Called {
@@ -41,7 +42,7 @@ pub struct Called {
 }
 
 impl Looks {
-    async fn image(&self, path: &str, called: Called) -> Result<Value> {
+    async fn image(&self, path: &str) -> Result<(Value, ImageRef)> {
         use base64::Engine;
         let limits = HarnessInfo::of(self.agent)
             .images
@@ -63,12 +64,16 @@ impl Looks {
             share,
         };
         let image = crate::images::take_one(want, shelf).await?;
-        if self.parks_images {
-            self.out
-                .park_tool_image(called.tool, called.input, image.clone());
-        }
         let data = base64::engine::general_purpose::STANDARD.encode(shelf.read(&image.sha256)?);
-        Ok(json!({ "type": "image", "data": data, "mimeType": image.media_type }))
+        let block = json!({ "type": "image", "data": data, "mimeType": image.media_type });
+        Ok((block, image))
+    }
+
+    fn park(&self, called: Called, text: &str, image: Option<ImageRef>) {
+        if self.parks_results {
+            self.out
+                .park_tool_result(called.tool, called.input, text.into(), image);
+        }
     }
 }
 
@@ -281,21 +286,33 @@ pub async fn tool_result(
 ) -> Value {
     let said = |text: String| json!({ "type": "text", "text": text });
     match r {
-        Ok(Ok(Value::String(s))) => json!({ "content": [said(s)] }),
+        Ok(Ok(Value::String(s))) => {
+            looks.park(called, &s, None);
+            json!({ "content": [said(s)] })
+        }
         Ok(Ok(v)) => {
             let image = v["image"]["path"].as_str().map(String::from);
             let text = v.to_string();
             let Some(path) = image else {
+                looks.park(called, &text, None);
                 return json!({ "content": [said(text)] });
             };
-            match looks.image(&path, called).await {
-                Ok(block) => json!({ "content": [said(text), block] }),
+            match looks.image(&path).await {
+                Ok((block, image)) => {
+                    looks.park(called, &text, Some(image));
+                    json!({ "content": [said(text), block] })
+                }
                 Err(e) => {
-                    json!({ "content": [said(format!("{text}\n\nIt couldn't come back as an image: {e:#}"))] })
+                    let text = format!("{text}\n\nIt couldn't come back as an image: {e:#}");
+                    looks.park(called, &text, None);
+                    json!({ "content": [said(text)] })
                 }
             }
         }
-        Ok(Err(e)) => json!({ "content": [said(e)], "isError": true }),
+        Ok(Err(e)) => {
+            looks.park(called, &e, None);
+            json!({ "content": [said(e)], "isError": true })
+        }
         Err(_) => json!({ "content": [said("the call was dropped".into())], "isError": true }),
     }
 }
@@ -351,7 +368,7 @@ mod tests {
                 out: super::super::session::Out::new(out),
                 agent: AgentKind::Claude,
                 shelf: crate::images::Shelf::at(dir.path().join("shelf")),
-                parks_images: false,
+                parks_results: false,
             },
         );
         let turn = CurrentTurn::default();
@@ -424,7 +441,7 @@ mod tests {
             out: super::super::session::Out::new(out),
             agent: AgentKind::Claude,
             shelf: crate::images::Shelf::at(dir.path().join("shelf")),
-            parks_images: true,
+            parks_results: true,
         };
         let path = file.to_string_lossy().into_owned();
         let (tx, rx) = tokio::sync::oneshot::channel();

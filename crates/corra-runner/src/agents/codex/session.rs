@@ -145,7 +145,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
                     out: ctx.out.clone(),
                     agent: ctx.spec.agent,
                     shelf: crate::images::Shelf::here(),
-                    parks_images: true,
+                    parks_results: true,
                 },
             ),
             turn.clone(),

@@ -15,7 +15,7 @@ use futures_util::future::BoxFuture;
 use super::Harness;
 use super::SessionCtx;
 use super::acp::login::Login;
-use super::acp::{AcpAgent, Side, Watch, WatchCall};
+use super::acp::{ASKED, AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
@@ -208,6 +208,14 @@ impl AcpAgent for Antigravity {
 
     fn subagent(&self, name: &str, input: &Value) -> Option<Subagent> {
         subagent(name, input)
+    }
+
+    fn mcp_call(&self, name: &str, input: &Value) -> Option<(String, Value)> {
+        mcp_call(name, input)
+    }
+
+    fn known_as(&self, name: &str) -> Option<&'static str> {
+        (name == "ask_question").then_some(ASKED)
     }
 
     fn watch(&self, session: &str) -> Option<Watch> {
@@ -487,8 +495,21 @@ fn first<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().map(|k| &input[*k]).find(|v| !v.is_null())
 }
 
+fn mcp_call(name: &str, input: &Value) -> Option<(String, Value)> {
+    if name != "call_mcp_tool" {
+        return None;
+    }
+    let (server, tool) = (input["ServerName"].as_str()?, input["ToolName"].as_str()?);
+    let args = arg(&input["Arguments"]);
+    let args = if args.is_object() { args } else { json!({}) };
+    Some((mcp_tool_name(server, tool), args))
+}
+
 pub fn tool(name: &str, args: &Value) -> (String, Value) {
     let a = decode_args(args);
+    if let Some(call) = mcp_call(name, &a) {
+        return call;
+    }
     let mut input = a.clone();
     let mut set = |k: &str, v: Option<&Value>| {
         if let Some(v) = v {
@@ -510,9 +531,22 @@ pub fn tool(name: &str, args: &Value) -> (String, Value) {
                 "file_path",
                 first(&a, &["TargetFile", "Path", "AbsolutePath"]),
             );
-            set("old_string", a.get("TargetContent"));
-            set("new_string", a.get("ReplacementContent"));
-            "Edit".to_string()
+            set("old_string", first(&a, &["Target", "TargetContent"]));
+            set(
+                "new_string",
+                first(&a, &["Replacement", "ReplacementContent"]),
+            );
+            match a["Edits"].as_array().filter(|e| !e.is_empty()) {
+                Some(edits) => {
+                    let edits: Vec<Value> = edits
+                        .iter()
+                        .map(|e| json!({ "old_string": e["Target"], "new_string": e["Replacement"] }))
+                        .collect();
+                    set("edits", Some(&json!(edits)));
+                    "MultiEdit".to_string()
+                }
+                None => "Edit".to_string(),
+            }
         }
         "write_file" | "write_to_file" => {
             set(

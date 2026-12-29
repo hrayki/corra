@@ -95,6 +95,30 @@ pub trait AcpAgent: Harness {
         None
     }
 
+    fn left_running(&self, _u: &Value) -> Option<u32> {
+        None
+    }
+
+    fn left_env(&self, _session: &str) -> String {
+        String::new()
+    }
+
+    fn mcp_call(&self, _name: &str, _input: &Value) -> Option<(String, Value)> {
+        None
+    }
+
+    fn known_as(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn script_calls(&self, _u: &Value) -> Vec<ScriptCall> {
+        vec![]
+    }
+
+    fn retry(&self, _u: &Value) -> Option<Retry> {
+        None
+    }
+
     fn child_update(&self, _method: &str, _params: &Value) -> Option<ChildNotice> {
         None
     }
@@ -122,6 +146,21 @@ pub trait AcpAgent: Harness {
     fn untitled(&self, title: &str) -> bool {
         title.trim().is_empty()
     }
+}
+
+pub struct ScriptCall {
+    pub name: String,
+    pub input: Value,
+    pub failed: bool,
+}
+
+pub enum Retry {
+    Over,
+    Waits {
+        attempt: u64,
+        until: Option<i64>,
+        error: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]

@@ -1,7 +1,13 @@
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::State;
+use super::diffs::changes;
+use super::{AcpAgent, State};
+
+const OLD: [&str; 3] = ["oldString", "Target", "TargetContent"];
+const NEW: [&str; 3] = ["newString", "Replacement", "ReplacementContent"];
+pub const SCRIPT: &str = "Script";
+pub const ASKED: &str = "AskUserQuestion";
 
 pub(super) struct Tool {
     pub(super) kind: String,
@@ -74,15 +80,13 @@ pub(super) fn tool_input(kind: &str, call: &Value) -> Value {
             if let Some(fp) = fp {
                 input["file_path"] = json!(fp);
             }
-            if input["old_string"].is_null()
-                && let Some(old) = input["TargetContent"].as_str().map(String::from)
-            {
-                input["old_string"] = json!(old);
-            }
-            if input["new_string"].is_null()
-                && let Some(new) = input["ReplacementContent"].as_str().map(String::from)
-            {
-                input["new_string"] = json!(new);
+            for (ours, theirs) in [("old_string", OLD), ("new_string", NEW)] {
+                let text = theirs.iter().find_map(|k| input[*k].as_str());
+                if input[ours].is_null()
+                    && let Some(text) = text.map(String::from)
+                {
+                    input[ours] = json!(text);
+                }
             }
         }
         "search" => {
@@ -107,6 +111,9 @@ pub(super) fn tool_input(kind: &str, call: &Value) -> Value {
             }
         }
         _ => {}
+    }
+    if let Some(changes) = changes(&call["content"]) {
+        input["changes"] = changes;
     }
     let ended = matches!(call["status"].as_str(), Some("completed" | "failed"));
     if input["description"].is_null() && !ended {
@@ -153,7 +160,13 @@ pub(super) fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Op
         return (mcp_tool_name(server, tool), args, None);
     }
     let named = u["name"].as_str().filter(|n| !n.is_empty());
+    if let Some((name, args)) = named.and_then(|n| st.agent.mcp_call(n, raw)) {
+        return (name, args, None);
+    }
     let input = || object_or_empty(raw);
+    if let Some(ours) = named.and_then(|n| st.agent.known_as(n)) {
+        return (ours.into(), input(), None);
+    }
     if let Some(n) = named
         && let Some(sub) = st.agent.subagent(n, raw)
     {
@@ -170,7 +183,7 @@ pub(super) fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Op
         .and_then(renamed)
         .or_else(|| renamed(u["title"].as_str().unwrap_or_default()))
         .or_else(|| {
-            let n = named?;
+            let n = named.or(u["title"].as_str())?;
             st.servers.iter().find_map(|s| {
                 n.strip_prefix(s.as_str())?
                     .strip_prefix('_')
@@ -181,6 +194,16 @@ pub(super) fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Op
         return (name, input(), None);
     }
     (tool_name(kind, u), tool_input(kind, u), None)
+}
+
+pub(super) fn mcp_args(agent: &dyn AcpAgent, name: &str, raw: &Value) -> Value {
+    if let Some((_, args)) = agent.mcp_call(name, raw) {
+        return args;
+    }
+    match raw.get("arguments") {
+        Some(args) => object_or_empty(args),
+        None => object_or_empty(raw),
+    }
 }
 
 pub(super) fn object_or_empty(v: &Value) -> Value {
